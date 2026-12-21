@@ -41,18 +41,9 @@ jobs:
         continue-on-error: true
         run: vulkaninfo --summary | head -40
 
-      - name: "E10 xtrace of anim hello"
+      - name: "E11 anim hello, all debug logs"
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
-        run: |
-          sudo apt-get install -y --no-install-recommends xtrace x11-xserver-utils >/dev/null
-          cat > /tmp/xt.sh <<'EOS'
-          xrandr 2>&1 | head
-          xdpyinfo | grep -i -A12 "number of extensions"
-          xtrace -n -o /tmp/xt.out ./target/debug/examples/hello 2>&1 | tail -3
-          grep -n -E "Event|Visibility|MapNotify|Expose|Unmap|ConfigureNotify" /tmp/xt.out | cut -c1-200 | head -60
-          grep -c . /tmp/xt.out
-          grep -E "RRGetScreenResources|RRGetCrtcInfo|GetScreenResourcesCurrent|Crtc" /tmp/xt.out | cut -c1-300 | head
-          EOS
-          timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/xt.sh
+          RUST_LOG: debug,naga=warn,cosmic_text=info,calloop=trace
+        run: timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | cut -c1-260 | head -150
