@@ -49,6 +49,9 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
+          # A self-hosted runner may start without rustup's directory on PATH.
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
@@ -100,6 +103,9 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
+          # A self-hosted runner may start without rustup's directory on PATH.
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
@@ -175,6 +181,9 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
+          # A self-hosted runner may start without rustup's directory on PATH.
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
