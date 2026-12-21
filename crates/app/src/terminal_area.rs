@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, KeyBinding, Subscription, Window, WindowBounds,
-    WindowOptions, actions, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Subscription, Window,
+    WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
@@ -27,7 +27,8 @@ use kiln_core::layout::{
     WindowRect,
 };
 use kiln_core::session::{
-    Binding, PreparedSession, SessionId, default_hook_path, prepare_session, workspace_key_of,
+    Binding, PreparedSession, SessionId, SessionRecord, default_hook_path, prepare_session,
+    workspace_key_of,
 };
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
@@ -43,6 +44,17 @@ actions!(
         FocusDown, NextTab, PrevTab, DetachTab, RedockTab
     ]
 );
+
+/// What the hub tells other views after a poll.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AreaEvent {
+    /// The set or state of Sessions changed ([`TerminalArea::sessions`]).
+    SessionsChanged,
+    /// Ticket files changed on disk and the index caught up.
+    TicketsChanged,
+}
+
+impl EventEmitter<AreaEvent> for TerminalArea {}
 
 #[cfg(target_os = "macos")]
 const MAC: bool = true;
@@ -130,6 +142,21 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-r",
         mac: "cmd-shift-r",
     },
+    KeyRow {
+        action: "Show or hide the ticket sidebar",
+        other: "ctrl-shift-b",
+        mac: "cmd-b",
+    },
+    KeyRow {
+        action: "New ticket (focus quick-create)",
+        other: "ctrl-shift-n",
+        mac: "cmd-n",
+    },
+    KeyRow {
+        action: "Filter tickets",
+        other: "ctrl-shift-f",
+        mac: "cmd-shift-f",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -139,6 +166,7 @@ pub fn bind_keys(cx: &mut App) {
         if MAC { r.mac } else { r.other }
     };
     let area = Some("TerminalArea");
+    let app = Some("KilnApp");
     cx.bind_keys([
         KeyBinding::new(k(0), NewTab, area),
         KeyBinding::new(k(1), CloseTab, area),
@@ -154,6 +182,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(11), crate::terminal_view::Paste, Some("Terminal")),
         KeyBinding::new(k(12), DetachTab, area),
         KeyBinding::new(k(13), RedockTab, area),
+        KeyBinding::new(k(14), crate::sidebar::ToggleSidebar, app),
+        KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
+        KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
     ]);
 }
 
@@ -186,6 +217,8 @@ pub struct TerminalArea {
     session_labels: HashMap<TerminalId, String>,
     /// Open cards of the Workspace, as of the last poll.
     cards: Vec<Card>,
+    /// Every Session in the index, as of the last poll.
+    sessions: Vec<SessionRecord>,
     cards_open: bool,
     name: Entity<InputState>,
     saved_names: Vec<String>,
@@ -211,6 +244,8 @@ struct PollJob {
 
 struct PollResult {
     cards: Vec<Card>,
+    sessions: Vec<SessionRecord>,
+    tickets_changed: bool,
     /// Tab titles by terminal number, for the Sessions of this process.
     labels: HashMap<u64, String>,
 }
@@ -218,7 +253,7 @@ struct PollResult {
 impl PollJob {
     fn run(self) -> Option<PollResult> {
         let mut index = Index::open(&self.ws, &self.dirs).ok()?;
-        index.sync().ok()?;
+        let tickets_changed = index.sync().ok()?.changed();
         let opts = SyncOptions {
             live_terminals: Some(self.live),
             ..SyncOptions::default()
@@ -227,17 +262,21 @@ impl PollJob {
             .sync_sessions_and_cards(&self.dirs, &self.settings.external_prefixes, &opts)
             .ok()?;
         let own = std::process::id();
-        let labels = index
-            .sessions()
-            .ok()?
-            .into_iter()
+        let sessions = index.sessions().ok()?;
+        let labels = sessions
+            .iter()
             .filter(|s| s.pid.is_none_or(|p| p == own))
             .filter_map(|s| Some((s.terminal?, s.binding.label())))
             .collect();
         let cards = CardStore::new(self.dirs.cards_file())
             .open_for(&workspace_key_of(&self.ws))
             .ok()?;
-        Some(PollResult { cards, labels })
+        Some(PollResult {
+            cards,
+            sessions,
+            tickets_changed,
+            labels,
+        })
     }
 }
 
@@ -281,6 +320,7 @@ impl TerminalArea {
             session_prompt: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
+            sessions: Vec::new(),
             cards_open: false,
             name,
             notice: None,
@@ -338,6 +378,13 @@ impl TerminalArea {
         let Some(result) = result else { return };
         let mut changed = result.cards != self.cards;
         self.cards = result.cards;
+        if result.sessions != self.sessions {
+            self.sessions = result.sessions;
+            cx.emit(AreaEvent::SessionsChanged);
+        }
+        if result.tickets_changed {
+            cx.emit(AreaEvent::TicketsChanged);
+        }
         for (terminal, label) in result.labels {
             let id = TerminalId(terminal);
             if let Some(current) = self.session_labels.get_mut(&id)
@@ -350,6 +397,11 @@ impl TerminalArea {
         if changed {
             cx.notify();
         }
+    }
+
+    /// Every Session in the index as of the last poll (all Workspaces).
+    pub fn sessions(&self) -> &[SessionRecord] {
+        &self.sessions
     }
 
     pub fn cards(&self) -> &[Card] {

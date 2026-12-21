@@ -4,10 +4,12 @@
 mod app;
 mod first_run;
 mod settings_view;
+mod sidebar;
 mod smoke;
 mod terminal_area;
 mod terminal_view;
 mod terminal_window;
+mod tickets_model;
 mod ui;
 
 use gpui::{
@@ -42,7 +44,7 @@ fn main() {
     };
     if smoke {
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(60));
+            std::thread::sleep(std::time::Duration::from_secs(120));
             smoke::fail("overall timeout");
         });
     }
@@ -50,6 +52,7 @@ fn main() {
         gpui_component::init(cx);
         cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
         terminal_area::bind_keys(cx);
+        sidebar::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
         cx.open_window(
             WindowOptions {

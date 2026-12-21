@@ -206,4 +206,21 @@ impl Index {
             &[id.to_string()],
         )
     }
+
+    /// Every blocking edge as `(blocker, blocked)`, legacy `blockedBy` entries included. One query
+    /// for views that need the whole graph (the ticket sidebar).
+    pub fn blocking_edges(&self) -> Result<Vec<(TicketId, TicketId)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT from_id, to_id FROM edges WHERE kind = 'blocks'")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (from, to) = row?;
+            if let (Ok(from), Ok(to)) = (TicketId::parse(&from), TicketId::parse(&to)) {
+                out.push((from, to));
+            }
+        }
+        Ok(out)
+    }
 }

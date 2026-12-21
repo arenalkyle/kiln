@@ -73,6 +73,11 @@ impl Dirs {
         self.data.join("cards.jsonl")
     }
 
+    /// Small UI state (sidebar width and collapsed flag): see `docs/FORMATS.md`, "UI state file".
+    pub fn ui_state_file(&self) -> PathBuf {
+        self.data.join("ui.json")
+    }
+
     /// Kiln-generated agent files (the Claude Code `--settings` file).
     pub fn agent_dir(&self) -> PathBuf {
         self.data.join("agent")

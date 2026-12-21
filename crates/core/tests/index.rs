@@ -257,6 +257,14 @@ fn blockers_and_blocked_follow_edges_including_legacy() {
     assert_eq!(ids(&index.blockers(&k2).unwrap()), ["kiln-1"]);
     assert_eq!(ids(&index.blocked_by(&k2).unwrap()), ["kiln-3"]);
     assert_eq!(ids(&index.ready().unwrap()), ["kiln-1"]);
+    let mut edges: Vec<String> = index
+        .blocking_edges()
+        .unwrap()
+        .iter()
+        .map(|(a, b)| format!("{a}>{b}"))
+        .collect();
+    edges.sort();
+    assert_eq!(edges, ["kiln-1>kiln-2", "kiln-2>kiln-3"]);
 }
 
 fn wait_for(what: &str, mut check: impl FnMut() -> bool) {

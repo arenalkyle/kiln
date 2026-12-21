@@ -1,15 +1,20 @@
 //! Root view: owns Settings and the open Workspace and switches between screens.
 
+use std::path::PathBuf;
+
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription, Window, actions,
-    div, prelude::*,
+    Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Render, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::Selectable;
 use gpui_component::button::Button;
+use kiln_core::ui_state::{SidebarState, clamp_sidebar_width};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::first_run::{FirstRunView, Opened};
 use crate::settings_view::{SettingsEvent, SettingsView};
+use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_window::TerminalWindow;
 use crate::ui::{paint_probe, screen};
@@ -33,6 +38,10 @@ pub struct AppView {
     settings_view: Option<Entity<SettingsView>>,
     terminals: Option<Entity<TerminalArea>>,
     main_terminals: Option<Entity<TerminalWindow>>,
+    sidebar: Option<Entity<TicketsSidebar>>,
+    sidebar_root: Option<PathBuf>,
+    sidebar_state: SidebarState,
+    sidebar_drag: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -67,6 +76,7 @@ impl AppView {
         } else {
             ScreenKind::FirstRun
         };
+        let sidebar_state = SidebarState::load(&dirs);
         let mut this = Self {
             dirs,
             settings,
@@ -76,10 +86,15 @@ impl AppView {
             settings_view: None,
             terminals: None,
             main_terminals: None,
+            sidebar: None,
+            sidebar_root: None,
+            sidebar_state,
+            sidebar_drag: false,
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
         this.ensure_terminals(window, cx);
+        this.ensure_sidebar(window, cx);
         this
     }
 
@@ -107,6 +122,74 @@ impl AppView {
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
             }
+        }
+    }
+
+    /// Creates the ticket sidebar for the open Workspace (again when the Workspace changed).
+    fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(ws), Some(area)) = (&self.workspace, &self.terminals) else {
+            return;
+        };
+        if self.sidebar_root.as_deref() == Some(ws.root()) && self.sidebar.is_some() {
+            return;
+        }
+        let (ws, area, dirs) = (ws.clone(), area.clone(), self.dirs.clone());
+        let (root, days) = (ws.root().to_path_buf(), self.settings.done_retention_days);
+        self.sidebar = Some(cx.new(|cx| TicketsSidebar::new(ws, dirs, area, days, window, cx)));
+        self.sidebar_root = Some(root);
+    }
+
+    pub fn sidebar(&self) -> Option<&Entity<TicketsSidebar>> {
+        self.sidebar.as_ref()
+    }
+
+    pub fn sidebar_collapsed(&self) -> bool {
+        self.sidebar_state.collapsed
+    }
+
+    fn save_sidebar_state(&self) {
+        // UI state is a convenience; a failed write only loses the remembered width.
+        let _ = self.sidebar_state.save(&self.dirs);
+    }
+
+    pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_state.collapsed != collapsed {
+            self.sidebar_state.collapsed = collapsed;
+            self.save_sidebar_state();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.set_sidebar_collapsed(!self.sidebar_state.collapsed, cx);
+    }
+
+    /// Opens the sidebar (when collapsed) and focuses `target` in it.
+    fn focus_sidebar(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
+        if self.screen != ScreenKind::Main {
+            return;
+        }
+        self.set_sidebar_collapsed(false, cx);
+        if let Some(s) = &self.sidebar {
+            s.update(cx, |s, cx| s.request_focus(target, cx));
+        }
+    }
+
+    fn drag_sidebar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.sidebar_drag {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.end_sidebar_drag();
+            return;
+        }
+        self.sidebar_state.width = clamp_sidebar_width(ev.position.x.as_f32());
+        cx.notify();
+    }
+
+    fn end_sidebar_drag(&mut self) {
+        if std::mem::take(&mut self.sidebar_drag) {
+            self.save_sidebar_state();
         }
     }
 
@@ -140,6 +223,7 @@ impl AppView {
         self.workspace = Some(ws);
         self.screen = ScreenKind::Main;
         self.ensure_terminals(window, cx);
+        self.ensure_sidebar(window, cx);
         cx.notify();
     }
 
@@ -157,8 +241,8 @@ impl AppView {
         let sub = cx.subscribe_in(
             &view,
             window,
-            |this, _, ev: &SettingsEvent, _, cx| match ev {
-                SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), cx),
+            |this, _, ev: &SettingsEvent, window, cx| match ev {
+                SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), window, cx),
                 SettingsEvent::Cancelled => this.close_settings(cx),
             },
         );
@@ -170,7 +254,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn settings_saved(&mut self, saved: Settings, cx: &mut Context<Self>) {
+    fn settings_saved(&mut self, saved: Settings, window: &mut Window, cx: &mut Context<Self>) {
         // Re-open the Workspace when the path changed; fall back to the old one on failure.
         if self.workspace.as_ref().map(Workspace::root) != saved.workspace_path.as_deref()
             && let Some(path) = &saved.workspace_path
@@ -179,6 +263,11 @@ impl AppView {
             self.workspace = Some(ws);
         }
         self.settings = saved;
+        self.ensure_sidebar(window, cx);
+        if let Some(s) = &self.sidebar {
+            let days = self.settings.done_retention_days;
+            s.update(cx, |s, cx| s.set_retention_days(days, cx));
+        }
         if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
             let (root, ws, settings) = (ws.root().to_path_buf(), ws.clone(), self.settings.clone());
             area.update(cx, |a, _| {
@@ -244,13 +333,47 @@ impl Render for AppView {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(path),
                         )
+                        .child(
+                            Button::new("toggle-sidebar")
+                                .label("Tickets")
+                                .selected(!self.sidebar_state.collapsed)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                        )
                         .child(Button::new("open-settings").label("Settings").on_click(
                             cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                         )),
                 );
-                if let Some(t) = &self.main_terminals {
-                    body = body.child(div().flex_1().min_h_0().child(t.clone()));
+                let mut main = div().flex().flex_1().min_h_0();
+                if let (Some(sb), false) = (&self.sidebar, self.sidebar_state.collapsed) {
+                    main = main
+                        .child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .w(px(self.sidebar_state.width))
+                                .child(sb.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("sidebar-divider")
+                                .flex_none()
+                                .h_full()
+                                .w(px(4.0))
+                                .bg(cx.theme().border)
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        this.sidebar_drag = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        );
                 }
+                if let Some(t) = &self.main_terminals {
+                    main = main.child(div().flex_1().min_w_0().h_full().child(t.clone()));
+                }
+                body = body.child(main);
                 body.child(paint_probe("main"))
             }
         };
@@ -261,6 +384,20 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &FocusQuickCreate, _, cx| {
+                this.focus_sidebar(FocusTarget::Quick, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusFilter, _, cx| {
+                this.focus_sidebar(FocusTarget::Filter, cx);
+            }))
+            .on_mouse_move(
+                cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_sidebar(ev, cx)),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_sidebar_drag()),
+            )
             .size_full()
             .child(body)
     }

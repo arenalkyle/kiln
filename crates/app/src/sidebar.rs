@@ -1,0 +1,1391 @@
+//! The ticket sidebar (6.1): a light list of Tickets (Ready, In Progress, Blocked, Done), a
+//! quick-create line and a detail view with short comments. Data comes from the SQLite index
+//! (loaded off the UI thread) and is refreshed when the `tickets/` watcher, a poll of Session
+//! events or one of our own writes says something changed. All writes go through `kiln-core`.
+//! The grouping logic lives in [`crate::tickets_model`].
+
+use std::collections::HashSet;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
+    Render, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, actions,
+    div, prelude::*, px, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme, Selectable, Sizable};
+use kiln_core::index::{Index, IndexService, ListQuery};
+use kiln_core::session::{Binding, SessionRecord, SessionState, workspace_key_of};
+use kiln_core::ticket::{
+    Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
+};
+use kiln_core::windows::MAIN_WINDOW;
+use kiln_core::{Dirs, Workspace};
+
+use crate::terminal_area::{AreaEvent, TerminalArea};
+use crate::tickets_model::{
+    BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
+    move_selection, parse_quick_create, relations, sessions_for,
+};
+use crate::ui::paint_probe;
+
+actions!(
+    kiln_sidebar,
+    [
+        ToggleSidebar,
+        FocusQuickCreate,
+        FocusFilter,
+        ListUp,
+        ListDown,
+        ListOpen,
+        ListBack
+    ]
+);
+
+/// Key bindings that only apply while the sidebar has focus.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("up", ListUp, Some("TicketList")),
+        KeyBinding::new("down", ListDown, Some("TicketList")),
+        KeyBinding::new("enter", ListOpen, Some("TicketList")),
+        KeyBinding::new("escape", ListBack, Some("TicketsSidebar")),
+    ]);
+}
+
+const ROW_HEIGHT: f32 = 26.0;
+const COMMENTS_SHOWN: usize = 12;
+const BODY_LINES_SHOWN: usize = 60;
+/// How often the UI checks whether the watcher flagged a change (an atomic read, not file I/O).
+const WATCH_CHECK: Duration = Duration::from_millis(150);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    Quick,
+    Filter,
+    List,
+}
+
+/// The Ticket open in the detail view.
+struct Detail {
+    id: TicketId,
+    path: PathBuf,
+    ticket: Ticket,
+    /// The title as last read from or written to the file.
+    loaded_title: String,
+    /// The file's title changed on disk while the title input held unsaved text.
+    disk_note: bool,
+    /// Asking for a one-line close reason.
+    closing: bool,
+    error: Option<String>,
+}
+
+pub struct TicketsSidebar {
+    ws: Workspace,
+    dirs: Dirs,
+    ws_key: String,
+    area: Entity<TerminalArea>,
+    retention_days: u32,
+    snapshot: Snapshot,
+    groups: Groups,
+    items: Vec<Item>,
+    collapsed: HashSet<Group>,
+    show_all_done: bool,
+    selected: Option<String>,
+    detail: Option<Detail>,
+    quick: Entity<InputState>,
+    filter: Entity<InputState>,
+    title: Entity<InputState>,
+    comment: Entity<InputState>,
+    label: Entity<InputState>,
+    reason: Entity<InputState>,
+    list_focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    notice: Option<String>,
+    loading: bool,
+    reload: bool,
+    loaded_once: bool,
+    scroll_to_selected: bool,
+    /// Input values to set at the next render (setting one needs the window).
+    pending_values: Vec<(Entity<InputState>, String)>,
+    focus_request: Option<FocusTarget>,
+    dirty: Arc<AtomicBool>,
+    /// Keeps the `tickets/` watcher alive.
+    service: Option<IndexService>,
+    _subs: Vec<Subscription>,
+}
+
+impl TicketsSidebar {
+    pub fn new(
+        ws: Workspace,
+        dirs: Dirs,
+        area: Entity<TerminalArea>,
+        retention_days: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = |window: &mut Window, cx: &mut Context<Self>, hint: &'static str| {
+            cx.new(|cx| InputState::new(window, cx).placeholder(hint))
+        };
+        let quick = input(window, cx, "New ticket title...  #label !high");
+        let filter = input(window, cx, "Filter by ID, title or label");
+        let title = input(window, cx, "Title");
+        let comment = input(window, cx, "Add a comment...");
+        let label = input(window, cx, "Add label");
+        let reason = input(window, cx, "Close reason (one line)");
+        let mut subs = Vec::new();
+        for state in [&quick, &filter, &title, &comment, &label, &reason] {
+            subs.push(cx.subscribe_in(
+                state,
+                window,
+                |this: &mut Self, input, ev: &InputEvent, _, cx| this.input_event(input, ev, cx),
+            ));
+        }
+        subs.push(cx.subscribe(
+            &area,
+            |this: &mut Self, area, ev: &AreaEvent, cx| match ev {
+                AreaEvent::TicketsChanged => this.refresh(cx),
+                AreaEvent::SessionsChanged => {
+                    let all = area.read(cx).sessions().to_vec();
+                    this.set_sessions(&all, cx);
+                }
+            },
+        ));
+        let dirty = Arc::new(AtomicBool::new(false));
+        let mut this = Self {
+            ws_key: workspace_key_of(&ws),
+            ws,
+            dirs,
+            area,
+            retention_days,
+            snapshot: Snapshot::default(),
+            groups: Groups::default(),
+            items: Vec::new(),
+            collapsed: [Group::Blocked].into(),
+            show_all_done: false,
+            selected: None,
+            detail: None,
+            quick,
+            filter,
+            title,
+            comment,
+            label,
+            reason,
+            list_focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            notice: None,
+            loading: false,
+            reload: false,
+            loaded_once: false,
+            scroll_to_selected: false,
+            pending_values: Vec::new(),
+            focus_request: None,
+            dirty,
+            service: None,
+            _subs: subs,
+        };
+        this.start_watching(cx);
+        this.refresh(cx);
+        this
+    }
+
+    /// Starts the `tickets/` watcher (off the UI thread: its first sync reads every file) and the
+    /// light loop that turns its flag into a refresh.
+    fn start_watching(&mut self, cx: &mut Context<Self>) {
+        let (ws, dirs, dirty) = (self.ws.clone(), self.dirs.clone(), self.dirty.clone());
+        cx.spawn(async move |this, cx| {
+            let flag = dirty.clone();
+            let started = cx
+                .background_executor()
+                .spawn(async move {
+                    let index = Index::open(&ws, &dirs)?;
+                    IndexService::start(index, move |_| flag.store(true, Ordering::Relaxed))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match started {
+                Ok(service) => this.service = Some(service),
+                Err(e) => {
+                    this.notice = Some(format!("Not watching ticket files: {e}"));
+                    cx.notify();
+                }
+            });
+            loop {
+                cx.background_executor().timer(WATCH_CHECK).await;
+                let Ok(flagged) =
+                    this.update(cx, |this, _| this.dirty.swap(false, Ordering::Relaxed))
+                else {
+                    break;
+                };
+                if flagged && this.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_retention_days(&mut self, days: u32, cx: &mut Context<Self>) {
+        if self.retention_days != days {
+            self.retention_days = days;
+            self.regroup(cx);
+        }
+    }
+
+    // ---- loading ----
+
+    /// Re-reads the index (syncing it first) on a background thread.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            self.reload = true;
+            return;
+        }
+        self.loading = true;
+        let (ws, dirs, key) = (self.ws.clone(), self.dirs.clone(), self.ws_key.clone());
+        cx.spawn(async move |this, cx| {
+            let snap = cx
+                .background_executor()
+                .spawn(async move { load_snapshot(&ws, &dirs, &key).map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |this, cx| this.apply_snapshot(snap, cx));
+        })
+        .detach();
+    }
+
+    fn apply_snapshot(&mut self, snap: Result<Snapshot, String>, cx: &mut Context<Self>) {
+        self.loading = false;
+        self.loaded_once = true;
+        match snap {
+            Ok(snap) => {
+                self.notice = None;
+                if snap.tickets != self.snapshot.tickets
+                    || snap.edges != self.snapshot.edges
+                    || snap.sessions != self.snapshot.sessions
+                {
+                    self.snapshot = snap;
+                    self.regroup(cx);
+                    self.reload_detail(cx);
+                }
+            }
+            Err(e) => self.notice = Some(format!("Could not read the ticket index: {e}")),
+        }
+        cx.notify();
+        if std::mem::take(&mut self.reload) {
+            self.refresh(cx);
+        }
+    }
+
+    fn set_sessions(&mut self, all: &[SessionRecord], cx: &mut Context<Self>) {
+        let own: Vec<SessionRecord> = all
+            .iter()
+            .filter(|s| s.workspace == self.ws_key)
+            .cloned()
+            .collect();
+        if own != self.snapshot.sessions {
+            self.snapshot.sessions = own;
+            self.regroup(cx);
+        }
+    }
+
+    fn regroup(&mut self, cx: &mut Context<Self>) {
+        let filter = self.filter.read(cx).value().to_string();
+        self.groups = build(
+            &self.snapshot,
+            &BuildOptions {
+                filter: &filter,
+                retention_days: self.retention_days,
+                show_all_done: self.show_all_done,
+                now: now_utc().unix_timestamp(),
+            },
+        );
+        self.items = flatten(&self.groups, &self.collapsed, self.show_all_done);
+        cx.notify();
+    }
+
+    // ---- view model access (smoke and tests) ----
+
+    pub fn groups(&self) -> &Groups {
+        &self.groups
+    }
+
+    pub fn loaded(&self) -> bool {
+        self.loaded_once && !self.loading
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    pub fn detail_id(&self) -> Option<String> {
+        self.detail.as_ref().map(|d| d.id.to_string())
+    }
+
+    pub fn detail_ticket(&self) -> Option<&Ticket> {
+        self.detail.as_ref().map(|d| &d.ticket)
+    }
+
+    pub fn detail_error(&self) -> Option<&str> {
+        self.detail.as_ref().and_then(|d| d.error.as_deref())
+    }
+
+    /// Whether the row for `id` shows the running-Session dot.
+    pub fn row_running(&self, id: &str) -> bool {
+        Group::ALL.iter().any(|g| {
+            self.groups
+                .rows(*g)
+                .iter()
+                .any(|r| r.id.eq_ignore_ascii_case(id) && r.running)
+        })
+    }
+
+    // ---- input events ----
+
+    fn input_event(&mut self, input: &Entity<InputState>, ev: &InputEvent, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Change if input == &self.filter => self.regroup(cx),
+            InputEvent::PressEnter { shift, .. } => {
+                if input == &self.quick {
+                    let text = self.quick.read(cx).value().to_string();
+                    self.quick_create(&text, *shift, cx);
+                } else if input == &self.filter {
+                    self.select_first();
+                    self.focus_request = Some(FocusTarget::List);
+                    cx.notify();
+                } else if input == &self.title {
+                    let text = self.title.read(cx).value().trim().to_owned();
+                    self.save_title(&text, cx);
+                } else if input == &self.comment {
+                    let text = self.comment.read(cx).value().trim().to_owned();
+                    self.add_comment(&text, cx);
+                } else if input == &self.label {
+                    let text = self.label.read(cx).value().trim().to_owned();
+                    self.add_label(&text, cx);
+                } else if input == &self.reason {
+                    let text = self.reason.read(cx).value().trim().to_owned();
+                    self.set_state(State::Done, Some(text), cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn select_first(&mut self) {
+        if let Some(ix) = move_selection(&self.items, None, 1)
+            && let Some(Item::Row(r)) = self.items.get(ix)
+        {
+            self.selected = Some(r.id.clone());
+            self.scroll_to_selected = true;
+        }
+    }
+
+    pub fn request_focus(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
+        self.focus_request = Some(target);
+        cx.notify();
+    }
+
+    // ---- list actions ----
+
+    fn move_by(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if let Some(ix) = move_selection(&self.items, self.selected.as_deref(), delta)
+            && let Some(Item::Row(r)) = self.items.get(ix)
+        {
+            self.selected = Some(r.id.clone());
+            self.scroll_to_selected = true;
+            cx.notify();
+        }
+    }
+
+    fn toggle_group(&mut self, group: Group, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(&group) {
+            self.collapsed.insert(group);
+        }
+        self.regroup(cx);
+    }
+
+    pub fn set_show_all_done(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.show_all_done = on;
+        self.regroup(cx);
+    }
+
+    // ---- quick-create ----
+
+    fn set_input(&mut self, input: &Entity<InputState>, value: &str) {
+        self.pending_values.push((input.clone(), value.to_owned()));
+    }
+
+    /// Creates a Ticket from a quick-create line (`Title #label !high`). With `as_child` it
+    /// becomes a child of the open (or else selected) Ticket. The new Ticket is selected.
+    pub fn quick_create(&mut self, text: &str, as_child: bool, cx: &mut Context<Self>) {
+        let Some(parsed) = parse_quick_create(text) else {
+            self.notice = Some("Type a title first.".into());
+            cx.notify();
+            return;
+        };
+        let parent = if as_child {
+            let id = self
+                .detail
+                .as_ref()
+                .map(|d| d.id.to_string())
+                .or_else(|| self.selected.clone());
+            match id.map(|i| TicketId::parse(&i)) {
+                Some(Ok(p)) => Some(p),
+                _ => {
+                    self.notice = Some("Select a ticket to create a child of it.".into());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let created = create_ticket_with(&self.ws, parsed.title, parent.as_ref(), |t| {
+            t.labels = parsed.labels;
+            t.priority = parsed.priority;
+        });
+        match created {
+            Ok(t) => {
+                self.notice = None;
+                self.selected = Some(t.id.to_string());
+                self.scroll_to_selected = true;
+                let quick = self.quick.clone();
+                self.set_input(&quick, "");
+                if !self.filter.read(cx).value().is_empty() {
+                    let filter = self.filter.clone();
+                    self.set_input(&filter, "");
+                }
+                // A collapsed group would hide the new row.
+                self.collapsed.clear();
+                self.refresh(cx);
+            }
+            Err(e) => self.notice = Some(format!("Could not create the ticket: {e}")),
+        }
+        cx.notify();
+    }
+
+    // ---- detail ----
+
+    /// Opens the detail view of the Ticket `id` (a no-op when the index does not know it).
+    pub fn open_detail(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(found) = self
+            .snapshot
+            .tickets
+            .iter()
+            .find(|t| t.id.to_string().eq_ignore_ascii_case(id))
+        else {
+            return;
+        };
+        let (tid, path) = (found.id.clone(), found.path.clone());
+        match Ticket::read(&path) {
+            Ok(ticket) => {
+                self.selected = Some(tid.to_string());
+                let title = ticket.title.clone();
+                self.detail = Some(Detail {
+                    id: tid,
+                    path,
+                    loaded_title: title.clone(),
+                    ticket,
+                    disk_note: false,
+                    closing: false,
+                    error: None,
+                });
+                for i in [
+                    self.comment.clone(),
+                    self.label.clone(),
+                    self.reason.clone(),
+                ] {
+                    self.set_input(&i, "");
+                }
+                let t = self.title.clone();
+                self.set_input(&t, &title);
+                self.focus_request = Some(FocusTarget::List);
+            }
+            Err(e) => self.notice = Some(format!("Could not open {id}: {e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        if self.detail.take().is_some() {
+            self.scroll_to_selected = true;
+            self.focus_request = Some(FocusTarget::List);
+            cx.notify();
+        }
+    }
+
+    /// Re-reads the open Ticket after the index changed. Unsaved title text is kept; when the
+    /// file's title also changed, the detail shows a "changed on disk" note.
+    fn reload_detail(&mut self, cx: &mut Context<Self>) {
+        let typed = self.title.read(cx).value().to_string();
+        let Some(d) = &mut self.detail else { return };
+        let fresh = match Ticket::read(&d.path) {
+            Ok(t) => t,
+            Err(e) => {
+                d.error = Some(format!("Could not re-read the file: {e}"));
+                return;
+            }
+        };
+        if fresh.render().ok() == d.ticket.render().ok() {
+            return;
+        }
+        let title_changed = fresh.title != d.loaded_title;
+        let untouched = typed == d.loaded_title;
+        d.loaded_title = fresh.title.clone();
+        let new_title = fresh.title.clone();
+        d.ticket = fresh;
+        d.error = None;
+        if title_changed {
+            d.disk_note = !untouched;
+            if untouched {
+                let input = self.title.clone();
+                self.set_input(&input, &new_title);
+            }
+        }
+    }
+
+    /// Applies `change` to the open Ticket through core (round-trip safe), then syncs the index.
+    fn edit(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()>,
+    ) {
+        let Some(d) = &mut self.detail else { return };
+        match edit_ticket(&self.ws, &d.path, change) {
+            Ok(t) => {
+                d.loaded_title = t.title.clone();
+                d.ticket = t;
+                d.error = None;
+            }
+            Err(e) => d.error = Some(e.to_string()),
+        }
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    pub fn save_title(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            if let Some(d) = &mut self.detail {
+                d.error = Some("The title cannot be empty.".into());
+            }
+            cx.notify();
+            return;
+        }
+        let text = text.to_owned();
+        self.edit(cx, move |t| {
+            t.title = text;
+            Ok(())
+        });
+        if let Some(d) = &mut self.detail {
+            d.disk_note = false;
+        }
+    }
+
+    pub fn add_comment(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let text = text.to_owned();
+        let before = self.detail.as_ref().map_or(0, |d| d.ticket.comments.len());
+        self.edit(cx, move |t| t.add_comment(now_utc(), "user", &text));
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.ticket.comments.len() > before)
+        {
+            let c = self.comment.clone();
+            self.set_input(&c, "");
+        }
+    }
+
+    pub fn add_label(&mut self, text: &str, cx: &mut Context<Self>) {
+        let label = text
+            .trim_start_matches('#')
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if label.is_empty() {
+            return;
+        }
+        let label = label.to_owned();
+        self.edit(cx, move |t| {
+            if !t.labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+                t.labels.push(label);
+            }
+            Ok(())
+        });
+        let l = self.label.clone();
+        self.set_input(&l, "");
+    }
+
+    pub fn remove_label(&mut self, label: &str, cx: &mut Context<Self>) {
+        let label = label.to_owned();
+        self.edit(cx, move |t| {
+            t.labels.retain(|l| *l != label);
+            Ok(())
+        });
+    }
+
+    pub fn set_priority(&mut self, p: Option<Priority>, cx: &mut Context<Self>) {
+        self.edit(cx, move |t| {
+            t.priority = p;
+            Ok(())
+        });
+    }
+
+    /// Changes the state. Done takes an optional one-line `reason` and stamps `closed`; any
+    /// other state clears both (as `kiln tickets set-state` does).
+    pub fn set_state(&mut self, state: State, reason: Option<String>, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.detail {
+            d.closing = false;
+        }
+        self.edit(cx, move |t| {
+            t.state = state;
+            if state == State::Done {
+                t.closed.get_or_insert_with(now_utc);
+                if let Some(r) = reason.filter(|r| !r.is_empty()) {
+                    t.close_reason = Some(r);
+                }
+            } else {
+                t.closed = None;
+                t.close_reason = None;
+            }
+            Ok(())
+        });
+        let r = self.reason.clone();
+        self.set_input(&r, "");
+    }
+
+    /// The Done button: asks for a close reason first.
+    pub fn begin_close(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.detail
+            && d.ticket.state != State::Done
+        {
+            d.closing = true;
+            cx.notify();
+        }
+    }
+
+    /// Starts a Session bound to the open Ticket (the New Session path of the terminal area).
+    pub fn start_session(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.detail.as_ref().map(|d| d.id.to_string()) else {
+            return;
+        };
+        let result = self.area.update(cx, |a, acx| {
+            a.start_session(MAIN_WINDOW, Binding::Ticket(id), acx)
+        });
+        if let Some(d) = &mut self.detail {
+            d.error = result
+                .err()
+                .map(|e| format!("Could not start a Session: {e}"));
+        }
+        cx.notify();
+    }
+
+    fn open_in_editor(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.detail else { return };
+        d.error = open_in_default_app(&d.path)
+            .err()
+            .map(|e| format!("Could not open the file: {e}"));
+        cx.notify();
+    }
+}
+
+/// Reads everything the sidebar shows from the index (syncing it first).
+fn load_snapshot(ws: &Workspace, dirs: &Dirs, ws_key: &str) -> kiln_core::Result<Snapshot> {
+    let mut index = Index::open(ws, dirs)?;
+    index.sync()?;
+    Ok(Snapshot {
+        tickets: index.list(&ListQuery::default())?,
+        edges: index.blocking_edges()?,
+        sessions: index
+            .sessions()?
+            .into_iter()
+            .filter(|s| s.workspace == ws_key)
+            .collect(),
+    })
+}
+
+/// The program and arguments that open `path` with the system's default application.
+pub fn open_command(path: &Path) -> (&'static str, Vec<String>) {
+    let p = path.display().to_string();
+    #[cfg(windows)]
+    {
+        ("cmd", vec!["/C".into(), "start".into(), String::new(), p])
+    }
+    #[cfg(target_os = "macos")]
+    {
+        ("open", vec![p])
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        ("xdg-open", vec![p])
+    }
+}
+
+fn open_in_default_app(path: &Path) -> Result<(), String> {
+    let (program, args) = open_command(path);
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
+    // Reap the launcher so it does not linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+impl Focusable for TicketsSidebar {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.list_focus.clone()
+    }
+}
+
+/// The body without its `## Comments` section, trimmed.
+fn body_text(body: &str) -> String {
+    let mut out = String::new();
+    for line in body.split_inclusive('\n') {
+        if line.trim_end() == "## Comments" {
+            break;
+        }
+        out.push_str(line);
+    }
+    out.trim().to_owned()
+}
+
+// ---- rendering ----
+
+impl Render for TicketsSidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for (input, value) in std::mem::take(&mut self.pending_values) {
+            input.update(cx, |s, cx| s.set_value(value, window, cx));
+        }
+        if let Some(target) = self.focus_request.take() {
+            match target {
+                FocusTarget::Quick => self.quick.update(cx, |s, cx| s.focus(window, cx)),
+                FocusTarget::Filter => self.filter.update(cx, |s, cx| s.focus(window, cx)),
+                FocusTarget::List => window.focus(&self.list_focus, cx),
+            }
+        }
+        if self.scroll_to_selected && self.detail.is_none() {
+            self.scroll_to_selected = false;
+            if let Some(sel) = &self.selected
+                && let Some(ix) = self
+                    .items
+                    .iter()
+                    .position(|i| matches!(i, Item::Row(r) if r.id.eq_ignore_ascii_case(sel)))
+            {
+                self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        }
+        let body = if self.detail.is_some() {
+            self.render_detail(cx).into_any_element()
+        } else {
+            self.render_list(cx).into_any_element()
+        };
+        let mut root = div()
+            .id("tickets-sidebar")
+            .relative()
+            .key_context("TicketsSidebar")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(cx.theme().sidebar)
+            .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &ListBack, _, cx| this.close_detail(cx)))
+            .on_action(cx.listener(|this, _: &InputEscape, _, cx| {
+                if this.detail.is_some() {
+                    this.close_detail(cx);
+                } else {
+                    this.focus_request = Some(FocusTarget::List);
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .child(paint_probe("sidebar"));
+        if let Some(n) = &self.notice {
+            root = root.child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(n.clone()),
+            );
+        }
+        root
+    }
+}
+
+fn heading(text: &'static str, theme: &gpui_component::Theme) -> gpui::Div {
+    div()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(text.to_uppercase())
+}
+
+fn chip(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .px_1()
+        .rounded_sm()
+        .bg(theme.secondary)
+        .text_xs()
+        .child(text.to_owned())
+}
+
+impl TicketsSidebar {
+    fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let count = self.items.len();
+        let empty = count == 0 && self.loaded_once;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .flex_col()
+                    .gap_1()
+                    .p_2()
+                    .child(Input::new(&self.quick))
+                    .child(Input::new(&self.filter)),
+            )
+            .child(
+                div()
+                    .id("tickets-list")
+                    .key_context("TicketList")
+                    .track_focus(&self.list_focus)
+                    .on_action(cx.listener(|this, _: &ListUp, _, cx| this.move_by(-1, cx)))
+                    .on_action(cx.listener(|this, _: &ListDown, _, cx| this.move_by(1, cx)))
+                    .on_action(cx.listener(|this, _: &ListOpen, _, cx| {
+                        if let Some(id) = this.selected.clone() {
+                            this.open_detail(&id, cx);
+                        }
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .child(if empty {
+                        div()
+                            .p_3()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("No tickets. Type a title above and press Enter.")
+                            .into_any_element()
+                    } else {
+                        uniform_list(
+                            "tickets",
+                            count,
+                            cx.processor(|this, range: Range<usize>, _, cx| {
+                                range.map(|ix| this.render_item(ix, cx)).collect::<Vec<_>>()
+                            }),
+                        )
+                        .track_scroll(&self.scroll)
+                        .size_full()
+                        .into_any_element()
+                    }),
+            )
+    }
+
+    fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let base = div()
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1();
+        match &self.items[ix] {
+            Item::Header {
+                group,
+                count,
+                collapsed,
+                hidden,
+                show_all,
+            } => {
+                let group = *group;
+                let mut h = base
+                    .id(("group", ix))
+                    .px_2()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_group(group, cx);
+                    }))
+                    .child(if *collapsed { ">" } else { "v" })
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(format!("{} ({count})", group.title()).to_uppercase()),
+                    );
+                if group == Group::Done && (*hidden > 0 || *show_all) {
+                    let on = !*show_all;
+                    h = h.child(
+                        div()
+                            .id("done-show-all")
+                            .px_1()
+                            .rounded_sm()
+                            .hover(|s| s.bg(theme.list_hover))
+                            .text_color(theme.primary)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.set_show_all_done(on, cx);
+                                cx.stop_propagation();
+                            }))
+                            .child(if *show_all {
+                                "recent only".to_owned()
+                            } else {
+                                format!("show all (+{hidden})")
+                            }),
+                    );
+                }
+                h.into_any_element()
+            }
+            Item::Row(r) => {
+                let selected = self
+                    .selected
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&r.id));
+                let id = r.id.clone();
+                let (mark, mark_color) = match r.priority {
+                    Some(Priority::Urgent) => ("!!", theme.danger),
+                    Some(Priority::High) => ("!", theme.warning),
+                    Some(Priority::Medium) => ("-", theme.muted_foreground),
+                    Some(Priority::Low) => (".", theme.muted_foreground),
+                    None => (" ", theme.muted_foreground),
+                };
+                let (shown, more) = chips(&r.labels);
+                let mut row = base
+                    .id(("row", ix))
+                    .pl(px(6.0 + f32::from(r.depth) * 14.0))
+                    .pr_2()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(theme.list_active))
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_detail(&id, cx);
+                    }))
+                    .child(
+                        div()
+                            .w(px(14.0))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(mark_color)
+                            .child(mark),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(r.id.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .child(r.title.clone()),
+                    );
+                if !r.blocked_by.is_empty() {
+                    row = row.child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("by {}", r.blocked_by.join(", "))),
+                    );
+                }
+                for l in shown {
+                    row = row.child(chip(l, &theme));
+                }
+                if more > 0 {
+                    row = row.child(chip(&format!("+{more}"), &theme));
+                }
+                if r.running {
+                    row = row.child(
+                        div()
+                            .flex_none()
+                            .size(px(7.0))
+                            .rounded_full()
+                            .bg(theme.success),
+                    );
+                }
+                row.into_any_element()
+            }
+        }
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let Some(d) = &self.detail else {
+            return div().into_any_element();
+        };
+        let t = &d.ticket;
+        let rel = relations(&self.snapshot, &d.id);
+        let mut col = div()
+            .id("ticket-detail")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_2();
+
+        // Title.
+        let mut title = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(Input::new(&self.title));
+        if d.disk_note {
+            title = title.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .child("Title changed on disk; your text is kept. Enter saves it."),
+            );
+        }
+        col = col.child(title);
+
+        // State.
+        let mut states = div().flex().flex_wrap().items_center().gap_1();
+        for (state, label) in [
+            (State::NotStarted, "Not Started"),
+            (State::InProgress, "In Progress"),
+            (State::Done, "Done"),
+        ] {
+            states = states.child(
+                Button::new(label)
+                    .xsmall()
+                    .label(label)
+                    .selected(t.state == state)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if state == State::Done {
+                            this.begin_close(cx);
+                        } else {
+                            this.set_state(state, None, cx);
+                        }
+                    })),
+            );
+        }
+        col = col.child(states);
+        if d.closing {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(Input::new(&self.reason))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                Button::new("close-confirm")
+                                    .xsmall()
+                                    .primary()
+                                    .label("Close ticket")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        let r = this.reason.read(cx).value().trim().to_owned();
+                                        this.set_state(State::Done, Some(r), cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-cancel")
+                                    .xsmall()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                        if let Some(d) = &mut this.detail {
+                                            d.closing = false;
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        } else if let Some(r) = &t.close_reason {
+            col = col.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Closed: {r}")),
+            );
+        }
+
+        // Priority.
+        let mut prio = div().flex().flex_wrap().items_center().gap_1().child(
+            div()
+                .w(px(60.0))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Priority"),
+        );
+        for (p, label) in [
+            (None, "none"),
+            (Some(Priority::Low), "low"),
+            (Some(Priority::Medium), "medium"),
+            (Some(Priority::High), "high"),
+            (Some(Priority::Urgent), "urgent"),
+        ] {
+            prio = prio.child(
+                Button::new(SharedString::from(format!("prio-{label}")))
+                    .xsmall()
+                    .label(label)
+                    .selected(t.priority == p)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_priority(p, cx);
+                    })),
+            );
+        }
+        col = col.child(prio);
+
+        // Labels.
+        let mut labels = div().flex().flex_wrap().items_center().gap_1();
+        for l in &t.labels {
+            let name = l.clone();
+            labels = labels.child(
+                div()
+                    .id(SharedString::from(format!("label-{l}")))
+                    .px_1()
+                    .rounded_sm()
+                    .bg(theme.secondary)
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.remove_label(&name, cx);
+                    }))
+                    .child(format!("{l} x")),
+            );
+        }
+        col = col
+            .child(labels)
+            .child(div().w(px(150.0)).child(Input::new(&self.label)));
+
+        // Relations.
+        let groups: [(&'static str, Vec<String>); 5] = [
+            ("Blocks", t.blocks.iter().map(ToString::to_string).collect()),
+            ("Blocked by", rel.blocked_by),
+            ("Parent", t.parent.iter().map(ToString::to_string).collect()),
+            ("Children", rel.children),
+            (
+                "Found from",
+                t.discovered_from.iter().map(ToString::to_string).collect(),
+            ),
+        ];
+        for (label, ids) in groups {
+            if ids.is_empty() {
+                continue;
+            }
+            let mut r = div().flex().flex_wrap().items_center().gap_1().child(
+                div()
+                    .w(px(70.0))
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            );
+            for id in ids {
+                r = r.child(self.relation_link(label, &id, cx));
+            }
+            col = col.child(r);
+        }
+
+        // Actions.
+        col = col.child(
+            div()
+                .flex()
+                .gap_1()
+                .child(
+                    Button::new("start-session")
+                        .xsmall()
+                        .primary()
+                        .label("Start Session")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.start_session(cx)),
+                        ),
+                )
+                .child(
+                    Button::new("open-editor")
+                        .xsmall()
+                        .label("Open in editor")
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_editor(cx)),
+                        ),
+                ),
+        );
+        if let Some(e) = &d.error {
+            col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+        }
+
+        // Sessions bound to this Ticket.
+        let sessions = sessions_for(&self.snapshot.sessions, &d.id.to_string());
+        if !sessions.is_empty() {
+            let mut s = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(heading("Sessions", &theme));
+            for rec in sessions.iter().take(5) {
+                let state = match rec.state {
+                    SessionState::Starting => "starting",
+                    SessionState::Running => "running",
+                    SessionState::Ended => "ended",
+                };
+                s = s.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{state}, started {}",
+                            format_unix(rec.started_at.unix_timestamp())
+                        )),
+                );
+            }
+            col = col.child(s);
+        }
+
+        // Body as plain text (the markdown viewer is 6.2).
+        let body = body_text(t.body());
+        if !body.is_empty() {
+            let mut b = div()
+                .flex()
+                .flex_col()
+                .child(heading("Description", &theme));
+            for line in body.lines().take(BODY_LINES_SHOWN) {
+                b = b.child(div().text_sm().min_h(px(8.0)).child(line.to_owned()));
+            }
+            col = col.child(b);
+        }
+
+        // Comments.
+        let mut comments = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(heading("Comments", &theme));
+        let skip = t.comments.len().saturating_sub(COMMENTS_SHOWN);
+        for c in t.comments.iter().skip(skip) {
+            comments = comments.child(
+                div()
+                    .text_sm()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!(
+                                "{}, {}",
+                                c.author,
+                                format_unix(c.at.unix_timestamp())
+                            )),
+                    )
+                    .child(c.text.clone()),
+            );
+        }
+        col = col.child(comments).child(Input::new(&self.comment));
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        Button::new("detail-back").xsmall().label("Back").on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_detail(cx)),
+                        ),
+                    )
+                    .child(div().text_sm().child(d.id.to_string())),
+            )
+            .child(col)
+            .into_any_element()
+    }
+
+    /// A Ticket ID in the detail: clickable when the index knows it.
+    fn relation_link(&self, kind: &str, id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let known = self
+            .snapshot
+            .tickets
+            .iter()
+            .any(|k| k.id.to_string().eq_ignore_ascii_case(id));
+        if !known {
+            return div()
+                .px_1()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(id.to_owned())
+                .into_any_element();
+        }
+        let name = id.to_owned();
+        div()
+            .id(SharedString::from(format!("rel-{kind}-{id}")))
+            .px_1()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_sm()
+            .text_color(theme.primary)
+            .hover(|s| s.bg(theme.list_hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_detail(&name, cx);
+            }))
+            .child(id.to_owned())
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn body_text_drops_the_comments_section() {
+        assert_eq!(
+            body_text("Text\n\nmore\n\n## Comments\n- x\n"),
+            "Text\n\nmore"
+        );
+        assert_eq!(body_text("\n"), "");
+        assert_eq!(body_text("only"), "only");
+        assert_eq!(body_text("## Comments\n- x\n"), "");
+    }
+
+    #[test]
+    fn open_command_names_the_platform_opener() {
+        let (program, args) = open_command(Path::new("t/kiln-1.md"));
+        let expected = if cfg!(windows) {
+            "cmd"
+        } else if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(program, expected);
+        assert_eq!(args.last().map(String::as_str), Some("t/kiln-1.md"));
+    }
+}

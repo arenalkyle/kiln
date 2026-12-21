@@ -279,3 +279,18 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 - Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
 - Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
 - Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.
+
+## UI state file
+
+`<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.
+
+```json
+{
+  "version": 1,
+  "sidebar": { "collapsed": false, "width": 300.0 }
+}
+```
+
+- `version`: format version, currently `1`. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
+- `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
