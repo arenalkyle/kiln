@@ -73,6 +73,16 @@ impl Dirs {
         self.data.join("cards.jsonl")
     }
 
+    /// Review log (append-only): see `docs/FORMATS.md`, "Review log".
+    pub fn reviews_file(&self) -> PathBuf {
+        self.data.join("reviews.jsonl")
+    }
+
+    /// One folder per review run (prompt, schema, raw output): `<review id>/`.
+    pub fn reviews_dir(&self) -> PathBuf {
+        self.data.join("reviews")
+    }
+
     /// Per-Ticket viewing preferences (result cards): see `docs/FORMATS.md`, "Ticket prefs file".
     pub fn ticket_prefs_file(&self) -> PathBuf {
         self.data.join("ticket_prefs.json")

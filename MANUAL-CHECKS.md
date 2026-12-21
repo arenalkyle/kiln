@@ -378,3 +378,24 @@ Setup: a Workspace with a Ticket and a real Claude Code Session on it (Settings 
 | 7 Click-through | | | |
 | 8 Smoke | | | |
 
+## 9.1 Reviewer runner
+
+Neither CLI was available when this was built; defaults come from their docs, tests use a fake reviewer. Set Settings Reviewer CLI, make a Session with a small change, then run `kiln review <session>` and the diff panel's Review button.
+
+1. **Codex CLI.** Review finishes within the timeout; background terminal shows output; findings appear as Decision cards (accept/dismiss). If a flag is rejected, fix `reviewer_command` in Settings.
+2. **Copilot CLI.** Same; confirm `--add-dir`, `--deny-tool=...`, `-s` and `--no-ask-user` are accepted and the prompt file is read.
+3. **Read-only.** The reviewer changed no file in the repository.
+4. **Re-run.** Reviewing again does not duplicate open finding cards.
+5. **Timeout.** Set `review_timeout_secs` to 5: the reviewer process tree is gone and a "Review timeout" Info card appears.
+6. **Spaces.** A Workspace/repo path with spaces works.
+
+### 9.1 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Codex | | | |
+| 2 Copilot | | | |
+| 3 Read-only | | | |
+| 4 Re-run | | | |
+| 5 Timeout | | | |
+| 6 Spaces | | | |

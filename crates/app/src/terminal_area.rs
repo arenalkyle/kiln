@@ -1271,6 +1271,50 @@ impl TerminalArea {
         self.open_tab(window, spec, cx);
     }
 
+    /// The Settings the app runs with, once a Workspace is open.
+    pub fn settings(&self) -> Option<Settings> {
+        self.context.as_ref().map(|(_, s)| s.clone())
+    }
+
+    /// Shows a terminal the core started in the background (a review's reviewer) as a tab of the
+    /// focused window, or selects its tab. False when the terminal is gone.
+    pub fn show_terminal(
+        &mut self,
+        terminal: TerminalId,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(handle) = self.service.get(terminal) else {
+            return false;
+        };
+        if self.views.contains_key(&terminal) {
+            self.activate(terminal, cx);
+            return true;
+        }
+        let view = cx.new(|cx| TerminalView::new(handle, cx));
+        let sub = cx.subscribe(&view, |_, _, _: &TerminalChanged, cx| cx.notify());
+        self.views.insert(terminal, view);
+        self.subs.insert(terminal, sub);
+        // A saved layout reopens a plain shell, never the reviewer.
+        let spec = TabSpec {
+            title: title.to_owned(),
+            program: None,
+            args: Vec::new(),
+            cwd: None,
+            doc: None,
+            diff: None,
+        };
+        let window = self.windows.focused();
+        if !self.windows.add_tab(window, Tab { terminal, spec }) {
+            self.views.remove(&terminal);
+            self.subs.remove(&terminal);
+            return false;
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+        true
+    }
+
     /// Starts a terminal from `spec` as a new tab in `window`'s focused pane.
     pub fn open_tab(
         &mut self,

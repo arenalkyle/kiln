@@ -39,6 +39,14 @@ const SETTINGS_KEY: &str = "ctrl-,";
 fn main() {
     // The HTML helper: a webview window in its own process, never reaching GPUI (ADR-0003).
     let args: Vec<String> = std::env::args().collect();
+    // The runner of a review's background terminal, and the fake reviewer for smoke runs.
+    match args.get(1).map(String::as_str) {
+        Some(kiln_core::review::exec::EXEC_FLAG) => {
+            std::process::exit(kiln_core::review::exec::exec_main());
+        }
+        Some("--smoke-reviewer") => std::process::exit(kiln_core::review::fake::run(&args[2..])),
+        _ => {}
+    }
     if let Some((path, exit_on_load)) = webview::helper_args(&args) {
         webview::run_window(std::path::Path::new(&path), exit_on_load);
     }

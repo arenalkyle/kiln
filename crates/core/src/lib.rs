@@ -16,6 +16,7 @@ pub mod md;
 pub mod primer;
 pub mod proc;
 pub mod result;
+pub mod review;
 pub mod session;
 pub mod settings;
 pub mod terminal;

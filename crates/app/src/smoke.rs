@@ -975,8 +975,167 @@ async fn diff_panel_step(
     area.update(cx, |a, acx| a.load_layout("smoke-diff", acx));
     wait_for(cx, "the reloaded diff tab", |cx| ready(cx)).await;
     println!("smoke: a saved layout reloads the diff tab");
+    review_step(cx, area, &panel, env, index, &settings, &id).await;
     view.update(cx, |v, vcx| v.set_diff_panel_collapsed(true, vcx));
     area.update(cx, |a, acx| a.close_all(acx));
+}
+
+/// Step 11b, review (9.1): the fake reviewer in both CLIs' output formats answers for the tools
+/// Session's diff. Codex format: two finding Decision cards (accept / dismiss) and the run listed
+/// under the Session, its output openable as a tab. Copilot format: the same findings, no
+/// duplicate cards. Then invalid output: one Info card.
+async fn review_step(
+    cx: &mut AsyncWindowContext,
+    area: &Entity<TerminalArea>,
+    panel: &Entity<crate::diff_panel::DiffPanel>,
+    env: &SmokeEnv,
+    index: &mut Index,
+    settings: &Settings,
+    session: &str,
+) {
+    use crate::diff_panel::Sel;
+    use kiln_core::ReviewerCli;
+    use kiln_core::cards::CardKind;
+    use kiln_core::review::cards::is_finding;
+
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let ws = index.workspace().clone();
+    let cards = || {
+        CardStore::new(env.dirs.cards_file())
+            .load()
+            .unwrap_or_else(|e| fail(&e.to_string()))
+            .cards
+    };
+    let configure = |cx: &mut AsyncWindowContext, reviewer: ReviewerCli, extra: &str| {
+        let mut s = settings.clone();
+        s.reviewer_cli = reviewer;
+        s.review_timeout_secs = 60;
+        s.reviewer_command = Some(format!(
+            "\"{}\" --smoke-reviewer {} {extra}",
+            exe.display(),
+            reviewer.as_str()
+        ));
+        let ws = ws.clone();
+        area.update(cx, |a, _| a.set_context(ws, s));
+    };
+
+    // Not configured: the button is blocked with a hint.
+    area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
+    let blocked = panel.read_with(cx, |p, app| p.review_blocked(app));
+    if !blocked.is_some_and(|b| b.contains("Reviewer CLI")) {
+        fail("Review is not disabled while no reviewer is chosen");
+    }
+
+    // Codex format, with an output file.
+    let out_file = env.root.join("review-last-message.txt");
+    configure(
+        cx,
+        ReviewerCli::Codex,
+        &format!("canned=two out=\"{}\"", out_file.display()),
+    );
+    let sid = session.to_owned();
+    panel.update(cx, |p, pcx| {
+        p.select(Sel::Session(sid), pcx);
+        p.start_review(pcx);
+    });
+    if !panel.read_with(cx, |p, _| p.reviewing()) {
+        fail("Review did not start");
+    }
+    if panel
+        .read_with(cx, |p, app| p.review_blocked(app))
+        .is_none()
+    {
+        fail("a second review can start while one runs");
+    }
+    wait_for(cx, "the review's finding cards", |_| {
+        cards().iter().filter(|c| is_finding(c)).count() == 2
+    })
+    .await;
+    let found: Vec<_> = cards().into_iter().filter(is_finding).collect();
+    let titles: Vec<&str> = found.iter().map(|c| c.title.as_str()).collect();
+    let options_ok = found.iter().all(|c| {
+        c.kind == CardKind::Decision
+            && c.options.iter().map(|o| o.key.as_str()).collect::<Vec<_>>() == ["accept", "dismiss"]
+            && c.session.as_ref().map(|s| s.as_str()) == Some(session)
+    });
+    if titles
+        != [
+            "[high] Unchecked index can panic",
+            "[low] Result of write is ignored",
+        ]
+        || !options_ok
+    {
+        fail(&format!("unexpected finding cards: {titles:?}"));
+    }
+    if !out_file.is_file() {
+        fail("the fake Codex did not write its output file");
+    }
+    wait_for(cx, "the review run in the panel", |cx| {
+        panel.read_with(cx, |p, app| {
+            !p.reviewing() && p.review_lines(app).iter().any(|l| l.status == "2 findings")
+        })
+    })
+    .await;
+    println!("smoke: review (codex format) raised {titles:?}");
+
+    // "Show reviewer output" opens the background terminal as a tab.
+    let terminal = panel
+        .read_with(cx, |p, app| p.review_lines(app))
+        .into_iter()
+        .find_map(|l| l.terminal)
+        .unwrap_or_else(|| fail("the review run lost its terminal"));
+    panel.update(cx, |p, pcx| p.show_review_output(terminal, pcx));
+    let shown = area.read_with(cx, |a, _| {
+        a.windows()
+            .terminal_ids()
+            .into_iter()
+            .any(|t| t.0 == terminal)
+    });
+    if !shown {
+        fail("Show reviewer output did not open a tab");
+    }
+    println!("smoke: the reviewer's output opens as a tab");
+
+    // Copilot format: the same findings are not raised twice.
+    configure(cx, ReviewerCli::Copilot, "canned=two");
+    panel.update(cx, |p, pcx| {
+        p.select(Sel::Session(session.to_owned()), pcx);
+        p.start_review(pcx);
+    });
+    wait_for(cx, "the copilot-format review", |cx| {
+        // The panel follows focus, which the reviewer's output tab took; read the log instead.
+        let done = kiln_core::review::ReviewStore::new(env.dirs.reviews_file())
+            .load()
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.finished.as_ref().is_some_and(|f| f.findings == 2))
+            .count();
+        done == 2 && !panel.read_with(cx, |p, _| p.reviewing())
+    })
+    .await;
+    if cards().iter().filter(|c| is_finding(c)).count() != 2 {
+        fail("a repeated review raised duplicate finding cards");
+    }
+    println!("smoke: review (copilot format) found the same 2, no duplicate cards");
+
+    // Invalid output: one Info card.
+    configure(cx, ReviewerCli::Codex, "canned=invalid");
+    panel.update(cx, |p, pcx| {
+        p.select(Sel::Session(session.to_owned()), pcx);
+        p.start_review(pcx);
+    });
+    wait_for(cx, "the invalid-output card", |_| {
+        cards()
+            .iter()
+            .any(|c| c.kind == CardKind::Info && c.title == "Review produced no valid findings")
+    })
+    .await;
+    wait_for(cx, "the panel to settle", |cx| {
+        panel.read_with(cx, |p, _| !p.reviewing())
+    })
+    .await;
+    println!("smoke: invalid reviewer output raised an Info card");
+    area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
 }
 
 /// The text of every line of `text` as a sorted list, for a multiset comparison.

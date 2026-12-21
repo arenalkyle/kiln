@@ -37,6 +37,8 @@ pub struct SettingsView {
     agent: Entity<InputState>,
     retention: Entity<InputState>,
     worktrees: Entity<InputState>,
+    reviewer_command: Entity<InputState>,
+    review_timeout: Entity<InputState>,
     reviewer: ReviewerCli,
     scratch_result_cards: bool,
     rows: Vec<Row>,
@@ -55,6 +57,8 @@ impl SettingsView {
         let agent_value = settings.agent_command.clone();
         let days = settings.done_retention_days.to_string();
         let worktrees_value = settings.worktrees_dir.clone();
+        let reviewer_command_value = settings.reviewer_command.clone().unwrap_or_default();
+        let timeout_value = settings.review_timeout_secs.to_string();
         let mut view = Self {
             dirs,
             workspace_path: settings.workspace_path.clone(),
@@ -66,6 +70,12 @@ impl SettingsView {
                     .default_value(worktrees_value)
                     .placeholder("Default: <repo>.worktrees beside the repository")
             }),
+            reviewer_command: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(reviewer_command_value)
+                    .placeholder("Default: the built-in command of the chosen reviewer")
+            }),
+            review_timeout: cx.new(|cx| InputState::new(window, cx).default_value(timeout_value)),
             reviewer: settings.reviewer_cli,
             scratch_result_cards: settings.scratch_result_cards,
             rows: Vec::new(),
@@ -172,6 +182,17 @@ impl SettingsView {
         s.workspace_path = self.workspace_path.clone();
         s.agent_command = self.agent.read(cx).value().trim().to_string();
         s.reviewer_cli = self.reviewer;
+        let command = self.reviewer_command.read(cx).value().trim().to_string();
+        s.reviewer_command = (!command.is_empty()).then_some(command);
+        match self.review_timeout.read(cx).value().trim().parse::<u64>() {
+            Ok(n) if n >= 1 => s.review_timeout_secs = n,
+            _ => {
+                self.errors.insert(
+                    "review_timeout_secs".into(),
+                    "Enter a whole number of seconds, 1 or more".into(),
+                );
+            }
+        }
         s.scratch_result_cards = self.scratch_result_cards;
         s.worktrees_dir = self.worktrees.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
@@ -324,6 +345,20 @@ impl Render for SettingsView {
                     cx,
                 ))
                 .child(field("Reviewer CLI", reviewer_btns, None, None, cx))
+                .child(field(
+                    "Reviewer command",
+                    Input::new(&self.reviewer_command),
+                    Some("Optional override. Placeholders: {prompt_file} {schema_file} {output_file} {cwd} {prompt_dir}."),
+                    None,
+                    cx,
+                ))
+                .child(field(
+                    "Review timeout (seconds)",
+                    div().w(px(120.0)).child(Input::new(&self.review_timeout)),
+                    None,
+                    self.err("review_timeout_secs"),
+                    cx,
+                ))
                 .child(field(
                     "Keep done Tickets (days)",
                     div().w(px(120.0)).child(Input::new(&self.retention)),

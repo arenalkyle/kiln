@@ -3,6 +3,7 @@
 mod activity;
 mod cards;
 mod git;
+mod review;
 mod sessions;
 mod tickets;
 mod usage;
@@ -80,6 +81,8 @@ enum Command {
     Activity(activity::ActivityArgs),
     /// Token usage of agent Sessions: today, the current 5-hour window and the last 7 days.
     Usage(usage::UsageArgs),
+    /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
+    Review(review::ReviewArgs),
     /// Git housekeeping.
     Git {
         #[command(subcommand)]
@@ -211,6 +214,10 @@ fn run(cli: Cli) -> Result<()> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             usage::run(&mut session, &dirs, args)?;
         }
+        Command::Review(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            review::run(&mut session, &dirs, args)?;
+        }
         Command::Git { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             git::git(&mut session, &dirs, command)?;
@@ -232,6 +239,20 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    // Hidden modes: the runner a review's background terminal starts, and the fake reviewer
+    // that tests and smoke runs point `reviewer_command` at.
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    match argv.first().map(String::as_str) {
+        Some(kiln_core::review::exec::EXEC_FLAG) => {
+            return ExitCode::from(u8::try_from(kiln_core::review::exec::exec_main()).unwrap_or(1));
+        }
+        Some("--smoke-reviewer") => {
+            return ExitCode::from(
+                u8::try_from(kiln_core::review::fake::run(&argv[1..])).unwrap_or(1),
+            );
+        }
+        _ => {}
+    }
     // Exit codes: 0 ok, 1 error (including bad usage), 2 Ticket not found.
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,

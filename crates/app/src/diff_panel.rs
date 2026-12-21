@@ -16,7 +16,7 @@ use gpui::{
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::Button;
-use gpui_component::{ActiveTheme, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable};
 use kiln_core::activity::{
     ActivityCache, ActivityEntry, ActivityKind, FileActivity, apply_diff, by_file, context_for,
 };
@@ -25,7 +25,10 @@ use kiln_core::git::overview::{Overview, Reuse, SessionRow, session_overview, ti
 use kiln_core::git::report::{RepoDiff, SessionDiff};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
+use kiln_core::review::store::Status as ReviewStatus;
+use kiln_core::review::{self, ReviewStore, Run as ReviewRun};
 use kiln_core::session::{Binding, SessionRecord, SessionState, short_id};
+use kiln_core::terminal::TerminalId;
 use kiln_core::{Dirs, Workspace};
 
 use crate::sidebar::TicketsSidebar;
@@ -102,6 +105,56 @@ pub fn session_line(row: &SessionRow) -> SessionLine {
     }
 }
 
+/// One review run as the panel lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewLine {
+    pub id: String,
+    pub reviewer: String,
+    pub started: String,
+    /// "running", "2 findings", "no findings", "no valid findings", "failed", "timed out".
+    pub status: String,
+    /// The reviewer's terminal, when this process still has it.
+    pub terminal: Option<u64>,
+}
+
+pub fn review_line(
+    run: &ReviewRun,
+    now: kiln_core::time::OffsetDateTime,
+    own_pid: u32,
+    alive: impl Fn(u64) -> bool,
+) -> ReviewLine {
+    let s = &run.started;
+    let status = match &run.finished {
+        None if run.is_running(now, std::time::Duration::from_secs(3600)) => "running".to_owned(),
+        None => "interrupted".to_owned(),
+        Some(f) => match f.status {
+            ReviewStatus::Ok if f.findings == 0 => "no findings".to_owned(),
+            ReviewStatus::Ok if f.findings == 1 => "1 finding".to_owned(),
+            ReviewStatus::Ok => format!("{} findings", f.findings),
+            ReviewStatus::Invalid => "no valid findings".to_owned(),
+            ReviewStatus::Failed => "failed".to_owned(),
+            ReviewStatus::Timeout => "timed out".to_owned(),
+        },
+    };
+    ReviewLine {
+        id: s.id.clone(),
+        reviewer: s.reviewer.clone(),
+        started: format_unix(s.at.unix_timestamp()),
+        status,
+        terminal: s.terminal.filter(|t| s.pid == own_pid && alive(*t)),
+    }
+}
+
+/// The runs that belong under `sel`: a Session's own, or the whole-Ticket ones.
+pub fn reviews_for<'a>(runs: &'a [ReviewRun], sel: &Sel) -> Vec<&'a ReviewRun> {
+    runs.iter()
+        .filter(|r| match sel {
+            Sel::Session(id) => r.started.session.as_deref() == Some(id.as_str()),
+            Sel::Whole => r.started.scope == review::Scope::Ticket,
+        })
+        .collect()
+}
+
 /// The subject for the focused tab: a Session tab's Ticket (or the Scratch Session), a diff
 /// tab's target, else the Ticket open in the sidebar. Also the Session to select by default.
 pub fn subject_for(
@@ -170,6 +223,7 @@ struct Loaded {
     activity: Vec<ActivityEntry>,
     files: Vec<FileActivity>,
     root: Option<String>,
+    reviews: Vec<ReviewRun>,
 }
 
 struct Job {
@@ -193,6 +247,17 @@ impl Job {
                 let record = index.session(id).map_err(e)?;
                 session_overview(&index, record, &self.reuse).map_err(e)?
             }
+        };
+        let review_key = match &self.subject {
+            Subject::Ticket(t) => Some(t.clone()),
+            Subject::Scratch(id) => Some(id.clone()),
+            Subject::None => None,
+        };
+        let reviews = match review_key {
+            Some(key) => ReviewStore::new(self.dirs.reviews_file())
+                .runs_for(&key)
+                .map_err(e)?,
+            None => Vec::new(),
         };
         let has = |id: &str| overview.sessions.iter().any(|r| r.record.id == id);
         let selected = match self.want {
@@ -248,8 +313,50 @@ impl Job {
             activity,
             files,
             root,
+            reviews,
         })
     }
+}
+
+/// The background part of "Review": builds the request for `sel`, runs the review to the end and
+/// says what came of it.
+fn run_review(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: kiln_core::Settings,
+    service: kiln_core::terminal::TerminalService,
+    sel: &Sel,
+    ticket: Option<String>,
+) -> Result<String, String> {
+    let e = |e: kiln_core::Error| e.to_string();
+    let index = Index::open(ws, dirs).map_err(e)?;
+    let req = match (sel, ticket) {
+        (Sel::Session(id), _) => review::session_request(&index, ws, id).map_err(e)?,
+        (Sel::Whole, Some(t)) => review::ticket_requests(&index, ws, &t)
+            .map_err(e)?
+            .into_iter()
+            .max_by_key(|r| r.diff.files.len())
+            .ok_or("nothing to review")?,
+        (Sel::Whole, None) => return Err("the whole-Ticket diff needs a Ticket".into()),
+    };
+    let env = review::Env {
+        dirs: dirs.clone(),
+        settings,
+        service,
+        launcher: review::Launcher::current_exe().map_err(e)?,
+    };
+    let out = review::review(&env, &req).map_err(e)?;
+    Ok(match out.status {
+        ReviewStatus::Ok if out.findings == 0 => "Review finished: no findings.".to_owned(),
+        ReviewStatus::Ok => format!(
+            "Review finished: {} finding(s), {} new card(s).",
+            out.findings,
+            out.cards.len()
+        ),
+        ReviewStatus::Invalid => "Review finished without valid findings (see the card).".into(),
+        ReviewStatus::Failed => format!("Review failed: {}.", out.error.unwrap_or_default()),
+        ReviewStatus::Timeout => "Review timed out.".into(),
+    })
 }
 
 pub struct DiffPanel {
@@ -271,6 +378,8 @@ pub struct DiffPanel {
     files: Vec<FileActivity>,
     rows: Vec<ListRow>,
     root: Option<String>,
+    reviews: Vec<ReviewRun>,
+    reviewing: bool,
     loading: bool,
     again: bool,
     dirty: bool,
@@ -318,6 +427,8 @@ impl DiffPanel {
             files: Vec::new(),
             rows: Vec::new(),
             root: None,
+            reviews: Vec::new(),
+            reviewing: false,
             loading: false,
             again: false,
             dirty: false,
@@ -509,6 +620,7 @@ impl DiffPanel {
                 self.activity = l.activity;
                 self.files = l.files;
                 self.root = l.root;
+                self.reviews = l.reviews;
                 if self.selected.is_none() {
                     self.selected = l.selected;
                 }
@@ -676,6 +788,136 @@ impl DiffPanel {
             Err(e) => self.error = Some(format!("Could not attach the result: {e}")),
         }
         cx.notify();
+    }
+
+    // ---- review (9.1) ----
+
+    /// The review lines under the selected entry, newest first.
+    pub fn review_lines(&self, cx: &gpui::App) -> Vec<ReviewLine> {
+        let Some(sel) = &self.selected else {
+            return Vec::new();
+        };
+        let service = self.area.read(cx).service().clone();
+        let now = kiln_core::time::OffsetDateTime::now_utc();
+        reviews_for(&self.reviews, sel)
+            .into_iter()
+            .map(|r| {
+                review_line(r, now, std::process::id(), |t| {
+                    service.get(TerminalId(t)).is_some()
+                })
+            })
+            .collect()
+    }
+
+    pub fn reviewing(&self) -> bool {
+        self.reviewing
+    }
+
+    /// Why "Review" is unavailable, or `None` when it can run.
+    pub fn review_blocked(&self, cx: &gpui::App) -> Option<String> {
+        let settings = self.area.read(cx).settings()?;
+        if settings.reviewer_cli == kiln_core::ReviewerCli::None {
+            return Some("Choose a Reviewer CLI (Codex or Copilot) in Settings to review.".into());
+        }
+        if self.reviewing {
+            return Some("A review is running.".into());
+        }
+        match &self.selected {
+            Some(Sel::Session(_)) => None,
+            Some(Sel::Whole) if !self.overview.whole.is_empty() => None,
+            Some(Sel::Whole) => Some("This Ticket has no diff to review.".into()),
+            None => Some("Select a Session or Whole ticket to review.".into()),
+        }
+    }
+
+    /// "Review": runs the reviewer on the selected Session's or the whole Ticket's diff in a
+    /// background terminal; findings arrive as Decision cards.
+    pub fn start_review(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.review_blocked(cx) {
+            self.notice = Some(why);
+            cx.notify();
+            return;
+        }
+        let (Some(settings), Some(sel)) = (self.area.read(cx).settings(), self.selected.clone())
+        else {
+            return;
+        };
+        let ticket = match &self.subject {
+            Subject::Ticket(t) => Some(t.clone()),
+            _ => None,
+        };
+        let (ws, dirs) = (self.ws.clone(), self.dirs.clone());
+        let service = self.area.read(cx).service().clone();
+        self.reviewing = true;
+        self.error = None;
+        self.notice = Some("Review started.".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { run_review(&ws, &dirs, settings, service, &sel, ticket) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reviewing = false;
+                match result {
+                    Ok(note) => {
+                        this.notice = Some(note);
+                        this.error = None;
+                    }
+                    Err(e) => {
+                        this.notice = None;
+                        this.error = Some(format!("Review: {e}"));
+                    }
+                }
+                this.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// "Show reviewer output": the review's terminal as a tab.
+    pub fn show_review_output(&mut self, terminal: u64, cx: &mut Context<Self>) {
+        let shown = self.area.update(cx, |a, cx| {
+            a.show_terminal(TerminalId(terminal), "Review", cx)
+        });
+        if !shown {
+            self.notice =
+                Some("The reviewer's terminal is gone; its files are in the review folder.".into());
+            cx.notify();
+        }
+    }
+
+    fn render_review_row(&self, line: ReviewLine, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(ROW_HEIGHT))
+            .px_2()
+            .text_xs()
+            .child(div().flex_none().child(line.status.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{}  {}", line.started, line.reviewer)),
+            );
+        if let Some(t) = line.terminal {
+            row = row.child(
+                Button::new(SharedString::from(format!("review-output-{}", line.id)))
+                    .xsmall()
+                    .label("Show reviewer output")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.show_review_output(t, cx);
+                    })),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_session_row(&self, id: Sel, cx: &mut Context<Self>) -> AnyElement {
@@ -994,6 +1236,21 @@ impl Render for DiffPanel {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.attach_result(cx))),
             );
         }
+        let blocked = self.review_blocked(cx);
+        bar = bar.child(
+            Button::new("panel-review")
+                .xsmall()
+                .label(if self.reviewing {
+                    "Reviewing\u{2026}"
+                } else {
+                    "Review"
+                })
+                .disabled(blocked.is_some())
+                .tooltip(blocked.clone().unwrap_or_else(|| {
+                    "Run the Reviewer CLI on this diff; findings become Decision cards".into()
+                }))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_review(cx))),
+        );
         bar = bar.child(
             Button::new("panel-refresh")
                 .xsmall()
@@ -1018,6 +1275,13 @@ impl Render for DiffPanel {
             .into_any_element()
         };
         let message = self.error.clone().or_else(|| self.notice.clone());
+        let review_lines = self.review_lines(cx);
+        let review_hint = self
+            .area
+            .read(cx)
+            .settings()
+            .filter(|s| s.reviewer_cli == kiln_core::ReviewerCli::None)
+            .map(|_| "Choose a Reviewer CLI (Codex or Copilot) in Settings to review.");
         div()
             .id("diff-panel")
             .key_context("DiffPanel")
@@ -1038,7 +1302,28 @@ impl Render for DiffPanel {
                     .child(m)
             }))
             .child(sessions)
+            .children((!review_lines.is_empty()).then(|| {
+                let mut block = div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .max_h(px(ROW_HEIGHT * 4.0))
+                    .overflow_hidden()
+                    .border_b_1()
+                    .border_color(theme.border);
+                for l in review_lines {
+                    block = block.child(self.render_review_row(l, cx));
+                }
+                block
+            }))
             .child(bar)
+            .children(review_hint.map(|h| {
+                div()
+                    .px_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(h)
+            }))
             .child(div().flex_1().min_h_0().child(list))
             .child(paint_probe("diff-panel"))
     }

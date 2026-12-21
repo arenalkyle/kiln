@@ -13,6 +13,9 @@ use crate::error::{Error, Result};
 /// Suggested ID prefix for new Workspaces (matches the `kiln-12` example in the glossary).
 pub const DEFAULT_ID_PREFIX: &str = "kiln";
 
+/// Default for Settings `review_timeout_secs`.
+pub const DEFAULT_REVIEW_TIMEOUT_SECS: u64 = 600;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReviewerCli {
@@ -48,6 +51,12 @@ pub struct Settings {
     pub id_prefix: String,
     pub agent_command: String,
     pub reviewer_cli: ReviewerCli,
+    /// Overrides the reviewer's built-in command template (placeholders `{prompt_file}`,
+    /// `{schema_file}`, `{output_file}`, `{cwd}`, `{prompt_dir}`); blank means the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer_command: Option<String>,
+    /// A review that runs longer than this is killed and recorded as failed.
+    pub review_timeout_secs: u64,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
     /// Folder for Ticket worktrees; empty means `<repo parent>/<repo name>.worktrees`.
@@ -66,6 +75,8 @@ impl Default for Settings {
             id_prefix: DEFAULT_ID_PREFIX.into(),
             agent_command: "claude".into(),
             reviewer_cli: ReviewerCli::None,
+            reviewer_command: None,
+            review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
             done_retention_days: 30,
             external_prefixes: Vec::new(),
             worktrees_dir: String::new(),

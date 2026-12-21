@@ -9,7 +9,9 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `workspace_path` | string path, optional | absent | The Workspace folder. |
 | `id_prefix` | string | `"kiln"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
 | `agent_command` | string | `"claude"` | Command run in a Session's terminal. |
-| `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | |
+| `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | Which reviewer CLI "Review" runs. |
+| `reviewer_command` | string, optional | absent | Overrides the reviewer's built-in command; blank means the default. See "Reviewer commands". |
+| `review_timeout_secs` | integer | `600` | A review running longer is killed and recorded as `timeout`. |
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
 | `worktrees_dir` | string path | `""` | Folder for Ticket worktrees (`<dir>/<ticket id>`). Empty means `<repo parent>/<repo name>.worktrees` beside the main checkout. |
@@ -340,6 +342,27 @@ The facts line is `Duration <42s | 5m 03s | 1h 02m>`, then `N file(s) changed (+
 ### Shared-checkout cards
 
 When two running Sessions of a Workspace have the same working tree root in their start snapshots, one Decision card is raised for the pair (never again for that pair, whatever the resolution), titled `Sessions <id12> and <id12> share the checkout <path>`, with options `worktree` (start the newer one in a worktree next time; records the intent only) and `ignore`. `meta` is `{"type":"shared_checkout","repo":"/work/repo","sessions":["<older id>","<newer id>"]}`; `session` is the newer Session. Header chips of both Sessions show a warning while the card is open. Linked worktrees are different working trees, so they never raise it; Scratch Sessions count.
+
+## Reviews
+
+Local app data. Manual runs only (`kiln review`, or Review in the diff panel).
+
+### Reviewer commands
+
+Settings `reviewer_command` is a command template, split into words first and then filled in, so a path with spaces stays one argument; no shell is involved. Placeholders: `{prompt_file}`, `{schema_file}`, `{output_file}`, `{cwd}`, `{prompt_dir}`. The prompt is also piped to the reviewer's stdin. Defaults (from each CLI's documentation; change them in Settings if a flag turns out wrong):
+
+- Codex: `codex exec --sandbox read-only --skip-git-repo-check --ephemeral --color never --json --output-schema "{schema_file}" --output-last-message "{output_file}" -C "{cwd}" -`
+- Copilot: `copilot -p "Read the file {prompt_file} and follow the instructions in it exactly. Reply with only the JSON object it asks for." -s --no-ask-user --add-dir "{prompt_dir}" --deny-tool=write --deny-tool=shell --deny-tool=url`
+
+### Findings schema v1
+
+The reviewer returns one JSON object: `{"version":1,"summary":"...","findings":[{"id":"f1","severity":"high|medium|low","file":"path","line":12|null,"title":"...","detail":"...","suggestion":"..."|null}]}`. At most 10 findings are kept; titles are cut to 100 characters. The JSON is taken from `output_file`, else the reviewer's stdout (a code fence or surrounding prose is tolerated). Unreadable or invalid output gives an Info card "Review produced no valid findings" with the end of the raw output; it is never read as "no findings".
+
+### Review log
+
+`<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir`; `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Each run's prompt, schema, `job.json`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
+
+Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, finding, severity, file, line, title, detail, suggestion, reviewer`). A finding is skipped when an open finding card with the same Ticket, file and title exists, so re-running a review does not duplicate cards. Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
 
 ## Layout files
 
