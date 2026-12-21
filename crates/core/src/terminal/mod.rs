@@ -95,6 +95,8 @@ struct Inner {
     subscribers: Mutex<Vec<flume::Sender<()>>>,
     pending_wake: AtomicBool,
     generation: AtomicU64,
+    /// When the user last typed or pasted into this terminal (see [`TerminalHandle::write_user`]).
+    last_user_input: Mutex<Option<time::OffsetDateTime>>,
 }
 
 impl Inner {
@@ -184,6 +186,7 @@ impl TerminalHandle {
             subscribers: Mutex::new(Vec::new()),
             pending_wake: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            last_user_input: Mutex::new(None),
         });
 
         let weak = Arc::downgrade(&inner);
@@ -268,8 +271,27 @@ impl TerminalHandle {
         }
     }
 
-    /// Writes pasted text, bracketed when the program asked for it.
+    /// Writes what the user typed (keyboard, IME) and notes the time. Everything else (mouse and
+    /// focus reports, wheel keys, programmatic writes such as a delivered review finding) goes
+    /// through [`write`](Self::write) and does not count as the user typing.
+    pub fn write_user(&self, bytes: &[u8]) {
+        self.note_user_input();
+        self.write(bytes);
+    }
+
+    /// Records that the user just typed or pasted.
+    pub fn note_user_input(&self) {
+        *self.0.last_user_input.lock() = Some(time::OffsetDateTime::now_utc());
+    }
+
+    /// When the user last typed or pasted here, if ever.
+    pub fn last_user_input(&self) -> Option<time::OffsetDateTime> {
+        *self.0.last_user_input.lock()
+    }
+
+    /// Writes pasted text by the user, bracketed when the program asked for it.
     pub fn paste(&self, text: &str) {
+        self.note_user_input();
         let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
         if bracketed {
             self.write(b"\x1b[200~");

@@ -11,6 +11,9 @@
 //!   it in [`WaitKind::Input`]. Other notifications change nothing.
 //! - Any later main-agent `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `SessionStart`
 //!   or `SessionEnd` clears the wait.
+//! - `open_tools` counts main-agent tool calls without a `PostToolUse`; `Stop`, `UserPromptSubmit`,
+//!   `SessionStart`/`SessionEnd` and an `idle_prompt` notification forget them (a denied, failed or
+//!   interrupted call reports no `PostToolUse`, so only those end its wait).
 //! - A permission `Notification` while a `PreToolUse` has no `PostToolUse` yet counts that tool
 //!   call as blocked (once). A `PostToolUse` whose response says the user rejected the call
 //!   counts too, when the call was not counted already.
@@ -62,6 +65,11 @@ pub struct SessionAttention {
     pub last_tool: Option<String>,
     /// The main agent finished its turn (or has not started one): nothing is running.
     pub idle: bool,
+    /// Main-agent tool calls with a `PreToolUse` and no `PostToolUse` or clearing event yet. While
+    /// there are any, a permission prompt may be on screen before its `Notification` arrives.
+    pub open_tools: usize,
+    /// When the last `UserPromptSubmit` arrived: what the user last sent to the agent.
+    pub last_prompt: Option<OffsetDateTime>,
     /// The agent's transcript file, as the hook payloads name it.
     pub transcript: Option<String>,
     pub last_event: Option<OffsetDateTime>,
@@ -74,6 +82,8 @@ impl Default for SessionAttention {
             blocked_calls: 0,
             last_tool: None,
             idle: true,
+            open_tools: 0,
+            last_prompt: None,
             transcript: None,
             last_event: None,
         }
@@ -216,6 +226,7 @@ impl AttentionTracker {
                 }
             }
             HookKind::UserPrompt { .. } => {
+                self.state.last_prompt = Some(rec.ts);
                 self.state.waiting = None;
                 self.state.idle = false;
                 self.pending.clear();
@@ -227,6 +238,11 @@ impl AttentionTracker {
             }
             HookKind::Notification { message } => {
                 let ty = h.raw.get("notification_type").and_then(Value::as_str);
+                if ty == Some("idle_prompt") {
+                    // The turn is over, whatever tool calls never reported back.
+                    self.pending.clear();
+                    self.state.open_tools = 0;
+                }
                 let Some(kind) = wait_kind(message.as_deref(), ty) else {
                     return;
                 };
@@ -244,6 +260,7 @@ impl AttentionTracker {
             }
             HookKind::SubagentStop | HookKind::Unknown { .. } => {}
         }
+        self.state.open_tools = self.pending.len();
     }
 }
 

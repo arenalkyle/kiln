@@ -74,6 +74,7 @@ fn agent() -> Option<TermFacts> {
         alive: true,
         agent: true,
         bracketed: true,
+        last_user_input: None,
     })
 }
 
@@ -197,6 +198,7 @@ fn decide_covers_every_session_state() {
         alive: false,
         agent: true,
         bracketed: true,
+        last_user_input: None,
     });
     assert_eq!(
         v(Some(&run), Some(&i), dead, false),
@@ -206,6 +208,7 @@ fn decide_covers_every_session_state() {
         alive: true,
         agent: false,
         bracketed: true,
+        last_user_input: None,
     });
     assert_eq!(
         v(Some(&run), Some(&i), shell, true),
@@ -577,6 +580,7 @@ fn nothing_is_typed_at_a_permission_prompt_a_shell_an_ended_or_closed_session() 
                 alive: true,
                 agent: false,
                 bracketed: true,
+                last_user_input: None,
             }),
             Verdict::Blocked(Block::NotAgent),
         ),
@@ -671,6 +675,7 @@ fn text_without_bracketed_paste_is_one_line() {
             alive: true,
             agent: true,
             bracketed: false,
+            last_user_input: None,
         },
     );
     pass(
@@ -710,4 +715,182 @@ fn a_long_queue_is_split_into_pastes_of_bounded_size() {
     };
     let r2 = pass(&mut pump, &dirs, &sessions, &att, &fake, 205, None);
     assert!(!r2.sent.is_empty());
+}
+
+// ------------------------------------------------------- open tool calls and typed drafts
+
+fn with_open(n: usize) -> SessionAttention {
+    SessionAttention {
+        open_tools: n,
+        ..busy()
+    }
+}
+
+fn typed_at(sec: i64) -> Option<TermFacts> {
+    Some(TermFacts {
+        last_user_input: Some(ts(sec)),
+        ..agent().unwrap()
+    })
+}
+
+#[test]
+fn an_open_tool_call_may_be_a_permission_prompt_not_yet_announced() {
+    let run = session(S1, SessionState::Running, Some(1));
+    let open = with_open(1);
+    for force in [false, true] {
+        assert_eq!(
+            verdict(Some(&run), Some(&open), agent(), force),
+            Verdict::Wait(Wait::ToolOpen),
+            "force {force}"
+        );
+    }
+    assert!(!Verdict::Wait(Wait::ToolOpen).forceable());
+    // No open call: plain mid-turn, which Send now may override.
+    assert_eq!(
+        verdict(Some(&run), Some(&busy()), agent(), true),
+        Verdict::Send
+    );
+}
+
+#[test]
+fn typed_text_since_the_last_prompt_is_a_draft_that_send_now_may_follow() {
+    let run = session(S1, SessionState::Running, Some(1));
+    let idle_att = idle();
+    // Typed, agent never prompted.
+    assert_eq!(
+        verdict(Some(&run), Some(&idle_att), typed_at(105), false),
+        Verdict::Wait(Wait::Draft)
+    );
+    assert_eq!(
+        verdict(Some(&run), Some(&idle_att), typed_at(105), true),
+        Verdict::Send
+    );
+    // The prompt came after the typing: the draft was sent.
+    let after = SessionAttention {
+        last_prompt: Some(ts(106)),
+        ..idle()
+    };
+    assert_eq!(
+        verdict(Some(&run), Some(&after), typed_at(105), false),
+        Verdict::Send
+    );
+    // Typed after the prompt.
+    let before = SessionAttention {
+        last_prompt: Some(ts(104)),
+        ..idle()
+    };
+    assert_eq!(
+        verdict(Some(&run), Some(&before), typed_at(105), false),
+        Verdict::Wait(Wait::Draft)
+    );
+    // Never typed: sends.
+    assert_eq!(
+        verdict(Some(&run), Some(&idle_att), agent(), false),
+        Verdict::Send
+    );
+    assert!(Verdict::Wait(Wait::Draft).forceable());
+    assert_eq!(
+        Verdict::Wait(Wait::Draft).send_now_label(),
+        "Send after my text"
+    );
+    assert_eq!(Verdict::Wait(Wait::MidTurn).send_now_label(), "Send now");
+    assert!(Verdict::Wait(Wait::Draft).label().contains("unsent text"));
+}
+
+#[test]
+fn precedence_runs_from_what_is_wrong_to_what_is_only_early() {
+    let run = session(S1, SessionState::Running, Some(1));
+    let at = |att: SessionAttention, t, force| verdict(Some(&run), Some(&att), t, force);
+    let typed = typed_at(105);
+    // Permission beats an open call, a draft and mid-turn.
+    let perm = SessionAttention {
+        waiting: Some(Waiting {
+            kind: WaitKind::Permission,
+            message: String::new(),
+            since: ts(100),
+        }),
+        ..with_open(2)
+    };
+    assert_eq!(at(perm, typed, true), Verdict::Wait(Wait::Permission));
+    // A question beats an open call.
+    let question = SessionAttention {
+        waiting: Some(Waiting {
+            kind: WaitKind::Input,
+            message: String::new(),
+            since: ts(100),
+        }),
+        ..with_open(1)
+    };
+    assert_eq!(at(question, typed, true), Verdict::Wait(Wait::Question));
+    // An open call beats mid-turn, a draft and a recent paste.
+    assert_eq!(
+        at(with_open(3), typed, false),
+        Verdict::Wait(Wait::ToolOpen)
+    );
+    // Mid-turn beats a draft; a draft beats settling.
+    assert_eq!(at(busy(), typed, false), Verdict::Wait(Wait::MidTurn));
+    let fresh = SessionAttention {
+        last_event: Some(ts(110)),
+        ..idle()
+    };
+    assert_eq!(at(fresh.clone(), typed, false), Verdict::Wait(Wait::Draft));
+    assert_eq!(at(fresh, agent(), false), Verdict::Wait(Wait::Settling));
+    // A shell, an ended Session and a closed terminal beat all of it.
+    let shell = Some(TermFacts {
+        agent: false,
+        ..typed.unwrap()
+    });
+    assert_eq!(
+        at(with_open(1), shell, true),
+        Verdict::Blocked(Block::NotAgent)
+    );
+    let ended = session(S1, SessionState::Ended, Some(1));
+    assert_eq!(
+        verdict(Some(&ended), Some(&with_open(1)), typed, true),
+        Verdict::Blocked(Block::Ended)
+    );
+}
+
+#[test]
+fn the_pump_holds_a_draft_and_sends_it_after_the_users_text_on_request() {
+    let (_t, dirs) = dirs();
+    let card = finding("f1", "Bug");
+    DeliveryStore::for_dirs(&dirs).queue(&card).unwrap();
+    let sessions = [session(S1, SessionState::Running, Some(1))];
+    let fake = fake_with_agent();
+    fake.facts.borrow_mut().get_mut(&1).unwrap().last_user_input = Some(ts(105));
+    let mut pump = Pump::default();
+    let r = pass(&mut pump, &dirs, &sessions, &idle(), &fake, 110, None);
+    assert!(r.sent.is_empty() && fake.written.borrow().is_empty());
+    assert_eq!(r.pending[&card.id], Verdict::Wait(Wait::Draft));
+    let r = pass(
+        &mut pump,
+        &dirs,
+        &sessions,
+        &idle(),
+        &fake,
+        111,
+        Some(&card.id),
+    );
+    assert_eq!(r.sent.len(), 1);
+}
+
+#[test]
+fn an_open_call_in_the_pump_is_never_written_to_even_forced() {
+    let (_t, dirs) = dirs();
+    let card = finding("f1", "Bug");
+    DeliveryStore::for_dirs(&dirs).queue(&card).unwrap();
+    let sessions = [session(S1, SessionState::Running, Some(1))];
+    let fake = fake_with_agent();
+    let r = pass(
+        &mut Pump::default(),
+        &dirs,
+        &sessions,
+        &with_open(1),
+        &fake,
+        110,
+        Some(&card.id),
+    );
+    assert!(fake.written.borrow().is_empty());
+    assert_eq!(r.pending[&card.id], Verdict::Wait(Wait::ToolOpen));
 }

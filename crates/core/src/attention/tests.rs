@@ -270,3 +270,56 @@ fn refresh_reads_incrementally_and_restarts_on_a_shorter_log() {
     assert!(t.state().waiting.is_none());
     assert_eq!(t.state().blocked_calls, 0, "restarted from the new log");
 }
+
+#[test]
+fn open_tools_count_calls_without_a_result_and_parallel_calls_are_independent() {
+    let (a, b) = (json!({"command": "a"}), json!({"command": "b"}));
+    let mut t = track(&[pre(1, "Bash", a.clone()), pre(2, "Bash", b.clone())]);
+    assert_eq!(t.state().open_tools, 2);
+    t.push(&post(3, "Bash", b, json!({})));
+    assert_eq!(t.state().open_tools, 1);
+    t.push(&post(4, "Bash", a, json!({})));
+    assert_eq!(t.state().open_tools, 0);
+    // A result for a call never seen changes nothing.
+    t.push(&post(5, "Bash", json!({"command": "z"}), json!({})));
+    assert_eq!(t.state().open_tools, 0);
+}
+
+#[test]
+fn a_call_that_never_reports_back_is_forgotten_by_the_turn_ending_or_a_new_prompt() {
+    let cmd = json!({"command": "rm x"});
+    let open = [pre(1, "Bash", cmd)];
+    for next in [
+        rec(3, base("Stop")),
+        rec(3, with("UserPromptSubmit", json!({"prompt": "no"}))),
+        rec(3, with("SessionEnd", json!({"reason": "other"}))),
+        rec(
+            3,
+            with(
+                "Notification",
+                json!({"message": "Claude is waiting for your input", "notification_type": "idle_prompt"}),
+            ),
+        ),
+    ] {
+        let mut t = track(&open);
+        assert_eq!(t.state().open_tools, 1);
+        t.push(&next);
+        assert_eq!(t.state().open_tools, 0, "{next:?}");
+    }
+    // A permission notification does not close the call.
+    let t = track(&[pre(1, "Bash", json!({"command": "x"})), permission(2)]);
+    assert_eq!(t.state().open_tools, 1);
+}
+
+#[test]
+fn sub_agent_tool_calls_are_not_open_calls_and_the_last_prompt_is_kept() {
+    let mut p = with("PreToolUse", json!({"tool_name": "Bash", "tool_input": {}}));
+    p["agent_id"] = json!("sub1");
+    let mut t = track(&[rec(1, p)]);
+    assert_eq!(t.state().open_tools, 0);
+    assert!(t.state().last_prompt.is_none());
+    t.push(&rec(2, with("UserPromptSubmit", json!({"prompt": "go"}))));
+    let at = t.state().last_prompt.unwrap();
+    t.push(&rec(3, base("Stop")));
+    assert_eq!(t.state().last_prompt, Some(at));
+}

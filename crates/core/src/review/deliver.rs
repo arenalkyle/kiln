@@ -11,6 +11,10 @@
 //!   "blocked"; an agent that has not started, is mid-turn, just reported in, or just got text is
 //!   "waiting"; an agent at a permission prompt or asking a question is never sent anything (the
 //!   paste plus Enter could answer it). Pending deliveries stay visible with the reason.
+//! - A tool call that has not reported back may be waiting at a permission prompt whose
+//!   notification is late, so it is never written to either (not even by "Send now"). Text the
+//!   user typed into the terminal since the agent's last prompt may be a draft or an open menu:
+//!   delivery waits, and "Send after my text" overrides.
 //! - All pending findings of one Session go out as one paste, so text never interleaves, and a
 //!   delivery is sent once (recorded by card ID).
 
@@ -412,6 +416,8 @@ pub struct TermFacts {
     pub agent: bool,
     /// The program enabled bracketed paste.
     pub bracketed: bool,
+    /// When the user last typed or pasted into it (never Kiln's own writes).
+    pub last_user_input: Option<OffsetDateTime>,
 }
 
 /// The terminals Kiln owns, as far as delivery needs them (a fake in tests).
@@ -433,6 +439,7 @@ impl Terminals for TerminalService {
                     .iter()
                     .any(|(k, v)| k == "KILN_SESSION" && v == session),
             bracketed: h.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE)),
+            last_user_input: h.last_user_input(),
         })
     }
 
@@ -459,6 +466,12 @@ pub enum Wait {
     JustSent,
     /// A permission prompt is open: text plus Enter could answer it.
     Permission,
+    /// A tool call has started and not reported back: a permission prompt may be on screen whose
+    /// notification has not arrived yet.
+    ToolOpen,
+    /// The user typed or pasted into the terminal since the agent last got a prompt: the text
+    /// would land in their draft (or an open menu).
+    Draft,
     /// The agent asks a question.
     Question,
 }
@@ -493,6 +506,12 @@ impl Verdict {
                 "sent just now; the next one follows when the agent is idle"
             }
             Self::Wait(Wait::Permission) => "the agent waits at a permission prompt; not sent",
+            Self::Wait(Wait::ToolOpen) => {
+                "a tool call is running and may be waiting at a permission prompt; not sent"
+            }
+            Self::Wait(Wait::Draft) => {
+                "you have unsent text in the terminal; sent after it with \"Send after my text\""
+            }
             Self::Wait(Wait::Question) => "the agent is asking a question; not sent",
             Self::Blocked(Block::NoSession) => "no Session to send it to",
             Self::Blocked(Block::Ended) => "the Session has ended; not sent",
@@ -504,9 +523,21 @@ impl Verdict {
         }
     }
 
+    /// The button that overrides this wait.
+    pub fn send_now_label(self) -> &'static str {
+        if self == Self::Wait(Wait::Draft) {
+            "Send after my text"
+        } else {
+            "Send now"
+        }
+    }
+
     /// "Send now" may override this (the agent is busy, not at a prompt).
     pub fn forceable(self) -> bool {
-        matches!(self, Self::Wait(Wait::MidTurn | Wait::Settling))
+        matches!(
+            self,
+            Self::Wait(Wait::MidTurn | Wait::Settling | Wait::Draft)
+        )
     }
 }
 
@@ -555,6 +586,10 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
         Some(WaitKind::Input) if !a.idle => return Verdict::Wait(Wait::Question),
         _ => {}
     }
+    // A call without a result may be waiting for permission before its notification arrives.
+    if a.open_tools > 0 {
+        return Verdict::Wait(Wait::ToolOpen);
+    }
     if let Some(sent) = f.last_sent
         && f.now - sent < SENT_GUARD
         && a.last_event.is_none_or(|e| e <= sent)
@@ -564,6 +599,10 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
     if !f.force {
         if !a.idle {
             return Verdict::Wait(Wait::MidTurn);
+        }
+        let typed = f.term.and_then(|t| t.last_user_input);
+        if typed.is_some_and(|t| a.last_prompt.is_none_or(|p| t > p)) {
+            return Verdict::Wait(Wait::Draft);
         }
         if a.last_event.is_some_and(|e| f.now - e < SETTLE) {
             return Verdict::Wait(Wait::Settling);

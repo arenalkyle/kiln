@@ -231,7 +231,7 @@ pub fn render_card<V: 'static>(
             row = row.child(
                 Button::new(SharedString::from(format!("card-send-{}", v.id)))
                     .xsmall()
-                    .label("Send now")
+                    .label(d.send_label)
                     .on_click(cx.listener({
                         let id = id.clone();
                         move |this, _: &ClickEvent, w, cx| {

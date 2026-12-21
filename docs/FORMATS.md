@@ -380,16 +380,21 @@ Accepting a finding card (`cards resolve <card> accept`, or Accept in the popove
 
 The running Kiln app delivers pending items (it is the only process that owns terminals; the CLI only queues and lists). Target: the card's Session, else (a Ticket-wide review) the Ticket's newest Session that has not ended. All pending items for a Session go out as one paste (at most about 6,000 characters; the rest follows), as `Code review finding(s) for your changes. ...` with numbered findings, written in one write as a bracketed paste (`ESC[200~ ... ESC[201~`) when the terminal enabled that mode, else flattened to one line, followed by Enter. `delivered` is written right after the write (at most once; a crash in between can lose, never repeat, a delivery). Whether to write is decided from the Session record and its hook events (`attention`), checked on every poll (2 s):
 
+Checked in this order; the first that applies wins:
+
 | State | Result |
 | --- | --- |
 | Session ended, terminal closed or gone, terminal not the Session's agent (no `KILN_SESSION` match, or a shell), Session started by another Kiln process, no such Session | never written; stays pending with the reason |
 | `starting` (no hook event yet) | waits |
 | permission prompt open (`Notification` of that type, not cleared by a later tool/stop event), or the agent asked a question (input wait while a turn is running) | never written, not even by Send now; pending until it clears |
+| a main-agent tool call with a `PreToolUse` and no `PostToolUse` yet (`open_tools`; the permission notification can arrive after the prompt is on screen) | never written, not even by Send now. Parallel calls are tracked one by one. Cleared by the call's `PostToolUse`, a `Stop`, a `UserPromptSubmit`, `SessionStart`/`SessionEnd`, or an `idle_prompt` notification, so a denied, failed or interrupted call cannot block forever (Kiln does not subscribe to `PostToolUseFailure`, so those wait for the turn to end or the next prompt). A tool that simply runs long is indistinguishable and also waits |
+| text written within 10 s and no event since | waits |
 | mid-turn (a turn started and no `Stop`) | waits for idle; Send now writes anyway |
-| last event younger than 1 s, or text written within 10 s and no event since | waits |
+| draft: the user typed or pasted into this terminal later than the last `UserPromptSubmit` (or typed and the agent never got a prompt) | waits ("you have unsent text in the terminal"); the button "Send after my text" writes anyway, after the user's text. Only keyboard and paste count: not mouse, focus or wheel reports, terminal replies or Kiln's own writes. The terminal service keeps the time (`TerminalHandle::last_user_input`), not persisted. Slash commands and menus that fire no prompt event keep counting as a draft until the next prompt |
+| last event younger than 1 s | waits |
 | idle (also an idle prompt) | written |
 
-Pending items show on their card ("Not sent yet: <reason>", with Send now when only a busy agent is in the way, and Cancel send); `kiln cards deliveries` lists them. Detection is best effort: it relies on the agent's hook events, which can lag by a moment, and cannot see text the user is typing.
+Pending items show on their card ("Not sent yet: <reason>", with Send now (or Send after my text) when only a busy agent or your draft is in the way, and Cancel send); `kiln cards deliveries` lists them. Detection is best effort: it relies on the agent's hook events, which can lag by a moment, and it only sees that the user typed, not what is on their screen (a menu that took no typing is invisible).
 
 ## Layout files
 

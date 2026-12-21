@@ -413,6 +413,9 @@ Needs a real Claude Code Session (Settings agent command `claude`) with a review
 5. **Dismiss.** Dismiss a finding: nothing reaches the terminal; run Review again: it does not return (unless it is now more severe).
 6. **Ended / closed.** Close the Session's tab (or `/exit`), then Accept: nothing is written anywhere (check a plain shell tab too), the card says why and Cancel send removes it. `kiln cards deliveries --json` agrees.
 
+7. **Late permission prompt.** Make the agent run a command that needs permission and click Send now the moment the prompt appears (before its notification shows in the Ticker): nothing is typed and the prompt stays unanswered; the card says a tool call may be waiting at a permission prompt and offers no Send now. Run two tool calls in parallel (a prompt for one) to check the same. After denying a tool, the finding is sent once the turn ends or you send a prompt.
+8. **Draft.** With the agent idle, type half a sentence in Claude Code's input (do not press Enter), then Accept a finding: nothing is pasted; the card says "you have unsent text in the terminal" with "Send after my text". Press Enter on your text: the finding follows when the agent is idle. Repeat with a `/model` menu open. Moving the mouse, clicking or scrolling the terminal, and focusing another window must not by themselves delay a delivery. Typing and erasing then "Send after my text" pastes after your (empty) input.
+
 ### 9.2 Results
 
 | Item | Windows | macOS | Linux |
@@ -423,4 +426,6 @@ Needs a real Claude Code Session (Settings agent command `claude`) with a review
 | 4 Several | | | |
 | 5 Dismiss | | | |
 | 6 Ended / closed | | | |
+| 7 Late permission prompt | | | |
+| 8 Draft | | | |
 

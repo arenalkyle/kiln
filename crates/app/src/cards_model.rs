@@ -237,6 +237,8 @@ pub struct DeliveryView {
     pub label: String,
     /// "Send now" is offered: pending, and the only thing in the way is that the agent is busy.
     pub can_send_now: bool,
+    /// The send button's text: "Send now", or "Send after my text" when the user has a draft.
+    pub send_label: &'static str,
     /// "Cancel send" is offered: pending.
     pub can_cancel: bool,
 }
@@ -248,12 +250,14 @@ pub fn delivery_view(d: &Delivery, verdict: Option<Verdict>) -> DeliveryView {
             sent: true,
             label: "Sent to the agent".into(),
             can_send_now: false,
+            send_label: "Send now",
             can_cancel: false,
         },
         DeliveryStatus::Cancelled { .. } => DeliveryView {
             sent: false,
             label: "Not sent (cancelled)".into(),
             can_send_now: false,
+            send_label: "Send now",
             can_cancel: false,
         },
         DeliveryStatus::Pending => DeliveryView {
@@ -263,6 +267,7 @@ pub fn delivery_view(d: &Delivery, verdict: Option<Verdict>) -> DeliveryView {
                 None => "Not sent yet: queued".into(),
             },
             can_send_now: verdict.is_some_and(Verdict::forceable),
+            send_label: verdict.map_or("Send now", Verdict::send_now_label),
             can_cancel: true,
         },
     }
@@ -531,6 +536,9 @@ mod tests {
         assert!(v.can_cancel && !v.can_send_now);
         let busy = delivery_view(&d, Some(Verdict::Wait(Wait::MidTurn)));
         assert!(busy.label.contains("working") && busy.can_send_now && busy.can_cancel);
+        let draft = delivery_view(&d, Some(Verdict::Wait(Wait::Draft)));
+        assert!(draft.can_send_now && draft.send_label == "Send after my text");
+        assert!(!delivery_view(&d, Some(Verdict::Wait(Wait::ToolOpen))).can_send_now);
         for v in [
             Verdict::Wait(Wait::Permission),
             Verdict::Wait(Wait::Question),

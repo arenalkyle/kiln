@@ -1476,9 +1476,43 @@ async fn accept_step(
         })
     })
     .await;
+    // The user has typed a draft in the terminal: accepted findings wait for it.
+    let terminal = area
+        .read_with(cx, |a, _| {
+            a.sessions()
+                .iter()
+                .find(|s| s.id == sid)
+                .and_then(|s| s.terminal)
+        })
+        .unwrap_or_else(|| fail("the echo Session has no terminal"));
+    area.read_with(cx, |a, _| {
+        a.service()
+            .get(kiln_core::terminal::TerminalId(terminal))
+            .map(|h| h.note_user_input())
+    })
+    .unwrap_or_else(|| fail("the echo terminal is gone"));
     for id in [&cb, &cc, &cb] {
         area.update(cx, |a, acx| a.resolve_card_option(id, "accept", acx));
     }
+    wait_for(cx, "the draft reason", |cx| {
+        label(cx, &cb).is_some_and(|l| l.contains("unsent text"))
+    })
+    .await;
+    cx.background_executor()
+        .timer(Duration::from_millis(4500))
+        .await;
+    let held = received();
+    if held.contains("Echo B") || held.contains("Echo C") {
+        fail(&format!("text was typed over the user's draft: {held:?}"));
+    }
+    if !area.read_with(cx, |a, _| {
+        a.delivery_view(&cb)
+            .is_some_and(|v| v.can_send_now && v.send_label == "Send after my text")
+    }) {
+        fail("no \"Send after my text\" for a draft");
+    }
+    println!("smoke: a draft in the terminal holds accepted findings back");
+    area.update(cx, |a, acx| a.send_delivery_now(&cb, acx));
     if deliveries().iter().filter(|x| x.id == cb).count() != 1 {
         fail("double accept queued twice");
     }

@@ -140,3 +140,21 @@ fn delivery_facts_tell_a_session_agent_from_a_plain_shell() {
     svc.close_all();
     assert!(svc.facts(shell.0, "s1").is_none());
 }
+
+#[test]
+fn only_typed_and_pasted_input_counts_as_the_user_typing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::with_scrollback(100);
+    let t = svc.get(svc.spawn(spec(tmp.path())).unwrap()).unwrap();
+    assert!(t.last_user_input().is_none());
+    // Mouse and focus reports, query replies and Kiln's own writes use `write`.
+    t.write(b"\x1b[I");
+    t.write(b"\x1b[<0;1;1M");
+    assert!(t.last_user_input().is_none());
+    t.write_user(b"x");
+    let first = t.last_user_input().unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    t.paste("y");
+    assert!(t.last_user_input().unwrap() > first);
+    t.kill();
+}

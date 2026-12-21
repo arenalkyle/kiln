@@ -155,7 +155,7 @@ impl TerminalView {
         if let Some(bytes) = bytes {
             self.handle.with_model(|t| t.scroll_to_bottom());
             self.router.pixel.reset();
-            self.handle.write(&bytes);
+            self.handle.write_user(&bytes);
             cx.notify();
         }
     }
