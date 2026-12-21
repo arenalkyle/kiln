@@ -80,7 +80,7 @@ jobs:
         env:
           RUST_LOG: info
         run: |
-          sudo apt-get install -y --no-install-recommends gdb >/dev/null
+          sudo apt-get install -y --no-install-recommends gdb >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
           cat > /tmp/run.sh <<'EOS'
           ./target/debug/kiln-spike --smoke &
           P=$!
