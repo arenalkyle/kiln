@@ -94,6 +94,11 @@ impl Dirs {
         self.data.join("ticket_prefs.json")
     }
 
+    /// When each catch-up brief was last viewed: see `docs/FORMATS.md`, "Catch-up file".
+    pub fn catchup_file(&self) -> PathBuf {
+        self.data.join("catchup.json")
+    }
+
     /// Token usage cache: see `docs/FORMATS.md`, "Usage file".
     pub fn usage_file(&self) -> PathBuf {
         self.data.join("usage.json")

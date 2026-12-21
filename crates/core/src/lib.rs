@@ -4,6 +4,7 @@ pub mod activity;
 pub mod attach;
 pub mod attention;
 pub mod cards;
+pub mod catchup;
 pub mod dirs;
 pub mod drift;
 pub mod error;
