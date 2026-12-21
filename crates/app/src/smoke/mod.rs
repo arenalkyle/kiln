@@ -1,5 +1,5 @@
 //! `--smoke`: drives the real UI in independent scenarios, each in its own process with its own
-//! scratch config, data and Workspace dirs, several at a time. `--smoke-scenario <name>` runs
+//! scratch config, data and Workspace dirs, several at a time (`windows` alone). `--smoke-scenario <name>` runs
 //! one of them. Never touches the real config or data dirs.
 
 mod children;
@@ -101,6 +101,13 @@ impl Scenario {
         }
     }
 
+    /// Whether the scenario runs with no other smoke window on screen. `windows` counts the
+    /// frames its detached window paints, and macOS and X11 paint nothing for a window that
+    /// another process's window covers.
+    fn needs_the_screen(self) -> bool {
+        self == Self::Windows
+    }
+
     fn parse(name: &str) -> Option<Self> {
         SCENARIOS.into_iter().find(|s| s.name() == name)
     }
@@ -167,8 +174,8 @@ pub fn fail(msg: &str) -> ! {
     std::process::exit(1);
 }
 
-/// `--smoke`: runs every scenario in child processes, prints each one's output and exits
-/// non-zero if any failed.
+/// `--smoke`: runs every scenario in child processes (those that need the screen one at a time,
+/// then the rest in parallel), prints each one's output and exits non-zero if any failed.
 pub fn run_all() -> ! {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let logs = base_dir(ENV_CONFIG_DIR).join(format!("kiln-smoke-logs-{}", std::process::id()));
@@ -178,8 +185,13 @@ pub fn run_all() -> ! {
         .clamp(2, 4);
     println!("smoke: {} scenarios, {jobs} at a time", SCENARIOS.len());
     let started = Instant::now();
-    let queue = Mutex::new(VecDeque::from(SCENARIOS));
+    let (alone, shared): (Vec<_>, Vec<_>) =
+        SCENARIOS.into_iter().partition(|s| s.needs_the_screen());
     let failed = Mutex::new(Vec::new());
+    for scenario in alone {
+        run_reported(&exe, &logs, scenario, 0, &failed);
+    }
+    let queue = Mutex::new(VecDeque::from(shared));
     std::thread::scope(|scope| {
         for slot in 0..jobs {
             let (exe, logs, queue, failed) = (&exe, &logs, &queue, &failed);
@@ -187,26 +199,7 @@ pub fn run_all() -> ! {
                 loop {
                     let next = queue.lock().ok().and_then(|mut q| q.pop_front());
                     let Some(scenario) = next else { break };
-                    let began = Instant::now();
-                    let log = logs.join(format!("{}.log", scenario.name()));
-                    let result = run_child(exe, scenario, slot, &log);
-                    let output = fs::read(&log).unwrap_or_default();
-                    let verdict = match &result {
-                        Ok(()) => "ok".to_owned(),
-                        Err(e) => format!("FAILED, {e}"),
-                    };
-                    // One print, so scenarios do not interleave.
-                    println!(
-                        "=== smoke scenario {}: {verdict} ({:.1}s)\n{}",
-                        scenario.name(),
-                        began.elapsed().as_secs_f32(),
-                        String::from_utf8_lossy(&output).trim_end()
-                    );
-                    if result.is_err()
-                        && let Ok(mut f) = failed.lock()
-                    {
-                        f.push(scenario.name());
-                    }
+                    run_reported(exe, logs, scenario, slot, failed);
                 }
             });
         }
@@ -222,6 +215,36 @@ pub fn run_all() -> ! {
     let _ = fs::remove_dir_all(&logs);
     println!("SMOKE OK ({secs:.1}s)");
     std::process::exit(0);
+}
+
+/// Runs one scenario, prints its output and adds it to `failed` if it did not pass.
+fn run_reported(
+    exe: &Path,
+    logs: &Path,
+    scenario: Scenario,
+    slot: usize,
+    failed: &Mutex<Vec<&'static str>>,
+) {
+    let began = Instant::now();
+    let log = logs.join(format!("{}.log", scenario.name()));
+    let result = run_child(exe, scenario, slot, &log);
+    let output = fs::read(&log).unwrap_or_default();
+    let verdict = match &result {
+        Ok(()) => "ok".to_owned(),
+        Err(e) => format!("FAILED, {e}"),
+    };
+    // One print, so scenarios do not interleave.
+    println!(
+        "=== smoke scenario {}: {verdict} ({:.1}s)\n{}",
+        scenario.name(),
+        began.elapsed().as_secs_f32(),
+        String::from_utf8_lossy(&output).trim_end()
+    );
+    if result.is_err()
+        && let Ok(mut f) = failed.lock()
+    {
+        f.push(scenario.name());
+    }
 }
 
 /// One scenario process, its output in `log` (a file, not a pipe: a program left behind by the
