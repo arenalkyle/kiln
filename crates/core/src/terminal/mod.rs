@@ -1,0 +1,415 @@
+//! Terminal service: owns every terminal (pty + `alacritty_terminal` emulator state, incl.
+//! scrollback). Windows are views onto it; a terminal's lifetime is never tied to a window.
+//!
+//! Pure helpers used by renderers live in the submodules: [`colors`], [`keys`], [`mouse`],
+//! [`scroll`] and [`snapshot`].
+
+pub mod colors;
+pub mod keys;
+mod model;
+pub mod mouse;
+pub mod scroll;
+pub mod snapshot;
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+
+pub use alacritty_terminal::term::TermMode;
+pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
+pub use model::{DEFAULT_SCROLLBACK, GridSize, Listener, TermModel};
+
+use crate::error::{Error, Result};
+
+/// Stable handle for a terminal within one process.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct TerminalId(pub u64);
+
+/// What to run. `program: None` means the system shell.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SpawnSpec {
+    pub program: Option<String>,
+    pub args: Vec<String>,
+    /// Working directory; the user's home when `None`.
+    pub cwd: Option<PathBuf>,
+    pub env: Vec<(String, String)>,
+    pub size: GridSize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellSpec {
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+fn on_path(exe: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d.join(exe).is_file()))
+        .unwrap_or(false)
+}
+
+/// Default system shell: pwsh, powershell, then cmd on Windows; the login shell (`$SHELL`,
+/// started as a login shell) elsewhere.
+pub fn default_shell() -> ShellSpec {
+    if cfg!(windows) {
+        for exe in ["pwsh.exe", "powershell.exe"] {
+            if on_path(exe) {
+                return ShellSpec {
+                    program: exe.into(),
+                    args: vec!["-NoLogo".into()],
+                };
+            }
+        }
+        ShellSpec {
+            program: "cmd.exe".into(),
+            args: vec![],
+        }
+    } else {
+        let program = std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "/bin/sh".into());
+        ShellSpec {
+            program,
+            args: vec!["-l".into()],
+        }
+    }
+}
+
+struct Inner {
+    id: TerminalId,
+    spec: SpawnSpec,
+    model: Mutex<TermModel>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    writer: model::SharedWriter,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    exit: Mutex<Option<u32>>,
+    subscribers: Mutex<Vec<flume::Sender<()>>>,
+    pending_wake: AtomicBool,
+    generation: AtomicU64,
+}
+
+impl Inner {
+    fn wake(&self) {
+        if !self.pending_wake.swap(true, Ordering::AcqRel) {
+            self.subscribers.lock().retain(|tx| tx.send(()).is_ok());
+        }
+    }
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let _ = self.killer.lock().kill();
+    }
+}
+
+/// Shared, window-independent view of one terminal. Cheap to clone.
+#[derive(Clone)]
+pub struct TerminalHandle(Arc<Inner>);
+
+impl TerminalHandle {
+    fn spawn(id: TerminalId, spec: SpawnSpec, scrollback: usize) -> Result<Self> {
+        let err = |what: &str, e: &dyn std::fmt::Display| Error::Terminal(format!("{what}: {e}"));
+        let size = spec.size;
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: size.lines.min(u16::MAX as usize) as u16,
+                cols: size.cols.min(u16::MAX as usize) as u16,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(|e| err("cannot open a pty", &e))?;
+        let (program, args) = match &spec.program {
+            Some(p) => (p.clone(), spec.args.clone()),
+            None => {
+                let shell = default_shell();
+                let args = if spec.args.is_empty() {
+                    shell.args
+                } else {
+                    spec.args.clone()
+                };
+                (shell.program, args)
+            }
+        };
+        let mut cmd = CommandBuilder::new(&program);
+        cmd.args(&args);
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        let cwd = spec
+            .cwd
+            .clone()
+            .filter(|p| p.is_dir())
+            .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(PathBuf::from));
+        if let Some(cwd) = cwd {
+            cmd.cwd(cwd);
+        }
+        let mut child = pair
+            .slave
+            .spawn_command(cmd)
+            .map_err(|e| err(&format!("cannot start {program}"), &e))?;
+        drop(pair.slave);
+        let killer = child.clone_killer();
+        let mut reader = pair
+            .master
+            .try_clone_reader()
+            .map_err(|e| err("cannot read the pty", &e))?;
+        let pty_writer = pair
+            .master
+            .take_writer()
+            .map_err(|e| err("cannot write the pty", &e))?;
+
+        let model = TermModel::new(size, scrollback);
+        *model.writer().lock() = Some(pty_writer);
+        let writer = model.writer();
+        let inner = Arc::new(Inner {
+            id,
+            spec,
+            model: Mutex::new(model),
+            master: Mutex::new(pair.master),
+            writer,
+            killer: Mutex::new(killer),
+            exit: Mutex::new(None),
+            subscribers: Mutex::new(Vec::new()),
+            pending_wake: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+        });
+
+        let weak = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name(format!("pty-reader-{}", id.0))
+            .spawn(move || {
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let Some(inner) = weak.upgrade() else { break };
+                    inner.model.lock().feed(&buf[..n]);
+                    inner.generation.fetch_add(1, Ordering::Relaxed);
+                    inner.wake();
+                }
+                if let Some(inner) = weak.upgrade() {
+                    inner.wake();
+                }
+            })
+            .map_err(|e| err("cannot start the reader thread", &e))?;
+
+        // Waiting on its own thread (not polling `try_wait`) keeps the child out of the lock
+        // path, so `kill` never blocks and ConPTY's late EOF cannot hide an exit.
+        let weak = Arc::downgrade(&inner);
+        std::thread::Builder::new()
+            .name(format!("pty-wait-{}", id.0))
+            .spawn(move || {
+                let code = child.wait().map(|s| s.exit_code()).unwrap_or(u32::MAX);
+                if let Some(inner) = weak.upgrade() {
+                    *inner.exit.lock() = Some(code);
+                    inner.wake();
+                }
+            })
+            .map_err(|e| err("cannot start the wait thread", &e))?;
+        Ok(Self(inner))
+    }
+
+    pub fn id(&self) -> TerminalId {
+        self.0.id
+    }
+
+    /// The spec this terminal was started with.
+    pub fn spec(&self) -> &SpawnSpec {
+        &self.0.spec
+    }
+
+    /// Bumps whenever new output was processed.
+    pub fn generation(&self) -> u64 {
+        self.0.generation.load(Ordering::Relaxed)
+    }
+
+    /// Runs `f` with the emulator locked.
+    pub fn with_model<R>(&self, f: impl FnOnce(&mut TermModel) -> R) -> R {
+        f(&mut self.0.model.lock())
+    }
+
+    /// A GPUI-free description of what to draw (see [`snapshot::Snapshot`]).
+    pub fn snapshot(&self, include_above: bool) -> snapshot::Snapshot {
+        self.with_model(|m| snapshot::snapshot(m, include_above))
+    }
+
+    pub fn title(&self) -> Option<String> {
+        self.0.model.lock().title()
+    }
+
+    /// Exit code once the child has exited. The terminal stays readable afterwards.
+    pub fn exit_status(&self) -> Option<u32> {
+        *self.0.exit.lock()
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.exit_status().is_none()
+    }
+
+    pub fn write(&self, bytes: &[u8]) {
+        use std::io::Write;
+        if let Some(w) = self.0.writer.lock().as_mut() {
+            let _ = w.write_all(bytes);
+            let _ = w.flush();
+        }
+    }
+
+    /// Writes pasted text, bracketed when the program asked for it.
+    pub fn paste(&self, text: &str) {
+        let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
+        if bracketed {
+            self.write(b"\x1b[200~");
+        }
+        self.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
+        if bracketed {
+            self.write(b"\x1b[201~");
+        }
+    }
+
+    pub fn resize(&self, size: GridSize) {
+        if size.cols == 0 || size.lines == 0 {
+            return;
+        }
+        let changed = self.with_model(|m| {
+            let changed = m.size() != size;
+            m.resize(size);
+            changed
+        });
+        if changed {
+            let _ = self.0.master.lock().resize(PtySize {
+                rows: size.lines.min(u16::MAX as usize) as u16,
+                cols: size.cols.min(u16::MAX as usize) as u16,
+                pixel_width: 0,
+                pixel_height: 0,
+            });
+        }
+    }
+
+    /// Stops the child. The terminal stays readable until it is closed in the service.
+    pub fn kill(&self) {
+        let _ = self.0.killer.lock().kill();
+    }
+
+    /// Receiver that gets a unit message (coalesced) when output arrives, the title changes
+    /// or the child exits. Call [`TerminalHandle::ack_wake`] after handling one.
+    pub fn subscribe(&self) -> flume::Receiver<()> {
+        let (tx, rx) = flume::unbounded();
+        self.0.subscribers.lock().push(tx);
+        // A new subscriber must not be starved by a wake-up nobody acknowledged.
+        self.0.pending_wake.store(false, Ordering::Release);
+        rx
+    }
+
+    /// Re-arms wake-ups; call after handling a received notification.
+    pub fn ack_wake(&self) {
+        self.0.pending_wake.store(false, Ordering::Release);
+    }
+
+    /// Polls until `pred` holds or `timeout` elapses.
+    pub fn wait_for(&self, timeout: Duration, pred: impl Fn(&TermModel) -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if self.with_model(|m| pred(m)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        false
+    }
+
+    /// Polls until the child has exited or `timeout` elapses.
+    pub fn wait_exit(&self, timeout: Duration) -> Option<u32> {
+        let start = Instant::now();
+        while start.elapsed() < timeout {
+            if let Some(code) = self.exit_status() {
+                return Some(code);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        self.exit_status()
+    }
+}
+
+struct ServiceInner {
+    terminals: Mutex<HashMap<TerminalId, TerminalHandle>>,
+    next_id: AtomicU64,
+    scrollback: usize,
+}
+
+/// Owns all terminals of the process. Cheap to clone; clones share the same terminals.
+#[derive(Clone)]
+pub struct TerminalService(Arc<ServiceInner>);
+
+impl Default for TerminalService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TerminalService {
+    pub fn new() -> Self {
+        Self::with_scrollback(DEFAULT_SCROLLBACK)
+    }
+
+    pub fn with_scrollback(scrollback: usize) -> Self {
+        Self(Arc::new(ServiceInner {
+            terminals: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            scrollback,
+        }))
+    }
+
+    pub fn spawn(&self, spec: SpawnSpec) -> Result<TerminalId> {
+        let id = TerminalId(self.0.next_id.fetch_add(1, Ordering::Relaxed));
+        let handle = TerminalHandle::spawn(id, spec, self.0.scrollback)?;
+        self.0.terminals.lock().insert(id, handle);
+        Ok(id)
+    }
+
+    pub fn get(&self, id: TerminalId) -> Option<TerminalHandle> {
+        self.0.terminals.lock().get(&id).cloned()
+    }
+
+    /// Kills the terminal and forgets it. Returns false for an unknown ID.
+    pub fn close(&self, id: TerminalId) -> bool {
+        let handle = self.0.terminals.lock().remove(&id);
+        if let Some(h) = &handle {
+            h.kill();
+        }
+        handle.is_some()
+    }
+
+    pub fn close_all(&self) {
+        let all: Vec<_> = self.0.terminals.lock().drain().map(|(_, h)| h).collect();
+        for h in all {
+            h.kill();
+        }
+    }
+
+    /// IDs of all open terminals (exited ones included), in creation order.
+    pub fn ids(&self) -> Vec<TerminalId> {
+        let mut ids: Vec<_> = self.0.terminals.lock().keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.terminals.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}

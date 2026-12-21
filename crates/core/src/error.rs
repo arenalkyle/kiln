@@ -37,6 +37,12 @@ pub enum Error {
     Index(String),
     #[error("file watcher error: {0}")]
     Watch(String),
+    #[error("terminal error: {0}")]
+    Terminal(String),
+    #[error(
+        "invalid layout name {0:?}: use up to 64 letters, digits, spaces, '-', '_' or '.', not starting with '.'"
+    )]
+    InvalidLayoutName(String),
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
 }

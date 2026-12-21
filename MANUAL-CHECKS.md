@@ -85,3 +85,39 @@ Mostly automated. Spot-check once per OS with a throwaway Workspace (`KILN_CONFI
 | 2 Edit a Ticket file in an editor and save; `kiln show <ID>` shows the change | | | |
 | 3 Copy `tickets/kiln-1.md` to `tickets/copy.md`, run `kiln list`: the copy is renumbered (new file name, `id`, comment) | | | |
 | 4 Delete the `index/*.sqlite` file in the data folder; `kiln list` still works | | | |
+
+## 4.1 Terminal panes, tabs and layouts
+
+Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing at empty temp dirs, open a throwaway Workspace, and use the terminal area on the main screen. Keys use `ctrl-shift` on Windows and Linux (plain `ctrl` stays with the shell) and `cmd` on macOS:
+
+| Action | Windows / Linux | macOS |
+| --- | --- | --- |
+| New tab (shell in the Workspace root) | `ctrl-shift-t` | `cmd-t` |
+| Close tab | `ctrl-shift-w` | `cmd-w` |
+| Close pane (and its tabs) | `ctrl-shift-q` | `cmd-shift-w` |
+| Split right / split down | `ctrl-shift-d` / `ctrl-shift-e` | `cmd-d` / `cmd-shift-d` |
+| Focus pane left / right / up / down | `alt-shift-` arrows | `cmd-alt-` arrows |
+| Next / previous tab | `ctrl-pagedown` / `ctrl-pageup` | `cmd-shift-]` / `cmd-shift-[` |
+| Paste | `ctrl-shift-v` | `cmd-v` |
+
+1. **Splits and dividers.** Split right and down several times (nested), then drag each divider. Pass: the divider follows the pointer, panes resize live, and the shell grids reflow (`stty size` or `$Host.UI.RawUI.WindowSize` matches the visible grid). A pane cannot be dragged smaller than a tenth of its split. Releasing the mouse outside the window ends the drag.
+2. **Tabs.** Open 3 tabs in one pane. Pass: clicking a tab switches to it with its output intact, `x` closes only that tab, a tab whose shell exited (type `exit`) stays readable and is labelled `(exited N)` until closed, and closing the last tab of a split pane collapses the pane so its sibling fills the space. Closing the last tab overall leaves an empty pane with the "No terminals" message and `New tab` still works.
+3. **Keybindings.** Use every key in the table. Pass: each does what the table says, focus moves to the geometrically nearest pane for the arrow keys, the focused pane has the highlighted border, and ordinary shell keys (`ctrl-c`, `ctrl-d`, `ctrl-a`, `ctrl-l`, `alt-b`) still reach the shell.
+4. **Layout save and load.** Start two panes (one with two tabs), type a name in the toolbar field and click "Save layout". Close everything, then click the layout's button. Pass: the same pane tree, ratios, tab order and active tabs return with fresh shells in the Workspace root; the file exists at `<data>/layouts/<name>.json`.
+5. **Last layout restore.** Change the layout, quit and start again. Pass: the previous panes and tabs come back (fresh shells). Delete `<data>/layouts/last.json` and restart: one shell tab opens. A hand-corrupted `last.json` shows a notice at the bottom and still opens one shell tab.
+6. **Claude Code TUI in a split pane.** In one pane of a two-pane split run `claude`. Pass: it draws correctly at the pane's size, resizing the divider redraws it, wheel and click go to the TUI while the pointer is over its pane, and the neighbouring shell keeps working and scrolling independently.
+7. **Scrolling and mouse.** Repeat 1.1 items 1, 2 and 3 in a split pane (pixel-smooth scroll, wheel, scrollback stable while streaming) and switch tabs and back while `yes` streams: the scroll position of the streaming tab is kept.
+8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: layout loaded with 2 panes` line.
+
+### 4.1 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Splits and dividers | | | |
+| 2 Tabs | | | |
+| 3 Keybindings | | | |
+| 4 Layout save and load | | | |
+| 5 Last layout restore | | | |
+| 6 Claude Code TUI in a split pane | | | |
+| 7 Scrolling and mouse | | | |
+| 8 Smoke | | | |

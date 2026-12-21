@@ -1,0 +1,112 @@
+//! Real-shell tests for the terminal service. They spawn the system shell in a temp dir.
+#![allow(clippy::unwrap_used)]
+
+use std::time::Duration;
+
+use kiln_core::terminal::{GridSize, SpawnSpec, TerminalService};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+fn spec(cwd: &std::path::Path) -> SpawnSpec {
+    SpawnSpec {
+        cwd: Some(cwd.to_path_buf()),
+        size: GridSize {
+            cols: 100,
+            lines: 30,
+        },
+        ..SpawnSpec::default()
+    }
+}
+
+#[test]
+fn shell_spawns_echoes_resizes_and_is_killed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::with_scrollback(1000);
+    let id = svc.spawn(spec(tmp.path())).unwrap();
+    let t = svc.get(id).unwrap();
+    assert!(t.is_alive());
+    assert_eq!(t.exit_status(), None);
+
+    t.write(b"echo kiln-ok\r");
+    assert!(
+        t.wait_for(WAIT, |m| m.screen_has_line("kiln-ok")),
+        "shell did not echo"
+    );
+    let rx = t.subscribe();
+    t.write(b"echo kiln-two\r");
+    assert!(rx.recv_timeout(WAIT).is_ok(), "no wake-up on output");
+    assert!(t.generation() > 0);
+
+    let bigger = GridSize {
+        cols: 120,
+        lines: 40,
+    };
+    t.resize(bigger);
+    assert_eq!(t.with_model(|m| m.size()), bigger);
+    assert_eq!(t.snapshot(false).rows.len(), 40);
+    assert!(t.is_alive());
+
+    t.kill();
+    assert!(t.wait_exit(WAIT).is_some(), "kill did not end the child");
+    assert!(!t.is_alive());
+    // Exited terminals stay readable and listed until closed.
+    assert!(t.with_model(|m| m.screen_has_line("kiln-ok")));
+    assert_eq!(svc.ids(), vec![id]);
+    assert!(svc.close(id));
+    assert!(svc.get(id).is_none());
+    assert!(!svc.close(id));
+}
+
+#[test]
+fn exited_terminal_stays_readable_with_its_scrollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::new();
+    let id = svc.spawn(spec(tmp.path())).unwrap();
+    let t = svc.get(id).unwrap();
+    t.write(b"echo before-exit\r");
+    assert!(t.wait_for(WAIT, |m| m.screen_has_line("before-exit")));
+    t.write(b"exit\r");
+    let code = t.wait_exit(WAIT);
+    assert_eq!(code, Some(0), "shell should exit cleanly");
+    assert!(!t.is_alive());
+    assert!(t.with_model(|m| m.has_line_anywhere("before-exit")));
+    // Writing to a dead terminal must not panic or hang.
+    t.write(b"echo ignored\r");
+    assert_eq!(svc.len(), 1);
+    svc.close_all();
+    assert!(svc.is_empty());
+}
+
+#[test]
+fn explicit_program_and_env_are_used() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::new();
+    let (program, args, cmd): (&str, &[&str], &[u8]) = if cfg!(windows) {
+        ("cmd.exe", &[], b"echo %KILN_TEST_VAR%\r")
+    } else {
+        ("sh", &[], b"echo $KILN_TEST_VAR\r")
+    };
+    let id = svc
+        .spawn(SpawnSpec {
+            program: Some(program.into()),
+            args: args.iter().map(|s| s.to_string()).collect(),
+            env: vec![("KILN_TEST_VAR".into(), "from-env".into())],
+            ..spec(tmp.path())
+        })
+        .unwrap();
+    let t = svc.get(id).unwrap();
+    t.write(cmd);
+    assert!(t.wait_for(WAIT, |m| m.screen_has_line("from-env")));
+    svc.close_all();
+}
+
+#[test]
+fn spawning_a_missing_program_is_an_error() {
+    let svc = TerminalService::new();
+    let r = svc.spawn(SpawnSpec {
+        program: Some("kiln-no-such-program-xyz".into()),
+        ..SpawnSpec::default()
+    });
+    assert!(r.is_err());
+    assert!(svc.is_empty());
+}

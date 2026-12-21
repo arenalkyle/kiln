@@ -10,7 +10,8 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::first_run::{FirstRunView, Opened};
 use crate::settings_view::{SettingsEvent, SettingsView};
-use crate::ui::{paint_probe, screen, value_box};
+use crate::terminal_area::TerminalArea;
+use crate::ui::{paint_probe, screen};
 
 actions!(kiln, [OpenSettings]);
 
@@ -28,6 +29,7 @@ pub struct AppView {
     screen: ScreenKind,
     first_run: Entity<FirstRunView>,
     settings_view: Option<Entity<SettingsView>>,
+    terminals: Option<Entity<TerminalArea>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -62,16 +64,36 @@ impl AppView {
         } else {
             ScreenKind::FirstRun
         };
-        Self {
+        let mut this = Self {
             dirs,
             settings,
             workspace,
             screen,
             first_run,
             settings_view: None,
+            terminals: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
+        };
+        this.ensure_terminals(window, cx);
+        this
+    }
+
+    /// Creates the terminal area once a Workspace is open; terminals outlive screen switches.
+    fn ensure_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &self.workspace else { return };
+        let root = ws.root().to_path_buf();
+        match &self.terminals {
+            Some(area) => area.update(cx, |a, _| a.set_cwd(root)),
+            None => {
+                let dirs = self.dirs.clone();
+                self.terminals = Some(cx.new(|cx| TerminalArea::new(&dirs, root, window, cx)));
+            }
         }
+    }
+
+    pub fn terminals(&self) -> Option<&Entity<TerminalArea>> {
+        self.terminals.as_ref()
     }
 
     pub fn screen(&self) -> ScreenKind {
@@ -87,7 +109,7 @@ impl AppView {
     }
 
     /// Make `ws` the current Workspace: save its path to Settings and show the main screen.
-    pub fn workspace_opened(&mut self, ws: Workspace, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn workspace_opened(&mut self, ws: Workspace, window: &mut Window, cx: &mut Context<Self>) {
         let mut next = self.settings.clone();
         next.workspace_path = Some(ws.root().to_path_buf());
         next.id_prefix = ws.prefix().to_string();
@@ -99,6 +121,7 @@ impl AppView {
         self.settings = next;
         self.workspace = Some(ws);
         self.screen = ScreenKind::Main;
+        self.ensure_terminals(window, cx);
         cx.notify();
     }
 
@@ -138,6 +161,10 @@ impl AppView {
             self.workspace = Some(ws);
         }
         self.settings = saved;
+        if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
+            let root = ws.root().to_path_buf();
+            area.update(cx, |a, _| a.set_cwd(root));
+        }
         self.close_settings(cx);
     }
 
@@ -177,37 +204,33 @@ impl Render for AppView {
                     .workspace
                     .as_ref()
                     .map_or(String::new(), |w| w.root().display().to_string());
-                let prefix = self
-                    .workspace
-                    .as_ref()
-                    .map_or(String::new(), |w| w.prefix().to_string());
-                screen(cx)
-                    .gap_3()
-                    .p_6()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_xl().child("Kiln"))
-                            .child(Button::new("open-settings").label("Settings").on_click(
-                                cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                            )),
-                    )
-                    .child(value_box(path, cx))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("ID prefix: {prefix}")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Tickets and terminals arrive in later phases."),
-                    )
-                    .child(paint_probe("main"))
+                let mut body = screen(cx).child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .py_1()
+                        .child(div().text_lg().child("Kiln"))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(path),
+                        )
+                        .child(Button::new("open-settings").label("Settings").on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
+                        )),
+                );
+                if let Some(t) = &self.terminals {
+                    body = body.child(div().flex_1().min_h_0().child(t.clone()));
+                }
+                body.child(paint_probe("main"))
             }
         };
         div()

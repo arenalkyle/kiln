@@ -52,6 +52,11 @@ impl Dirs {
         &self.data
     }
 
+    /// Saved terminal layouts (`<name>.json`), see `docs/FORMATS.md`.
+    pub fn layouts_dir(&self) -> PathBuf {
+        self.data.join("layouts")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.toml")
     }

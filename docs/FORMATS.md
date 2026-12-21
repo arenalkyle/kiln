@@ -157,3 +157,37 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
 - `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.
+
+## Layout files
+
+Saved terminal layouts are local app data, not part of a Workspace: `<local app data>/layouts/<name>.json` (`KILN_DATA_DIR` overrides the data folder). A layout is the pane tree plus how to start each tab, never live state: loading one spawns fresh shells. The layout named `last` is rewritten after every change and restored on start; it is not listed among the saved names.
+
+Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`, not starting with `.`, with no surrounding spaces. Files are written to a temp file and renamed.
+
+```json
+{
+  "version": 1,
+  "focus": 1,
+  "root": {
+    "type": "split",
+    "axis": "row",
+    "ratio": 0.5,
+    "first": { "type": "pane", "active": 0, "tabs": [{ "title": "pwsh", "cwd": "C:\work" }] },
+    "second": {
+      "type": "pane",
+      "active": 1,
+      "tabs": [
+        { "title": "sh", "program": "sh", "args": ["-l"], "cwd": "/work" },
+        { "title": "pwsh" }
+      ]
+    }
+  }
+}
+```
+
+- `version`: format version, currently `1`. A file with another version is rejected, not rewritten.
+- `focus`: index of the focused pane in reading order (depth first, `first` before `second`).
+- Node `type: "split"`: `axis` is `row` (children side by side, `first` on the left) or `column` (stacked, `first` on top); `ratio` is the share given to `first`, clamped to 0.1 to 0.9 on read.
+- Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
+- Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
+- Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.

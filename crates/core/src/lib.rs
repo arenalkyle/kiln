@@ -3,7 +3,9 @@
 pub mod dirs;
 pub mod error;
 pub mod index;
+pub mod layout;
 pub mod settings;
+pub mod terminal;
 pub mod ticket;
 pub mod validate;
 pub mod workspace;

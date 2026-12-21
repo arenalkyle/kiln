@@ -1,10 +1,12 @@
-//! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2); `--smoke` drives them
-//! against scratch dirs and exits 0.
+//! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2), terminal panes, tabs
+//! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0.
 
 mod app;
 mod first_run;
 mod settings_view;
 mod smoke;
+mod terminal_area;
+mod terminal_view;
 mod ui;
 
 use gpui::{
@@ -40,7 +42,8 @@ fn main() {
     application().run(move |cx: &mut App| {
         gpui_component::init(cx);
         cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
-        let bounds = Bounds::centered(None, size(px(760.0), px(720.0)), cx);
+        terminal_area::bind_keys(cx);
+        let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
