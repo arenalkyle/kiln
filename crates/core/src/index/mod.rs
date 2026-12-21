@@ -143,13 +143,18 @@ fn fnv1a(text: &str) -> u64 {
     })
 }
 
+/// 16 hex digits of the hash of the canonical Workspace path: names the Workspace's index file
+/// and keys its entries in `ticket_prefs.json`.
+pub fn workspace_hash(ws: &Workspace) -> String {
+    let root = fs::canonicalize(ws.root()).unwrap_or_else(|_| ws.root().to_path_buf());
+    format!("{:016x}", fnv1a(&root.to_string_lossy()))
+}
+
 /// `<data dir>/index/<hash of canonical Workspace path>.sqlite`.
 pub fn index_path(ws: &Workspace, dirs: &Dirs) -> PathBuf {
-    let root = fs::canonicalize(ws.root()).unwrap_or_else(|_| ws.root().to_path_buf());
-    let hash = fnv1a(&root.to_string_lossy());
     dirs.data_dir()
         .join("index")
-        .join(format!("{hash:016x}.sqlite"))
+        .join(format!("{}.sqlite", workspace_hash(ws)))
 }
 
 struct FileStat {

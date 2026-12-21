@@ -9,18 +9,19 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString,
-    Subscription, Window, canvas, div, prelude::*, px, relative,
+    Subscription, Window, canvas, deferred, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme, Sizable};
-use kiln_core::cards::Card;
+use gpui_component::{ActiveTheme, Selectable, Sizable};
+use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId, WindowRect};
 use kiln_core::session::Binding;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
+use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
@@ -63,6 +64,7 @@ pub struct TerminalWindow {
     id: WindowId,
     focus: FocusHandle,
     drag: Option<Drag>,
+    cards_panel: Entity<CardsPanel>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     _subs: Vec<Subscription>,
 }
@@ -85,9 +87,11 @@ impl TerminalWindow {
         subs.push(cx.observe_window_bounds(window, move |this, window, cx| {
             this.record_bounds(window, cx);
         }));
+        let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), cx));
         let mut this = Self {
             area,
             id,
+            cards_panel,
             focus: cx.focus_handle(),
             drag: None,
             split_bounds: Rc::default(),
@@ -95,6 +99,11 @@ impl TerminalWindow {
         };
         this.record_bounds(window, cx);
         this
+    }
+
+    /// The cards popover of this window.
+    pub fn cards_panel(&self) -> &Entity<CardsPanel> {
+        &self.cards_panel
     }
 
     fn record_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -258,18 +267,6 @@ impl TerminalWindow {
                     .label("Detach")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
             );
-        if !snap.cards.is_empty() {
-            bar = bar.child(
-                Button::new("term-cards")
-                    .small()
-                    .label(format!(
-                        "{} card{}",
-                        snap.cards.len(),
-                        if snap.cards.len() == 1 { "" } else { "s" }
-                    ))
-                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_cards(acx))),
-            );
-        }
         if snap.session_prompt {
             bar = bar
                 .child(div().w(px(220.0)).child(Input::new(&snap.session_input)))
@@ -337,6 +334,22 @@ impl TerminalWindow {
                         })),
                 );
         }
+        let open: Vec<&Card> = snap.cards.iter().filter(|c| c.is_open()).collect();
+        let decisions = open.iter().filter(|c| c.kind == CardKind::Decision).count();
+        let label = match (open.len(), decisions) {
+            (0, _) => "Cards".to_owned(),
+            (n, 0) => format!("{n} card{}", if n == 1 { "" } else { "s" }),
+            (n, d) => format!("{n} card{} ({d} to decide)", if n == 1 { "" } else { "s" }),
+        };
+        bar = bar.child(
+            div().ml_auto().child(
+                Button::new("term-cards")
+                    .small()
+                    .label(label)
+                    .selected(snap.cards_open)
+                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_cards(acx))),
+            ),
+        );
         bar.into_any_element()
     }
 
@@ -516,44 +529,6 @@ impl TerminalWindow {
             )
             .child(buttons)
             .into_any_element()
-    }
-
-    /// The open cards with one button per option (the full card UI comes later).
-    fn render_cards(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
-        let mut col = div()
-            .flex()
-            .flex_none()
-            .flex_col()
-            .gap_2()
-            .p_2()
-            .max_h(px(260.0))
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(cx.theme().border);
-        for card in &snap.cards {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().min_w_0().text_sm().child(card.title.clone()));
-            for option in &card.options {
-                let (id, key) = (card.id.clone(), option.key.clone());
-                row = row.child(
-                    Button::new(SharedString::from(format!(
-                        "card-{}-{}",
-                        card.id, option.key
-                    )))
-                    .small()
-                    .label(option.label.clone())
-                    .on_click(self.on::<ClickEvent>(move |a, _, acx| {
-                        a.resolve_card_option(&id, &key, acx);
-                    })),
-                );
-            }
-            col = col.child(row);
-        }
-        col.into_any_element()
     }
 
     fn render_node(
@@ -803,15 +778,13 @@ impl Render for TerminalWindow {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
             )
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(toolbar)
             .children(self.render_chips(&snap, cx))
-            .children(
-                (snap.cards_open && !snap.cards.is_empty()).then(|| self.render_cards(&snap, cx)),
-            )
             .child(div().flex_1().min_h_0().child(tree));
         if let Some(n) = &snap.notice {
             col = col.child(
@@ -825,6 +798,16 @@ impl Render for TerminalWindow {
                     .border_color(cx.theme().border)
                     .child(n.clone()),
             );
+        }
+        if snap.cards_open {
+            // The cards popover hangs under the badge at the toolbar's right end.
+            col = col.child(deferred(
+                div()
+                    .absolute()
+                    .top(px(38.0))
+                    .right(px(8.0))
+                    .child(self.cards_panel.clone()),
+            ));
         }
         col
     }

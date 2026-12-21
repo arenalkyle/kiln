@@ -1,6 +1,7 @@
 //! Kiln core: domain, Workspace store and Settings. No UI, no `gpui`.
 
 pub mod activity;
+pub mod attach;
 pub mod cards;
 pub mod dirs;
 pub mod drift;
@@ -13,10 +14,12 @@ pub mod layout;
 pub mod md;
 pub mod primer;
 pub mod proc;
+pub mod result;
 pub mod session;
 pub mod settings;
 pub mod terminal;
 pub mod ticket;
+pub mod ticket_prefs;
 pub mod ui_state;
 pub mod validate;
 pub mod windows;

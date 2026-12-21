@@ -25,7 +25,7 @@ use kiln_core::git::overview::{Overview, Reuse, SessionRow, session_overview, ti
 use kiln_core::git::report::{RepoDiff, SessionDiff};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
-use kiln_core::session::{SessionRecord, SessionState, short_id};
+use kiln_core::session::{Binding, SessionRecord, SessionState, short_id};
 use kiln_core::{Dirs, Workspace};
 
 use crate::sidebar::TicketsSidebar;
@@ -635,6 +635,49 @@ impl DiffPanel {
 
     // ---- rendering ----
 
+    /// The selected entry is an ended Session whose result can be attached to its Working Doc.
+    pub fn can_attach(&self) -> bool {
+        let Some(Sel::Session(id)) = &self.selected else {
+            return false;
+        };
+        self.overview
+            .sessions
+            .iter()
+            .find(|r| r.record.id == *id)
+            .is_some_and(|r| {
+                r.record.state == SessionState::Ended && r.record.binding != Binding::Scratch
+            })
+    }
+
+    /// "Attach result": appends the selected Session's final message to its Working Doc.
+    pub fn attach_result(&mut self, cx: &mut Context<Self>) {
+        let Some(Sel::Session(id)) = self.selected.clone() else {
+            return;
+        };
+        let outcome = kiln_core::index::Index::open(&self.ws, &self.dirs)
+            .and_then(|index| kiln_core::attach::attach_session(&index, &self.dirs, &id));
+        match outcome {
+            Ok((a, _)) => {
+                let name = a
+                    .path
+                    .strip_prefix(self.ws.root())
+                    .unwrap_or(&a.path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                self.notice = Some(if a.already {
+                    format!("The result is already in {name}.")
+                } else if a.redirected {
+                    format!("Result attached to {name} (the Working Doc is not markdown).")
+                } else {
+                    format!("Result attached to {name}.")
+                });
+                self.error = None;
+            }
+            Err(e) => self.error = Some(format!("Could not attach the result: {e}")),
+        }
+        cx.notify();
+    }
+
     fn render_session_row(&self, id: Sel, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected = self.selected.as_ref() == Some(&id);
@@ -943,6 +986,14 @@ impl Render for DiffPanel {
                         })),
                 ),
         };
+        if self.can_attach() {
+            bar = bar.child(
+                Button::new("panel-attach")
+                    .xsmall()
+                    .label("Attach result")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.attach_result(cx))),
+            );
+        }
         bar = bar.child(
             Button::new("panel-refresh")
                 .xsmall()

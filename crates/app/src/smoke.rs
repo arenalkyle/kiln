@@ -27,6 +27,10 @@ use crate::ui::has_painted;
 /// Enter key as the shell receives it.
 const CR: &str = "\r";
 
+/// The final message of the result-card step's fake agent (a JSON string body: `\n` is a newline).
+const SMOKE_RESULT: &str =
+    r"Smoke final message.\n\nSecond paragraph.\n\nThird.\n\nFourth.\n\nFifth.";
+
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Scratch dirs for a smoke run: a fresh folder under `KILN_CONFIG_DIR` / `KILN_DATA_DIR` when
@@ -446,6 +450,7 @@ pub fn agent_child() -> ! {
         }
     }
     let tools = args.iter().any(|a| a == "--smoke-tools");
+    let result = args.iter().any(|a| a == "--smoke-result");
     let work_dir = std::env::current_dir().unwrap_or_default();
     if tools {
         // Like an agent that reads a.txt, edits b.txt, writes a new c.txt and searches.
@@ -505,7 +510,13 @@ pub fn agent_child() -> ! {
         );
         call("Grep", r#"{"pattern":"needle"}"#.to_owned(), "{}");
     }
-    payloads.push(format!(r#"{{{base},"hook_event_name":"Stop"}}"#));
+    if result {
+        payloads.push(format!(
+            r#"{{{base},"hook_event_name":"Stop","last_assistant_message":"{SMOKE_RESULT}"}}"#
+        ));
+    } else {
+        payloads.push(format!(r#"{{{base},"hook_event_name":"Stop"}}"#));
+    }
     payloads.push(format!(
         r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#
     ));
@@ -1155,6 +1166,7 @@ async fn sessions(
     drift(cx, &area, env, ws_root).await;
     working_docs(cx, &area, env, ws_root).await;
     git_snapshots(cx, view, &area, env, ws_root).await;
+    result_cards(cx, view, &area, env, ws_root).await;
 }
 
 /// Step 8, Primer and drift: a Ticket Session's agent gets the Primer at `SessionStart`, then
@@ -1410,5 +1422,233 @@ async fn working_docs(
         fail("doc.md should win over doc.html");
     }
 
+    area.update(cx, |a, acx| a.close_all(acx));
+}
+
+/// Step 11, result cards (8.1): a Ticket with result cards on gets an Info card when its Session
+/// ends (next to a Decision drift card), the panel lists Decisions first and condenses the Info
+/// body, resolving the Decision works from the panel, and attaching the result appends a section
+/// to the Working Doc without touching the bytes before it.
+async fn result_cards(
+    cx: &mut AsyncWindowContext,
+    view: &Entity<AppView>,
+    area: &Entity<TerminalArea>,
+    env: &SmokeEnv,
+    ws_root: &Path,
+) {
+    use crate::cards_model::CardFilter;
+    use crate::cards_panel::CardCmd;
+    use kiln_core::cards::CardKind;
+    use kiln_core::result::is_result;
+
+    let repo = env.root.join("smoke-result-repo");
+    fs::create_dir_all(&repo).unwrap_or_else(|e| fail(&e.to_string()));
+    fs::write(repo.join("tracked.txt"), "one\n").unwrap_or_else(|e| fail(&e.to_string()));
+    let in_git = git_ok(&repo, &["init", "-q"])
+        && git_ok(&repo, &["add", "-A"])
+        && git_ok(&repo, &["commit", "-q", "-m", "init"]);
+    let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
+    let key = workspace_key_of(&ws);
+    let ticket = create_ticket(&ws, "Smoke result", None).unwrap_or_else(|e| fail(&e.to_string()));
+    let other = create_ticket(&ws, "Smoke other", None).unwrap_or_else(|e| fail(&e.to_string()));
+    let tid = ticket.id.to_string();
+    let doc = ws.tickets_dir().join(&tid).join("doc.md");
+    fs::create_dir_all(doc.parent().unwrap_or(ws_root)).unwrap_or_else(|e| fail(&e.to_string()));
+    let original = "# Smoke result\r\n\r\nmy own notes, no final newline";
+    fs::write(&doc, original).unwrap_or_else(|e| fail(&e.to_string()));
+    // The toggle in the Ticket detail writes the preference file (off by default).
+    let sidebar = view
+        .read_with(cx, |v, _| v.sidebar().cloned())
+        .unwrap_or_else(|| fail("the sidebar is missing"));
+    wait_for(cx, "the Ticket detail", |cx| {
+        sidebar.update(cx, |s, scx| s.open_detail(&tid, scx));
+        sidebar.read_with(cx, |s, _| s.detail_id().as_deref() == Some(tid.as_str()))
+    })
+    .await;
+    if sidebar.read_with(cx, |s, _| s.result_cards()) {
+        fail("result cards must be off by default");
+    }
+    sidebar.update(cx, |s, scx| s.set_result_cards(true, scx));
+    if !kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) {
+        fail("the Result cards toggle was not saved");
+    }
+
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    settings.agent_command = format!(
+        "\"{}\" --smoke-agent {} --smoke-edit --smoke-result",
+        exe.display(),
+        other.id
+    );
+    area.update(cx, |a, _| a.set_cwd(repo.clone()));
+    let id = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.clone()), acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the result Session: {e}")));
+    let id = id.as_str().to_owned();
+
+    // The poll raises the Info card and the drift Decision card; the app list picks them up.
+    wait_for(cx, "the result and drift cards in the app", |cx| {
+        area.read_with(cx, |a, _| {
+            let mine = |c: &&kiln_core::cards::Card| {
+                c.workspace == key && c.session.as_ref().is_some_and(|s| s.as_str() == id)
+            };
+            a.cards().iter().filter(mine).any(is_result)
+                && a.cards()
+                    .iter()
+                    .filter(mine)
+                    .any(|c| c.kind == CardKind::Decision)
+        })
+    })
+    .await;
+    let panel = view
+        .read_with(cx, |v, cx| {
+            v.main_window().map(|w| w.read(cx).cards_panel().clone())
+        })
+        .unwrap_or_else(|| fail("the cards panel is missing"));
+    area.update(cx, |a, acx| a.set_cards_open(true, acx));
+    wait_for(cx, "the cards panel paint", |_| has_painted("cards-panel")).await;
+
+    let views = |cx: &mut AsyncWindowContext| panel.read_with(cx, |p, cx| p.views(cx));
+    let listed = views(cx);
+    let kinds: Vec<CardKind> = listed.iter().map(|v| v.kind).collect();
+    let first_info = kinds.iter().position(|k| *k == CardKind::Info);
+    let last_decision = kinds.iter().rposition(|k| *k == CardKind::Decision);
+    if first_info.zip(last_decision).is_none_or(|(i, d)| d > i) {
+        fail(&format!("Decisions must come before Info cards: {kinds:?}"));
+    }
+    let info = listed
+        .iter()
+        .find(|v| v.kind == CardKind::Info && v.title.contains(&id[..12]))
+        .cloned()
+        .unwrap_or_else(|| fail("the panel does not list the result card"));
+    let decision = listed
+        .iter()
+        .find(|v| v.kind == CardKind::Decision && v.title.contains(&other.id.to_string()))
+        .cloned()
+        .unwrap_or_else(|| fail("the panel does not list the drift card"));
+    let keys: Vec<&str> = decision.options.iter().map(|o| o.key.as_str()).collect();
+    if keys != ["rebind", "keep", "discovered"] {
+        fail(&format!("drift card options: {keys:?}"));
+    }
+    let option_keys: Vec<&str> = info.options.iter().map(|o| o.key.as_str()).collect();
+    if option_keys != ["attach", "dismiss"] || !info.expandable || info.expanded {
+        fail(&format!("result card view: {info:?}"));
+    }
+    if info.body.text.contains("Fifth.") || !info.body.text.starts_with("Smoke final message.") {
+        fail(&format!(
+            "the Info body is not condensed: {:?}",
+            info.body.text
+        ));
+    }
+    let facts = info.facts.clone().unwrap_or_default();
+    let want = if in_git {
+        "2 files changed"
+    } else {
+        "changes unknown"
+    };
+    if !facts.contains(want) {
+        fail(&format!("facts line {facts:?} lacks {want:?}"));
+    }
+    // "Show full" expands in place; filters and the Ticket filter narrow the list.
+    panel.update(cx, |p, cx| {
+        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx)
+    });
+    let expanded = views(cx);
+    let full = expanded
+        .iter()
+        .find(|v| v.id == info.id)
+        .map(|v| v.body.text.clone());
+    if !full.is_some_and(|t| t.contains("Fifth.")) {
+        fail("Show full did not expand the Info card");
+    }
+    panel.update(cx, |p, cx| {
+        p.handle(CardCmd::ToggleExpand(info.id.clone()), cx);
+        p.set_filter(CardFilter::Info, cx);
+    });
+    if views(cx).iter().any(|v| v.kind != CardKind::Info) {
+        fail("the Info filter lists other cards");
+    }
+    panel.update(cx, |p, cx| p.set_filter(CardFilter::Decisions, cx));
+    if views(cx).iter().any(|v| v.kind != CardKind::Decision) {
+        fail("the Decisions filter lists other cards");
+    }
+    panel.update(cx, |p, cx| {
+        p.set_filter(CardFilter::All, cx);
+        p.set_ticket_only(true, cx);
+    });
+    area.update(cx, |a, acx| {
+        a.set_detail_ticket(Some(other.id.to_string()), acx)
+    });
+    if views(cx).iter().any(|v| v.id == info.id) {
+        fail("the Ticket filter still lists another Ticket's card");
+    }
+    area.update(cx, |a, acx| a.set_detail_ticket(Some(tid.clone()), acx));
+    if !views(cx).iter().any(|v| v.id == info.id) {
+        fail("the Ticket filter hides the open Ticket's card");
+    }
+    area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
+    panel.update(cx, |p, cx| p.set_ticket_only(false, cx));
+    println!(
+        "smoke: result Info card and drift Decision card listed (Decisions first, condensed, filters work)"
+    );
+
+    // Resolve the Decision card through the panel, then attach the result from the Info card.
+    panel.update(cx, |p, cx| {
+        p.handle(
+            CardCmd::Option {
+                id: decision.id.clone(),
+                key: "keep".into(),
+            },
+            cx,
+        );
+    });
+    let store = CardStore::new(env.dirs.cards_file());
+    let resolved = |cid: &str| {
+        store
+            .load()
+            .ok()
+            .and_then(|l| l.cards.into_iter().find(|c| c.id == cid))
+            .and_then(|c| c.resolved.map(|r| r.option_key))
+    };
+    if resolved(&decision.id).as_deref() != Some("keep")
+        || views(cx).iter().any(|v| v.id == decision.id)
+    {
+        fail("resolving the drift card from the panel did not work");
+    }
+    panel.update(cx, |p, cx| {
+        p.handle(
+            CardCmd::Option {
+                id: info.id.clone(),
+                key: "attach".into(),
+            },
+            cx,
+        );
+    });
+    if resolved(&info.id).as_deref() != Some("attach") {
+        fail("the result card was not resolved with attach");
+    }
+    let after = fs::read(&doc).unwrap_or_else(|e| fail(&e.to_string()));
+    let text = String::from_utf8_lossy(&after).into_owned();
+    if !after.starts_with(original.as_bytes())
+        || !text[original.len()..].starts_with("\r\n\r\n## Result: Session ")
+        || !text.contains("Smoke final message.")
+        || !text.contains("Fifth.")
+        || !text.contains(want)
+    {
+        fail(&format!("attached Working Doc: {text:?}"));
+    }
+    panel.update(cx, |p, cx| p.set_show_resolved(true, cx));
+    if !views(cx)
+        .iter()
+        .any(|v| v.id == info.id && v.resolved.is_some())
+    {
+        fail("Show resolved does not list the resolved card");
+    }
+    println!(
+        "smoke: drift card resolved from the panel; result attached to doc.md, original bytes intact"
+    );
+    area.update(cx, |a, acx| a.set_cards_open(false, acx));
     area.update(cx, |a, acx| a.close_all(acx));
 }

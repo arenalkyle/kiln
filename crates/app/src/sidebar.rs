@@ -91,6 +91,8 @@ struct Detail {
     doc: Option<WorkingDoc>,
     /// The body (without comments) parsed for the markdown view.
     body: Doc,
+    /// The "Result cards" toggle (a viewing preference kept in local app data).
+    result_cards: bool,
 }
 
 /// The Working Doc of `ticket` if its file exists (or it is a link).
@@ -499,6 +501,7 @@ impl TicketsSidebar {
             return;
         };
         let (tid, path) = (found.id.clone(), found.path.clone());
+        let tid_text = tid.to_string();
         match Ticket::read(&path) {
             Ok(ticket) => {
                 self.selected = Some(tid.to_string());
@@ -509,11 +512,16 @@ impl TicketsSidebar {
                     loaded_title: title.clone(),
                     doc: existing_doc(&self.ws, &ticket),
                     body: Doc::parse(&body_text(ticket.body())),
+                    result_cards: kiln_core::ticket_prefs::TicketPrefs::load(&self.dirs)
+                        .result_cards(&self.ws, &tid_text),
                     ticket,
                     disk_note: false,
                     closing: false,
                     error: None,
                 });
+                let open = tid_text.clone();
+                self.area
+                    .update(cx, |a, acx| a.set_detail_ticket(Some(open), acx));
                 for i in [
                     self.comment.clone(),
                     self.label.clone(),
@@ -532,6 +540,8 @@ impl TicketsSidebar {
 
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
         if self.detail.take().is_some() {
+            self.area
+                .update(cx, |a, acx| a.set_detail_ticket(None, acx));
             self.scroll_to_selected = true;
             self.focus_request = Some(FocusTarget::List);
             cx.notify();
@@ -683,6 +693,24 @@ impl TicketsSidebar {
     }
 
     /// The Done button: asks for a close reason first.
+    /// Turns the "Result cards" toggle of the open Ticket on or off.
+    pub fn set_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(d) = &mut self.detail else { return };
+        match kiln_core::ticket_prefs::set_result_cards(&self.dirs, &self.ws, &d.id.to_string(), on)
+        {
+            Ok(()) => {
+                d.result_cards = on;
+                d.error = None;
+            }
+            Err(e) => d.error = Some(format!("Could not save the preference: {e}")),
+        }
+        cx.notify();
+    }
+
+    pub fn result_cards(&self) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.result_cards)
+    }
+
     pub fn begin_close(&mut self, cx: &mut Context<Self>) {
         if let Some(d) = &mut self.detail
             && d.ticket.state != State::Done
@@ -1197,6 +1225,16 @@ impl TicketsSidebar {
             );
         }
         col = col.child(prio);
+
+        // Result cards: an Info card with the agent's final message when a Session ends.
+        col = col.child(
+            Checkbox::new("result-cards")
+                .label("Result cards")
+                .checked(d.result_cards)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.set_result_cards(*checked, cx);
+                })),
+        );
 
         // Labels.
         let mut labels = div().flex().flex_wrap().items_center().gap_1();

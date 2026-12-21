@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use kiln_core::validate::{check_external_prefixes, parse_retention_days, validate_settings};
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
@@ -37,6 +38,7 @@ pub struct SettingsView {
     retention: Entity<InputState>,
     worktrees: Entity<InputState>,
     reviewer: ReviewerCli,
+    scratch_result_cards: bool,
     rows: Vec<Row>,
     errors: HashMap<String, String>,
     banner: Option<String>,
@@ -65,6 +67,7 @@ impl SettingsView {
                     .placeholder("Default: <repo>.worktrees beside the repository")
             }),
             reviewer: settings.reviewer_cli,
+            scratch_result_cards: settings.scratch_result_cards,
             rows: Vec::new(),
             errors: HashMap::new(),
             banner: None,
@@ -74,6 +77,11 @@ impl SettingsView {
             view.add_row(&p.prefix, &p.url_template, window, cx);
         }
         view
+    }
+
+    pub fn set_scratch_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.scratch_result_cards = on;
+        cx.notify();
     }
 
     pub fn set_agent_command(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,6 +172,7 @@ impl SettingsView {
         s.workspace_path = self.workspace_path.clone();
         s.agent_command = self.agent.read(cx).value().trim().to_string();
         s.reviewer_cli = self.reviewer;
+        s.scratch_result_cards = self.scratch_result_cards;
         s.worktrees_dir = self.worktrees.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
@@ -320,6 +329,18 @@ impl Render for SettingsView {
                     div().w(px(120.0)).child(Input::new(&self.retention)),
                     None,
                     self.err("done_retention_days"),
+                    cx,
+                ))
+                .child(field(
+                    "Scratch result cards",
+                    Checkbox::new("scratch-result-cards")
+                        .label("Raise a result card when a Scratch Session ends")
+                        .checked(self.scratch_result_cards)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_scratch_result_cards(*checked, cx);
+                        })),
+                    Some("Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail."),
+                    None,
                     cx,
                 ))
                 .child(field(

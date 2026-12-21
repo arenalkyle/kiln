@@ -246,6 +246,11 @@ impl AppView {
         }
     }
 
+    /// The main window's view (its cards popover is reachable through it).
+    pub fn main_window(&self) -> Option<&Entity<TerminalWindow>> {
+        self.main_terminals.as_ref()
+    }
+
     pub fn terminals(&self) -> Option<&Entity<TerminalArea>> {
         self.terminals.as_ref()
     }

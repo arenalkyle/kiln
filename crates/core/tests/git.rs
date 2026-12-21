@@ -607,3 +607,65 @@ fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context(
     let missing = load_patch(&index, &DiffTarget::session(&first, "nope.txt")).unwrap();
     assert!(matches!(missing, PatchLoad::Unavailable(_)));
 }
+
+#[test]
+fn a_result_card_says_how_many_files_the_session_changed() {
+    let w = world();
+    let dir = repo(w.tmp.path(), "proj");
+    let mut index = w.index();
+    kiln_core::ticket::create_ticket(&w.env.ws, "T", None).unwrap();
+    index.sync().unwrap();
+    kiln_core::ticket_prefs::set_result_cards(&w.env.dirs, &w.env.ws, "kiln-1", true).unwrap();
+    let id = w.start(Binding::Ticket("kiln-1".into()), &dir);
+    let log = w.env.dirs.events_dir().join(format!("{id}.jsonl"));
+    let hook = |payload: &str| {
+        let line = format!(
+            "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{id}\",\"payload\":{payload}}}\n",
+            kiln_core::events::format_ts(OffsetDateTime::now_utc())
+        );
+        append_line(&log, &line).unwrap();
+    };
+    hook(r#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#);
+    fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    fs::write(dir.join("fresh.txt"), "fresh\n").unwrap();
+    hook(r#"{"hook_event_name":"Stop","last_assistant_message":"Edited two files."}"#);
+    w.end(&mut index, &id);
+    let log = CardStore::new(w.env.dirs.cards_file()).load().unwrap();
+    let card = log
+        .cards
+        .iter()
+        .find(|c| kiln_core::result::is_result(c))
+        .expect("a result card");
+    let facts = card.meta["facts"].as_str().unwrap();
+    assert!(facts.contains("2 files changed (+3 -0)"), "{facts}");
+    assert!(facts.ends_with("exit 0"), "{facts}");
+    assert_eq!(card.body_md, "Edited two files.");
+
+    // A Session that changed nothing says so.
+    let quiet = w.start(Binding::Ticket("kiln-1".into()), &dir);
+    let qlog = w.env.dirs.events_dir().join(format!("{quiet}.jsonl"));
+    append_line(
+        &qlog,
+        &format!(
+            "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{quiet}\",\"payload\":{{\"hook_event_name\":\"Stop\",\"last_assistant_message\":\"Nothing to do.\"}}}}\n",
+            kiln_core::events::format_ts(OffsetDateTime::now_utc())
+        ),
+    )
+    .unwrap();
+    w.end(&mut index, &quiet);
+    let log = CardStore::new(w.env.dirs.cards_file()).load().unwrap();
+    let card = log
+        .cards
+        .iter()
+        .find(|c| {
+            kiln_core::result::is_result(c)
+                && c.session.as_ref().is_some_and(|s| s.as_str() == quiet)
+        })
+        .expect("a second result card");
+    assert!(
+        card.meta["facts"]
+            .as_str()
+            .unwrap()
+            .contains("no code changes")
+    );
+}

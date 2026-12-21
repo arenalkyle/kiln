@@ -59,6 +59,8 @@ pub struct SyncOptions {
     pub drift: bool,
     /// Take end snapshots of Sessions that ended, and raise shared-checkout cards.
     pub git: bool,
+    /// Raise result Info cards for Sessions that ended (see [`crate::result`]).
+    pub results: bool,
 }
 
 impl Default for SyncOptions {
@@ -70,6 +72,7 @@ impl Default for SyncOptions {
             alive: proc::is_alive,
             drift: true,
             git: true,
+            results: true,
         }
     }
 }
@@ -257,6 +260,9 @@ impl Index {
                 report.updated += again.updated;
             }
             cards.extend(crate::git::shared::raise(self, dirs)?);
+        }
+        if opts.results {
+            cards.extend(crate::result::raise(self, dirs, opts.now)?);
         }
         self.ensure_stubs(&report.externals);
         Ok((report, cards))

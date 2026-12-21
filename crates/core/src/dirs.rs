@@ -73,6 +73,11 @@ impl Dirs {
         self.data.join("cards.jsonl")
     }
 
+    /// Per-Ticket viewing preferences (result cards): see `docs/FORMATS.md`, "Ticket prefs file".
+    pub fn ticket_prefs_file(&self) -> PathBuf {
+        self.data.join("ticket_prefs.json")
+    }
+
     /// Small UI state (sidebar width and collapsed flag): see `docs/FORMATS.md`, "UI state file".
     pub fn ui_state_file(&self) -> PathBuf {
         self.data.join("ui.json")

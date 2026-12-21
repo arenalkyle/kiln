@@ -25,7 +25,10 @@
 | `session list [--json]` | This Workspace's Sessions, newest first. |
 | `session show <session> [--json]` | One Session with a summary of its events. |
 | `session events <session> [--json]` | Every event of a Session, in log order. |
-| `cards list [--open\|--all] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all. Reads new Session events first, so drift cards are up to date. |
+| `session result <session> [--json]` | The agent's final message of a Session (what a result card shows): the last main-agent `Stop` payload's `last_assistant_message`, else the transcript's last assistant text. Exit 1 when there is none. |
+| `session attach <session> [--json]` | Appends that message and a facts line to the Session's Ticket's Working Doc as `## Result: Session <short id> (<date time>)` (to `results.md` beside an HTML or URL Working Doc; see `docs/FORMATS.md`, "Working Doc"). Needs an ended, non-Scratch Session. Resolves the Session's open result card with `attach`. Attaching twice writes once. |
+| `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default off). |
+| `cards list [--open\|--all] [--kind decision\|info] [--ticket <ID>] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all, optionally of one kind or about one Ticket or External ID (case-insensitive). Reads new Session events first, so drift and result cards are up to date. |
 | `cards show <card> [--json]` | One card (ID or unique prefix). |
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
@@ -138,6 +141,10 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 `path` is relative to the repository root (absolute outside it) and `null` for `searched` and `command`, whose `detail` holds the pattern or the first 80 characters of the command. `count` merges consecutive identical steps; `ts` is the first and `last_ts` the last of the run. With `--by-file` it prints `{"session": "...", "files": [{"path": "src/a.rs", "reads": 2, "edits": 1, "last_ts": "...", "last_kind": "edited", "subagent_only": false}]}`.
 
 `git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`. `worktree list --json` prints `{"worktrees": [{"ticket": "kiln-12", "path": "/work/repo.worktrees/kiln-12", "branch": "kiln/kiln-12", "head": "<sha>", "dirty": false}]}`; `worktree remove --json` prints `{"ticket": "kiln-12", "path": "...", "branch": "kiln/kiln-12"}`.
+
+## Result cards
+
+`session result --json` prints `{"session": "<id>", "text": "final message | null", "source": "stop_payload | transcript | null", "facts": "Duration 5m 03s, 1 file changed (+2 -0), exit 0"}`. `session attach --json` prints `{"path": "/ws/tickets/kiln-3/doc.md", "created": false, "redirected": false, "already": false}` (`redirected`: the Working Doc is HTML or a URL, so `path` is `results.md`; `already`: the section was there). `ticket prefs --json` prints `{"id": "kiln-3", "result_cards": true}`; exit 2 when the ID is neither a Ticket nor an External ticket stub. Result cards are `kind: "info"` cards with `meta.type` `session_result` (docs/FORMATS.md, "Cards").
 
 ## Cards
 

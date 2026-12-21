@@ -318,6 +318,8 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// (no further drift cards for that ticket in that Session), `discovered` creates a Ticket
 /// (title: first line of the prompt, at most [`TITLE_CHARS`] characters; `discovered_from` the
 /// bound Ticket) and binds the Session to it. Rebinding writes a `session_rebound` log line.
+/// Result cards (8.1): `attach` appends the result to the Working Doc (see [`crate::attach`]),
+/// `dismiss` only records the call.
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
@@ -332,6 +334,9 @@ pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Resu
             card.id,
             keys.join(", ")
         )));
+    }
+    if crate::result::is_result(&card) && option == "attach" {
+        crate::attach::attach_card(ws, dirs, &card)?;
     }
     if is_drift(&card) {
         let session = card.session.as_ref().map(|s| s.as_str().to_owned());

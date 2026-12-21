@@ -2,6 +2,8 @@
 //! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0.
 
 mod app;
+mod cards_model;
+mod cards_panel;
 mod chips;
 mod diff_panel;
 mod diff_view;
@@ -64,6 +66,7 @@ fn main() {
         cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
         terminal_area::bind_keys(cx);
         sidebar::bind_keys(cx);
+        cards_panel::bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
         cx.open_window(
             WindowOptions {

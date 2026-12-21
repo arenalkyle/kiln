@@ -13,6 +13,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
 | `worktrees_dir` | string path | `""` | Folder for Ticket worktrees (`<dir>/<ticket id>`). Empty means `<repo parent>/<repo name>.worktrees` beside the main checkout. |
+| `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 
 ## Workspace layout
 
@@ -103,6 +104,18 @@ Markdown Working Docs open in a viewer tab beside the terminals. The viewer edit
 - List item at the top level: the item's own text, after the list marker and checkbox and before any nested list.
 - Replacement text keeps the file's line ending (CRLF files stay CRLF). Code blocks, tables, quotes and everything inside a quote are shown but not edited.
 - A write is refused, and the file re-read, when the file changed on disk since the viewer loaded it.
+
+Attaching a Session result (8.1) appends one section to the Working Doc, with an append that never rewrites existing bytes (the file is opened for append):
+
+```
+## Result: Session 01a297f1437c (2026-12-21 10:05)
+
+<the agent's final message, in full>
+
+Duration 5m 03s, 3 files changed (+40 -5), exit 0
+```
+
+The heading carries the Session's 12-digit short ID and the time the Session ended, in UTC. A blank line is added before the heading only as far as needed (none when the file already ends in one), in the file's own line ending (CRLF files stay CRLF). Attaching the same Session again changes nothing (the heading is already there). With no Working Doc, `tickets/<id>/doc.md` (or `external/<ID>/doc.md`) is created first as for "Create Working Doc". When the Working Doc is HTML or a URL it is never touched: the section goes to `results.md` beside it (`tickets/<id>/results.md`, `external/<ID>/results.md`), created with `# Results: <title>` when new, and the app and `kiln session attach` report that path. A Scratch Session has no Working Doc, so it cannot attach.
 
 HTML Working Docs open in a webview window of a helper process of the same binary (`kiln-desktop --webview-window <file>`, ADR-0003). `external/<ID>/doc.md|html` is the Working Doc of an External ticket (no override key).
 
@@ -311,6 +324,19 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - `kind`: `decision` (needs a call) or `info`. `session` and `ticket` may be `null`. `meta` is opaque to the store (`null` when unused).
 - Drift cards (`meta.type` `drift`) offer `rebind` (append `session_rebound` to the Session's log with the other ticket), `keep` (no log line; no further drift cards for that ticket in that Session) and `discovered` (create a Ticket whose title is the first line of the prompt, at most 80 characters, with `discovered_from` the bound Ticket when it is a Workspace Ticket, then `session_rebound` to it). `meta.source` is `prompt`, `branch` or `command`; `hint` is the prompt's first line, the branch or the command. The side effect runs first and the `card_resolved` line is written after it, so a crash in between leaves the card open.
 
+### Session result cards
+
+An Info card with `meta.type` `session_result`, raised by a sync (app or CLI) for a Session of the Workspace that has ended, ran at least one agent event, ended less than 24 hours ago and has result cards on, and that has no result card yet (open or resolved). Sub-agents never get cards: only main-agent events count. The Session's start-time Ticket toggle is read at that moment: Ticket or External ticket Sessions follow `ticket_prefs.json` (by the Session's binding), Scratch Sessions the `scratch_result_cards` Setting. Off is the default everywhere. Rebuilding the index raises no new cards (the existing ones are found by Session).
+
+- `title`: `Session <12-digit short ID> finished: <Ticket or External ID | Scratch>`. `session` and `ticket` (the ID, `null` for Scratch) are set.
+- `body_md`: the Session's final assistant message, at most 20,000 characters (a longer text is cut and ends with `[N more characters not shown]`); with no message, `The agent left no final message.`. Nothing else is summarised: the card does no LLM work.
+- `options`: `attach` (append to the Working Doc, see Working Doc; only when a message exists and the Session is not Scratch) and `dismiss` (records the call only).
+- `meta`: `{"type":"session_result","binding":{...},"facts":"Duration 5m 03s, 3 files changed (+40 -5), exit 0","has_text":true,"source":"stop_payload|transcript|null","truncated":false,"ended":"<RFC 3339>","exit_code":0|null}`.
+
+The final message is the `last_assistant_message` of the last main-agent `Stop` payload in the Session's event log when it has one. Otherwise the transcript is read: `transcript_path` of the last main-agent `Stop` or `SessionEnd` payload, a Claude Code JSONL file of which only the last 1 MiB is read. The last `assistant` line (not `isSidechain`) with `text` parts gives the message (its text parts joined by a blank line; thinking and tool calls are ignored). Lines that do not parse, including a partly written first or last line, are skipped. `attach` reads the whole message again from the log (the card keeps at most 20,000 characters), falling back to the card's text.
+
+The facts line is `Duration <42s | 5m 03s | 1h 02m>`, then `N file(s) changed (+added -removed)` from the start and end snapshots, `no code changes` when that diff is empty (normal) or `changes unknown (no snapshots)` outside git, then `exit <code>` (the terminal's exit code) or `ended (<reason>)`.
+
 ### Shared-checkout cards
 
 When two running Sessions of a Workspace have the same working tree root in their start snapshots, one Decision card is raised for the pair (never again for that pair, whatever the resolution), titled `Sessions <id12> and <id12> share the checkout <path>`, with options `worktree` (start the newer one in a worktree next time; records the intent only) and `ignore`. `meta` is `{"type":"shared_checkout","repo":"/work/repo","sessions":["<older id>","<newer id>"]}`; `session` is the newer Session. Header chips of both Sessions show a warning while the card is open. Linked worktrees are different working trees, so they never raise it; Scratch Sessions count.
@@ -358,6 +384,26 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 - Diff tab (version 4): `{ "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } }` shows one file's diff in a Session; `{ "diff": { "ticket": "kiln-7", "repo": "/work/repo", "file": "src/b.txt" } }` shows it in the whole-Ticket diff (`repo` only when needed, `ticket` is ignored when `session` is present). Such a tab has no terminal either. Loading a layout opens the tab and loads the patch again (a running Session's patch is "so far"); a Session whose snapshots were pruned, or a file the diff no longer contains, shows the reason in the tab.
 - Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
 - Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.
+
+## Ticket prefs file
+
+`<local app data>/ticket_prefs.json` (`KILN_DATA_DIR` overrides the data folder): per-Ticket viewing preferences of this machine. They are not part of the Ticket and never touch its file. Written atomically (temp file and rename), keeping keys this build does not know.
+
+```json
+{
+  "v": 1,
+  "workspaces": {
+    "9f3a1c0d5b7e2a64": {
+      "kiln-3": { "result_cards": true },
+      "ux-692": { "result_cards": true }
+    }
+  }
+}
+```
+
+- `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty (every toggle off) and is replaced by the next write.
+- `workspaces` is keyed by the 16-hex-digit hash of the canonical Workspace path (the name of its index file, `index/<hash>.sqlite`), then by the lower-cased Ticket or External ticket ID.
+- `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
 
 ## UI state file
 

@@ -341,6 +341,7 @@ fn opts(live: Option<HashSet<u64>>, alive: fn(u32) -> bool, minutes: u64) -> Syn
         alive,
         drift: true,
         git: false,
+        results: true,
     }
 }
 

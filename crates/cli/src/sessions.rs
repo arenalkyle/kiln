@@ -30,6 +30,18 @@ pub enum SessionCmd {
         #[arg(long)]
         json: bool,
     },
+    /// The agent's final message of a Session (what a result card shows).
+    Result {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Append a Session's result to its Ticket's Working Doc (`results.md` for HTML or links).
+    Attach {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 pub fn run(mut s: Session, dirs: &Dirs, cmd: SessionCmd) -> Result<()> {
@@ -38,6 +50,8 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: SessionCmd) -> Result<()> {
         SessionCmd::List { json } => list(&s, json),
         SessionCmd::Show { id, json } => show(&s, dirs, &id, json),
         SessionCmd::Events { id, json } => events(&s, dirs, &id, json),
+        SessionCmd::Result { id, json } => result(&s, dirs, &id, json),
+        SessionCmd::Attach { id, json } => attach(&s, dirs, &id, json),
     }
 }
 
@@ -209,5 +223,47 @@ fn events(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     if tail.skipped > 0 {
         eprintln!("note: {} unreadable log lines skipped", tail.skipped);
     }
+    Ok(())
+}
+
+fn result(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let r = s.index.session(id)?;
+    let log = dirs.events_dir().join(format!("{}.jsonl", r.id));
+    let found = kiln_core::result::extract_from_log(&log);
+    if json {
+        return print_json(&json!({
+            "session": r.id,
+            "text": found.as_ref().map(|f| f.text.clone()),
+            "source": found.as_ref().map(|f| f.source.as_str()),
+            "facts": kiln_core::result::facts_for(&s.index, &r),
+        }));
+    }
+    match found {
+        Some(f) => {
+            println!("{}", f.text);
+            Ok(())
+        }
+        None => anyhow::bail!("Session {} left no final message", r.id),
+    }
+}
+
+fn attach(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let (a, _) = kiln_core::attach::attach_session(&s.index, dirs, id)?;
+    if json {
+        return print_json(&json!({
+            "path": a.path,
+            "created": a.created,
+            "redirected": a.redirected,
+            "already": a.already,
+        }));
+    }
+    let what = if a.already {
+        "already attached to"
+    } else if a.redirected {
+        "attached to (Working Doc is not markdown)"
+    } else {
+        "attached to"
+    };
+    println!("{what} {}", a.path.display());
     Ok(())
 }

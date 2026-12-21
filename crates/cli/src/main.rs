@@ -58,6 +58,11 @@ enum Command {
     Comment(tickets::CommentArgs),
     /// Mark a Ticket Done with a reason.
     Close(tickets::CloseArgs),
+    /// Per-Ticket viewing preferences kept on this machine.
+    Ticket {
+        #[command(subcommand)]
+        command: tickets::TicketCmd,
+    },
     /// Agent Sessions and their event logs.
     Session {
         #[command(subcommand)]
@@ -178,6 +183,10 @@ fn run(cli: Cli) -> Result<()> {
                 Command::Close(a) => tickets::close(&mut session, a)?,
                 _ => {}
             }
+        }
+        Command::Ticket { command } => {
+            let session = tickets::Session::open(cli.workspace, &dirs)?;
+            tickets::prefs(&session, &dirs, command)?;
         }
         Command::Session { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;

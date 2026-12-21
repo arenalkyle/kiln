@@ -20,6 +20,12 @@ pub enum CardsCmd {
         /// Open and resolved cards.
         #[arg(long)]
         all: bool,
+        /// Only cards of this kind.
+        #[arg(long, value_parser = ["decision", "info"])]
+        kind: Option<String>,
+        /// Only cards about this Ticket or External ticket ID (case-insensitive).
+        #[arg(long)]
+        ticket: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -64,12 +70,26 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
     let key = workspace_key_of(&s.ws);
     let store = CardStore::new(dirs.cards_file());
     match cmd {
-        CardsCmd::List { all, json, .. } => {
+        CardsCmd::List {
+            all,
+            kind,
+            ticket,
+            json,
+            ..
+        } => {
             let log = store.load()?;
             let cards: Vec<&Card> = log
                 .cards
                 .iter()
                 .filter(|c| c.workspace == key && (all || c.is_open()))
+                .filter(|c| kind.as_deref().is_none_or(|k| c.kind.as_str() == k))
+                .filter(|c| {
+                    ticket.as_deref().is_none_or(|t| {
+                        c.ticket
+                            .as_deref()
+                            .is_some_and(|x| x.eq_ignore_ascii_case(t.trim()))
+                    })
+                })
                 .collect();
             if json {
                 let items = cards

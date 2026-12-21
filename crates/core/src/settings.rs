@@ -52,6 +52,8 @@ pub struct Settings {
     pub external_prefixes: Vec<ExternalPrefix>,
     /// Folder for Ticket worktrees; empty means `<repo parent>/<repo name>.worktrees`.
     pub worktrees_dir: String,
+    /// Raise a result Info card when a Scratch Session ends (off by default).
+    pub scratch_result_cards: bool,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -67,6 +69,7 @@ impl Default for Settings {
             done_retention_days: 30,
             external_prefixes: Vec::new(),
             worktrees_dir: String::new(),
+            scratch_result_cards: false,
             extra: toml::Table::new(),
         }
     }

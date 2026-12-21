@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, Subcommand};
 use kiln_core::index::{Index, IndexedTicket, ListQuery};
 use kiln_core::ticket::{
     Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
@@ -472,4 +472,48 @@ pub fn exit_code(e: &anyhow::Error) -> u8 {
         Some(Error::TicketNotFound(_) | Error::SessionNotFound(_) | Error::CardNotFound(_)) => 2,
         _ => 1,
     }
+}
+
+#[derive(Subcommand)]
+pub enum TicketCmd {
+    /// Show or change a Ticket's (or External ticket's) preferences.
+    Prefs {
+        /// Ticket ID (prefix and case allowed) or External ticket ID with a stub.
+        id: String,
+        /// Raise an Info card with the final message when a Session on it ends.
+        #[arg(long, value_parser = ["on", "off"])]
+        result_cards: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// The ID a preference is stored under: the Ticket's, else an External ticket's.
+fn pref_id(s: &Session, text: &str) -> Result<String> {
+    match s.index.resolve(text) {
+        Ok(t) => Ok(t.id.to_string()),
+        Err(Error::TicketNotFound(_)) => match s.index.external(text.trim())? {
+            Some(e) => Ok(e.id),
+            None => Err(Error::TicketNotFound(text.to_owned()).into()),
+        },
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn prefs(s: &Session, dirs: &Dirs, cmd: TicketCmd) -> Result<()> {
+    let TicketCmd::Prefs {
+        id,
+        result_cards,
+        json,
+    } = cmd;
+    let id = pref_id(s, &id)?;
+    if let Some(v) = result_cards {
+        kiln_core::ticket_prefs::set_result_cards(dirs, &s.ws, &id, v == "on")?;
+    }
+    let on = kiln_core::ticket_prefs::TicketPrefs::load(dirs).result_cards(&s.ws, &id);
+    if json {
+        return print_json(&json!({"id": id, "result_cards": on}));
+    }
+    println!("{id}: result cards {}", if on { "on" } else { "off" });
+    Ok(())
 }

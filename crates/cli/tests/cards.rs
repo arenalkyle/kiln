@@ -153,3 +153,98 @@ fn a_drift_card_is_listed_shown_and_resolved() {
         Some(1)
     );
 }
+
+fn hook_line(e: &Env, payload: &str) {
+    let log = e.dirs.events_dir().join(format!("{S}.jsonl"));
+    let line = format!(
+        "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{S}\",\"payload\":{payload}}}\n",
+        format_ts(OffsetDateTime::now_utc())
+    );
+    append_line(&log, &line).unwrap();
+}
+
+#[test]
+fn result_cards_toggle_list_filters_result_and_attach() {
+    let e = env();
+    seed(&e);
+    hook_line(
+        &e,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"Fixed it.\n\nSee the diff."}"#,
+    );
+    hook_line(&e, r#"{"hook_event_name":"SessionEnd","reason":"other"}"#);
+
+    // Off by default: only the drift card exists.
+    let prefs = json(&kiln(&e, &["ticket", "prefs", "KILN-1", "--json"]));
+    assert_eq!(prefs["result_cards"], false);
+    assert_eq!(prefs["id"], "kiln-1");
+    let all = json(&kiln(&e, &["cards", "list", "--all", "--json"]));
+    assert_eq!(all["cards"].as_array().unwrap().len(), 1);
+
+    let on = json(&kiln(
+        &e,
+        &[
+            "ticket",
+            "prefs",
+            "kiln-1",
+            "--result-cards",
+            "on",
+            "--json",
+        ],
+    ));
+    assert_eq!(on["result_cards"], true);
+    assert_eq!(
+        kiln(&e, &["ticket", "prefs", "kiln-9"]).status.code(),
+        Some(2)
+    );
+
+    let info = json(&kiln(
+        &e,
+        &[
+            "cards", "list", "--kind", "info", "--ticket", "KILN-1", "--json",
+        ],
+    ));
+    let cards = info["cards"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["kind"], "info");
+    assert_eq!(cards[0]["body_md"], "Fixed it.\n\nSee the diff.");
+    assert_eq!(cards[0]["meta"]["type"], "session_result");
+    let decisions = json(&kiln(
+        &e,
+        &["cards", "list", "--kind", "decision", "--json"],
+    ));
+    assert_eq!(decisions["cards"].as_array().unwrap().len(), 1);
+    let none = json(&kiln(
+        &e,
+        &["cards", "list", "--ticket", "kiln-2", "--json"],
+    ));
+    assert!(none["cards"].as_array().unwrap().is_empty());
+
+    let r = json(&kiln(&e, &["session", "result", S, "--json"]));
+    assert_eq!(r["text"], "Fixed it.\n\nSee the diff.");
+    assert_eq!(r["source"], "stop_payload");
+    let plain = kiln(&e, &["session", "result", S]);
+    assert_eq!(
+        String::from_utf8_lossy(&plain.stdout).trim_end(),
+        "Fixed it.\n\nSee the diff."
+    );
+
+    let a = json(&kiln(&e, &["session", "attach", S, "--json"]));
+    assert_eq!(a["created"], true);
+    let doc = e.ws.tickets_dir().join("kiln-1").join("doc.md");
+    let text = std::fs::read_to_string(&doc).unwrap();
+    assert!(
+        text.starts_with("# First\n\n## Result: Session 0000aaaaaaaa ("),
+        "{text}"
+    );
+    assert!(text.contains("Fixed it.\n\nSee the diff."));
+    // The card is resolved with `attach`.
+    let card = json(&kiln(
+        &e,
+        &["cards", "show", cards[0]["id"].as_str().unwrap(), "--json"],
+    ));
+    assert_eq!(card["resolved"]["option"], "attach");
+    // Attaching again writes nothing.
+    let again = json(&kiln(&e, &["session", "attach", S, "--json"]));
+    assert_eq!(again["already"], true);
+    assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
+}

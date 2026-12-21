@@ -281,8 +281,10 @@ pub struct TerminalArea {
     pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
     session_labels: HashMap<TerminalId, String>,
-    /// Open cards of the Workspace, as of the last poll.
+    /// Cards of the Workspace as of the last poll: every open one and the latest resolved ones.
     cards: Vec<Card>,
+    /// The Ticket open in the sidebar's detail view (the cards panel can filter by it).
+    detail_ticket: Option<String>,
     /// Every Session in the index, as of the last poll.
     sessions: Vec<SessionRecord>,
     cards_open: bool,
@@ -295,6 +297,30 @@ pub struct TerminalArea {
     opening: HashSet<WindowId>,
     _quit: Subscription,
     _enter: Subscription,
+}
+
+/// Resolved cards kept for the panel's "show resolved" list.
+const RESOLVED_KEPT: usize = 100;
+
+/// Every open card of the Workspace `key` and its latest [`RESOLVED_KEPT`] resolved ones, oldest
+/// first.
+fn recent_cards(store: &CardStore, key: &str) -> kiln_core::Result<Vec<Card>> {
+    let mut mine: Vec<Card> = store
+        .load()?
+        .cards
+        .into_iter()
+        .filter(|c| c.workspace == key)
+        .collect();
+    let resolved = mine.iter().filter(|c| !c.is_open()).count();
+    let mut drop = resolved.saturating_sub(RESOLVED_KEPT);
+    mine.retain(|c| {
+        if c.is_open() || drop == 0 {
+            return true;
+        }
+        drop -= 1;
+        false
+    });
+    Ok(mine)
 }
 
 /// How often Session events are read.
@@ -345,7 +371,7 @@ impl PollJob {
             .filter_map(|s| Some((s.terminal?, s.binding.label())))
             .collect();
         let key = workspace_key_of(&self.ws);
-        let cards = CardStore::new(self.dirs.cards_file()).open_for(&key).ok()?;
+        let cards = recent_cards(&CardStore::new(self.dirs.cards_file()), &key).ok()?;
         let running: Vec<&SessionRecord> = sessions
             .iter()
             .filter(|s| s.workspace == key && s.state != SessionState::Ended)
@@ -435,6 +461,7 @@ impl TerminalArea {
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
+            detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
             name,
@@ -784,20 +811,59 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// Carries out `option` of the open card `id` and drops it from the list.
+    pub fn set_cards_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.cards_open != open {
+            self.cards_open = open;
+            cx.notify();
+        }
+    }
+
+    /// The Ticket open in the sidebar's detail view.
+    pub fn detail_ticket(&self) -> Option<&str> {
+        self.detail_ticket.as_deref()
+    }
+
+    pub fn set_detail_ticket(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if self.detail_ticket != id {
+            self.detail_ticket = id;
+            cx.notify();
+        }
+    }
+
+    /// Carries out `option` of the open card `id` and marks it resolved in the list.
     pub fn resolve_card_option(&mut self, id: &str, option: &str, cx: &mut Context<Self>) {
         let Some((ws, _)) = self.context.clone() else {
             return;
         };
         match resolve_card(&ws, &self.dirs, id, option) {
-            Ok(_) => {
-                self.cards.retain(|c| c.id != id);
-                self.notice = None;
+            Ok(done) => {
+                if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
+                    c.resolved = done.resolved;
+                }
+                self.notice =
+                    (option == "attach").then(|| "Result attached to the Working Doc.".to_owned());
             }
             Err(e) => self.notice = Some(format!("Could not resolve the card: {e}")),
         }
-        if self.cards.is_empty() {
-            self.cards_open = false;
+        cx.notify();
+    }
+
+    /// "Open" on a card: the Session's tab when it runs here, else the Ticket's detail.
+    pub fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(card) = self.cards.iter().find(|c| c.id == id).cloned() else {
+            return;
+        };
+        if let Some(s) = &card.session
+            && let Some(chip) = self.chips().into_iter().find(|c| c.session == s.as_str())
+        {
+            self.focus_chip(&chip, cx);
+            return;
+        }
+        match &card.ticket {
+            Some(t) => self.open_ticket(t, cx),
+            None => {
+                self.notice = Some("That card has no Ticket or running Session to open.".into())
+            }
         }
         cx.notify();
     }
