@@ -19,5 +19,20 @@ gpui-component = "=1.1.0"
 wry = "0.58"
 tao = "0.38"
 
+# Headless e2e tests (src/e2e.rs). Test builds only.
+[dev-dependencies]
+anyhow.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+# gpui_platform 0.3.0 has no headless renderer or public text system on Windows; this crate has both.
+[target.'cfg(windows)'.dev-dependencies]
+gpui_renderer_wgpu = { version = "=0.3.0", features = ["test-support"] }
+
+# The macOS platform's text system can only be reached on the main thread; tests run off it.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
+
 [lints]
 workspace = true
