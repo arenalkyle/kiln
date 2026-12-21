@@ -3,9 +3,10 @@
 pub mod dirs;
 pub mod error;
 pub mod settings;
+pub mod validate;
 pub mod workspace;
 
 pub use dirs::Dirs;
 pub use error::{Error, Result};
-pub use settings::{ExternalPrefix, ReviewerCli, Settings};
+pub use settings::{DEFAULT_ID_PREFIX, ExternalPrefix, ReviewerCli, Settings};
 pub use workspace::{Workspace, WorkspaceConfig, WorkspaceLock, validate_prefix};

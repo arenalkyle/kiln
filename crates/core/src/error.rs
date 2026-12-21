@@ -16,7 +16,7 @@ pub enum Error {
     #[error("cannot serialize {what}: {message}")]
     Serialize { what: &'static str, message: String },
     #[error(
-        "invalid ID prefix {0:?}: use ASCII letters and digits, starting with a letter (e.g. KLN)"
+        "invalid ID prefix {0:?}: use ASCII letters and digits, starting with a letter (e.g. kiln)"
     )]
     InvalidPrefix(String),
     #[error("not a Kiln Workspace: {} has no .kiln/ folder (run `kiln workspace init`)", .0.display())]

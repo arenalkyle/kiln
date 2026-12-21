@@ -7,7 +7,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `workspace_path` | string path, optional | absent | The Workspace folder. |
-| `id_prefix` | string | `"KLN"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
+| `id_prefix` | string | `"kiln"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
 | `agent_command` | string | `"claude"` | Command run in a Session's terminal. |
 | `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | |
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |

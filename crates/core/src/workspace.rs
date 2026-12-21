@@ -41,6 +41,11 @@ pub struct Workspace {
 }
 
 impl Workspace {
+    /// Whether `path` already has a `.kiln/` marker folder.
+    pub fn has_marker(path: impl AsRef<Path>) -> bool {
+        path.as_ref().join(KILN_DIR).is_dir()
+    }
+
     /// Open an existing Workspace; errors clearly when `.kiln/` is missing.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let root = path.as_ref().to_path_buf();

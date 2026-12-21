@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 
+/// Suggested ID prefix for new Workspaces (matches the `kiln-12` example in the glossary).
+pub const DEFAULT_ID_PREFIX: &str = "kiln";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReviewerCli {
@@ -56,7 +59,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             workspace_path: None,
-            id_prefix: "KLN".into(),
+            id_prefix: DEFAULT_ID_PREFIX.into(),
             agent_command: "claude".into(),
             reviewer_cli: ReviewerCli::None,
             done_retention_days: 30,

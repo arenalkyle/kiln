@@ -1,92 +1,67 @@
-//! `kiln-desktop`: Kiln GPUI app. Minimal shell for 2.1; `--smoke` opens a window, waits for
-//! the first paint, then exits 0 (non-zero after 20 s).
+//! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2); `--smoke` drives them
+//! against scratch dirs and exits 0.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+mod app;
+mod first_run;
+mod settings_view;
+mod smoke;
+mod ui;
 
 use gpui::{
-    App, Bounds, Context, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    App, AppContext, Bounds, KeyBinding, WindowBounds, WindowOptions, prelude::*, px, size,
 };
+use gpui_component::{Root, Theme};
 use gpui_platform::application;
-use kiln_core::{Dirs, Settings};
+use kiln_core::Dirs;
 
-static PAINTS: AtomicUsize = AtomicUsize::new(0);
-const SMOKE_TIMEOUT: Duration = Duration::from_secs(20);
+use crate::app::{AppView, OpenSettings};
 
-struct Shell {
-    workspace: String,
-}
-
-impl Render for Shell {
-    fn render(&mut self, _w: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .bg(rgb(0x1e1e24))
-            .text_color(rgb(0xf0f0f0))
-            .child(div().text_xl().child("Kiln"))
-            .child(self.workspace.clone())
-            .child(
-                gpui::canvas(
-                    |_, _, _| (),
-                    |_, _, _, _| {
-                        PAINTS.fetch_add(1, Ordering::SeqCst);
-                    },
-                )
-                .size_full(),
-            )
-    }
-}
-
-fn load_workspace_label(smoke: bool) -> String {
-    let dirs = if smoke && std::env::var_os(kiln_core::dirs::ENV_CONFIG_DIR).is_none() {
-        let tmp = std::env::temp_dir().join("kiln-smoke");
-        Ok(Dirs::new(tmp.join("config"), tmp.join("data")))
-    } else {
-        Dirs::resolve()
-    };
-    let settings = dirs
-        .and_then(|d| Settings::load_from(&d))
-        .unwrap_or_default();
-    settings
-        .workspace_path
-        .map_or_else(|| "No Workspace".to_string(), |p| p.display().to_string())
-}
+#[cfg(target_os = "macos")]
+const SETTINGS_KEY: &str = "cmd-,";
+#[cfg(not(target_os = "macos"))]
+const SETTINGS_KEY: &str = "ctrl-,";
 
 fn main() {
     let smoke = std::env::args().any(|a| a == "--smoke");
-    let workspace = load_workspace_label(smoke);
+    let smoke_env = smoke.then(smoke::SmokeEnv::new);
+    let dirs = match &smoke_env {
+        Some(env) => env.dirs.clone(),
+        None => Dirs::resolve().unwrap_or_else(|e| {
+            eprintln!("kiln: {e}");
+            std::process::exit(1);
+        }),
+    };
+    if smoke {
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            smoke::fail("overall timeout");
+        });
+    }
     application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(640.0), px(360.0)), cx);
+        gpui_component::init(cx);
+        cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
+        let bounds = Bounds::centered(None, size(px(760.0), px(720.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Shell { workspace }),
+            move |window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+                let view = cx.new(|cx| AppView::new(dirs, window, cx));
+                if let Some(env) = smoke_env {
+                    let v = view.clone();
+                    window
+                        .spawn(cx, async move |cx| {
+                            smoke::run(cx, v, &env).await;
+                            let _ = cx.update(|_, cx| cx.quit());
+                        })
+                        .detach();
+                }
+                cx.new(|cx| Root::new(view, window, cx))
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
-        if smoke {
-            cx.spawn(async move |cx| {
-                let step = Duration::from_millis(50);
-                let mut waited = Duration::ZERO;
-                while waited < SMOKE_TIMEOUT {
-                    cx.background_executor().timer(step).await;
-                    waited += step;
-                    if PAINTS.load(Ordering::SeqCst) > 0 {
-                        println!("SMOKE OK");
-                        cx.update(|cx| cx.quit());
-                        return;
-                    }
-                }
-                eprintln!("SMOKE FAIL: no first paint within {SMOKE_TIMEOUT:?}");
-                std::process::exit(1);
-            })
-            .detach();
-        }
     });
 }

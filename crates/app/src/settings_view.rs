@@ -1,0 +1,363 @@
+//! Settings screen: edits every field of `kiln_core::Settings`.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use gpui::{
+    Context, Entity, EventEmitter, IntoElement, PathPromptOptions, Render, SharedString, Window,
+    div, prelude::*, px,
+};
+use gpui_component::Selectable;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::{Input, InputState};
+use kiln_core::validate::{check_external_prefixes, parse_retention_days, validate_settings};
+use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
+
+use crate::ui::{error_text, field, paint_probe, screen, value_box};
+
+pub enum SettingsEvent {
+    Saved(Box<Settings>),
+    Cancelled,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsView {}
+
+struct Row {
+    prefix: Entity<InputState>,
+    template: Entity<InputState>,
+}
+
+pub struct SettingsView {
+    dirs: Dirs,
+    settings: Settings,
+    workspace_path: Option<PathBuf>,
+    /// Prefix of the open Workspace (read-only here).
+    workspace_prefix: String,
+    agent: Entity<InputState>,
+    retention: Entity<InputState>,
+    reviewer: ReviewerCli,
+    rows: Vec<Row>,
+    errors: HashMap<String, String>,
+    banner: Option<String>,
+}
+
+impl SettingsView {
+    pub fn new(
+        dirs: Dirs,
+        settings: Settings,
+        workspace_prefix: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let agent_value = settings.agent_command.clone();
+        let days = settings.done_retention_days.to_string();
+        let mut view = Self {
+            dirs,
+            workspace_path: settings.workspace_path.clone(),
+            workspace_prefix,
+            agent: cx.new(|cx| InputState::new(window, cx).default_value(agent_value)),
+            retention: cx.new(|cx| InputState::new(window, cx).default_value(days)),
+            reviewer: settings.reviewer_cli,
+            rows: Vec::new(),
+            errors: HashMap::new(),
+            banner: None,
+            settings,
+        };
+        for p in view.settings.external_prefixes.clone() {
+            view.add_row(&p.prefix, &p.url_template, window, cx);
+        }
+        view
+    }
+
+    pub fn set_agent_command(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let value = value.to_string();
+        self.agent
+            .update(cx, |s, cx| s.set_value(value, window, cx));
+    }
+
+    pub fn add_row(
+        &mut self,
+        prefix: &str,
+        template: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (p, t) = (prefix.to_string(), template.to_string());
+        self.rows.push(Row {
+            prefix: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(p)
+                    .placeholder("UX")
+            }),
+            template: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(t)
+                    .placeholder("https://linear.app/acme/issue/{id}")
+            }),
+        });
+        cx.notify();
+    }
+
+    fn remove_row(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.rows.len() {
+            self.rows.remove(i);
+        }
+        self.errors.clear();
+        cx.notify();
+    }
+
+    fn change_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose Workspace".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |this, cx| this.set_workspace(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Use `path` as the Workspace; it must already be one.
+    pub fn set_workspace(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        match Workspace::open(&path) {
+            Ok(ws) => {
+                self.workspace_prefix = ws.prefix().to_string();
+                self.workspace_path = Some(path);
+                self.errors.remove("workspace_path");
+            }
+            Err(e) => {
+                self.errors.insert(
+                    "workspace_path".into(),
+                    format!(
+                        "{e}. To turn a folder into a Workspace, clear the path from Settings \
+                         and use the first-run screen."
+                    ),
+                );
+            }
+        }
+        cx.notify();
+    }
+
+    /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        self.errors.clear();
+        self.banner = None;
+        let mut s = self.settings.clone();
+
+        if self.workspace_path.is_none() {
+            self.errors
+                .insert("workspace_path".into(), "Choose a Workspace".into());
+        }
+        s.workspace_path = self.workspace_path.clone();
+        s.agent_command = self.agent.read(cx).value().trim().to_string();
+        s.reviewer_cli = self.reviewer;
+        match parse_retention_days(&self.retention.read(cx).value()) {
+            Ok(n) => s.done_retention_days = n,
+            Err(e) => {
+                self.errors.insert(e.field.into(), e.message);
+            }
+        }
+        let rows: Vec<ExternalPrefix> = self
+            .rows
+            .iter()
+            .map(|r| ExternalPrefix {
+                prefix: r.prefix.read(cx).value().trim().to_string(),
+                url_template: r.template.read(cx).value().trim().to_string(),
+            })
+            .collect();
+        // Fully blank rows are dropped; row indexes below refer to `self.rows`.
+        let blank: Vec<bool> = rows
+            .iter()
+            .map(|r| r.prefix.is_empty() && r.url_template.is_empty())
+            .collect();
+        let kept: Vec<(usize, ExternalPrefix)> = rows
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !blank[*i])
+            .collect();
+        let kept_rows: Vec<ExternalPrefix> = kept.iter().map(|(_, r)| r.clone()).collect();
+        for (k, e) in check_external_prefixes(&kept_rows) {
+            let i = kept[k].0;
+            let key = if e.field == "external_prefix" {
+                format!("prefix:{i}")
+            } else {
+                format!("url:{i}")
+            };
+            self.errors.insert(key, e.message);
+        }
+        s.external_prefixes = kept_rows;
+        for e in validate_settings(&s) {
+            match e.field {
+                "agent_command" | "done_retention_days" => {
+                    self.errors.entry(e.field.into()).or_insert(e.message);
+                }
+                "id_prefix" => self.banner = Some(e.to_string()),
+                _ => {}
+            }
+        }
+
+        if self.errors.is_empty() && self.banner.is_none() {
+            match s.save_to(&self.dirs) {
+                Ok(()) => cx.emit(SettingsEvent::Saved(Box::new(s))),
+                Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
+            }
+        }
+        cx.notify();
+    }
+
+    fn err(&self, key: &str) -> Option<&str> {
+        self.errors.get(key).map(String::as_str)
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ws_path = self
+            .workspace_path
+            .as_ref()
+            .map_or("No Workspace".to_string(), |p| p.display().to_string());
+
+        let reviewer_btns = [
+            (ReviewerCli::Codex, "codex"),
+            (ReviewerCli::Copilot, "copilot"),
+            (ReviewerCli::None, "none"),
+        ]
+        .into_iter()
+        .fold(div().flex().gap_2(), |row, (value, label)| {
+            row.child(
+                Button::new(SharedString::from(format!("reviewer-{label}")))
+                    .label(label)
+                    .selected(self.reviewer == value)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.reviewer = value;
+                        cx.notify();
+                    })),
+            )
+        });
+
+        let mut rows = div().flex().flex_col().gap_2();
+        for (i, row) in self.rows.iter().enumerate() {
+            let mut r = div().flex().flex_col().gap_1().child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().w(px(110.0)).child(Input::new(&row.prefix)))
+                    .child(div().flex_1().child(Input::new(&row.template)))
+                    .child(
+                        Button::new(SharedString::from(format!("remove-{i}")))
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
+                    ),
+            );
+            for key in [format!("prefix:{i}"), format!("url:{i}")] {
+                if let Some(e) = self.err(&key) {
+                    r = r.child(error_text(e, cx));
+                }
+            }
+            rows = rows.child(r);
+        }
+
+        let form =
+            div()
+                .w(px(640.0))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_6()
+                .child(div().text_xl().child("Settings"))
+                .child(field(
+                    "Workspace",
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(div().flex_1().child(value_box(ws_path, cx)))
+                        .child(
+                            Button::new("change-workspace")
+                                .label("Change\u{2026}")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.change_workspace(window, cx)
+                                })),
+                        ),
+                    None,
+                    self.err("workspace_path"),
+                    cx,
+                ))
+                .child(field(
+                    "ID prefix",
+                    value_box(self.workspace_prefix.clone(), cx),
+                    Some(
+                        "Read-only. The prefix lives in the Workspace's .kiln/config.toml; \
+                     changing it would not renumber existing Tickets.",
+                    ),
+                    None,
+                    cx,
+                ))
+                .child(field(
+                    "Agent command",
+                    Input::new(&self.agent),
+                    Some("Command Kiln runs in a terminal for each Session."),
+                    self.err("agent_command"),
+                    cx,
+                ))
+                .child(field("Reviewer CLI", reviewer_btns, None, None, cx))
+                .child(field(
+                    "Keep done Tickets (days)",
+                    div().w(px(120.0)).child(Input::new(&self.retention)),
+                    None,
+                    self.err("done_retention_days"),
+                    cx,
+                ))
+                .child(field(
+                    "External ticket prefixes",
+                    rows,
+                    Some("Prefix like UX and a URL template containing {id}."),
+                    None,
+                    cx,
+                ))
+                .child(
+                    div().child(
+                        Button::new("add-row")
+                            .label("Add prefix")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_row("", "", window, cx);
+                            })),
+                    ),
+                )
+                .children(self.banner.as_deref().map(|b| error_text(b, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("save")
+                                .primary()
+                                .label("Save")
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        )
+                        .child(Button::new("cancel").label("Cancel").on_click(
+                            cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled)),
+                        )),
+                );
+
+        screen(cx)
+            .items_center()
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .child(form),
+            )
+            .child(paint_probe("settings"))
+    }
+}

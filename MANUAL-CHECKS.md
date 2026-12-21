@@ -59,3 +59,18 @@ Setup: `cd spike && cargo run --release`. The tab strip has buttons "Cards", "Br
 | 8 Browser gone after close | | | |
 | 9 Headed fallback | | | |
 | 10 Smoke | | | |
+
+## 2.2 First-run and Settings
+
+Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` pointing at an empty temp dir (so no real Settings are touched).
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Folder picker opens (Open existing, Create new parent, Settings Change...) and returns the chosen folder | | | |
+| 2 "Open existing" on a folder with `.kiln/` opens it straight to the main screen | | | |
+| 3 "Open existing" on a plain markdown folder offers "Make this a Workspace"; after init, existing files are byte-identical and only `.kiln/` plus empty layout folders were added | | | |
+| 4 "Create new" with parent + name + prefix creates the Workspace; an existing target name shows an inline error | | | |
+| 5 Restart: the saved Workspace opens directly; delete the folder and restart: first-run shows with a notice | | | |
+| 6 Settings round-trip via UI: edit agent command, reviewer CLI, retention days, add/remove external prefix rows, Save, restart, values persist; invalid input (0 days, bad prefix, template without {id}) shows inline errors and does not save | | | |
+| 7 `ctrl-,` (`cmd-,` on macOS) opens Settings from the main screen | | | |
+| 8 Text inputs: typing, selection, copy/paste work; light/dark follows the system | | | |
