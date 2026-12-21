@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub use externals::IndexedExternal;
@@ -25,7 +26,7 @@ use crate::error::{Error, Result};
 use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
-/// Bump when the schema changes; an index with another version is deleted and rebuilt.
+/// Bump when the schema changes; an index with another version is emptied and rebuilt.
 pub const SCHEMA_VERSION: u32 = 5;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
@@ -203,46 +204,90 @@ fn now_ns() -> i64 {
         .unwrap_or(0)
 }
 
-fn remove_db_files(path: &Path) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        let _ = fs::remove_file(PathBuf::from(name));
-    }
+/// Held while a database is checked, created, upgraded or reset, so that only one thread or
+/// process does that at a time. The file is left in place; dropping the handle unlocks it.
+fn lock_for_open(path: &Path) -> Result<fs::File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let name = PathBuf::from(name);
+    let file = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&name)
+        .map_err(|e| Error::io("open", &name, e))?;
+    file.lock().map_err(|e| Error::io("lock", &name, e))?;
+    Ok(file)
 }
 
-/// Opens (or creates) the database at `path`, deleting and recreating it when it is corrupt or has
-/// another schema version.
+/// Opens (or creates) the database at `path`, emptying it when it is corrupt or has another
+/// schema version.
+///
+/// The database files are never deleted or replaced: other threads and processes may have them
+/// open, and on macOS and Linux a second database under the same `-shm` file truncates the memory
+/// the first one has mapped (SIGBUS). A reset goes through SQLite and its locks instead.
 fn open_db(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
     }
-    if path.exists() {
-        if let Ok(conn) = try_open_existing(path) {
-            return Ok(conn);
-        }
-        remove_db_files(path);
-    }
-    let conn = connect(path)?;
-    conn.execute_batch(SCHEMA)?;
-    conn.execute(
-        "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
-        [SCHEMA_VERSION.to_string()],
-    )?;
-    Ok(conn)
-}
-
-fn connect(path: &Path) -> Result<Connection> {
+    let _lock = lock_for_open(path)?;
     let conn = Connection::open(path)?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    match prepare(&conn) {
+        Ok(true) => {}
+        Ok(false) => reset(&conn)?,
+        Err(e) if is_damaged(&e) => reset(&conn)?,
+        // Busy, disk full and the like say nothing about the content: keep it.
+        Err(e) => return Err(e.into()),
+    }
     Ok(conn)
 }
 
-fn try_open_existing(path: &Path) -> Result<Connection> {
-    let conn = connect(path)?;
-    let version: Option<String> = conn
+/// An error that only rebuilding the database gets rid of. `SQLITE_ERROR` (`Unknown`) is what a
+/// missing or unexpected table or column reports.
+fn is_damaged(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
+    let code = match error {
+        rusqlite::Error::SqlInputError { error, .. } => Some(error.code),
+        other => other.sqlite_error_code(),
+    };
+    matches!(code, Some(DatabaseCorrupt | NotADatabase | Unknown))
+}
+
+/// Empties the database in place (works on a corrupt one) and creates the schema.
+fn reset(conn: &Connection) -> Result<()> {
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, true)?;
+    let emptied = conn.execute_batch("VACUUM");
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_RESET_DATABASE, false)?;
+    emptied?;
+    if !prepare(conn)? {
+        return Err(Error::Index("could not rebuild the database".to_owned()));
+    }
+    Ok(())
+}
+
+/// Sets the database up for use, creating or upgrading the schema. False when it holds something
+/// that has to be thrown away.
+fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    let tables: i64 = conn.query_row(
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+        [],
+        |r| r.get(0),
+    )?;
+    // One transaction, so that a crash never leaves half a schema.
+    let tx = conn.unchecked_transaction()?;
+    if tables == 0 {
+        tx.execute_batch(SCHEMA)?;
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+        tx.commit()?;
+        return Ok(true);
+    }
+    let version: Option<String> = tx
         .query_row(
             "SELECT value FROM meta WHERE key = 'schema_version'",
             [],
@@ -255,10 +300,10 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
         // `snapshots` (5).
         let from = version.as_deref().unwrap_or("4");
         if from == "2" {
-            conn.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
+            tx.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
         }
         if matches!(from, "2" | "3") {
-            conn.execute_batch(
+            tx.execute_batch(
                 "CREATE TABLE externals (
                     path TEXT PRIMARY KEY,
                     id TEXT NOT NULL COLLATE NOCASE,
@@ -271,7 +316,7 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
                 CREATE INDEX externals_id ON externals (id);",
             )?;
         }
-        conn.execute_batch(
+        tx.execute_batch(
             "CREATE TABLE snapshots (
                 session TEXT NOT NULL,
                 kind TEXT NOT NULL,
@@ -285,20 +330,18 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
                 PRIMARY KEY (session, kind)
             );",
         )?;
-        conn.execute(
+        tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
             [SCHEMA_VERSION.to_string()],
         )?;
-        return Ok(conn);
+        tx.commit()?;
+        return Ok(true);
     }
     if version.as_deref() != Some(&SCHEMA_VERSION.to_string()) {
-        return Err(Error::Index("schema version mismatch".to_owned()));
+        return Ok(false);
     }
-    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
-    if check != "ok" {
-        return Err(Error::Index(format!("integrity check failed: {check}")));
-    }
-    Ok(conn)
+    let check: String = tx.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    Ok(check == "ok")
 }
 
 pub struct Index {
