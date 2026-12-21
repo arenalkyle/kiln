@@ -314,6 +314,18 @@ Other tools are ignored. A `Pre` and the `Post` of the same call (same tool and 
 
 Paths use `/`. They are relative to the repository root of the Session's start snapshot (its folder outside git); relative paths from the agent are taken from the Session's `cwd`; `.` and `..` are resolved; a path outside the root stays absolute. Windows drive paths match case-insensitively, and `\` and `/` are equivalent.
 
+## Script candidates
+
+Derived from event logs and never stored (`kiln_core::scripts`). Only main-agent `PostToolUse` lines count (a call that failed or was denied has none). A prompt, or a tool other than `Bash`, `PowerShell`, `Read`, `Glob`, `Grep` or `TodoWrite`, ends a run.
+
+| Kind | Rule |
+| --- | --- |
+| `repeated` | A command, or a run of up to 4 consecutive commands, run 3 times in one Session or in 2 Sessions. Everyday commands (listing, reading, searching, `git status`/`diff`/`add`/`commit`/`push` and the like) are left out of runs; a single command also needs 2 working parts, 4 words or 40 characters. A run only ever seen inside a longer one is dropped. |
+| `long` | One command of 4 or more chained or piped parts, or 200 or more characters, without a heredoc, that is not already `repeated`. |
+| `lookup` | A run of searches and reads with at least 5 distinct steps, 2 of them searches. The same set of steps is the same candidate. |
+
+A candidate's `key` is a hash of its kind and steps. A step is referred to by Session and by its index among the log's valid records. Previews are the command, pattern or path on one line cut to 80 characters, and are withheld for text that looks like it holds a credential (a heuristic).
+
 ## Cards
 
 Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN_DATA_DIR` overrides the data folder), shared by all Workspaces (each card names its own). Append-only JSON lines, UTF-8, `\n`-terminated; every record has `"v":1`, `"ts"` (RFC 3339 UTC, milliseconds) and `"type"`. Readers skip and count lines that are not valid records or carry another `v`, ignore an unfinished last line, and ignore a resolution of an unknown card; the first resolution of a card wins.

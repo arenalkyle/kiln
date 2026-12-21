@@ -5,6 +5,7 @@ mod cards;
 mod catchup;
 mod git;
 mod review;
+mod scripts;
 mod sessions;
 mod tickets;
 mod usage;
@@ -86,6 +87,11 @@ enum Command {
     Catchup(catchup::CatchupArgs),
     /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
     Review(review::ReviewArgs),
+    /// Command paths worth saving as Scripts.
+    Scripts {
+        #[command(subcommand)]
+        command: scripts::ScriptsCmd,
+    },
     /// Git housekeeping.
     Git {
         #[command(subcommand)]
@@ -225,6 +231,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Review(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             review::run(&mut session, &dirs, args)?;
+        }
+        Command::Scripts { command } => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            scripts::run(&mut session, &dirs, command)?;
         }
         Command::Git { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
