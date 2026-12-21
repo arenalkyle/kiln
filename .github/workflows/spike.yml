@@ -78,7 +78,10 @@ jobs:
         if: runner.os == 'Linux'
         continue-on-error: true
         env:
-          RUST_LOG: info,gpui=debug,gpui_platform=debug,gpui_linux=debug,wgpu=info
+          RUST_LOG: info,gpui=debug,gpui_platform=debug,gpui_platform_linux=debug,gpui_wgpu=debug,wgpu=debug,wgpu_hal=debug
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a -s "-screen 0 1280x1024x24" bash -c 'vulkaninfo --summary 2>&1 | head -30; cargo run -- --smoke' 2>&1 | tail -80
+          ls /usr/share/vulkan/icd.d/ || true
+          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" bash -c 'vulkaninfo --summary 2>&1 | grep -iE "deviceName|driverName|GPU[0-9]" ; cargo run -- --smoke' 2>&1 | tail -60
           exit ${PIPESTATUS[0]}

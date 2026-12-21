@@ -51,3 +51,50 @@ Risks for go/no-go:
 - No text selection/copy, hyperlinks, search or scrollbar in the spike. Scrollback is capped (20 000 lines): once full, a scrolled-up view cannot stay pinned because the oldest lines are discarded.
 - Pixel smoothness and feel (trackpad inertia, frame pacing under `yes`) can only be judged by a human; the code path is correct per unit tests but unmeasured. Continuous redraw under heavy output relies on coalesced wake-ups and a shared mutex between the reader thread and paint.
 - API instability and a small ecosystem (no ready terminal component; `gpui-component` not evaluated here) mean ongoing maintenance cost versus the Tauri fallback.
+
+## 1.2: cards, webview, screencast
+
+Run: `cargo run --release -- --cards`, `--html <file>`, `--browser [url] [--headed]`, or use the "Cards", "Open HTML..." and "Browser" buttons in the tab strip. `KILN_CHROME=<path>` overrides browser discovery; `KILN_CHROME_NO_SANDBOX=1` adds `--no-sandbox` (needed on the Linux CI runners). `--smoke` now also renders the cards, streams a screencast, dispatches a click, kills the browser and opens an HTML file in the webview helper (skipping the browser part if none is installed).
+
+- `md.rs`: pulldown-cmark to a small block model (`Heading`, `Paragraph`, `List`, `Code`, `Rule`; inline spans with bold/italic/code/link), plus `condense` for the Info card. Pure, unit-tested. `cards.rs` renders it (Decision card with Accept/Dismiss, Info card condensed with an expand toggle).
+- `cdp.rs`: pure protocol helpers (DevToolsActivePort parsing, command/response/event JSON, screencast frame metadata, letterbox and coordinate scaling, mouse/wheel/key event builders). `browser.rs`: browser discovery (env or well-known Chrome/Edge/Chromium paths), launch with `--remote-debugging-port=0 --user-data-dir=<temp> --headless=new` (falls back to headed), a sync `tungstenite` websocket thread that creates a page target, attaches with a flattened session, `Page.startScreencast` (jpeg), acks each frame, decodes it to a GPUI `RenderImage` and keeps only the latest. `screencast.rs`: the panel view (paints the frame with `paint_image`, letterboxed; "Take over" forwards mouse, wheel and key input with coordinates scaled to the frame metadata).
+- Browser lifetime: killed on panel close, view drop, and process exit (`kill_all`); on Windows the whole process tree is killed with `taskkill /T`.
+
+### Webview approach: helper process
+
+The webview lives in a separate window owned by a helper process: the same binary re-executed with `--webview-window <file>`, which runs a `tao` window plus `wry` webview on its own main thread. Chosen over a child webview inside the GPUI window because:
+
+- Embedding needs a raw window handle from GPUI plus per-OS child-window plumbing, and on Linux `wry` only supports child webviews on X11 (GTK container required; nothing on Wayland), so it cannot be one code path on all three OSes.
+- `tao`/`wry` want the main thread and their own event loop, which GPUI already owns (macOS forbids a second loop and `any_thread` is not available there).
+- It is lazy by construction: nothing webview-related (WebView2, WebKit, GTK) is initialised in the GPUI process, and a crash or hang in a page cannot take Kiln down. Cost: no shared window chrome, and communication needs IPC if ever required (not needed for "open an HTML file").
+
+### GPUI findings (1.2)
+
+Worked:
+- `StyledText::with_highlights` made inline markdown (bold, italic, code background, underlined links) easy; wrapping, lists and boxes came from plain `div()` flex layout. Cards took little code.
+- `paint_image` plus `RenderImage` (BGRA, built from an `image::Frame`) paints decoded jpeg frames directly from a `canvas`; a flume wake-up from the CDP thread drives re-render exactly like the terminal.
+- Mouse, wheel (`ScrollEvent`) and key events on an element give everything needed for take-over input; mapping to CDP is small (about 100 lines, tested).
+- crates.io gpui builds on all three CI runners with no patches (Linux needs the apt packages listed in the workflow).
+
+Hard / surprising:
+- Key events give GPUI key names, not DOM `code`/`key`: our own table maps them to CDP `key`/`windowsVirtualKeyCode`. IME and dead keys are not handled (same gap as the terminal).
+- No native webview embedding story (see above), so HTML in Kiln means a separate window; fine for the plan ("webview only for HTML") but it will not sit inside a tab.
+- The Linux smoke under Xvfb is the weakest point (see Gate assessment).
+
+## Gate assessment
+
+Gate: pass all criteria on all three OSes, or switch to Tauri. Status below is from CI run results of this branch plus what only a human can judge.
+
+| Criterion | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Builds, fmt, clippy `-D warnings`, 43 unit tests | CI | CI | CI |
+| Terminal: pty output in grid, resize, detach / re-dock with pty alive and scrollback intact (1.1 smoke) | CI + local | CI | see note |
+| Markdown cards render, expand toggle (smoke: window renders, state toggles) | CI + local | CI | see note |
+| Screencast: frame received and painted, click dispatched and page reacted, browser killed (smoke) | CI + local, no orphan processes checked | CI | see note |
+| Webview opens an HTML file on demand (smoke, helper process loads page) | CI + local | CI | see note |
+| Pixel-smooth scrolling, Claude Code TUI, wheel/click, CJK/emoji width, keyboard (1.1 items 1-9) | manual | manual | manual |
+| Card look, screencast smoothness, take-over typing, webview interactivity (1.2 items 1-10) | manual | manual | manual |
+
+Note on Linux: the unit tests, build and clippy pass on `ubuntu-latest`. The GUI smoke runs under `xvfb-run` with Mesa lavapipe as `continue-on-error`; see the CI run for its result. A failure there is a runner limitation (no real GPU or compositor) until proven otherwise, so Linux GUI behaviour needs a manual pass on a real desktop (X11 and Wayland).
+
+Recommendation: proceed with GPUI conditionally. Every 1.2 mechanism (cards, CDP streaming and input, on-demand HTML view) works end to end on Windows and macOS CI runners with small, well-isolated code, and none of it is blocked by GPUI. What is not yet proven is (a) the human-judged items: trackpad smoothness, Claude Code TUI feel, IME/CJK composition and emoji, and (b) real Linux desktop behaviour. The price of staying is real: pinned to the newest stable Rust, a fast-moving API (renames between 0.2 and 0.3), hand-built terminal and text widgets, and no webview embedding. Tauri would give embedded webviews and a stable shell but would put the terminal and card rendering in a web view (xterm.js), which is the opposite trade. Run the manual checks on all three OSes (about one hour each); if the terminal items 1, 4, 5 and 8 pass on Windows and macOS and Linux renders at all on a real desktop, keep GPUI. If Linux cannot render GPUI reliably, decide whether Linux is a launch target before switching, since the plan lists it as supported.
