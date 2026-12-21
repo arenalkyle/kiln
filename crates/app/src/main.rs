@@ -1,5 +1,5 @@
 //! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2), terminal panes, tabs
-//! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0.
+//! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0 (see `smoke`).
 
 mod app;
 mod cards_model;
@@ -56,18 +56,21 @@ fn main() {
     if std::env::args().any(|a| a == "--smoke-agent") {
         smoke::agent_child();
     }
-    let smoke = std::env::args().any(|a| a == "--smoke");
-    let smoke_env = smoke.then(smoke::SmokeEnv::new);
+    let scenario = smoke::requested_scenario(&args);
+    if scenario.is_none() && args.iter().any(|a| a == "--smoke") {
+        smoke::run_all();
+    }
+    let smoke_env = scenario.map(|s| (s, smoke::SmokeEnv::new(s)));
     let dirs = match &smoke_env {
-        Some(env) => env.dirs.clone(),
+        Some((_, env)) => env.dirs.clone(),
         None => Dirs::resolve().unwrap_or_else(|e| {
             eprintln!("kiln: {e}");
             std::process::exit(1);
         }),
     };
-    if smoke {
+    if scenario.is_some() {
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(120));
+            std::thread::sleep(smoke::SCENARIO_TIMEOUT);
             smoke::fail("overall timeout");
         });
     }
@@ -77,7 +80,11 @@ fn main() {
         terminal_area::bind_keys(cx);
         sidebar::bind_keys(cx);
         cards_panel::bind_keys(cx);
-        let bounds = Bounds::centered(None, size(px(1100.0), px(760.0)), cx);
+        let bounds = if scenario.is_some() {
+            smoke::window_bounds(&args)
+        } else {
+            Bounds::centered(None, size(px(1100.0), px(760.0)), cx)
+        };
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -91,11 +98,11 @@ fn main() {
                 });
                 Theme::sync_system_appearance(Some(window), cx);
                 let view = cx.new(|cx| AppView::new(dirs, window, cx));
-                if let Some(env) = smoke_env {
+                if let Some((scenario, env)) = smoke_env {
                     let v = view.clone();
                     window
                         .spawn(cx, async move |cx| {
-                            smoke::run(cx, v, &env).await;
+                            smoke::run(cx, v, &env, scenario).await;
                             let _ = cx.update(|_, cx| cx.quit());
                         })
                         .detach();

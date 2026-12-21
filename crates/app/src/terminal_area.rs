@@ -674,6 +674,29 @@ impl TerminalArea {
     /// Sends accepted findings whose Session is ready for them (see [`deliver`]). `force` is a
     /// delivery the user asked to send now. True when something changed on screen.
     fn pump_deliveries(&mut self, force: Option<&str>) -> bool {
+        self.pump_deliveries_at(force, OffsetDateTime::now_utc())
+    }
+
+    /// `--smoke` only: one whole poll now, then a delivery pass with the clock `ahead` of real
+    /// time, so every timed delivery wait has run out without sleeping through it. False when the
+    /// poll could not run (the index was busy).
+    pub fn smoke_poll_ahead(
+        &mut self,
+        ahead: kiln_core::time::Duration,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(result) = self.poll_job().and_then(PollJob::run) else {
+            return false;
+        };
+        self.apply_poll(Some(result), cx);
+        if self.pump_deliveries_at(None, OffsetDateTime::now_utc() + ahead) {
+            cx.notify();
+        }
+        true
+    }
+
+    /// [`Self::pump_deliveries`] with the time the delivery waits are measured against.
+    fn pump_deliveries_at(&mut self, force: Option<&str>, now: OffsetDateTime) -> bool {
         if !self.deliveries.iter().any(Delivery::is_pending) && self.delivery_verdicts.is_empty() {
             return false;
         }
@@ -684,7 +707,7 @@ impl TerminalArea {
                 sessions: &self.sessions,
                 attention: &self.attention,
                 own_pid: std::process::id(),
-                now: OffsetDateTime::now_utc(),
+                now,
             },
             &self.service,
             force,
