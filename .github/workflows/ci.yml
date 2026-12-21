@@ -9,10 +9,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  # Smaller debug info: faster compile, link and cache.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  ci:
-    name: ${{ matrix.os }}
+  lint:
+    name: lint (${{ matrix.os }})
     # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
     runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
     strategy:
@@ -43,7 +45,11 @@ jobs:
           rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
+      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: fmt
         run: cargo fmt --all --check
@@ -51,8 +57,43 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: build
-        run: cargo build --workspace
+  test:
+    name: test (${{ matrix.os }})
+    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
+    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies (gpui and wry)
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang cmake \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libvulkan-dev libssl-dev libzstd-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
+            xvfb mesa-vulkan-drivers libvulkan1
+
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install   # reads rust-toolchain.toml
+          rustc --version
+
+      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
+      - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The headless e2e tests (crates/app/src/e2e.rs) render with Mesa lavapipe on Linux.
       - name: lavapipe for headless tests
