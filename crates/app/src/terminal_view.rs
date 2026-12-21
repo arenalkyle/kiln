@@ -17,7 +17,7 @@ use gpui::{
 use kiln_core::terminal::colors::{DEFAULT_BG, DEFAULT_FG};
 use kiln_core::terminal::keys::{KeyMods, encode_key};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
-use kiln_core::terminal::scroll::{PixelScroll, StepAccumulator};
+use kiln_core::terminal::scroll::{WheelOutcome, WheelRouter};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
@@ -50,8 +50,7 @@ struct Metrics {
 pub struct TerminalView {
     handle: TerminalHandle,
     focus: FocusHandle,
-    scroll: PixelScroll,
-    wheel: StepAccumulator,
+    router: WheelRouter,
     metrics: Rc<Cell<Metrics>>,
     want_focus: bool,
     pressed: Option<MouseButtonKind>,
@@ -68,10 +67,11 @@ pub fn rgb_to_hsla(c: Rgb) -> Hsla {
 }
 
 impl TerminalView {
-    pub fn new(handle: TerminalHandle, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The wake-up task is app-level (not tied to a window) so the view can move between windows.
+    pub fn new(handle: TerminalHandle, cx: &mut Context<Self>) -> Self {
         let rx = handle.subscribe();
         let h2 = handle.clone();
-        let wake = cx.spawn_in(window, async move |this, cx| {
+        let wake = cx.spawn(async move |this, cx| {
             while rx.recv_async().await.is_ok() {
                 h2.ack_wake();
                 if this.update(cx, |t, cx| t.refresh(cx)).is_err() {
@@ -82,8 +82,7 @@ impl TerminalView {
         Self {
             handle,
             focus: cx.focus_handle(),
-            scroll: PixelScroll::default(),
-            wheel: StepAccumulator::default(),
+            router: WheelRouter::default(),
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
             pressed: None,
@@ -155,7 +154,7 @@ impl TerminalView {
         };
         if let Some(bytes) = bytes {
             self.handle.with_model(|t| t.scroll_to_bottom());
-            self.scroll.reset();
+            self.router.pixel.reset();
             self.handle.write(&bytes);
             cx.notify();
         }
@@ -164,7 +163,7 @@ impl TerminalView {
     fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             self.handle.with_model(|t| t.scroll_to_bottom());
-            self.scroll.reset();
+            self.router.pixel.reset();
             self.handle.paste(&text);
             cx.notify();
         }
@@ -174,41 +173,20 @@ impl TerminalView {
         let m = self.metrics.get();
         let lh = m.cell_h.max(1.0);
         let dy = ev.delta.pixel_delta(px(lh)).y.as_f32();
-        let mode = self.mode();
         let mods = MouseMods {
             shift: ev.modifiers.shift,
             alt: ev.modifiers.alt,
             ctrl: ev.modifiers.control,
         };
-        if mode.intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift {
-            let steps = self.wheel.push(dy, lh);
-            let cell = self.cell_at(ev.position);
-            let button = if steps > 0 {
-                MouseButtonKind::WheelUp
-            } else {
-                MouseButtonKind::WheelDown
-            };
-            for _ in 0..steps.unsigned_abs() {
-                self.send_mouse(button, MouseAction::Press, mods, cell);
-            }
-        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
-            let steps = self.wheel.push(dy, lh);
-            let key = if steps > 0 { "up" } else { "down" };
-            let app = mode.contains(TermMode::APP_CURSOR);
-            if let Some(bytes) = encode_key(key, None, KeyMods::default(), app) {
-                for _ in 0..steps.unsigned_abs() {
-                    self.handle.write(&bytes);
-                }
-            }
-        } else {
-            let frac = &mut self.scroll;
-            self.handle.with_model(|t| {
-                let lines = frac.apply(dy, lh, t.display_offset(), t.history_size());
-                if lines != 0 {
-                    t.scroll_lines(lines);
-                }
-            });
-            cx.notify();
+        let cell = self.cell_at(ev.position);
+        let router = &mut self.router;
+        let outcome = self
+            .handle
+            .with_model(|t| router.route(t, dy, lh, mods, cell));
+        match outcome {
+            WheelOutcome::Report(bytes) | WheelOutcome::Keys(bytes) => self.handle.write(&bytes),
+            WheelOutcome::Scrolled(_) => cx.notify(),
+            WheelOutcome::None => {}
         }
     }
 
@@ -297,7 +275,7 @@ impl Render for TerminalView {
         let focused = self.focus.is_focused(window);
         let handle = self.handle.clone();
         let metrics = self.metrics.clone();
-        let frac = self.scroll.frac;
+        let frac = self.router.pixel.frac;
 
         div()
             .id(SharedString::from(format!(

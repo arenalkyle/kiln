@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AsyncWindowContext, Entity};
+use kiln_core::layout::TabSpec;
 use kiln_core::layout::{Axis, LAST_LAYOUT, LayoutStore};
 use kiln_core::terminal::GridSize;
+use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::{Dirs, Settings, Workspace, dirs::ENV_CONFIG_DIR, dirs::ENV_DATA_DIR};
 
 use crate::app::{AppView, ScreenKind};
@@ -179,8 +181,7 @@ async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &Sm
     .await;
     println!("smoke: shell output reached the grid");
 
-    area.update_in(cx, |a, window, cx| a.split(Axis::Row, window, cx))
-        .unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx));
     wait_for(cx, "two panes with live shells", |cx| {
         let s = summary(cx, &area);
         s.panes == 2 && s.terminals == 2 && s.alive == 2
@@ -201,21 +202,18 @@ async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &Sm
     .await;
     println!("smoke: split right gave two live terminals");
 
-    area.update_in(cx, |a, _, cx| a.save_layout("smoke", cx))
-        .unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, cx| a.save_layout("smoke", cx));
     if !env.dirs.layouts_dir().join("smoke.json").is_file() {
         fail("layout file was not written");
     }
-    area.update_in(cx, |a, window, cx| a.close_all(window, cx))
-        .unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, cx| a.close_all(cx));
     let s = summary(cx, &area);
     if s.terminals != 0 || !area.read_with(cx, |a, _| a.service().is_empty()) {
         fail("close did not remove the terminals");
     }
     println!("smoke: layout saved, all terminals closed");
 
-    area.update_in(cx, |a, window, cx| a.load_layout("smoke", window, cx))
-        .unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, cx| a.load_layout("smoke", cx));
     wait_for(cx, "layout restored", |cx| {
         let s = summary(cx, &area);
         s.panes == 2 && s.terminals == 2 && s.alive == 2
@@ -229,6 +227,182 @@ async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &Sm
         fail("the last layout does not have two panes");
     }
     println!("smoke: layout loaded with 2 panes");
-    area.update_in(cx, |a, window, cx| a.close_all(window, cx))
-        .unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, cx| a.close_all(cx));
+    detached_windows(cx, &area, env).await;
+}
+
+/// Child process for the multi-window smoke (`kiln-desktop --smoke-stream`): prints a marker
+/// and 400 lines, waits for Enter, then streams 12000 more lines and stays alive until killed.
+pub fn stream_child() -> ! {
+    use std::io::{BufRead, Write};
+    let out = std::io::stdout();
+    let mut out = out.lock();
+    let _ = writeln!(out, "kiln-smoke-marker");
+    for i in 0..400 {
+        let _ = writeln!(out, "stream {i}");
+    }
+    let _ = out.flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+    for i in 400..12_400 {
+        let _ = writeln!(out, "stream {i}");
+        if i % 200 == 0 {
+            let _ = out.flush();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let _ = writeln!(out, "stream done");
+    let _ = out.flush();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn os_windows(cx: &mut AsyncWindowContext) -> usize {
+    cx.update(|_, cx| cx.windows().len())
+        .unwrap_or_else(|e| fail(&e.to_string()))
+}
+
+// 6. Multi-window: detach a streaming tab, check the scrolled-up viewport, re-dock through
+// the window-close path, save and restore a layout with a detached window.
+async fn detached_windows(
+    cx: &mut AsyncWindowContext,
+    area: &Entity<TerminalArea>,
+    env: &SmokeEnv,
+) {
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let spec = TabSpec {
+        title: "stream".into(),
+        program: Some(exe.display().to_string()),
+        args: vec!["--smoke-stream".into()],
+        cwd: None,
+    };
+    let id = area
+        .update(cx, |a, cx| a.open_tab(MAIN_WINDOW, spec, cx))
+        .unwrap_or_else(|| fail("could not start the stream program"));
+    let t = area
+        .read_with(cx, |a, _| a.terminal(id))
+        .unwrap_or_else(|| fail("stream terminal missing"));
+    wait_for(cx, "marker and 400 lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("kiln-smoke-marker") && m.history_size() >= 150)
+    })
+    .await;
+    // Scroll up into history, as a user reading old output would.
+    t.with_model(|m| m.scroll_lines(100));
+    let (top, offset) = t.with_model(|m| (m.visible_top_line(), m.display_offset()));
+    if !top.starts_with("stream ") || offset != 100 {
+        fail(&format!(
+            "could not scroll up (top {top:?}, offset {offset})"
+        ));
+    }
+    println!("smoke: stream program running, scrolled up to {top:?}");
+
+    // Detach: a second OS window appears, the pty is untouched.
+    let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
+    let wid = area
+        .update(cx, |a, cx| a.detach(id, cx))
+        .unwrap_or_else(|| fail("detach refused"));
+    wait_for(cx, "two OS windows", |cx| {
+        os_windows(cx) == 2 && area.read_with(cx, |a, _| a.window_handle(wid).is_some())
+    })
+    .await;
+    wait_for(cx, "detached window paint", |_| {
+        PAINTS.load(std::sync::atomic::Ordering::Relaxed) > paints
+    })
+    .await;
+    let s = area.read_with(cx, |a, _| a.summary());
+    if s.windows != 2 || s.terminals != 1 || s.alive != 1 || !t.is_alive() {
+        fail("detach changed the terminal set");
+    }
+    if t.with_model(|m| m.visible_top_line()) != top {
+        fail("detach moved the scrolled-up viewport");
+    }
+    println!("smoke: detached to a second window (2 OS windows)");
+
+    // Output continues while detached; the scrolled-up viewport must not move.
+    t.write(CR.as_bytes());
+    let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
+    let mut samples = 0u32;
+    let mut waited = Duration::ZERO;
+    while !t.with_model(|m| m.has_line_anywhere("stream done")) {
+        if waited >= TIMEOUT {
+            fail("the stream did not finish while detached");
+        }
+        let (now, off) = t.with_model(|m| (m.visible_top_line(), m.display_offset()));
+        if now != top || off < 100 {
+            fail(&format!(
+                "viewport moved while streaming: {now:?} at offset {off}"
+            ));
+        }
+        samples += 1;
+        cx.background_executor()
+            .timer(Duration::from_millis(20))
+            .await;
+        waited += Duration::from_millis(20);
+    }
+    let (hist, now) = t.with_model(|m| (m.history_size(), m.visible_top_line()));
+    let frames = PAINTS.load(std::sync::atomic::Ordering::Relaxed) - paints;
+    if now != top || hist < 12_000 || frames == 0 {
+        fail(&format!(
+            "after streaming: top {now:?}, history {hist}, frames {frames}"
+        ));
+    }
+    println!("smoke: streamed while detached ({samples} samples, {frames} frames, history {hist})");
+
+    // Re-dock through the window-close path (what the title-bar X runs).
+    let os = area
+        .read_with(cx, |a, _| a.window_handle(wid))
+        .unwrap_or_else(|| fail("detached window handle missing"));
+    area.update(cx, |a, cx| a.window_closed(wid, cx));
+    cx.update(|_, cx| {
+        let _ = os.update(cx, |_, window, _| window.remove_window());
+    })
+    .unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "one OS window after re-dock", |cx| os_windows(cx) == 1).await;
+    let in_main = area.read_with(cx, |a, _| a.windows().main().terminal_ids());
+    if in_main != vec![id] || !t.is_alive() {
+        fail("re-dock lost the terminal or killed its program");
+    }
+    let (kept, same_top, hist_after) = t.with_model(|m| {
+        (
+            m.has_line_anywhere("kiln-smoke-marker") && m.has_line_anywhere("stream done"),
+            m.visible_top_line() == top,
+            m.history_size(),
+        )
+    });
+    if !kept || !same_top || hist_after < hist {
+        fail("scrollback or viewport changed across re-dock");
+    }
+    println!("smoke: re-docked via window close, pty alive, scrollback intact");
+
+    // A layout saved with a detached window restores both windows.
+    let wid = area
+        .update(cx, |a, cx| a.detach(id, cx))
+        .unwrap_or_else(|| fail("second detach refused"));
+    wait_for(cx, "second window", |cx| {
+        os_windows(cx) == 2 && area.read_with(cx, |a, _| a.window_handle(wid).is_some())
+    })
+    .await;
+    area.update(cx, |a, cx| a.save_layout("smoke-windows", cx));
+    let store = LayoutStore::new(&env.dirs);
+    for name in ["smoke-windows", LAST_LAYOUT] {
+        let saved = store
+            .load(name)
+            .unwrap_or_else(|e| fail(&e.to_string()))
+            .unwrap_or_else(|| fail("layout not saved"));
+        if saved.windows.len() != 1 || saved.spawn_specs().len() != 1 {
+            fail(&format!("layout {name} lacks the detached window"));
+        }
+    }
+    area.update(cx, |a, cx| a.close_all(cx));
+    wait_for(cx, "windows closed by close all", |cx| os_windows(cx) == 1).await;
+    area.update(cx, |a, cx| a.load_layout("smoke-windows", cx));
+    wait_for(cx, "layout with a detached window restored", |cx| {
+        let s = area.read_with(cx, |a, _| a.summary());
+        os_windows(cx) == 2 && s.windows == 2 && s.terminals == 1 && s.alive == 1
+    })
+    .await;
+    println!("smoke: layout with a detached window loaded (2 OS windows)");
+    area.update(cx, |a, cx| a.close_all(cx));
+    wait_for(cx, "back to one window", |cx| os_windows(cx) == 1).await;
 }

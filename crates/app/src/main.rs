@@ -7,6 +7,7 @@ mod settings_view;
 mod smoke;
 mod terminal_area;
 mod terminal_view;
+mod terminal_window;
 mod ui;
 
 use gpui::{
@@ -24,6 +25,9 @@ const SETTINGS_KEY: &str = "cmd-,";
 const SETTINGS_KEY: &str = "ctrl-,";
 
 fn main() {
+    if std::env::args().any(|a| a == "--smoke-stream") {
+        smoke::stream_child();
+    }
     let smoke = std::env::args().any(|a| a == "--smoke");
     let smoke_env = smoke.then(smoke::SmokeEnv::new);
     let dirs = match &smoke_env {
@@ -50,6 +54,11 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
+                // Closing the main window quits the app (and so ends every terminal).
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.quit();
+                    true
+                });
                 Theme::sync_system_appearance(Some(window), cx);
                 let view = cx.new(|cx| AppView::new(dirs, window, cx));
                 if let Some(env) = smoke_env {

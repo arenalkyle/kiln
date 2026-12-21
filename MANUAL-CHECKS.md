@@ -4,6 +4,8 @@ Human-run checks the automated tests cannot cover. Run each item on every OS and
 
 ## 1.1 Terminal spike
 
+Since 4.2 several of these have automated stand-ins (see "Covered by automated tests" under 4.2); the manual run still matters for feel and for the real Claude Code TUI.
+
 Setup: `cd spike && cargo run --release`. A window opens with one shell tab. Shortcuts: `Ctrl+Shift+T` new tab, `Ctrl+Shift+D` detach the active tab (main window), `Ctrl+Shift+R` re-dock (detached window). Buttons: "+", "Detach", "Re-dock". macOS and Linux need a Rust toolchain at least as new as `spike/rust-toolchain.toml` (rustup picks it up automatically).
 
 1. **Trackpad pixel-smooth scroll.** In the shell run `1..300 | % { "line $_" }` (PowerShell) or `seq 1 300` (bash/zsh). Two-finger scroll up slowly on the trackpad. Pass: the text glides by sub-line amounts (no whole-line stepping or visible jumps), the top line is partly cut off while moving, and it settles on a clean line boundary at the top and bottom of history without bouncing past either end.
@@ -121,3 +123,43 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 | 6 Claude Code TUI in a split pane | | | |
 | 7 Scrolling and mouse | | | |
 | 8 Smoke | | | |
+
+## 4.2 Multi-window: detach and re-dock
+
+Setup as for 4.1. New keys (Windows/Linux, macOS): detach the active tab `ctrl-shift-o`, `cmd-shift-o`; re-dock the active tab to the main window `ctrl-shift-r`, `cmd-shift-r`. Buttons: "Detach" and a per-tab "detach" link; "Move to Main" / "Move to Window N" (one per other window) in every toolbar. Tabs cannot be dragged between OS windows: GPUI 0.3 drag-and-drop stays inside one window, so moving is by button or key only.
+
+1. **Detach mid-stream.** In a tab run `yes` or the PowerShell stream from 1.1 item 3. Scroll up about 100 lines, then click "Detach". Pass: a second OS window opens with the same output continuing, no restart or gap; the main window no longer shows the tab; the scrolled-up text in the detached window does not move while output arrives; scrolling to the bottom follows the output; `Ctrl+C` still reaches the program.
+2. **Re-dock with Move to Main and the key.** Detach two tabs, then use "Move to Main" on one and `ctrl-shift-r` / `cmd-shift-r` on the other. Pass: each returns to the main window's focused pane with its output and scroll position intact; an emptied detached window closes by itself.
+3. **Re-dock via the title-bar X.** Detach a streaming tab and close its window with the title-bar X. Pass: the tab returns to the main window (never disappears), the program is still running, and earlier output is intact.
+4. **Move between windows.** Detach tab A, then detach tab B (second detached window). In window 2 click "Move to Window 1". Pass: B joins A's window and window 2 closes. A detached window is a full terminal area: "New tab", "Split right", "Split down", the pane keys and the tab "x" all work in it.
+5. **Main window close quits.** With a detached window open, close the main window. Pass: the app quits, the detached window goes away, and shells end (check the process list).
+6. **Multi-monitor.** With two displays: detach, drag the new window to the other display, resize it, then quit the app by closing the main window and restart. Pass: the `last` layout reopens the detached window on the same display at its saved position and size. Unplug the second display (or edit `last.json` so `bounds.x` is far off-screen) and restart: the window opens centered on a connected display instead of off-screen. Also check the window follows display scale changes without garbled text.
+7. **Saved layout with windows.** Detach a tab, save the layout under a name, then click that layout. Pass: both windows come back with fresh shells (same tabs and split trees in each), the detached window at its saved bounds; loading while another detached window exists closes it first.
+8. **Old layouts.** Copy a layout saved by 4.1 (`"version": 1`) into `<data>/layouts/` and load it. Pass: it loads as one window; after any change it is rewritten as version 2.
+9. **Scrollback cap.** Scroll to the very top of a terminal that has hit its 20 000 line cap and keep it streaming. Pass: no crash or freeze; the view stays pinned at the oldest retained line (content shifts as the oldest lines are dropped, which is expected at the cap), and wheel scrolling down works again.
+10. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: re-docked via window close` and `smoke: layout with a detached window loaded` lines. The smoke closes the window through the same function as the title-bar X handler (`TerminalArea::window_closed`) and then removes the OS window; only a human can click the real X, hence item 3.
+
+### Covered by automated tests
+
+| 1.1 item | Automated stand-in | Still manual |
+| --- | --- | --- |
+| 1 Trackpad pixel-smooth scroll | `scroll_regression` (core): fractional trackpad-like deltas give monotonic offsets, exact line totals, reversal retraces | how it looks (sub-line glide, no bounce) |
+| 2 Mouse wheel scroll | `scroll_regression`: whole-line wheel steps reach both ends of history | - |
+| 3 Scrollback stable while streaming | `scroll_regression`: viewport top line fixed across 20 000 streamed lines; behaviour at the cap defined; `--smoke` repeats it in a detached window | feel under a real `yes` stream |
+| 5 Claude Code wheel and click | `scroll_regression`: alt screen plus mouse mode gives SGR wheel reports and no scrollback move; leaving the alt screen restores the position | the real `claude` TUI and clicks |
+| 7 Detach mid-stream and re-dock | `kiln-core` windows model tests (random operation sequences keep every terminal in exactly one tab) and `--smoke` (detach, stream, re-dock via the close path, layout restore) | the real title-bar X, other OS window managers (item 3 above) |
+
+### 4.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Detach mid-stream | | | |
+| 2 Re-dock with Move to Main and the key | | | |
+| 3 Re-dock via the title-bar X | | | |
+| 4 Move between windows | | | |
+| 5 Main window close quits | | | |
+| 6 Multi-monitor | | | |
+| 7 Saved layout with windows | | | |
+| 8 Old layouts | | | |
+| 9 Scrollback cap | | | |
+| 10 Smoke | | | |

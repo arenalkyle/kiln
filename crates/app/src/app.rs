@@ -11,7 +11,9 @@ use kiln_core::{Dirs, Settings, Workspace};
 use crate::first_run::{FirstRunView, Opened};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::terminal_area::TerminalArea;
+use crate::terminal_window::TerminalWindow;
 use crate::ui::{paint_probe, screen};
+use kiln_core::windows::MAIN_WINDOW;
 
 actions!(kiln, [OpenSettings]);
 
@@ -30,6 +32,7 @@ pub struct AppView {
     first_run: Entity<FirstRunView>,
     settings_view: Option<Entity<SettingsView>>,
     terminals: Option<Entity<TerminalArea>>,
+    main_terminals: Option<Entity<TerminalWindow>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -72,6 +75,7 @@ impl AppView {
             first_run,
             settings_view: None,
             terminals: None,
+            main_terminals: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
@@ -87,7 +91,13 @@ impl AppView {
             Some(area) => area.update(cx, |a, _| a.set_cwd(root)),
             None => {
                 let dirs = self.dirs.clone();
-                self.terminals = Some(cx.new(|cx| TerminalArea::new(&dirs, root, window, cx)));
+                let area = cx.new(|cx| TerminalArea::new(&dirs, root, window, cx));
+                let main = {
+                    let area = area.clone();
+                    cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
+                };
+                self.terminals = Some(area);
+                self.main_terminals = Some(main);
             }
         }
     }
@@ -227,7 +237,7 @@ impl Render for AppView {
                             cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
                         )),
                 );
-                if let Some(t) = &self.terminals {
+                if let Some(t) = &self.main_terminals {
                     body = body.child(div().flex_1().min_h_0().child(t.clone()));
                 }
                 body.child(paint_probe("main"))

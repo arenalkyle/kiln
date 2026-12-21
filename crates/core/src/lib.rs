@@ -8,6 +8,7 @@ pub mod settings;
 pub mod terminal;
 pub mod ticket;
 pub mod validate;
+pub mod windows;
 pub mod workspace;
 
 pub use dirs::Dirs;

@@ -166,8 +166,15 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "focus": 1,
+  "windows": [
+    {
+      "focus": 0,
+      "bounds": { "x": 1920.0, "y": 80.0, "w": 800.0, "h": 520.0 },
+      "root": { "type": "pane", "active": 0, "tabs": [{ "title": "pwsh" }] }
+    }
+  ],
   "root": {
     "type": "split",
     "axis": "row",
@@ -185,8 +192,9 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 }
 ```
 
-- `version`: format version, currently `1`. A file with another version is rejected, not rewritten.
-- `focus`: index of the focused pane in reading order (depth first, `first` before `second`).
+- `version`: format version, currently `2`. Version `1` files (4.1, no detached windows) are still read and are written back as version `2` on the next save; any other version is rejected, not rewritten.
+- `root` and `focus` describe the main window. `windows` (version 2, omitted when empty) lists the detached windows in creation order, each with its own pane tree (`root`, same node format) and `focus` (focused pane index in that tree's reading order), plus optional `bounds` (`x`, `y`, `w`, `h` in logical pixels, global screen coordinates). A saved layout never names live terminals: loading spawns every tab of every window fresh, main window first. On load, `bounds` is used only if its top-left corner is on a connected display and the size is at least 200 by 120; otherwise the window opens centered. Detached windows left with no tab (every spawn failed) are dropped.
+- `focus`: index of the focused pane in the main window in reading order (depth first, `first` before `second`).
 - Node `type: "split"`: `axis` is `row` (children side by side, `first` on the left) or `column` (stacked, `first` on top); `ratio` is the share given to `first`, clamped to 0.1 to 0.9 on read.
 - Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
 - Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).

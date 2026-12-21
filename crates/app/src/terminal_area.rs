@@ -1,39 +1,40 @@
-//! The terminal area of the main screen: split panes with tabs over terminals owned by
-//! `kiln-core`'s [`TerminalService`]. Holds the live [`Layout`] (IDs only) and one
-//! [`TerminalView`] per terminal; detaching a tab to another window (4.2) only moves a view.
+//! The terminal hub: split panes with tabs, in the main window and in detached windows, over
+//! terminals owned by `kiln-core`'s [`TerminalService`]. Holds the live [`Windows`] model (IDs
+//! only) and one [`TerminalView`] per terminal. Detaching a tab, re-docking it or moving it to
+//! another window only changes the model and which window renders the view; the terminal
+//! (pty, scrollback, program) is never touched. [`crate::terminal_window::TerminalWindow`]
+//! renders one window of the model.
 //!
 //! # Keymap
 //!
 //! Terminal key bindings use `ctrl-shift` on Windows and Linux (plain `ctrl-` is left to the
 //! shell) and `cmd` on macOS. See [`KEYMAP`].
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString,
-    Subscription, Window, actions, canvas, div, prelude::*, px, relative,
+    AnyWindowHandle, App, Bounds, Context, Entity, KeyBinding, Subscription, Window, WindowBounds,
+    WindowOptions, actions, point, prelude::*, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme, Sizable};
+use gpui_component::Root;
+use gpui_component::input::InputState;
 use kiln_core::Dirs;
 use kiln_core::layout::{
-    Axis, Direction, LAST_LAYOUT, Layout, LayoutStore, Node, Pane, PaneId, SavedLayout, Tab,
-    TabSpec,
+    Axis, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab, TabSpec,
+    WindowRect,
 };
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
+use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
 
 use crate::terminal_view::{TerminalChanged, TerminalView};
+use crate::terminal_window::TerminalWindow;
 
 actions!(
     kiln_terminal,
     [
         NewTab, CloseTab, ClosePane, SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp,
-        FocusDown, NextTab, PrevTab
+        FocusDown, NextTab, PrevTab, DetachTab, RedockTab
     ]
 );
 
@@ -113,6 +114,16 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-v",
         mac: "cmd-v",
     },
+    KeyRow {
+        action: "Detach tab to a new window",
+        other: "ctrl-shift-o",
+        mac: "cmd-shift-o",
+    },
+    KeyRow {
+        action: "Re-dock tab to the main window",
+        other: "ctrl-shift-r",
+        mac: "cmd-shift-r",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -135,47 +146,53 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(9), NextTab, area),
         KeyBinding::new(k(10), PrevTab, area),
         KeyBinding::new(k(11), crate::terminal_view::Paste, Some("Terminal")),
+        KeyBinding::new(k(12), DetachTab, area),
+        KeyBinding::new(k(13), RedockTab, area),
     ]);
-}
-
-struct Drag {
-    path: Vec<bool>,
-    axis: Axis,
 }
 
 /// Counts for tests and `--smoke`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AreaSummary {
+    /// Panes in the main window.
     pub panes: usize,
+    /// Terminals in all windows.
     pub terminals: usize,
     pub alive: usize,
+    /// Model windows: the main one plus detached ones.
+    pub windows: usize,
 }
 
 pub struct TerminalArea {
     service: TerminalService,
     store: LayoutStore,
-    layout: Layout,
+    windows: Windows,
     views: HashMap<TerminalId, Entity<TerminalView>>,
     subs: HashMap<TerminalId, Subscription>,
     /// Working directory of new tabs (the Workspace root).
     cwd: PathBuf,
-    drag: Option<Drag>,
-    split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     name: Entity<InputState>,
     saved_names: Vec<String>,
     notice: Option<String>,
-    focus: FocusHandle,
+    /// OS windows of detached windows (the main one is owned by the app root).
+    handles: HashMap<WindowId, AnyWindowHandle>,
+    /// Detached windows whose OS window is being opened.
+    opening: HashSet<WindowId>,
     _quit: Subscription,
 }
 
+/// Default size of a detached window.
+const DETACHED_SIZE: (f32, f32) = (800.0, 520.0);
+
 impl TerminalArea {
-    /// Creates the area and restores the `last` layout (or opens one shell tab).
+    /// Creates the hub and restores the `last` layout (or opens one shell tab). Call
+    /// [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
     pub fn new(dirs: &Dirs, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = LayoutStore::new(dirs);
         let service = TerminalService::new();
-        let quit_service = service.clone();
-        let quit = cx.on_app_quit(move |_, _| {
-            quit_service.close_all();
+        let quit = cx.on_app_quit(|this: &mut Self, _| {
+            this.save_last();
+            this.service.close_all();
             std::future::ready(())
         });
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("Layout name"));
@@ -183,25 +200,25 @@ impl TerminalArea {
             service,
             saved_names: store.list(),
             store,
-            layout: Layout::new(),
+            windows: Windows::new(),
             views: HashMap::new(),
             subs: HashMap::new(),
             cwd,
-            drag: None,
-            split_bounds: Rc::default(),
             name,
             notice: None,
-            focus: cx.focus_handle(),
+            handles: HashMap::new(),
+            opening: HashSet::new(),
             _quit: quit,
         };
         match this.store.load(LAST_LAYOUT) {
-            Ok(Some(saved)) => this.apply_saved(&saved, window, cx),
+            Ok(Some(saved)) => this.apply_saved(&saved, cx),
             Ok(None) => {}
             Err(e) => this.notice = Some(format!("Could not restore the last layout: {e}")),
         }
-        if this.layout.terminal_ids().is_empty() {
-            this.new_tab(window, cx);
+        if this.windows.terminal_ids().is_empty() {
+            this.new_tab(MAIN_WINDOW, cx);
         }
+        this.sync_windows(cx);
         this
     }
 
@@ -209,23 +226,50 @@ impl TerminalArea {
         &self.service
     }
 
+    pub fn windows(&self) -> &Windows {
+        &self.windows
+    }
+
+    /// The main window's layout.
     pub fn layout(&self) -> &Layout {
-        &self.layout
+        self.windows.main()
     }
 
     pub fn set_cwd(&mut self, cwd: PathBuf) {
         self.cwd = cwd;
     }
 
+    pub fn name_input(&self) -> &Entity<InputState> {
+        &self.name
+    }
+
+    pub fn saved_names(&self) -> &[String] {
+        &self.saved_names
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    pub fn view(&self, id: TerminalId) -> Option<&Entity<TerminalView>> {
+        self.views.get(&id)
+    }
+
+    /// The OS window of a detached window, once opened.
+    pub fn window_handle(&self, id: WindowId) -> Option<AnyWindowHandle> {
+        self.handles.get(&id).copied()
+    }
+
     pub fn summary(&self) -> AreaSummary {
-        let ids = self.layout.terminal_ids();
+        let ids = self.windows.terminal_ids();
         AreaSummary {
-            panes: self.layout.pane_count(),
+            panes: self.windows.main().pane_count(),
             terminals: ids.len(),
             alive: ids
                 .iter()
                 .filter(|id| self.service.get(**id).is_some_and(|t| t.is_alive()))
                 .count(),
+            windows: self.windows.window_count(),
         }
     }
 
@@ -233,7 +277,29 @@ impl TerminalArea {
         self.service.get(id)
     }
 
-    fn default_spec(&self) -> TabSpec {
+    /// Short name of a window for buttons and titles.
+    pub fn window_label(id: WindowId) -> String {
+        if id == MAIN_WINDOW {
+            "Main".to_string()
+        } else {
+            format!("Window {}", id.0)
+        }
+    }
+
+    pub fn tab_label(&self, tab: &Tab) -> String {
+        let handle = self.service.get(tab.terminal);
+        let title = handle
+            .as_ref()
+            .and_then(|h| h.title())
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| tab.spec.title.clone());
+        match handle.and_then(|h| h.exit_status()) {
+            Some(code) => format!("{title} (exited {code})"),
+            None => title,
+        }
+    }
+
+    pub fn default_spec(&self) -> TabSpec {
         let shell = default_shell();
         let title = std::path::Path::new(&shell.program)
             .file_stem()
@@ -248,12 +314,7 @@ impl TerminalArea {
         }
     }
 
-    fn spawn_terminal(
-        &mut self,
-        spec: &TabSpec,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<TerminalId> {
+    fn spawn_terminal(&mut self, spec: &TabSpec, cx: &mut Context<Self>) -> Option<TerminalId> {
         let sp = SpawnSpec {
             program: spec.program.clone(),
             args: spec.args.clone(),
@@ -269,7 +330,7 @@ impl TerminalArea {
             }
         };
         let handle = self.service.get(id)?;
-        let view = cx.new(|cx| TerminalView::new(handle, window, cx));
+        let view = cx.new(|cx| TerminalView::new(handle, cx));
         let sub = cx.subscribe(&view, |_, _, _: &TerminalChanged, cx| cx.notify());
         self.views.insert(id, view);
         self.subs.insert(id, sub);
@@ -282,107 +343,270 @@ impl TerminalArea {
         self.service.close(id);
     }
 
-    fn apply_saved(&mut self, saved: &SavedLayout, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = Layout::instantiate(saved, |spec| self.spawn_terminal(spec, window, cx));
-        self.layout = layout;
+    fn apply_saved(&mut self, saved: &SavedLayout, cx: &mut Context<Self>) {
+        self.windows = Windows::instantiate(saved, |spec| self.spawn_terminal(spec, cx));
     }
 
-    /// Persists the `last` layout, then focuses the active terminal and repaints.
-    fn after_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(e) = self.store.save(LAST_LAYOUT, &self.layout.to_saved()) {
+    fn save_last(&mut self) {
+        if let Err(e) = self.store.save(LAST_LAYOUT, &self.windows.to_saved()) {
             self.notice = Some(format!("Could not save the layout: {e}"));
         }
-        self.focus_active(window, cx);
+    }
+
+    /// Persists the `last` layout, syncs OS windows, focuses the active terminal and repaints.
+    fn after_change(&mut self, cx: &mut Context<Self>) {
+        self.save_last();
+        self.sync_windows(cx);
+        self.focus_active(cx);
         cx.notify();
     }
 
-    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self
-            .layout
-            .pane(self.layout.focus())
-            .and_then(Pane::active_tab)
-            .map(|t| t.terminal);
-        match active.and_then(|id| self.views.get(&id)) {
-            Some(view) => view.update(cx, |v, cx| v.request_focus(cx)),
-            None => window.focus(&self.focus, cx),
+    fn focus_active(&mut self, cx: &mut Context<Self>) {
+        let focused = self.windows.focused();
+        let active = self.windows.layout(focused).and_then(|l| {
+            l.pane(l.focus())
+                .and_then(kiln_core::layout::Pane::active_tab)
+                .map(|t| t.terminal)
+        });
+        if let Some(view) = active.and_then(|id| self.views.get(&id)) {
+            view.update(cx, |v, cx| v.request_focus(cx));
         }
+    }
+
+    // ---- OS windows ----
+
+    /// Opens an OS window for every detached window in the model that has none, and closes the
+    /// OS windows of detached windows that left the model.
+    pub fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.windows.ids();
+        let gone: Vec<WindowId> = self
+            .handles
+            .keys()
+            .filter(|id| !wanted.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(handle) = self.handles.remove(&id) {
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                });
+            }
+        }
+        for id in wanted {
+            if id == MAIN_WINDOW || self.handles.contains_key(&id) || !self.opening.insert(id) {
+                continue;
+            }
+            let rect = self.windows.bounds(id);
+            let area = cx.entity();
+            cx.defer(move |cx| open_detached_window(area, id, rect, cx));
+        }
+    }
+
+    fn window_opened(&mut self, id: WindowId, handle: Option<AnyWindowHandle>) {
+        self.opening.remove(&id);
+        if let Some(h) = handle {
+            self.handles.insert(id, h);
+        }
+    }
+
+    /// A detached window's OS window is closing (title-bar X): its tabs re-dock into the main
+    /// window. Terminals are never killed.
+    pub fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
+        self.handles.remove(&id);
+        let moved = self.windows.close_window(id);
+        if !moved.is_empty() {
+            self.notice = Some(format!(
+                "Re-docked {} tab(s) into the main window",
+                moved.len()
+            ));
+        }
+        self.after_change(cx);
+    }
+
+    /// Remembers where a window sits so layouts can restore it.
+    pub fn record_bounds(&mut self, id: WindowId, rect: WindowRect) {
+        self.windows.set_bounds(id, rect);
+    }
+
+    pub fn window_activated(&mut self, id: WindowId) {
+        self.windows.set_focused(id);
     }
 
     // ---- operations ----
 
-    pub fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_tab(&mut self, window: WindowId, cx: &mut Context<Self>) {
         let spec = self.default_spec();
-        if let Some(terminal) = self.spawn_terminal(&spec, window, cx) {
-            let pane = self.layout.focus();
-            self.layout.add_tab(pane, Tab { terminal, spec });
-            self.after_change(window, cx);
-        }
+        self.open_tab(window, spec, cx);
     }
 
-    pub fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+    /// Starts a terminal from `spec` as a new tab in `window`'s focused pane.
+    pub fn open_tab(
+        &mut self,
+        window: WindowId,
+        spec: TabSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalId> {
+        let terminal = self.spawn_terminal(&spec, cx)?;
+        if !self.windows.add_tab(window, Tab { terminal, spec }) {
+            self.forget_terminal(terminal);
+            return None;
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+        Some(terminal)
+    }
+
+    pub fn split(&mut self, window: WindowId, axis: Axis, cx: &mut Context<Self>) {
         let spec = self.default_spec();
-        if let Some(terminal) = self.spawn_terminal(&spec, window, cx) {
-            let pane = self.layout.focus();
-            if self
-                .layout
-                .split(pane, axis, Tab { terminal, spec })
-                .is_none()
-            {
+        if let Some(terminal) = self.spawn_terminal(&spec, cx) {
+            let split = self.windows.layout_mut(window).and_then(|l| {
+                let pane = l.focus();
+                l.split(pane, axis, Tab { terminal, spec })
+            });
+            if split.is_none() {
                 self.forget_terminal(terminal);
             }
-            self.after_change(window, cx);
+            self.windows.set_focused(window);
+            self.after_change(cx);
         }
     }
 
-    pub fn close_tab(&mut self, id: TerminalId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.close_tab(id) {
+    pub fn close_tab(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if self.windows.close_tab(id) {
             self.forget_terminal(id);
-            self.after_change(window, cx);
+            self.after_change(cx);
         }
     }
 
-    pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self
-            .layout
-            .pane(self.layout.focus())
-            .and_then(Pane::active_tab)
-            .map(|t| t.terminal);
-        if let Some(id) = active {
-            self.close_tab(id, window, cx);
+    fn active_terminal(&self, window: WindowId) -> Option<TerminalId> {
+        let l = self.windows.layout(window)?;
+        l.pane(l.focus())
+            .and_then(kiln_core::layout::Pane::active_tab)
+            .map(|t| t.terminal)
+    }
+
+    pub fn close_active_tab(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(id) = self.active_terminal(window) {
+            self.close_tab(id, cx);
         }
     }
 
-    pub fn close_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for id in self.layout.close_pane(self.layout.focus()) {
-            self.forget_terminal(id);
-        }
-        self.after_change(window, cx);
-    }
-
-    /// Closes every terminal and leaves one empty pane.
-    pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for id in self.layout.terminal_ids() {
+    pub fn close_pane(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        let Some(pane) = self.windows.layout(window).map(Layout::focus) else {
+            return;
+        };
+        for id in self.windows.close_pane(window, pane) {
             self.forget_terminal(id);
         }
-        self.layout = Layout::new();
-        self.after_change(window, cx);
+        self.after_change(cx);
     }
 
-    pub fn move_focus(&mut self, dir: Direction, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.move_focus(dir) {
-            self.focus_active(window, cx);
+    /// Closes every terminal and detached window; leaves one empty main pane.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        for id in self.windows.clear() {
+            self.forget_terminal(id);
+        }
+        self.after_change(cx);
+    }
+
+    pub fn move_focus(&mut self, window: WindowId, dir: Direction, cx: &mut Context<Self>) {
+        self.windows.set_focused(window);
+        if self
+            .windows
+            .layout_mut(window)
+            .is_some_and(|l| l.move_focus(dir))
+        {
+            self.focus_active(cx);
             cx.notify();
         }
     }
 
-    pub fn cycle_tab(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        self.layout.cycle_tab(delta);
-        self.after_change(window, cx);
+    pub fn cycle_tab(&mut self, window: WindowId, delta: i32, cx: &mut Context<Self>) {
+        if let Some(l) = self.windows.layout_mut(window) {
+            l.cycle_tab(delta);
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+    }
+
+    /// Selects a tab and focuses its pane and window.
+    pub fn activate(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        if let Some(w) = self.windows.window_of(terminal) {
+            if let Some(l) = self.windows.layout_mut(w) {
+                l.activate(terminal);
+            }
+            self.windows.set_focused(w);
+            self.after_change(cx);
+        }
+    }
+
+    pub fn focus_pane(&mut self, window: WindowId, pane: PaneId, cx: &mut Context<Self>) {
+        let changed = self
+            .windows
+            .layout_mut(window)
+            .is_some_and(|l| l.focus() != pane && l.set_focus(pane));
+        let moved = self.windows.focused() != window;
+        self.windows.set_focused(window);
+        if changed || moved {
+            cx.notify();
+        }
+    }
+
+    pub fn set_ratio(
+        &mut self,
+        window: WindowId,
+        path: &[bool],
+        ratio: f32,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(l) = self.windows.layout_mut(window) {
+            l.set_ratio(path, ratio);
+        }
+        cx.notify();
+    }
+
+    /// Persists the layout after a divider drag.
+    pub fn divider_released(&mut self, cx: &mut Context<Self>) {
+        self.save_last();
+        cx.notify();
+    }
+
+    /// Moves a tab into a new window.
+    pub fn detach(&mut self, terminal: TerminalId, cx: &mut Context<Self>) -> Option<WindowId> {
+        let id = self.windows.detach(terminal);
+        if id.is_none() {
+            self.notice = Some("That tab is already alone in its window".to_string());
+        }
+        self.after_change(cx);
+        id
+    }
+
+    pub fn detach_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(t) = self.active_terminal(window) {
+            self.detach(t, cx);
+        }
+    }
+
+    /// Moves a tab to another window (view move only).
+    pub fn move_to_window(&mut self, terminal: TerminalId, to: WindowId, cx: &mut Context<Self>) {
+        self.windows.move_to_window(terminal, to);
+        self.after_change(cx);
+    }
+
+    pub fn redock(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        self.windows.redock(terminal);
+        self.after_change(cx);
+    }
+
+    pub fn redock_active(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if let Some(t) = self.active_terminal(window) {
+            self.redock(t, cx);
+        }
     }
 
     pub fn save_layout(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
-        match self.store.save(name, &self.layout.to_saved()) {
+        match self.store.save(name, &self.windows.to_saved()) {
             Ok(()) => {
                 self.notice = Some(format!("Saved layout \"{name}\""));
                 self.saved_names = self.store.list();
@@ -392,8 +616,8 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// Closes all terminals and spawns the named layout's tabs fresh.
-    pub fn load_layout(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Closes all terminals and detached windows and spawns the named layout's tabs fresh.
+    pub fn load_layout(&mut self, name: &str, cx: &mut Context<Self>) {
         let saved = match self.store.load(name) {
             Ok(Some(s)) => s,
             Ok(None) => {
@@ -407,335 +631,69 @@ impl TerminalArea {
                 return;
             }
         };
-        for id in self.layout.terminal_ids() {
+        for id in self.windows.terminal_ids() {
             self.forget_terminal(id);
         }
-        self.apply_saved(&saved, window, cx);
+        self.apply_saved(&saved, cx);
         self.notice = Some(format!("Loaded layout \"{name}\""));
-        self.after_change(window, cx);
-    }
-
-    // ---- divider dragging ----
-
-    fn drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(drag) = &self.drag else { return };
-        if ev.pressed_button != Some(MouseButton::Left) {
-            self.drag = None;
-            return;
-        }
-        let Some(b) = self.split_bounds.borrow().get(&drag.path).copied() else {
-            return;
-        };
-        let (pos, origin, extent) = match drag.axis {
-            Axis::Row => (ev.position.x, b.origin.x, b.size.width),
-            Axis::Column => (ev.position.y, b.origin.y, b.size.height),
-        };
-        if extent.as_f32() <= 1.0 {
-            return;
-        }
-        let ratio = (pos - origin).as_f32() / extent.as_f32();
-        let path = drag.path.clone();
-        self.layout.set_ratio(&path, ratio);
-        cx.notify();
-    }
-
-    fn drag_end(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
-            if let Err(e) = self.store.save(LAST_LAYOUT, &self.layout.to_saved()) {
-                self.notice = Some(format!("Could not save the layout: {e}"));
-            }
-            cx.notify();
-        }
-    }
-
-    // ---- rendering ----
-
-    fn tab_label(&self, tab: &Tab) -> String {
-        let handle = self.service.get(tab.terminal);
-        let title = handle
-            .as_ref()
-            .and_then(|h| h.title())
-            .filter(|t| !t.trim().is_empty())
-            .unwrap_or_else(|| tab.spec.title.clone());
-        match handle.and_then(|h| h.exit_status()) {
-            Some(code) => format!("{title} (exited {code})"),
-            None => title,
-        }
-    }
-
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut saved = div().flex().items_center().gap_1();
-        for name in self.saved_names.iter().take(8) {
-            let n = name.clone();
-            saved = saved.child(
-                Button::new(SharedString::from(format!("layout-{name}")))
-                    .small()
-                    .ghost()
-                    .label(name.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.load_layout(&n, window, cx);
-                    })),
-            );
-        }
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("term-new-tab")
-                    .small()
-                    .label("New tab")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-            )
-            .child(
-                Button::new("term-split-right")
-                    .small()
-                    .label("Split right")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split(Axis::Row, window, cx);
-                    })),
-            )
-            .child(
-                Button::new("term-split-down")
-                    .small()
-                    .label("Split down")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split(Axis::Column, window, cx);
-                    })),
-            )
-            .child(div().flex_1().min_w_0().child(saved))
-            .child(div().w(px(150.0)).child(Input::new(&self.name)))
-            .child(
-                Button::new("term-save-layout")
-                    .small()
-                    .label("Save layout")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let name = this.name.read(cx).value().to_string();
-                        this.save_layout(&name, cx);
-                    })),
-            )
-    }
-
-    fn render_node(&self, node: &Node, path: Vec<bool>, cx: &mut Context<Self>) -> AnyElement {
-        match node {
-            Node::Pane(p) => self.render_pane(p, cx),
-            Node::Split(s) => {
-                let row = s.axis == Axis::Row;
-                let mut first_path = path.clone();
-                first_path.push(false);
-                let mut second_path = path.clone();
-                second_path.push(true);
-                let bounds = self.split_bounds.clone();
-                let key = path.clone();
-                let measure = canvas(
-                    move |b, _, _| {
-                        bounds.borrow_mut().insert(key.clone(), b);
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full();
-                let drag_path = path.clone();
-                let axis = s.axis;
-                let id = SharedString::from(format!("divider-{path:?}"));
-                let divider = div()
-                    .id(id)
-                    .flex_none()
-                    .bg(cx.theme().border)
-                    .when(row, |d| d.w(px(4.0)).h_full().cursor_col_resize())
-                    .when(!row, |d| d.h(px(4.0)).w_full().cursor_row_resize())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                            this.drag = Some(Drag {
-                                path: drag_path.clone(),
-                                axis,
-                            });
-                            cx.stop_propagation();
-                        }),
-                    );
-                let first = div()
-                    .flex_none()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .when(row, |d| d.w(relative(s.ratio)).h_full())
-                    .when(!row, |d| d.h(relative(s.ratio)).w_full())
-                    .child(self.render_node(&s.first, first_path, cx));
-                let second = div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(self.render_node(&s.second, second_path, cx));
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .when(!row, |d| d.flex_col())
-                    .child(measure)
-                    .child(first)
-                    .child(divider)
-                    .child(second)
-                    .into_any_element()
-            }
-        }
-    }
-
-    fn render_pane(&self, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
-        let pane_id: PaneId = pane.id;
-        let focused = self.layout.focus() == pane_id;
-        let theme = cx.theme().clone();
-        let mut bar = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(28.0))
-            .overflow_hidden()
-            .bg(theme.secondary)
-            .border_b_1()
-            .border_color(theme.border);
-        for (i, tab) in pane.tabs.iter().enumerate() {
-            let active = i == pane.active;
-            let terminal = tab.terminal;
-            let label = self.tab_label(tab);
-            bar = bar.child(
-                div()
-                    .id(SharedString::from(format!("tab-{}", terminal.0)))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .h_full()
-                    .max_w(px(220.0))
-                    .text_sm()
-                    .cursor_pointer()
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .when(active, |d| d.bg(theme.background))
-                    .when(!active, |d| d.text_color(theme.muted_foreground))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                            this.layout.activate(terminal);
-                            this.after_change(window, cx);
-                        }),
-                    )
-                    .child(div().truncate().child(label))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("tab-close-{}", terminal.0)))
-                            .px_1()
-                            .rounded_sm()
-                            .cursor_pointer()
-                            .hover(|d| d.bg(theme.border))
-                            .child("x")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
-                                    this.close_tab(terminal, window, cx);
-                                    cx.stop_propagation();
-                                }),
-                            ),
-                    ),
-            );
-        }
-        let body = match pane.active_tab().and_then(|t| self.views.get(&t.terminal)) {
-            Some(view) => div().size_full().child(view.clone()),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(theme.muted_foreground)
-                .child("No terminals in this pane"),
-        };
-        div()
-            .id(SharedString::from(format!("pane-{}", pane_id.0)))
-            .size_full()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(if focused { theme.primary } else { theme.border })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                    if this.layout.focus() != pane_id && this.layout.set_focus(pane_id) {
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+        self.after_change(cx);
     }
 }
 
-impl Focusable for TerminalArea {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+/// Where to put a restored window: its saved rectangle if it is still on a display, else
+/// centered on the primary display.
+fn detached_bounds(rect: Option<WindowRect>, cx: &App) -> Bounds<gpui::Pixels> {
+    if let Some(r) = rect.filter(|r| r.w >= 200.0 && r.h >= 120.0) {
+        let origin = point(px(r.x), px(r.y));
+        if cx.displays().iter().any(|d| d.bounds().contains(&origin)) {
+            return Bounds::new(origin, size(px(r.w), px(r.h)));
+        }
     }
+    Bounds::centered(None, size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)), cx)
 }
 
-impl Render for TerminalArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = div()
-            .id("terminal-area")
-            .key_context("TerminalArea")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NewTab, w, cx| this.new_tab(w, cx)))
-            .on_action(cx.listener(|this, _: &CloseTab, w, cx| this.close_active_tab(w, cx)))
-            .on_action(cx.listener(|this, _: &ClosePane, w, cx| this.close_pane(w, cx)))
-            .on_action(cx.listener(|this, _: &SplitRight, w, cx| this.split(Axis::Row, w, cx)))
-            .on_action(cx.listener(|this, _: &SplitDown, w, cx| this.split(Axis::Column, w, cx)))
-            .on_action(cx.listener(|this, _: &FocusLeft, w, cx| {
-                this.move_focus(Direction::Left, w, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusRight, w, cx| {
-                this.move_focus(Direction::Right, w, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusUp, w, cx| {
-                this.move_focus(Direction::Up, w, cx);
-            }))
-            .on_action(cx.listener(|this, _: &FocusDown, w, cx| {
-                this.move_focus(Direction::Down, w, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, w, cx| this.cycle_tab(1, w, cx)))
-            .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.cycle_tab(-1, w, cx)))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
-            )
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.render_toolbar(cx))
-            .child(div().flex_1().min_h_0().child(self.render_node(
-                self.layout.root(),
-                Vec::new(),
-                cx,
-            )));
-        if let Some(n) = &self.notice {
-            col = col.child(
-                div()
-                    .flex_none()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(n.clone()),
-            );
-        }
-        col
+fn open_detached_window(
+    area: Entity<TerminalArea>,
+    id: WindowId,
+    rect: Option<WindowRect>,
+    cx: &mut App,
+) {
+    if !area.read(cx).windows.contains(id) {
+        area.update(cx, |a, _| a.window_opened(id, None));
+        return;
     }
+    let bounds = detached_bounds(rect, cx);
+    let title = format!("Kiln - {}", TerminalArea::window_label(id));
+    let hub = area.clone();
+    let opened = cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let hub2 = hub.clone();
+            // The title-bar X re-docks the tabs into the main window instead of closing them.
+            window.on_window_should_close(cx, move |_, cx| {
+                hub2.update(cx, |a, cx| a.window_closed(id, cx));
+                true
+            });
+            let view = cx.new(|cx| TerminalWindow::new(hub, id, window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
+        },
+    );
+    cx.spawn(async move |cx| {
+        let handle = opened.await.ok().map(AnyWindowHandle::from);
+        area.update(cx, |a, cx| {
+            a.window_opened(id, handle);
+            // The model may have changed while the window opened (re-docked in the meantime).
+            a.sync_windows(cx);
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

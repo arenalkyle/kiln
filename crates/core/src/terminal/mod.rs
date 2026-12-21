@@ -9,6 +9,8 @@ pub mod keys;
 mod model;
 pub mod mouse;
 pub mod scroll;
+#[cfg(test)]
+mod scroll_regression;
 pub mod snapshot;
 
 use std::collections::HashMap;

@@ -17,7 +17,9 @@ use crate::terminal::TerminalId;
 pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
 /// Current layout file format version.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
+/// Oldest layout file version this build still reads (4.1 layouts have no detached windows).
+pub const MIN_LAYOUT_VERSION: u32 = 1;
 /// Name of the layout restored on start and rewritten on every change.
 pub const LAST_LAYOUT: &str = "last";
 
@@ -530,6 +532,17 @@ impl Layout {
     // ---- saved form ----
 
     pub fn to_saved(&self) -> SavedLayout {
+        let (root, focus) = self.saved_tree();
+        SavedLayout {
+            version: LAYOUT_VERSION,
+            root,
+            focus,
+            windows: Vec::new(),
+        }
+    }
+
+    /// The saved tree and the reading-order index of the focused pane.
+    pub fn saved_tree(&self) -> (SavedNode, usize) {
         fn walk(n: &Node) -> SavedNode {
             match n {
                 Node::Pane(p) => SavedNode::Pane {
@@ -549,17 +562,22 @@ impl Layout {
             .iter()
             .position(|p| p.id == self.focus)
             .unwrap_or(0);
-        SavedLayout {
-            version: LAYOUT_VERSION,
-            root: walk(&self.root),
-            focus,
-        }
+        (walk(&self.root), focus)
     }
 
     /// Builds a live layout from a saved one, calling `spawn` once per saved tab (in reading
     /// order). Tabs whose spawn returns `None` are dropped, and panes left empty are removed.
     pub fn instantiate(
         saved: &SavedLayout,
+        spawn: impl FnMut(&TabSpec) -> Option<TerminalId>,
+    ) -> Self {
+        Self::instantiate_tree(&saved.root, saved.focus, spawn)
+    }
+
+    /// Like [`Layout::instantiate`] for one window's tree.
+    pub fn instantiate_tree(
+        root: &SavedNode,
+        focus_index: usize,
         mut spawn: impl FnMut(&TabSpec) -> Option<TerminalId>,
     ) -> Self {
         struct Ctx<'a> {
@@ -614,11 +632,11 @@ impl Layout {
         let mut c = Ctx {
             next: 1,
             index: 0,
-            focus_index: saved.focus,
+            focus_index,
             focus: None,
             spawn: &mut spawn,
         };
-        let root = build(&saved.root, &mut c);
+        let root = build(root, &mut c);
         let (next, focus) = (c.next, c.focus);
         match root {
             Some(root) => {
@@ -663,10 +681,33 @@ pub struct SavedLayout {
     /// Index of the focused pane in reading order.
     #[serde(default)]
     pub focus: usize,
+    /// Detached windows (version 2); absent in version 1 files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindow>,
+}
+
+/// A detached window: its own pane tree plus where it sat on screen, when known.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub root: SavedNode,
+    #[serde(default)]
+    pub focus: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<WindowRect>,
+}
+
+/// Window position and size in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WindowRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
 impl SavedLayout {
-    /// Tab specs in the order [`Layout::instantiate`] spawns them.
+    /// Tab specs in the order [`crate::windows::Windows::instantiate`] spawns them: the main
+    /// window first, then each detached window.
     pub fn spawn_specs(&self) -> Vec<&TabSpec> {
         fn walk<'a>(n: &'a SavedNode, out: &mut Vec<&'a TabSpec>) {
             match n {
@@ -679,9 +720,18 @@ impl SavedLayout {
         }
         let mut out = Vec::new();
         walk(&self.root, &mut out);
+        for w in &self.windows {
+            walk(&w.root, &mut out);
+        }
         out
     }
 
+    /// Number of windows: the main one plus the detached ones.
+    pub fn window_count(&self) -> usize {
+        1 + self.windows.len()
+    }
+
+    /// Panes in the main window.
     pub fn pane_count(&self) -> usize {
         fn count(n: &SavedNode) -> usize {
             match n {
@@ -702,12 +752,14 @@ impl SavedLayout {
     /// Parses and sanitises a layout (ratios clamped). Unknown versions are rejected.
     pub fn from_json(text: &str) -> std::result::Result<Self, String> {
         let mut saved: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        if saved.version != LAYOUT_VERSION {
+        if !(MIN_LAYOUT_VERSION..=LAYOUT_VERSION).contains(&saved.version) {
             return Err(format!(
-                "unsupported layout version {} (this build supports {LAYOUT_VERSION})",
+                "unsupported layout version {} (this build supports {MIN_LAYOUT_VERSION} to {LAYOUT_VERSION})",
                 saved.version
             ));
         }
+        // Older files read as the current version, so the next save upgrades them.
+        saved.version = LAYOUT_VERSION;
         fn fix(n: &mut SavedNode) {
             match n {
                 SavedNode::Pane { tabs, active } => {
@@ -726,6 +778,9 @@ impl SavedLayout {
             }
         }
         fix(&mut saved.root);
+        for w in &mut saved.windows {
+            fix(&mut w.root);
+        }
         Ok(saved)
     }
 }
@@ -1019,7 +1074,7 @@ mod tests {
     #[test]
     fn bad_files_are_rejected_and_ratios_clamped() {
         assert!(SavedLayout::from_json("not json").is_err());
-        let v2 = r#"{"version":2,"root":{"type":"pane","tabs":[]}}"#;
+        let v2 = r#"{"version":3,"root":{"type":"pane","tabs":[]}}"#;
         assert!(SavedLayout::from_json(v2).unwrap_err().contains("version"));
         let wild = r#"{"version":1,"root":{"type":"split","axis":"row","ratio":7.0,
             "first":{"type":"pane","tabs":[{"title":"a"}],"active":9},

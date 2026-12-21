@@ -1,6 +1,10 @@
 //! Pixel-smooth scrolling: converts fractional pixel deltas into whole line
 //! scrolls (applied to alacritty's `display_offset`) plus a sub-line offset.
 
+use super::keys::{KeyMods, encode_key};
+use super::mouse::{self, Cell, MouseAction, MouseButtonKind, MouseMods};
+use super::{TermMode, TermModel};
+
 /// Sub-line scroll state kept by a view (not by the terminal).
 ///
 /// Convention: positive delta scrolls towards history (content moves down).
@@ -62,6 +66,91 @@ impl StepAccumulator {
         let steps = (self.rest / step_px).trunc();
         self.rest -= steps * step_px;
         steps as i32
+    }
+}
+
+/// What a wheel event turned into for a terminal (see [`WheelRouter::route`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WheelOutcome {
+    /// Nothing to do (sub-step motion, or no scrollback).
+    None,
+    /// The viewport moved by this many lines (positive = towards history).
+    Scrolled(i32),
+    /// Mouse-wheel reports to write to the program (the program has mouse mode on).
+    Report(Vec<u8>),
+    /// Cursor-key presses to write (alternate screen with alternate scroll, no mouse mode).
+    Keys(Vec<u8>),
+}
+
+/// Routes wheel deltas the way the terminal view does: mouse reports for TUIs that enabled
+/// mouse mode (unless Shift is held), arrow keys on the alternate screen, scrollback otherwise.
+/// Kept in core so the behaviour is unit-tested without a window.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WheelRouter {
+    pub pixel: PixelScroll,
+    steps: StepAccumulator,
+}
+
+impl WheelRouter {
+    /// `dy` is the pixel delta (positive = up / towards history), `cell` the cell under the
+    /// pointer. Scrollback moves are applied to `model`.
+    pub fn route(
+        &mut self,
+        model: &mut TermModel,
+        dy: f32,
+        line_height: f32,
+        mods: MouseMods,
+        cell: Cell,
+    ) -> WheelOutcome {
+        let mode = model.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
+            let steps = self.steps.push(dy, line_height);
+            let button = if steps > 0 {
+                MouseButtonKind::WheelUp
+            } else {
+                MouseButtonKind::WheelDown
+            };
+            let sgr = mode.contains(TermMode::SGR_MOUSE);
+            let mut out = Vec::new();
+            for _ in 0..steps.unsigned_abs() {
+                if let Some(b) = mouse::encode(sgr, button, MouseAction::Press, mods, cell) {
+                    out.extend(b);
+                }
+            }
+            if out.is_empty() {
+                WheelOutcome::None
+            } else {
+                WheelOutcome::Report(out)
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN) && mode.contains(TermMode::ALTERNATE_SCROLL) {
+            let steps = self.steps.push(dy, line_height);
+            let key = if steps > 0 { "up" } else { "down" };
+            let app = mode.contains(TermMode::APP_CURSOR);
+            let mut out = Vec::new();
+            if let Some(bytes) = encode_key(key, None, KeyMods::default(), app) {
+                for _ in 0..steps.unsigned_abs() {
+                    out.extend_from_slice(&bytes);
+                }
+            }
+            if out.is_empty() {
+                WheelOutcome::None
+            } else {
+                WheelOutcome::Keys(out)
+            }
+        } else {
+            let lines = self.pixel.apply(
+                dy,
+                line_height,
+                model.display_offset(),
+                model.history_size(),
+            );
+            if lines != 0 {
+                model.scroll_lines(lines);
+                WheelOutcome::Scrolled(lines)
+            } else {
+                WheelOutcome::None
+            }
+        }
     }
 }
 
