@@ -10,7 +10,9 @@ publish.workspace = true
 directories.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 toml.workspace = true
+yaml-rust2 = "0.13.2"
 
 [dev-dependencies]
 serde_json.workspace = true

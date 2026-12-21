@@ -27,6 +27,8 @@ pub enum Error {
     UnsupportedFormat { found: u32, supported: u32 },
     #[error("Workspace is locked by another process ({})", .0.display())]
     Locked(PathBuf),
+    #[error("invalid Ticket ID {0:?}: expected <prefix>-<n>[.<n>...] with n >= 1 (e.g. kiln-12.1)")]
+    InvalidTicketId(String),
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
 }
