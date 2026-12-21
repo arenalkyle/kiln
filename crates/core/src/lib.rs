@@ -5,8 +5,10 @@ pub mod dirs;
 pub mod drift;
 pub mod error;
 pub mod events;
+pub mod gitinfo;
 pub mod index;
 pub mod layout;
+pub mod md;
 pub mod primer;
 pub mod proc;
 pub mod session;
@@ -16,6 +18,7 @@ pub mod ticket;
 pub mod ui_state;
 pub mod validate;
 pub mod windows;
+pub mod workdoc;
 pub mod workspace;
 
 pub use dirs::Dirs;

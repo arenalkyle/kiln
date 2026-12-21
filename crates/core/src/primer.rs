@@ -239,13 +239,7 @@ fn body_without_comments(ticket: &Ticket) -> String {
 }
 
 fn working_doc(ws: &Workspace, ticket: &Ticket) -> Option<String> {
-    for name in ["doc.md", "doc.html"] {
-        let rel = format!("tickets/{}/{name}", ticket.id);
-        if ws.root().join(&rel).is_file() {
-            return Some(rel);
-        }
-    }
-    ticket.frontmatter_value("working_doc")
+    crate::workdoc::resolve_for_ticket(ws, ticket).map(|d| d.display(ws))
 }
 
 fn primer_ticket(ws: &Workspace, index: &Index, id: &str) -> Result<PrimerTicket> {

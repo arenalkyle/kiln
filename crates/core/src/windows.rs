@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(w.window_count(), 1);
         // Saving writes the new version and no empty `windows` key.
         let out = saved.to_json().unwrap();
-        assert!(out.contains("\"version\": 2"));
+        assert!(out.contains("\"version\": 3"));
         assert!(!out.contains("windows"));
         assert!(
             SavedLayout::from_json(r#"{"version":0,"root":{"type":"pane","tabs":[]}}"#).is_err()

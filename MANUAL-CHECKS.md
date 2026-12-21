@@ -243,3 +243,29 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. Keys: `Ctrl+Shif
 | 8 External edit refresh | | | |
 | 9 Layout | | | |
 | 10 Smoke | | | |
+
+## 6.2 Header chips, Working Doc, External ticket stubs
+
+Setup: `cargo build --workspace`, then `cargo run -p kiln-app` with a Workspace that has a few Tickets, an `external_prefixes` row (for example `UX` with `https://linear.example/issue/{id}`) in Settings, and the `claude` command (or any agent command) available.
+
+1. **Chips click-through.** Start Sessions from two Tickets and one Scratch (`New Session...`, blank). A chip per running Session appears in a bar under the toolbar, with the ID (or "Scratch") and a short title. Click each chip: that Session's tab is selected and focused (detach one tab to a window and click its chip from the main window: the tab is selected in its window). Click "more": state, repo, worktree and branch show; run the agent in a linked git worktree (`git worktree add`) and check the worktree name appears. "Open ticket" opens the Ticket's detail in the sidebar (and shows the sidebar when hidden). Chips disappear when the agent exits.
+2. **Viewer look.** From a chip or the ticket detail, "Create Working Doc": a tab "<id> doc" opens beside the terminals with the title as a heading. Write headings, emphasis, inline code, bullet, numbered and task lists, a fenced code block, a block quote, a table and an image link in an editor: the viewer follows within about a second and reads well in light and dark themes. The tab survives restart (layout `last`) and "Save layout".
+3. **Inline edit feel.** Click a paragraph, heading or list item: an editor opens with the source text; Ctrl+Enter or Save writes it, Esc or Cancel leaves the file alone. Click a `[ ]` box: it toggles at once. Check `git diff` on the file: only the touched line changes (also for a CRLF file). Edit the file in another program while the editor is open: the viewer reloads and says the edit was discarded. Links open in the system browser; clicking a link does not start an edit.
+4. **Open in editor.** The viewer's "Open in editor" opens the file with the default application (Windows, macOS, Linux).
+5. **HTML webview per OS.** Put a `doc.html` (and no `doc.md`) next to a Ticket: "Working Doc" opens a separate window with the page (Windows: WebView2; macOS: WKWebView; Linux: WebKitGTK). Closing the window ends the helper process (Task Manager, Activity Monitor or `ps`). With a `doc.md` too, the markdown wins.
+6. **URL Working Doc.** Add `working_doc: https://example.com/spec` to a Ticket: "Working Doc" opens the system browser; no tab is added. A relative path (`working_doc: notes/spec.md`) opens that file.
+7. **External stub.** Start a Scratch Session and prompt "look at UX-12": the chip becomes "UX-12" and `external/UX-12.md` appears with the URL from Settings. Edit the stub (add a `title:` and notes): the chip shows the title within a few seconds; the next Session on UX-12 leaves your text alone. "Open stub" opens it in the default editor; "Create Working Doc" makes `external/UX-12/doc.md`.
+8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the lines from `smoke: External ticket stub` to `smoke: webview helper loaded the HTML doc and exited`.
+
+### 6.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Chips click-through | | | |
+| 2 Viewer look | | | |
+| 3 Inline edit feel | | | |
+| 4 Open in editor | | | |
+| 5 HTML webview per OS | | | |
+| 6 URL Working Doc | | | |
+| 7 External stub | | | |
+| 8 Smoke | | | |

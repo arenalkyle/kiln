@@ -1,0 +1,325 @@
+//! GPUI rendering of the markdown block model (`kiln_core::md`): the Working Doc viewer and the
+//! ticket detail body. Links open in the system browser; with an action handler, task-list
+//! checkboxes toggle and paragraphs, headings and list items start an in-place edit.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, App, FontStyle, FontWeight, HighlightStyle, InteractiveText, MouseButton,
+    MouseDownEvent, SharedString, StyledText, UnderlineStyle, Window, div, hsla, prelude::*, px,
+};
+use gpui_component::Theme;
+use kiln_core::md::{Block, BlockKind, Doc, Item, Span};
+
+/// What the user is editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Block(usize),
+    Item(usize, usize),
+}
+
+/// What a click in the document asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocAction {
+    Edit(Target),
+    Toggle(usize, usize),
+}
+
+pub type OnAction = Rc<dyn Fn(DocAction, &mut Window, &mut App)>;
+
+/// Links are opened only when they are web or mail links.
+pub fn safe_url(url: &str) -> bool {
+    let u = url.trim().to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://") || u.starts_with("mailto:")
+}
+
+/// One render of a document.
+pub struct DocRender<'a> {
+    pub theme: &'a Theme,
+    /// Unique element-ID prefix (several documents can be on screen).
+    pub id: &'a str,
+    /// Set when a link was clicked, so the block under it does not start an edit.
+    pub link_clicked: Rc<Cell<bool>>,
+    /// `None` renders read-only.
+    pub on_action: Option<OnAction>,
+    /// The element shown in place of the part being edited.
+    pub editing: Option<(Target, AnyElement)>,
+}
+
+/// Concatenated text, highlights and link ranges for one run of spans.
+fn inline(id: SharedString, spans: &[Span], theme: &Theme, flag: &Rc<Cell<bool>>) -> AnyElement {
+    let mut text = String::new();
+    let mut hl: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    let mut urls: Vec<String> = Vec::new();
+    for s in spans {
+        let start = text.len();
+        text.push_str(&s.text);
+        let mut st = HighlightStyle::default();
+        if s.bold {
+            st.font_weight = Some(FontWeight::BOLD);
+        }
+        if s.italic {
+            st.font_style = Some(FontStyle::Italic);
+        }
+        if s.code {
+            st.background_color = Some(theme.secondary);
+        }
+        if let Some(url) = &s.link {
+            st.color = Some(theme.link);
+            st.underline = Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: Some(theme.link),
+                wavy: false,
+            });
+            ranges.push(start..text.len());
+            urls.push(url.clone());
+        }
+        if st != HighlightStyle::default() {
+            hl.push((start..text.len(), st));
+        }
+    }
+    let styled = StyledText::new(SharedString::from(text)).with_highlights(hl);
+    if ranges.is_empty() {
+        return styled.into_any_element();
+    }
+    let flag = flag.clone();
+    InteractiveText::new(id, styled)
+        .on_click(ranges, move |ix, _, cx| {
+            flag.set(true);
+            if let Some(url) = urls.get(ix).filter(|u| safe_url(u)) {
+                cx.open_url(url);
+            }
+        })
+        .into_any_element()
+}
+
+fn heading_size(level: u8) -> f32 {
+    match level {
+        1 => 22.0,
+        2 => 18.0,
+        3 => 16.0,
+        _ => 14.0,
+    }
+}
+
+/// Renders the whole document into a column.
+pub fn render_doc(doc: &Doc, r: &mut DocRender<'_>) -> gpui::Div {
+    render_blocks(&doc.blocks, r, "", true)
+}
+
+fn render_blocks(blocks: &[Block], r: &mut DocRender<'_>, path: &str, top: bool) -> gpui::Div {
+    let mut col = div().flex().flex_col().gap_2();
+    for (ix, b) in blocks.iter().enumerate() {
+        col = col.child(render_block(b, ix, r, path, top));
+    }
+    col
+}
+
+/// Wraps an editable part: click starts an edit unless a link inside took the click.
+fn editable(
+    id: SharedString,
+    r: &DocRender<'_>,
+    target: Target,
+    content: impl IntoElement,
+) -> AnyElement {
+    let (Some(act), flag) = (r.on_action.clone(), r.link_clicked.clone()) else {
+        return div().child(content).into_any_element();
+    };
+    let down = flag.clone();
+    div()
+        .id(id)
+        .rounded_sm()
+        .cursor_text()
+        .hover(|d| d.bg(hsla(0.0, 0.0, 0.5, 0.12)))
+        .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, _| {
+            down.set(false);
+        })
+        .on_click(move |_, window, cx| {
+            if !flag.replace(false) {
+                act(DocAction::Edit(target), window, cx);
+            }
+        })
+        .child(content)
+        .into_any_element()
+}
+
+fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bool) -> AnyElement {
+    let theme = r.theme;
+    let key = format!("{}{path}-b{ix}", r.id);
+    let flag = r.link_clicked.clone();
+    if top
+        && matches!(&r.editing, Some((Target::Block(i), _)) if *i == ix)
+        && let Some((_, el)) = r.editing.take()
+    {
+        return el;
+    }
+    match &b.kind {
+        BlockKind::Heading { level, spans } => {
+            let text = div()
+                .text_size(px(heading_size(*level)))
+                .font_weight(FontWeight::BOLD)
+                .child(inline(key.clone().into(), spans, theme, &flag));
+            if top && b.editable {
+                editable(key.into(), r, Target::Block(ix), text)
+            } else {
+                text.into_any_element()
+            }
+        }
+        BlockKind::Paragraph(spans) => {
+            let text = div().child(inline(key.clone().into(), spans, theme, &flag));
+            if top && b.editable {
+                editable(key.into(), r, Target::Block(ix), text)
+            } else {
+                text.into_any_element()
+            }
+        }
+        BlockKind::List { start, items } => render_list(*start, items, ix, r, &key, top),
+        BlockKind::Code { text, .. } => div()
+            .p_2()
+            .rounded_sm()
+            .bg(theme.secondary)
+            .border_1()
+            .border_color(theme.border)
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(13.0))
+            .child(text.trim_end().to_owned())
+            .into_any_element(),
+        BlockKind::Quote(inner) => div()
+            .pl_3()
+            .border_l_2()
+            .border_color(theme.border)
+            .text_color(theme.muted_foreground)
+            .child(render_blocks(inner, r, &format!("{path}-q{ix}"), false))
+            .into_any_element(),
+        BlockKind::Table { head, rows } => {
+            let cell = |spans: &[Span], bold: bool, k: String| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px_2()
+                    .py_1()
+                    .border_1()
+                    .border_color(theme.border)
+                    .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                    .child(inline(k.into(), spans, theme, &flag))
+            };
+            let mut t = div().flex().flex_col();
+            t = t.child(
+                div().flex().children(
+                    head.iter()
+                        .enumerate()
+                        .map(|(c, s)| cell(s, true, format!("{key}-h{c}"))),
+                ),
+            );
+            for (ri, row) in rows.iter().enumerate() {
+                t = t.child(
+                    div().flex().children(
+                        row.iter()
+                            .enumerate()
+                            .map(|(c, s)| cell(s, false, format!("{key}-r{ri}c{c}"))),
+                    ),
+                );
+            }
+            t.into_any_element()
+        }
+        BlockKind::Meta(text) => div()
+            .p_2()
+            .rounded_sm()
+            .border_1()
+            .border_color(theme.border)
+            .text_xs()
+            .font_family(theme.mono_font_family.clone())
+            .text_color(theme.muted_foreground)
+            .child(text.trim_end().to_owned())
+            .into_any_element(),
+        BlockKind::Rule => div().h(px(1.0)).bg(theme.border).into_any_element(),
+    }
+}
+
+fn render_list(
+    start: Option<u64>,
+    items: &[Item],
+    block: usize,
+    r: &mut DocRender<'_>,
+    key: &str,
+    top: bool,
+) -> AnyElement {
+    let theme = r.theme;
+    let mut col = div().flex().flex_col().gap_1();
+    let mut number = start;
+    let mut last_depth = 0;
+    for (ix, item) in items.iter().enumerate() {
+        if item.depth != last_depth {
+            number = None;
+            last_depth = item.depth;
+        }
+        let marker = match (item.checked, number) {
+            (Some(done), _) => {
+                let label = if done { "[x]" } else { "[ ]" };
+                let m = div()
+                    .id(SharedString::from(format!("{key}-c{ix}")))
+                    .min_w(px(26.0))
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.primary)
+                    .child(label);
+                match r.on_action.clone() {
+                    Some(act) => m
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            act(DocAction::Toggle(block, ix), window, cx);
+                        })
+                        .into_any_element(),
+                    None => m.into_any_element(),
+                }
+            }
+            (None, Some(n)) => {
+                number = Some(n + 1);
+                div()
+                    .min_w(px(22.0))
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{n}."))
+                    .into_any_element()
+            }
+            (None, None) => div()
+                .min_w(px(18.0))
+                .text_color(theme.muted_foreground)
+                .child("\u{2022}")
+                .into_any_element(),
+        };
+        let body: AnyElement = if top
+            && matches!(&r.editing, Some((Target::Item(b, i), _)) if *b == block && *i == ix)
+            && let Some((_, el)) = r.editing.take()
+        {
+            el
+        } else {
+            let text = div().child(inline(
+                format!("{key}-i{ix}").into(),
+                &item.spans,
+                theme,
+                &r.link_clicked,
+            ));
+            if top && item.edit.is_some() {
+                editable(
+                    format!("{key}-i{ix}").into(),
+                    r,
+                    Target::Item(block, ix),
+                    text,
+                )
+            } else {
+                text.into_any_element()
+            }
+        };
+        col = col.child(
+            div()
+                .flex()
+                .gap_2()
+                .pl(px(16.0 * item.depth as f32))
+                .child(marker)
+                .child(div().flex_1().min_w_0().child(body)),
+        );
+    }
+    col.into_any_element()
+}

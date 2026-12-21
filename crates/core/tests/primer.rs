@@ -52,13 +52,12 @@ fn a_ticket_primer_has_blockers_parent_working_doc_and_scripts() {
     assert!(!text.contains("Working Doc"));
     assert!(text.len() <= PRIMER_CAP);
 
-    // A Working Doc file wins; else `working_doc:` from the frontmatter.
+    // A Working Doc file by default; the `working_doc:` key overrides it (ADR-0004).
     let dir = env.ws.root().join("tickets").join("kiln-1.1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("doc.md"), "# doc").unwrap();
     let text = primer_for(&env.ws, &env.dirs, &binding).unwrap();
     assert!(text.contains("tickets/kiln-1.1/doc.md"), "{text}");
-    fs::remove_file(dir.join("doc.md")).unwrap();
     let path = env.path("kiln-1.1.md");
     let raw = fs::read_to_string(&path).unwrap();
     fs::write(
@@ -68,6 +67,7 @@ fn a_ticket_primer_has_blockers_parent_working_doc_and_scripts() {
     .unwrap();
     let text = primer_for(&env.ws, &env.dirs, &binding).unwrap();
     assert!(text.contains("https://docs.test/x"), "{text}");
+    assert!(!text.contains("tickets/kiln-1.1/doc.md"), "{text}");
 }
 
 #[test]

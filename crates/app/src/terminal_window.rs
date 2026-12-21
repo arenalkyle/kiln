@@ -16,12 +16,15 @@ use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::cards::Card;
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId, WindowRect};
+use kiln_core::session::Binding;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
+use crate::chips::Chip;
+use crate::doc_view::DocView;
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
-    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea,
+    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
 };
 use crate::terminal_view::TerminalView;
 
@@ -36,6 +39,10 @@ struct Snap {
     layout: Layout,
     labels: HashMap<TerminalId, String>,
     views: HashMap<TerminalId, Entity<TerminalView>>,
+    docs: HashMap<TerminalId, Entity<DocView>>,
+    chips: Vec<Chip>,
+    expanded: Option<String>,
+    expanded_has_doc: bool,
     focused_window: bool,
     others: Vec<(WindowId, String)>,
     saved_names: Vec<String>,
@@ -131,12 +138,16 @@ impl TerminalWindow {
             .unwrap_or_else(Layout::new);
         let mut labels = HashMap::new();
         let mut views = HashMap::new();
+        let mut docs = HashMap::new();
         for t in layout.terminal_ids() {
             if let Some(tab) = layout.tab(t) {
                 labels.insert(t, a.tab_label(tab));
             }
             if let Some(v) = a.view(t) {
                 views.insert(t, v.clone());
+            }
+            if let Some(d) = a.doc_view(t) {
+                docs.insert(t, d.clone());
             }
         }
         Snap {
@@ -154,10 +165,14 @@ impl TerminalWindow {
             session_prompt: a.session_prompt_open(),
             cards: a.cards().to_vec(),
             cards_open: a.cards_open(),
+            chips: a.chips(),
+            expanded: a.expanded_chip().map(str::to_owned),
+            expanded_has_doc: a.expanded_has_doc(),
             notice: a.notice().map(str::to_string),
             layout,
             labels,
             views,
+            docs,
         }
     }
 
@@ -306,6 +321,173 @@ impl TerminalWindow {
         bar.into_any_element()
     }
 
+    /// The header bar: one chip per running Session, and the expanded chip's details.
+    fn render_chips(&self, snap: &Snap, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if snap.chips.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        for chip in &snap.chips {
+            row = row.child(self.render_chip(chip, snap.expanded.as_deref(), &theme));
+        }
+        let mut bar = div()
+            .id("header-chips")
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(row);
+        if let Some(chip) = snap
+            .chips
+            .iter()
+            .find(|c| Some(c.session.as_str()) == snap.expanded.as_deref())
+        {
+            bar = bar.child(self.render_chip_details(chip, snap.expanded_has_doc, cx));
+        }
+        Some(bar.into_any_element())
+    }
+
+    fn render_chip(
+        &self,
+        chip: &Chip,
+        expanded: Option<&str>,
+        theme: &gpui_component::Theme,
+    ) -> AnyElement {
+        let open = expanded == Some(chip.session.as_str());
+        let (focus, toggle) = (self.area.clone(), self.area.clone());
+        let (c, session) = (chip.clone(), chip.session.clone());
+        let hover = theme.border;
+        div()
+            .id(SharedString::from(format!("chip-{}", chip.session)))
+            .flex()
+            .items_center()
+            .gap_1()
+            .pl_2()
+            .pr_1()
+            .h(px(24.0))
+            .rounded_md()
+            .border_1()
+            .border_color(if open { theme.primary } else { theme.border })
+            .bg(theme.secondary)
+            .text_sm()
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+                focus.update(cx, |a, acx| a.focus_chip(&c, acx));
+            })
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(chip.label.clone()),
+            )
+            .when(!chip.title.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(chip.title.clone()),
+                )
+            })
+            .child(
+                div()
+                    .id(SharedString::from(format!("chip-more-{}", chip.session)))
+                    .px_1()
+                    .rounded_sm()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .hover(move |d| d.bg(hover))
+                    .child(if open { "less" } else { "more" })
+                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
+                        toggle.update(cx, |a, acx| a.toggle_chip(&session, acx));
+                        cx.stop_propagation();
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_chip_details(
+        &self,
+        chip: &Chip,
+        has_doc: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut facts = vec![format!("state: {}", chip.state.as_str())];
+        facts.extend(chip.repo.as_ref().map(|r| format!("repo: {r}")));
+        facts.extend(chip.worktree.as_ref().map(|w| format!("worktree: {w}")));
+        facts.extend(chip.branch.as_ref().map(|b| format!("branch: {b}")));
+        let mut buttons = div().flex().flex_wrap().items_center().gap_1();
+        if let Some(target) = doc_target(&chip.binding) {
+            let label = if has_doc {
+                "Working Doc"
+            } else {
+                "Create Working Doc"
+            };
+            buttons = buttons.child(
+                Button::new("chip-working-doc")
+                    .xsmall()
+                    .label(label)
+                    .on_click(self.on::<ClickEvent>(move |a, w, acx| {
+                        if let Err(e) = a.open_working_doc(w, &target, true, acx) {
+                            a.set_notice(format!("Working Doc: {e}"), acx);
+                        } else {
+                            a.refresh_expanded(acx);
+                        }
+                    })),
+            );
+        }
+        match &chip.binding {
+            Binding::Ticket(id) => {
+                let id = id.clone();
+                buttons = buttons.child(
+                    Button::new("chip-open-ticket")
+                        .xsmall()
+                        .label("Open ticket")
+                        .on_click(self.on::<ClickEvent>(move |a, _, acx| a.open_ticket(&id, acx))),
+                );
+            }
+            Binding::External { id, url } => {
+                let (stub_id, stub_url, link) = (id.clone(), url.clone(), url.clone());
+                buttons = buttons.child(
+                    Button::new("chip-open-stub")
+                        .xsmall()
+                        .label("Open stub")
+                        .on_click(self.on::<ClickEvent>(move |a, _, acx| {
+                            if let Err(e) = a.open_external_stub(&stub_id, &stub_url) {
+                                a.set_notice(format!("Stub: {e}"), acx);
+                            }
+                        })),
+                );
+                if crate::markdown::safe_url(&link) {
+                    buttons = buttons.child(
+                        Button::new("chip-open-link")
+                            .xsmall()
+                            .label("Open link")
+                            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
+                    );
+                }
+            }
+            Binding::Scratch => {}
+        }
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(facts.join("  |  ")),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
     /// The open cards with one button per option (the full card UI comes later).
     fn render_cards(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div()
@@ -435,9 +617,13 @@ impl TerminalWindow {
             let label = snap.labels.get(&terminal).cloned().unwrap_or_default();
             bar = bar.child(self.render_tab(terminal, label, active, &theme));
         }
-        let body = match pane.active_tab().and_then(|t| snap.views.get(&t.terminal)) {
-            Some(view) => div().size_full().child(view.clone()),
-            None => div()
+        let active = pane.active_tab().map(|t| t.terminal);
+        let body = match active {
+            Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
+            Some(t) if snap.views.contains_key(&t) => {
+                div().size_full().child(snap.views[&t].clone())
+            }
+            _ => div()
                 .size_full()
                 .flex()
                 .items_center()
@@ -589,6 +775,7 @@ impl Render for TerminalWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(toolbar)
+            .children(self.render_chips(&snap, cx))
             .children(
                 (snap.cards_open && !snap.cards.is_empty()).then(|| self.render_cards(&snap, cx)),
             )

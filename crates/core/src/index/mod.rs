@@ -1,6 +1,7 @@
 //! SQLite index over the Workspace's Ticket files (ADR-0002). Derived data only: deleting the
 //! database loses nothing, the next `sync` rebuilds it from the markdown files.
 
+mod externals;
 mod query;
 mod service;
 mod sessions;
@@ -12,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub use externals::IndexedExternal;
 pub use query::{IndexedTicket, ListQuery};
 pub use service::IndexService;
 pub use sessions::{SessionSyncReport, SyncOptions};
@@ -22,7 +24,7 @@ use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
 /// Bump when the schema changes; an index with another version is deleted and rebuilt.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
 /// timestamp granularity would otherwise go unnoticed.
@@ -83,6 +85,16 @@ CREATE TABLE sessions (
     pid INTEGER
 );
 CREATE INDEX sessions_workspace ON sessions (workspace);
+CREATE TABLE externals (
+    path TEXT PRIMARY KEY,
+    id TEXT NOT NULL COLLATE NOCASE,
+    url TEXT NOT NULL,
+    title TEXT,
+    created INTEGER NOT NULL,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL
+);
+CREATE INDEX externals_id ON externals (id);
 CREATE TABLE session_files (
     id TEXT PRIMARY KEY,
     offset INTEGER NOT NULL,
@@ -100,11 +112,13 @@ pub struct SyncReport {
     pub renumbered: Vec<Renumbered>,
     /// Files that could not be parsed: `(file name, message)`. They are left out of the index.
     pub errors: Vec<(String, String)>,
+    /// External ticket stubs added, changed or removed.
+    pub externals: usize,
 }
 
 impl SyncReport {
     pub fn changed(&self) -> bool {
-        self.added + self.updated + self.removed > 0 || !self.renumbered.is_empty()
+        self.added + self.updated + self.removed + self.externals > 0 || !self.renumbered.is_empty()
     }
 }
 
@@ -216,9 +230,24 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
             |r| r.get(0),
         )
         .optional()?;
-    if version.as_deref() == Some("2") {
-        // 5.2 added `sessions.pid`; keep the stored offsets so old logs are not re-read.
-        conn.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
+    if matches!(version.as_deref(), Some("2" | "3")) {
+        // Older indexes are upgraded in place, keeping the stored session offsets so old logs
+        // are not re-read: 5.2 added `sessions.pid` (3), 6.2 added `externals` (4).
+        if version.as_deref() == Some("2") {
+            conn.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
+        }
+        conn.execute_batch(
+            "CREATE TABLE externals (
+                path TEXT PRIMARY KEY,
+                id TEXT NOT NULL COLLATE NOCASE,
+                url TEXT NOT NULL,
+                title TEXT,
+                created INTEGER NOT NULL,
+                mtime_ns INTEGER NOT NULL,
+                size INTEGER NOT NULL
+            );
+            CREATE INDEX externals_id ON externals (id);",
+        )?;
         conn.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
             [SCHEMA_VERSION.to_string()],
@@ -259,8 +288,9 @@ impl Index {
 
     /// Drops everything and re-reads every Ticket file.
     pub fn rebuild(&mut self) -> Result<SyncReport> {
-        self.conn
-            .execute_batch("DELETE FROM tickets; DELETE FROM labels; DELETE FROM edges;")?;
+        self.conn.execute_batch(
+            "DELETE FROM tickets; DELETE FROM labels; DELETE FROM edges; DELETE FROM externals;",
+        )?;
         self.sync()
     }
 
@@ -283,6 +313,7 @@ impl Index {
             }
             total.renumbered.extend(renumbered);
         }
+        total.externals = self.sync_externals()?;
         Ok(total)
     }
 

@@ -285,6 +285,7 @@ async fn detached_windows(
         program: Some(exe.display().to_string()),
         args: vec!["--smoke-stream".into()],
         cwd: None,
+        doc: None,
     };
     let id = area
         .update(cx, |a, cx| a.open_tab(MAIN_WINDOW, spec, cx))
@@ -742,6 +743,7 @@ async fn sessions(
     );
     area.update(cx, |a, acx| a.close_all(acx));
     drift(cx, &area, env, ws_root).await;
+    working_docs(cx, &area, env, ws_root).await;
 }
 
 /// Step 8, Primer and drift: a Ticket Session's agent gets the Primer at `SessionStart`, then
@@ -826,5 +828,176 @@ async fn drift(
         })
     })
     .await;
+    area.update(cx, |a, acx| a.close_all(acx));
+}
+
+/// Step 9, header chips, Working Doc and External ticket stubs: a Ticket Session shows a chip; its
+/// Working Doc is created and shown; a checkbox toggle and a paragraph edit change only their
+/// bytes; the External ticket stub made by step 7 exists; the HTML helper loads a page and exits.
+async fn working_docs(
+    cx: &mut AsyncWindowContext,
+    area: &Entity<TerminalArea>,
+    env: &SmokeEnv,
+    ws_root: &Path,
+) {
+    use crate::terminal_area::DocTarget;
+    use kiln_core::md::{BlockKind, plain};
+    use kiln_core::workdoc::{self, DocKind, WorkingDoc};
+
+    let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
+
+    // The stub step 7's Scratch Session made when it bound to UX-12 (url from the template).
+    let stub = ws_root.join("external").join("UX-12.md");
+    let text = fs::read_to_string(&stub).unwrap_or_else(|e| fail(&format!("no UX-12 stub: {e}")));
+    if !text.contains("id: UX-12") || !text.contains("url: 'https://linear.app/acme/issue/UX-12'") {
+        fail(&format!("unexpected stub: {text}"));
+    }
+    println!("smoke: External ticket stub external/UX-12.md created on binding");
+
+    // A Ticket Session whose agent stays alive: its chip appears in the header bar.
+    let ticket =
+        create_ticket(&ws, "Smoke chip ticket", None).unwrap_or_else(|e| fail(&e.to_string()));
+    let tid = ticket.id.to_string();
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    settings.agent_command = format!("\"{}\" --smoke-agent --smoke-hold", exe.display());
+    let session = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.clone()), acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the Ticket Session: {e}")));
+    wait_for(cx, "the header chip", |cx| {
+        area.read_with(cx, |a, _| {
+            a.chips().iter().any(|c| {
+                c.label == tid && c.session == session.as_str() && c.title.contains("Smoke chip")
+            })
+        })
+    })
+    .await;
+    println!("smoke: header chip for {tid} appeared");
+
+    // Clicking the chip selects its tab; "more" shows details and the Working Doc button.
+    let chip = area
+        .read_with(cx, |a, _| a.chips().into_iter().next())
+        .unwrap_or_else(|| fail("chip vanished"));
+    area.update(cx, |a, acx| {
+        a.focus_chip(&chip, acx);
+        a.toggle_chip(&chip.session, acx);
+    });
+    if area.read_with(cx, |a, _| a.expanded_chip().map(str::to_owned)) != Some(chip.session.clone())
+        || area.read_with(cx, |a, _| a.expanded_has_doc())
+    {
+        fail("chip did not expand, or claims a Working Doc that does not exist");
+    }
+
+    // Open the Working Doc, creating it; the viewer renders its heading.
+    let target = DocTarget::Ticket(tid.clone());
+    area.update(cx, |a, acx| {
+        a.open_working_doc(MAIN_WINDOW, &target, true, acx)
+    })
+    .unwrap_or_else(|e| fail(&e));
+    let doc_path = ws_root.join("tickets").join(&tid).join("doc.md");
+    if fs::read_to_string(&doc_path).ok().as_deref() != Some("# Smoke chip ticket\n") {
+        fail("the created Working Doc is not `# <title>`");
+    }
+    let doc_view = area
+        .read_with(cx, |a, _| {
+            a.windows()
+                .terminal_ids()
+                .into_iter()
+                .find_map(|t| a.doc_view(t).cloned())
+        })
+        .unwrap_or_else(|| fail("no doc tab"));
+    wait_for(cx, "the viewer to paint", |_| has_painted("doc")).await;
+    let heading = doc_view.read_with(cx, |v, _| {
+        v.doc().and_then(|d| match &d.blocks.first()?.kind {
+            BlockKind::Heading { spans, .. } => Some(plain(spans)),
+            _ => None,
+        })
+    });
+    if heading.as_deref() != Some("Smoke chip ticket") {
+        fail(&format!("viewer shows {heading:?}"));
+    }
+    println!("smoke: Working Doc created and rendered (heading shown)");
+
+    // The doc tab is saved in the layout by path (version 3).
+    let saved = LayoutStore::new(&env.dirs)
+        .load(LAST_LAYOUT)
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| fail("no saved layout"));
+    if !saved
+        .spawn_specs()
+        .iter()
+        .any(|t| t.doc.as_deref() == Some(doc_path.as_path()))
+    {
+        fail("the doc tab is not in the saved layout");
+    }
+    // Opening it again selects the same tab instead of adding one.
+    let tabs = area.read_with(cx, |a, _| a.windows().terminal_ids().len());
+    area.update(cx, |a, acx| {
+        a.open_working_doc(MAIN_WINDOW, &target, false, acx)
+    })
+    .unwrap_or_else(|e| fail(&e));
+    if area.read_with(cx, |a, _| a.windows().terminal_ids().len()) != tabs {
+        fail("opening the Working Doc twice added a tab");
+    }
+
+    // An agent writes the doc; the viewer reloads it.
+    let body = "# Smoke chip ticket\n\nFirst paragraph.\n\n- [ ] one\n- [ ] two\n\nTail.\n";
+    fs::write(&doc_path, body).unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "the viewer to reload", |cx| {
+        doc_view.read_with(cx, |v, _| v.text() == body)
+    })
+    .await;
+
+    // Light edits: toggle one checkbox, replace one paragraph. Nothing else changes.
+    let ok = doc_view.update(cx, |v, cx| {
+        v.toggle(2, 1, cx) && v.edit_block_text(1, "Edited **paragraph**.", cx)
+    });
+    if !ok {
+        let e = doc_view.read_with(cx, |v, _| v.error().map(str::to_owned));
+        fail(&format!("edit failed: {e:?}"));
+    }
+    let expected =
+        "# Smoke chip ticket\n\nEdited **paragraph**.\n\n- [ ] one\n- [x] two\n\nTail.\n";
+    if fs::read_to_string(&doc_path).ok().as_deref() != Some(expected) {
+        fail("the edit changed more than its own bytes");
+    }
+    println!("smoke: checkbox toggled and paragraph edited, other bytes untouched");
+
+    // HTML Working Docs: the helper process loads a page and is gone afterwards.
+    let html = env.root.join("smoke.html");
+    fs::write(&html, "<!doctype html><title>t</title><h1>Kiln</h1>")
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    let mut child = crate::webview::spawn_window(&html, true).unwrap_or_else(|e| fail(&e));
+    let pid = child.id();
+    let waited = cx
+        .background_executor()
+        .spawn(async move { crate::webview::wait_ok(&mut child, Duration::from_secs(60)) })
+        .await;
+    if let Err(e) = waited {
+        fail(&format!("webview helper: {e}"));
+    }
+    if kiln_core::proc::is_alive(pid) {
+        fail("the webview helper is still running");
+    }
+    println!("smoke: webview helper loaded the HTML doc and exited");
+
+    // HTML resolves to the helper, md wins when both exist.
+    let dir = ws_root.join("tickets").join(&tid);
+    fs::write(dir.join("doc.html"), "<p>x</p>").unwrap_or_else(|e| fail(&e.to_string()));
+    let t = Ticket::read(&ws.tickets_dir().join(format!("{tid}.md")))
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    if !matches!(
+        workdoc::resolve_for_ticket(&ws, &t),
+        Some(WorkingDoc::File {
+            kind: DocKind::Markdown,
+            ..
+        })
+    ) {
+        fail("doc.md should win over doc.html");
+    }
+
     area.update(cx, |a, acx| a.close_all(acx));
 }

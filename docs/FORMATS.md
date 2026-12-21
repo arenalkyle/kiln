@@ -60,6 +60,7 @@ Path: `<workspace>/tickets/<id>.md`. Encoding UTF-8 (an optional leading BOM is 
 | `updated` | RFC 3339 timestamp, UTC | always | Set by the caller; the file layer never bumps it. |
 | `closed` | RFC 3339 timestamp, UTC | optional | Omitted when unset. |
 | `close_reason` | string | optional | Written by `close --reason`. |
+| `working_doc` | URL or path string | optional | Overrides where the Working Doc lives (see Working Doc). Omitted when unset. |
 
 Unknown keys are preserved. Lists may use flow style (`[a, b]`) or block style (`- a`). Other YAML features (comments, quoting) are read normally.
 
@@ -83,6 +84,26 @@ Body text, any markdown. A line `---` here is body text.
 ## Comments
 - 2026-12-21T11:00:00Z kyle: started on the parser
 ```
+
+### Working Doc
+
+A Ticket's Working Doc is the document its agent works from (ADR-0004). Where it lives, first match wins:
+
+1. The Ticket's `working_doc` key, when set and not blank. A value containing `://` is a URL (`http`, `https` or any scheme) and is opened in the system browser. Anything else is a path: relative paths are resolved against the Workspace root, absolute paths are used as they are. The file need not exist yet. A path ending in `.html` or `.htm` is an HTML doc; any other extension is markdown.
+2. `tickets/<id>/doc.md`.
+3. `tickets/<id>/doc.html`.
+
+"Create Working Doc" writes `tickets/<id>/doc.md` containing `# <title>` (or the file named by a path override, or nothing when the override is a URL). An existing file is never overwritten. Writing `working_doc` follows the Ticket round-trip rules: only that key's line changes, and the key is appended when absent.
+
+Markdown Working Docs open in a viewer tab beside the terminals. The viewer edits the file in place by replacing exactly one source byte range, so every other byte (line endings, frontmatter, unknown syntax) stays identical:
+
+- Task-list checkbox: the single `x` or space between the brackets.
+- Paragraph or heading at the top level of the document: the block's whole source (for a heading that includes the `#` marks), without its trailing line break.
+- List item at the top level: the item's own text, after the list marker and checkbox and before any nested list.
+- Replacement text keeps the file's line ending (CRLF files stay CRLF). Code blocks, tables, quotes and everything inside a quote are shown but not edited.
+- A write is refused, and the file re-read, when the file changed on disk since the viewer loaded it.
+
+HTML Working Docs open in a webview window of a helper process of the same binary (`kiln-desktop --webview-window <file>`, ADR-0003). `external/<ID>/doc.md|html` is the Working Doc of an External ticket (no override key).
 
 ### Dependencies
 
@@ -137,6 +158,28 @@ Writing a legacy file changes only fields the caller modified. A modified `state
 - Comments are added by inserting one line. No other body text changes.
 - Writes are atomic (temp file and rename).
 
+## External ticket stub
+
+`<workspace>/external/<ID>.md`, where `<ID>` is the External ticket ID as written (`UX-692`): ASCII letters, digits, `-` and `_`, starting with a letter or digit, at most 64 characters (it is a file name). Same file format as a Ticket (YAML frontmatter, then a free-form markdown body) with the same round-trip rules: unknown keys and the body are kept byte for byte, and only the keys whose value changed are rewritten. A stub is never synced with the external tracker, and it does not list its Sessions (they come from the index).
+
+| Key | Type | Written | Notes |
+| --- | --- | --- | --- |
+| `id` | string | always | The ID; falls back to the file name when absent. |
+| `url` | string | when known | From the Settings URL template of the prefix (`{id}` replaced). Empty or absent when there is none. |
+| `title` | string | optional | Typed by the user; shown on header chips. |
+| `created` | RFC 3339 timestamp, UTC | always | When Kiln made the stub. |
+
+```markdown
+---
+id: UX-692
+url: 'https://linear.app/acme/issue/UX-692'
+created: 2026-12-21T10:00:00Z
+---
+Free notes.
+```
+
+Kiln creates the stub the first time a Session binds to the External ticket (at start, or when a Scratch Session binds, or after a rebind), without ever overwriting an existing file, so the call is idempotent and safe from several processes. A stub the user deletes comes back while a Session on it is still being read. Files in `external/` that are not `<ID>.md` with a valid ID (folders such as `external/<ID>/`, other extensions, names starting with `.`) are not stubs.
+
 ## Duplicate IDs
 
 After a git sync two files can claim the same Ticket ID (the `id` key, or the file name for legacy files). `Index::sync` and `Index::rebuild` detect this and call `ticket::renumber_duplicates`, which holds `.kiln/lock` and applies these rules:
@@ -152,7 +195,7 @@ After a git sync two files can claim the same Ticket ID (the `id` key, or the fi
 
 The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR` overrides the data folder; `<hash>` is a 64-bit FNV-1a hash of the canonical Workspace path, one file per Workspace). It is derived data: deleting it loses nothing.
 
-- Schema version 3 (3 added `sessions.pid`; a version 2 index is migrated in place, keeping its read offsets). Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
+- Schema version 4 (3 added `sessions.pid`, 4 added `externals`; version 2 and 3 indexes are migrated in place, keeping their read offsets). Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `externals` (one row per External ticket stub: file name, ID, URL, title, created as Unix seconds, file mtime and size; filled by `sync` like `tickets`; a stub that does not parse is left out), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
 - Schema version mismatch, a failed integrity check, or a file that is not a database: the file is deleted and recreated, and the next `sync` re-reads every Ticket file.
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
@@ -246,7 +289,7 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "focus": 1,
   "windows": [
     {
@@ -272,11 +315,12 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 }
 ```
 
-- `version`: format version, currently `2`. Version `1` files (4.1, no detached windows) are still read and are written back as version `2` on the next save; any other version is rejected, not rewritten.
+- `version`: format version, currently `3`. Version `1` files (4.1, no detached windows) and version `2` files (4.2, no document tabs) are still read and are written back as version `3` on the next save; any other version is rejected, not rewritten.
 - `root` and `focus` describe the main window. `windows` (version 2, omitted when empty) lists the detached windows in creation order, each with its own pane tree (`root`, same node format) and `focus` (focused pane index in that tree's reading order), plus optional `bounds` (`x`, `y`, `w`, `h` in logical pixels, global screen coordinates). A saved layout never names live terminals: loading spawns every tab of every window fresh, main window first. On load, `bounds` is used only if its top-left corner is on a connected display and the size is at least 200 by 120; otherwise the window opens centered. Detached windows left with no tab (every spawn failed) are dropped.
 - `focus`: index of the focused pane in the main window in reading order (depth first, `first` before `second`).
 - Node `type: "split"`: `axis` is `row` (children side by side, `first` on the left) or `column` (stacked, `first` on top); `ratio` is the share given to `first`, clamped to 0.1 to 0.9 on read.
 - Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
+- Document tab (version 3): `{ "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" }`. `doc` is the file the Working Doc viewer shows (saved as given, normally absolute); such a tab has no terminal, so `program`, `args` and `cwd` are absent. Loading a layout opens the viewer on that path; a file that no longer exists shows the read error in the tab.
 - Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
 - Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.
 

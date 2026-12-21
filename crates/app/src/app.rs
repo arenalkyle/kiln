@@ -15,7 +15,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 use crate::first_run::{FirstRunView, Opened};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
 use crate::ui::{paint_probe, screen};
 use kiln_core::windows::MAIN_WINDOW;
@@ -42,6 +42,7 @@ pub struct AppView {
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
     sidebar_drag: bool,
+    area_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -90,6 +91,7 @@ impl AppView {
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
+            area_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
         };
@@ -119,6 +121,12 @@ impl AppView {
                     let area = area.clone();
                     cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
                 };
+                // A header chip's "Open ticket" shows the sidebar (the sidebar opens the detail).
+                self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
+                    if matches!(ev, AreaEvent::OpenTicket(_)) {
+                        this.set_sidebar_collapsed(false, cx);
+                    }
+                }));
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
             }

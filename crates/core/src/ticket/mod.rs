@@ -7,6 +7,7 @@
 
 mod comments;
 mod deps;
+mod external;
 mod file;
 mod frontmatter;
 mod id;
@@ -23,6 +24,9 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub use comments::Comment;
 pub use deps::{is_ready, ready};
+pub use external::{
+    ExternalTicket, ensure_external_stub, external_path, list_external_ids, validate_external_id,
+};
 pub use id::TicketId;
 use id::{allocate_child, allocate_top};
 pub use renumber::{Renumbered, renumber_duplicates};
@@ -177,7 +181,7 @@ fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Number of editable frontmatter fields, in file order (see `Ticket::field_values`).
-const FIELD_COUNT: usize = 12;
+const FIELD_COUNT: usize = 13;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ticket {
@@ -194,6 +198,9 @@ pub struct Ticket {
     pub updated: OffsetDateTime,
     pub closed: Option<OffsetDateTime>,
     pub close_reason: Option<String>,
+    /// `working_doc`: a URL, or a path relative to the Workspace root, overriding the default
+    /// Working Doc location (`tickets/<id>/doc.md|html`).
+    pub working_doc: Option<String>,
     /// Legacy `blockedBy`: these Tickets block this one. Read-only; never written.
     pub legacy_blocked_by: Vec<TicketId>,
     pub comments: Vec<Comment>,
@@ -219,6 +226,7 @@ impl Ticket {
             updated: now,
             closed: None,
             close_reason: None,
+            working_doc: None,
             legacy_blocked_by: Vec::new(),
             comments: Vec::new(),
             doc: Document::empty(),
@@ -226,7 +234,7 @@ impl Ticket {
         }
     }
 
-    /// The text value of a frontmatter key this build does not model (`working_doc: <url>`),
+    /// The text value of a frontmatter key this build does not model,
     /// without surrounding quotes; `None` when absent or empty.
     pub fn frontmatter_value(&self, key: &str) -> Option<String> {
         let entry = self
@@ -305,6 +313,7 @@ impl Ticket {
                 .ok_or_else(|| r.error("updated", "is required"))?,
             closed: r.time("closed")?,
             close_reason: r.text("close_reason")?,
+            working_doc: r.text("working_doc")?,
             legacy_blocked_by: r.ids("blockedBy")?,
             comments: comments::parse(&doc.body),
             doc,
@@ -398,6 +407,10 @@ impl Ticket {
                     .as_deref()
                     .map(render_scalar)
                     .transpose()?,
+            ),
+            (
+                "working_doc",
+                self.working_doc.as_deref().map(render_scalar).transpose()?,
             ),
         ];
         debug_assert_eq!(values.len(), FIELD_COUNT);

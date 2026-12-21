@@ -11,7 +11,8 @@
 //! shell) and `cmd` on macOS. See [`KEYMAP`].
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Subscription, Window,
@@ -21,19 +22,25 @@ use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::drift::resolve_card;
+use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab, TabSpec,
     WindowRect,
 };
+use kiln_core::session::SessionState;
 use kiln_core::session::{
     Binding, PreparedSession, SessionId, SessionRecord, default_hook_path, prepare_session,
     workspace_key_of,
 };
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
+use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
+use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::chips::{self, Chip, title_key};
+use crate::doc_view::DocView;
 use crate::terminal_view::{TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 
@@ -46,13 +53,37 @@ actions!(
 );
 
 /// What the hub tells other views after a poll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AreaEvent {
     /// The set or state of Sessions changed ([`TerminalArea::sessions`]).
     SessionsChanged,
     /// Ticket files changed on disk and the index caught up.
     TicketsChanged,
+    /// A header chip asked to open this Ticket's detail in the sidebar.
+    OpenTicket(String),
 }
+
+/// What a Working Doc belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocTarget {
+    Ticket(String),
+    External(String),
+}
+
+/// The Working Doc owner of a Session binding (`None` for Scratch).
+pub fn doc_target(binding: &Binding) -> Option<DocTarget> {
+    match binding {
+        Binding::Ticket(id) => Some(DocTarget::Ticket(id.clone())),
+        Binding::External { id, .. } => Some(DocTarget::External(id.clone())),
+        Binding::Scratch => None,
+    }
+}
+
+/// Terminal IDs at or above this number belong to document tabs, which have no terminal.
+const DOC_TAB_BASE: u64 = 1 << 48;
+
+/// How long a git probe result is reused.
+const GIT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl EventEmitter<AreaEvent> for TerminalArea {}
 
@@ -205,6 +236,16 @@ pub struct TerminalArea {
     store: LayoutStore,
     windows: Windows,
     views: HashMap<TerminalId, Entity<TerminalView>>,
+    /// Document tabs (Working Doc viewers), keyed by their virtual tab ID.
+    docs: HashMap<TerminalId, Entity<DocView>>,
+    next_doc: u64,
+    /// Titles of the Tickets and External tickets that running Sessions are bound to.
+    titles: HashMap<String, String>,
+    /// What git said about each running Session's `cwd`, and when.
+    git: HashMap<String, (GitInfo, Instant)>,
+    /// The Session whose chip is expanded, and whether its Working Doc exists.
+    expanded_chip: Option<String>,
+    expanded_has_doc: bool,
     subs: HashMap<TerminalId, Subscription>,
     /// Working directory of new tabs (the Workspace root).
     cwd: PathBuf,
@@ -240,6 +281,7 @@ struct PollJob {
     dirs: Dirs,
     settings: Settings,
     live: HashSet<u64>,
+    git: HashMap<String, (GitInfo, Instant)>,
 }
 
 struct PollResult {
@@ -248,6 +290,8 @@ struct PollResult {
     tickets_changed: bool,
     /// Tab titles by terminal number, for the Sessions of this process.
     labels: HashMap<u64, String>,
+    titles: HashMap<String, String>,
+    git: HashMap<String, (GitInfo, Instant)>,
 }
 
 impl PollJob {
@@ -268,14 +312,44 @@ impl PollJob {
             .filter(|s| s.pid.is_none_or(|p| p == own))
             .filter_map(|s| Some((s.terminal?, s.binding.label())))
             .collect();
-        let cards = CardStore::new(self.dirs.cards_file())
-            .open_for(&workspace_key_of(&self.ws))
-            .ok()?;
+        let key = workspace_key_of(&self.ws);
+        let cards = CardStore::new(self.dirs.cards_file()).open_for(&key).ok()?;
+        let running: Vec<&SessionRecord> = sessions
+            .iter()
+            .filter(|s| s.workspace == key && s.state != SessionState::Ended)
+            .filter(|s| s.pid.is_none_or(|p| p == own))
+            .collect();
+        let mut titles = HashMap::new();
+        for s in &running {
+            let title = match &s.binding {
+                Binding::Ticket(id) => index.resolve(id).ok().map(|t| t.title),
+                Binding::External { id, .. } => {
+                    index.external(id).ok().flatten().and_then(|e| e.title)
+                }
+                Binding::Scratch => None,
+            };
+            if let (Some(id), Some(title)) = (s.binding.id(), title) {
+                titles.insert(title_key(id), title);
+            }
+        }
+        let now = Instant::now();
+        let mut git = self.git;
+        for s in &running {
+            let stale = git
+                .get(&s.cwd)
+                .is_none_or(|(_, at)| now.duration_since(*at) > GIT_TTL);
+            if stale {
+                git.insert(s.cwd.clone(), (probe(Path::new(&s.cwd)), now));
+            }
+        }
+        git.retain(|cwd, _| running.iter().any(|s| &s.cwd == cwd));
         Some(PollResult {
             cards,
             sessions,
             tickets_changed,
             labels,
+            titles,
+            git,
         })
     }
 }
@@ -312,6 +386,12 @@ impl TerminalArea {
             store,
             windows: Windows::new(),
             views: HashMap::new(),
+            docs: HashMap::new(),
+            next_doc: 0,
+            titles: HashMap::new(),
+            git: HashMap::new(),
+            expanded_chip: None,
+            expanded_has_doc: false,
             subs: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
@@ -371,6 +451,7 @@ impl TerminalArea {
             dirs: self.dirs.clone(),
             settings,
             live: self.service.ids().iter().map(|t| t.0).collect(),
+            git: self.git.clone(),
         })
     }
 
@@ -385,6 +466,14 @@ impl TerminalArea {
         if result.tickets_changed {
             cx.emit(AreaEvent::TicketsChanged);
         }
+        changed |= result.titles != self.titles
+            || result.git.len() != self.git.len()
+            || result
+                .git
+                .iter()
+                .any(|(k, (g, _))| self.git.get(k).is_none_or(|(o, _)| o != g));
+        self.titles = result.titles;
+        self.git = result.git;
         for (terminal, label) in result.labels {
             let id = TerminalId(terminal);
             if let Some(current) = self.session_labels.get_mut(&id)
@@ -406,6 +495,190 @@ impl TerminalArea {
 
     pub fn cards(&self) -> &[Card] {
         &self.cards
+    }
+
+    /// One chip per running Session of this process (see [`chips::build`]).
+    pub fn chips(&self) -> Vec<Chip> {
+        let Some((ws, _)) = &self.context else {
+            return Vec::new();
+        };
+        let git: HashMap<String, GitInfo> = self
+            .git
+            .iter()
+            .map(|(k, (g, _))| (k.clone(), g.clone()))
+            .collect();
+        chips::build(
+            &self.sessions,
+            &workspace_key_of(ws),
+            std::process::id(),
+            &self.windows,
+            &self.titles,
+            &git,
+        )
+    }
+
+    pub fn expanded_chip(&self) -> Option<&str> {
+        self.expanded_chip.as_deref()
+    }
+
+    /// Whether the expanded chip's Session has a Working Doc file or link now.
+    pub fn expanded_has_doc(&self) -> bool {
+        self.expanded_has_doc
+    }
+
+    pub fn toggle_chip(&mut self, session: &str, cx: &mut Context<Self>) {
+        if self.expanded_chip.as_deref() == Some(session) {
+            self.expanded_chip = None;
+        } else {
+            self.expanded_chip = Some(session.to_owned());
+            let target = self
+                .chips()
+                .into_iter()
+                .find(|c| c.session == session)
+                .and_then(|c| doc_target(&c.binding));
+            self.expanded_has_doc = target
+                .and_then(|t| self.working_doc(&t).ok().flatten())
+                .is_some_and(|d| match d {
+                    WorkingDoc::File { path, .. } => path.is_file(),
+                    WorkingDoc::Url(_) => true,
+                });
+        }
+        cx.notify();
+    }
+
+    /// Re-checks whether the expanded chip's Working Doc exists (after creating it).
+    pub fn refresh_expanded(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.expanded_chip.take() {
+            self.toggle_chip(&session, cx);
+        }
+    }
+
+    /// Shows `message` in the notice line.
+    pub fn set_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.notice = Some(message);
+        cx.notify();
+    }
+
+    /// A chip was clicked: select its Session's tab.
+    pub fn focus_chip(&mut self, chip: &Chip, cx: &mut Context<Self>) {
+        self.activate(chip.terminal, cx);
+    }
+
+    /// Asks the sidebar to open a Ticket's detail.
+    pub fn open_ticket(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.emit(AreaEvent::OpenTicket(id.to_owned()));
+    }
+
+    pub fn doc_view(&self, id: TerminalId) -> Option<&Entity<DocView>> {
+        self.docs.get(&id)
+    }
+
+    fn ticket_path(&self, ws: &Workspace, id: &str) -> Result<PathBuf, String> {
+        let direct = ws.tickets_dir().join(format!("{id}.md"));
+        if direct.is_file() {
+            return Ok(direct);
+        }
+        let mut index = Index::open(ws, &self.dirs).map_err(|e| e.to_string())?;
+        index.sync().map_err(|e| e.to_string())?;
+        Ok(index.resolve(id).map_err(|e| e.to_string())?.path)
+    }
+
+    /// The Working Doc of a Ticket or External ticket, if it has one now.
+    pub fn working_doc(&self, target: &DocTarget) -> Result<Option<WorkingDoc>, String> {
+        let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
+        match target {
+            DocTarget::Ticket(id) => {
+                let ticket = Ticket::read(&self.ticket_path(ws, id)?).map_err(|e| e.to_string())?;
+                Ok(workdoc::resolve_for_ticket(ws, &ticket))
+            }
+            DocTarget::External(id) => Ok(workdoc::resolve_for_external(ws, id)),
+        }
+    }
+
+    /// Opens the Working Doc: markdown in a doc tab beside the terminals, HTML in the webview
+    /// helper, a link in the system browser. With `create`, a missing doc is created first.
+    pub fn open_working_doc(
+        &mut self,
+        window: WindowId,
+        target: &DocTarget,
+        create: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
+        let (title, doc) = match target {
+            DocTarget::Ticket(id) => {
+                let ticket =
+                    Ticket::read(&self.ticket_path(&ws, id)?).map_err(|e| e.to_string())?;
+                let found = workdoc::resolve_for_ticket(&ws, &ticket).filter(|d| match d {
+                    WorkingDoc::File { path, .. } => path.is_file(),
+                    WorkingDoc::Url(_) => true,
+                });
+                let doc = match found {
+                    Some(d) => d,
+                    None if create => {
+                        workdoc::create_for_ticket(&ws, &ticket).map_err(|e| e.to_string())?
+                    }
+                    None => return Err(format!("{id} has no Working Doc yet")),
+                };
+                (format!("{id} doc"), doc)
+            }
+            DocTarget::External(id) => {
+                let doc = match workdoc::resolve_for_external(&ws, id) {
+                    Some(d) => d,
+                    None if create => {
+                        let title = workdoc::stub_title(&ws, id);
+                        workdoc::create_for_external(&ws, id, title.as_deref())
+                            .map_err(|e| e.to_string())?
+                    }
+                    None => return Err(format!("{id} has no Working Doc yet")),
+                };
+                (format!("{id} doc"), doc)
+            }
+        };
+        match doc {
+            WorkingDoc::Url(url) => {
+                cx.open_url(&url);
+                Ok(())
+            }
+            WorkingDoc::File {
+                path,
+                kind: DocKind::Html,
+            } => crate::webview::open(&path),
+            WorkingDoc::File { path, .. } => {
+                self.open_doc_tab(window, &path, &title, cx);
+                Ok(())
+            }
+        }
+    }
+
+    /// Opens the stub of an External ticket in the default editor, creating it first when it
+    /// is missing.
+    pub fn open_external_stub(&mut self, id: &str, url: &str) -> Result<(), String> {
+        let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
+        ensure_external_stub(ws, id, url).map_err(|e| e.to_string())?;
+        let path = kiln_core::ticket::external_path(ws, id).map_err(|e| e.to_string())?;
+        crate::sidebar::open_in_default_app(&path)
+    }
+
+    /// Shows a markdown file in a doc tab of `window`, or selects the tab that already shows it.
+    pub fn open_doc_tab(
+        &mut self,
+        window: WindowId,
+        path: &Path,
+        title: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalId> {
+        let existing = self.windows.terminal_ids().into_iter().find(|id| {
+            self.windows
+                .tab(*id)
+                .is_some_and(|t| t.spec.doc.as_deref() == Some(path))
+        });
+        if let Some(id) = existing {
+            self.activate(id, cx);
+            return Some(id);
+        }
+        let spec = TabSpec::document(path, title);
+        self.open_tab(window, spec, cx)
     }
 
     pub fn cards_open(&self) -> bool {
@@ -492,7 +765,13 @@ impl TerminalArea {
     }
 
     pub fn summary(&self) -> AreaSummary {
-        let ids = self.windows.terminal_ids();
+        // Document tabs have no terminal.
+        let ids: Vec<TerminalId> = self
+            .windows
+            .terminal_ids()
+            .into_iter()
+            .filter(|id| !self.docs.contains_key(id))
+            .collect();
         AreaSummary {
             panes: self.windows.main().pane_count(),
             terminals: ids.len(),
@@ -545,10 +824,17 @@ impl TerminalArea {
             program: None,
             args: Vec::new(),
             cwd: Some(self.cwd.clone()),
+            doc: None,
         }
     }
 
     fn spawn_terminal(&mut self, spec: &TabSpec, cx: &mut Context<Self>) -> Option<TerminalId> {
+        if let Some(path) = &spec.doc {
+            let id = TerminalId(DOC_TAB_BASE + self.next_doc);
+            self.next_doc += 1;
+            self.docs.insert(id, cx.new(|cx| DocView::new(path, cx)));
+            return Some(id);
+        }
         let sp = SpawnSpec {
             program: spec.program.clone(),
             args: spec.args.clone(),
@@ -577,6 +863,7 @@ impl TerminalArea {
 
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.docs.remove(&id);
         self.views.remove(&id);
         self.subs.remove(&id);
         self.service.close(id);
@@ -737,6 +1024,7 @@ impl TerminalArea {
             program: None,
             args: Vec::new(),
             cwd: prepared.spawn.cwd.clone(),
+            doc: None,
         };
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.forget_terminal(terminal);

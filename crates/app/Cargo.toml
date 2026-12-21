@@ -15,6 +15,9 @@ kiln-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component = "=1.1.0"
+# The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
+wry = "0.58"
+tao = "0.38"
 
 [lints]
 workspace = true

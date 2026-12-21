@@ -2,7 +2,10 @@
 //! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0.
 
 mod app;
+mod chips;
+mod doc_view;
 mod first_run;
+mod markdown;
 mod settings_view;
 mod sidebar;
 mod smoke;
@@ -11,6 +14,7 @@ mod terminal_view;
 mod terminal_window;
 mod tickets_model;
 mod ui;
+mod webview;
 
 use gpui::{
     App, AppContext, Bounds, KeyBinding, WindowBounds, WindowOptions, prelude::*, px, size,
@@ -27,6 +31,11 @@ const SETTINGS_KEY: &str = "cmd-,";
 const SETTINGS_KEY: &str = "ctrl-,";
 
 fn main() {
+    // The HTML helper: a webview window in its own process, never reaching GPUI (ADR-0003).
+    let args: Vec<String> = std::env::args().collect();
+    if let Some((path, exit_on_load)) = webview::helper_args(&args) {
+        webview::run_window(std::path::Path::new(&path), exit_on_load);
+    }
     if std::env::args().any(|a| a == "--smoke-stream") {
         smoke::stream_child();
     }

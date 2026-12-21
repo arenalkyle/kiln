@@ -29,6 +29,8 @@ pub struct SessionSyncReport {
     pub updated: usize,
     /// Sessions dropped because their log is gone.
     pub removed: usize,
+    /// `(ID, URL)` of the External tickets that Sessions advanced by this sync are bound to.
+    pub externals: Vec<(String, String)>,
 }
 
 impl SessionSyncReport {
@@ -246,6 +248,7 @@ impl Index {
             let (again, _, _) = self.read_logs(dirs, &detector, false)?;
             report.updated += again.updated;
         }
+        self.ensure_stubs(&report.externals);
         Ok((report, cards))
     }
 
@@ -374,6 +377,12 @@ impl Index {
                 s.skipped_lines += tail.skipped as u64;
                 save(&tx, s)?;
                 report.updated += 1;
+                if let Binding::External { id, url } = &s.binding {
+                    let pair = (id.clone(), url.clone());
+                    if !report.externals.contains(&pair) {
+                        report.externals.push(pair);
+                    }
+                }
                 if !drifts.is_empty() || check_branch {
                     pending.push(Pending {
                         record: s.clone(),
@@ -393,6 +402,20 @@ impl Index {
         tx.commit()?;
         pending.sort_by(|a, b| a.record.id.cmp(&b.record.id));
         Ok((report, pending, known))
+    }
+
+    /// Creates the stub of every External ticket a Session was bound to in this sync (best
+    /// effort; an existing stub is left alone, so the call is idempotent).
+    fn ensure_stubs(&mut self, externals: &[(String, String)]) {
+        let mut any = false;
+        for (id, url) in externals {
+            if let Ok((_, true)) = crate::ticket::ensure_external_stub(&self.ws, id, url) {
+                any = true;
+            }
+        }
+        if any {
+            let _ = self.sync_externals();
+        }
     }
 
     /// Appends the drift cards for `pending` that are not already raised or kept.

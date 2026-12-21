@@ -20,6 +20,7 @@ serde.workspace = true
 thiserror.workspace = true
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
 toml.workspace = true
+pulldown-cmark = { version = "0.13", default-features = false }
 yaml-rust2 = "0.13.2"
 
 [dev-dependencies]

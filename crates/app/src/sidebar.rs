@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -21,14 +22,17 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
 use kiln_core::index::{Index, IndexService, ListQuery};
+use kiln_core::md::Doc;
 use kiln_core::session::{Binding, SessionRecord, SessionState, workspace_key_of};
 use kiln_core::ticket::{
     Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
 };
 use kiln_core::windows::MAIN_WINDOW;
+use kiln_core::workdoc::{self, WorkingDoc};
 use kiln_core::{Dirs, Workspace};
 
-use crate::terminal_area::{AreaEvent, TerminalArea};
+use crate::markdown::{DocRender, render_doc};
+use crate::terminal_area::{AreaEvent, DocTarget, TerminalArea};
 use crate::tickets_model::{
     BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
     move_selection, parse_quick_create, relations, sessions_for,
@@ -60,7 +64,6 @@ pub fn bind_keys(cx: &mut App) {
 
 const ROW_HEIGHT: f32 = 26.0;
 const COMMENTS_SHOWN: usize = 12;
-const BODY_LINES_SHOWN: usize = 60;
 /// How often the UI checks whether the watcher flagged a change (an atomic read, not file I/O).
 const WATCH_CHECK: Duration = Duration::from_millis(150);
 
@@ -83,6 +86,18 @@ struct Detail {
     /// Asking for a one-line close reason.
     closing: bool,
     error: Option<String>,
+    /// The Ticket's Working Doc when it exists now (a file or a link).
+    doc: Option<WorkingDoc>,
+    /// The body (without comments) parsed for the markdown view.
+    body: Doc,
+}
+
+/// The Working Doc of `ticket` if its file exists (or it is a link).
+fn existing_doc(ws: &Workspace, ticket: &Ticket) -> Option<WorkingDoc> {
+    workdoc::resolve_for_ticket(ws, ticket).filter(|d| match d {
+        WorkingDoc::File { path, .. } => path.is_file(),
+        WorkingDoc::Url(_) => true,
+    })
 }
 
 pub struct TicketsSidebar {
@@ -154,6 +169,7 @@ impl TicketsSidebar {
                     let all = area.read(cx).sessions().to_vec();
                     this.set_sessions(&all, cx);
                 }
+                AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
             },
         ));
         let dirty = Arc::new(AtomicBool::new(false));
@@ -487,6 +503,8 @@ impl TicketsSidebar {
                     id: tid,
                     path,
                     loaded_title: title.clone(),
+                    doc: existing_doc(&self.ws, &ticket),
+                    body: Doc::parse(&body_text(ticket.body())),
                     ticket,
                     disk_note: false,
                     closing: false,
@@ -531,6 +549,8 @@ impl TicketsSidebar {
         if fresh.render().ok() == d.ticket.render().ok() {
             return;
         }
+        d.doc = existing_doc(&self.ws, &fresh);
+        d.body = Doc::parse(&body_text(fresh.body()));
         let title_changed = fresh.title != d.loaded_title;
         let untouched = typed == d.loaded_title;
         d.loaded_title = fresh.title.clone();
@@ -684,6 +704,22 @@ impl TicketsSidebar {
         cx.notify();
     }
 
+    /// Opens the Ticket's Working Doc in a doc tab, the webview or the browser; with `create`,
+    /// makes it first when it does not exist.
+    fn open_working_doc(&mut self, create: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.detail.as_ref().map(|d| d.id.to_string()) else {
+            return;
+        };
+        let result = self.area.update(cx, |a, acx| {
+            a.open_working_doc(MAIN_WINDOW, &DocTarget::Ticket(id), create, acx)
+        });
+        if let Some(d) = &mut self.detail {
+            d.error = result.err().map(|e| format!("Working Doc: {e}"));
+            d.doc = existing_doc(&self.ws, &d.ticket);
+        }
+        cx.notify();
+    }
+
     fn open_in_editor(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &mut self.detail else { return };
         d.error = open_in_default_app(&d.path)
@@ -725,7 +761,7 @@ pub fn open_command(path: &Path) -> (&'static str, Vec<String>) {
     }
 }
 
-fn open_in_default_app(path: &Path) -> Result<(), String> {
+pub(crate) fn open_in_default_app(path: &Path) -> Result<(), String> {
     let (program, args) = open_command(path);
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -1224,6 +1260,19 @@ impl TicketsSidebar {
                         ),
                 )
                 .child(
+                    Button::new("working-doc")
+                        .xsmall()
+                        .label(if d.doc.is_some() {
+                            "Working Doc"
+                        } else {
+                            "Create Working Doc"
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let create = this.detail.as_ref().is_some_and(|d| d.doc.is_none());
+                            this.open_working_doc(create, cx);
+                        })),
+                )
+                .child(
                     Button::new("open-editor")
                         .xsmall()
                         .label("Open in editor")
@@ -1263,17 +1312,23 @@ impl TicketsSidebar {
             col = col.child(s);
         }
 
-        // Body as plain text (the markdown viewer is 6.2).
-        let body = body_text(t.body());
-        if !body.is_empty() {
-            let mut b = div()
-                .flex()
-                .flex_col()
-                .child(heading("Description", &theme));
-            for line in body.lines().take(BODY_LINES_SHOWN) {
-                b = b.child(div().text_sm().min_h(px(8.0)).child(line.to_owned()));
-            }
-            col = col.child(b);
+        // Body as markdown (links open in the browser; edits happen in the Working Doc viewer).
+        if !d.body.blocks.is_empty() {
+            let mut r = DocRender {
+                theme: &theme,
+                id: "detail-body",
+                link_clicked: Rc::default(),
+                on_action: None,
+                editing: None,
+            };
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(heading("Description", &theme))
+                    .child(render_doc(&d.body, &mut r)),
+            );
         }
 
         // Comments.

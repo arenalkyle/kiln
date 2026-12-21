@@ -29,6 +29,12 @@ pub enum Error {
     Locked(PathBuf),
     #[error("invalid Ticket ID {0:?}: expected <prefix>-<n>[.<n>...] with n >= 1 (e.g. kiln-12.1)")]
     InvalidTicketId(String),
+    #[error(
+        "invalid External ticket ID {0:?}: use ASCII letters, digits, '-' and '_' (e.g. UX-692)"
+    )]
+    InvalidExternalId(String),
+    #[error("{} changed on disk; it was reloaded, try again", .0.display())]
+    Conflict(PathBuf),
     #[error("no Ticket matches {0:?}")]
     TicketNotFound(String),
     #[error("Ticket ID {text:?} is ambiguous: matches {}", matches.join(", "))]

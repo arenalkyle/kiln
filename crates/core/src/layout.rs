@@ -17,8 +17,9 @@ use crate::terminal::TerminalId;
 pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
 /// Current layout file format version.
-pub const LAYOUT_VERSION: u32 = 2;
-/// Oldest layout file version this build still reads (4.1 layouts have no detached windows).
+pub const LAYOUT_VERSION: u32 = 3;
+/// Oldest layout file version this build still reads (version 1 has no detached windows, version
+/// 2 no document tabs).
 pub const MIN_LAYOUT_VERSION: u32 = 1;
 /// Name of the layout restored on start and rewritten on every change.
 pub const LAST_LAYOUT: &str = "last";
@@ -54,6 +55,21 @@ pub struct TabSpec {
     pub args: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// A document tab (version 3): the file the viewer shows. Such a tab has no terminal; the
+    /// other fields are unused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<PathBuf>,
+}
+
+impl TabSpec {
+    /// A document tab for `path`, titled with the file's name.
+    pub fn document(path: impl Into<PathBuf>, title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            doc: Some(path.into()),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1072,10 +1088,49 @@ mod tests {
     }
 
     #[test]
+    fn version_3_saves_document_tabs_by_path_and_versions_1_and_2_still_read() {
+        let mut l = Layout::new();
+        let a = l.focus();
+        l.add_tab(a, tab(1));
+        l.add_tab(
+            a,
+            Tab {
+                terminal: TerminalId(2),
+                spec: TabSpec::document("/ws/tickets/kiln-1/doc.md", "kiln-1 doc"),
+            },
+        );
+        let saved = l.to_saved();
+        assert_eq!(saved.version, 3);
+        let json = saved.to_json().unwrap();
+        assert!(
+            json.contains("\"doc\": \"/ws/tickets/kiln-1/doc.md\""),
+            "{json}"
+        );
+        // A plain tab writes no `doc` key.
+        assert_eq!(json.matches("\"doc\"").count(), 1);
+        assert_eq!(SavedLayout::from_json(&json).unwrap(), saved);
+        for old in [1, 2] {
+            let text = format!(
+                r#"{{"version":{old},"focus":0,"root":{{"type":"pane","active":0,"tabs":[{{"title":"sh","cwd":"/w"}}]}}}}"#
+            );
+            let read = SavedLayout::from_json(&text).unwrap();
+            assert_eq!(read.version, 3, "older files are rewritten as version 3");
+            assert_eq!(read.spawn_specs()[0].doc, None);
+            assert_eq!(read.spawn_specs()[0].cwd.as_deref(), Some(Path::new("/w")));
+        }
+    }
+
+    #[test]
     fn bad_files_are_rejected_and_ratios_clamped() {
         assert!(SavedLayout::from_json("not json").is_err());
-        let v2 = r#"{"version":3,"root":{"type":"pane","tabs":[]}}"#;
-        assert!(SavedLayout::from_json(v2).unwrap_err().contains("version"));
+        for bad in [0, 4] {
+            let text = format!(r#"{{"version":{bad},"root":{{"type":"pane","tabs":[]}}}}"#);
+            assert!(
+                SavedLayout::from_json(&text)
+                    .unwrap_err()
+                    .contains("version")
+            );
+        }
         let wild = r#"{"version":1,"root":{"type":"split","axis":"row","ratio":7.0,
             "first":{"type":"pane","tabs":[{"title":"a"}],"active":9},
             "second":{"type":"pane","tabs":[]}}}"#;
@@ -1100,6 +1155,7 @@ mod tests {
                     program: Some("sh".into()),
                     args: vec!["-l".into()],
                     cwd: Some("/work".into()),
+                    doc: None,
                 },
             },
         );

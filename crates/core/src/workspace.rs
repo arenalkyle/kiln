@@ -120,6 +120,10 @@ impl Workspace {
         self.root.join("tickets")
     }
 
+    pub fn external_dir(&self) -> PathBuf {
+        self.root.join("external")
+    }
+
     pub fn counter_path(&self) -> PathBuf {
         self.root.join(KILN_DIR).join("counter")
     }
