@@ -1,0 +1,92 @@
+//! OS-standard config and local-data directories, with env overrides for tests and smoke runs.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::error::{Error, Result};
+
+pub const ENV_CONFIG_DIR: &str = "KILN_CONFIG_DIR";
+pub const ENV_DATA_DIR: &str = "KILN_DATA_DIR";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dirs {
+    config: PathBuf,
+    data: PathBuf,
+}
+
+impl Dirs {
+    /// Explicit directories (tests, smoke runs).
+    pub fn new(config: impl Into<PathBuf>, data: impl Into<PathBuf>) -> Self {
+        Self {
+            config: config.into(),
+            data: data.into(),
+        }
+    }
+
+    /// Resolve from the process environment, falling back to the OS-standard dirs.
+    pub fn resolve() -> Result<Self> {
+        Self::resolve_with(|k| std::env::var_os(k))
+    }
+
+    /// Like [`Dirs::resolve`] with an injectable environment lookup.
+    pub fn resolve_with(get: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let non_empty = |k: &str| get(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let config = non_empty(ENV_CONFIG_DIR);
+        let data = non_empty(ENV_DATA_DIR);
+        if let (Some(config), Some(data)) = (&config, &data) {
+            return Ok(Self::new(config, data));
+        }
+        let os = directories::ProjectDirs::from("", "", "Kiln").ok_or(Error::NoHomeDir)?;
+        Ok(Self {
+            config: config.unwrap_or_else(|| os.config_dir().to_path_buf()),
+            data: data.unwrap_or_else(|| os.data_local_dir().to_path_buf()),
+        })
+    }
+
+    pub fn config_dir(&self) -> &Path {
+        &self.config
+    }
+
+    /// Local app data: index, event log, snapshot metadata (later phases).
+    pub fn data_dir(&self) -> &Path {
+        &self.data
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.config.join("settings.toml")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn env_overrides_win() {
+        let d = Dirs::resolve_with(|k| match k {
+            ENV_CONFIG_DIR => Some("/tmp/c".into()),
+            ENV_DATA_DIR => Some("/tmp/d".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(d.config_dir(), Path::new("/tmp/c"));
+        assert_eq!(d.data_dir(), Path::new("/tmp/d"));
+        assert_eq!(d.settings_file(), Path::new("/tmp/c").join("settings.toml"));
+    }
+
+    #[test]
+    fn partial_override_falls_back_for_the_other() {
+        let d = Dirs::resolve_with(|k| (k == ENV_CONFIG_DIR).then(|| "/tmp/c".into())).unwrap();
+        assert_eq!(d.config_dir(), Path::new("/tmp/c"));
+        assert_ne!(d.data_dir(), Path::new("/tmp/c"));
+        assert!(!d.data_dir().as_os_str().is_empty());
+    }
+
+    #[test]
+    fn os_default_ends_in_kiln() {
+        let d = Dirs::resolve_with(|_| None).unwrap();
+        let name = |p: &Path| p.to_string_lossy().to_lowercase();
+        assert!(name(d.config_dir()).contains("kiln"));
+        assert!(name(d.data_dir()).contains("kiln"));
+    }
+}

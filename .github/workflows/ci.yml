@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [main, "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  ci:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies (gpui)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang cmake \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libvulkan-dev libssl-dev libzstd-dev \
+            xvfb mesa-vulkan-drivers libvulkan1
+
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install   # reads rust-toolchain.toml
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: build
+        run: cargo build --workspace
+
+      - name: test
+        run: cargo test --workspace
+
+      # The smoke run opens a real GPUI window. Windows and macOS runners have a desktop
+      # session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
+      - name: smoke (windows, macos)
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
+        run: cargo run -p kiln-app -- --smoke
+
+      - name: smoke (linux, xvfb)
+        if: runner.os == 'Linux'
+        env:
+          RUST_LOG: info
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo run -p kiln-app -- --smoke

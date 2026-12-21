@@ -1,0 +1,193 @@
+//! `settings.toml`: user Settings stored in the OS-standard config dir.
+//! Unknown keys survive a load/save round trip.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::dirs::Dirs;
+use crate::error::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewerCli {
+    Codex,
+    Copilot,
+    #[default]
+    None,
+}
+
+impl ReviewerCli {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Copilot => "copilot",
+            Self::None => "none",
+        }
+    }
+}
+
+/// An External ticket prefix (e.g. `UX`) and the URL template for its tickets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExternalPrefix {
+    pub prefix: String,
+    /// URL with `{id}` replaced by the full ID.
+    pub url_template: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_path: Option<PathBuf>,
+    pub id_prefix: String,
+    pub agent_command: String,
+    pub reviewer_cli: ReviewerCli,
+    pub done_retention_days: u32,
+    pub external_prefixes: Vec<ExternalPrefix>,
+    /// Keys this build does not know; kept so saving never drops them.
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            workspace_path: None,
+            id_prefix: "KLN".into(),
+            agent_command: "claude".into(),
+            reviewer_cli: ReviewerCli::None,
+            done_retention_days: 30,
+            external_prefixes: Vec::new(),
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Load from `path`; a missing file yields defaults.
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|e| Error::Parse {
+                path: path.to_path_buf(),
+                message: e.to_string(),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(Error::io("read", path, e)),
+        }
+    }
+
+    pub fn load_from(dirs: &Dirs) -> Result<Self> {
+        Self::load(&dirs.settings_file())
+    }
+
+    pub fn to_toml_string(&self) -> Result<String> {
+        toml::to_string_pretty(self).map_err(|e| Error::Serialize {
+            what: "settings",
+            message: e.to_string(),
+        })
+    }
+
+    /// Atomic write: temp file in the same dir, then rename.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        write_atomic(path, self.to_toml_string()?.as_bytes())
+    }
+
+    pub fn save_to(&self, dirs: &Dirs) -> Result<()> {
+        self.save(&dirs.settings_file())
+    }
+}
+
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let write = || -> std::io::Result<()> {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(&tmp, path)
+    };
+    write().map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        Error::io("write", path, e)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_gives_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings::load(&dir.path().join("settings.toml")).unwrap();
+        assert_eq!(s, Settings::default());
+        assert_eq!(s.agent_command, "claude");
+        assert_eq!(s.done_retention_days, 30);
+        assert_eq!(s.reviewer_cli, ReviewerCli::None);
+        assert_eq!(s.workspace_path, None);
+    }
+
+    #[test]
+    fn round_trip_preserves_unknown_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("settings.toml");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"
+id_prefix = "TIX"
+reviewer_cli = "codex"
+future_flag = true
+
+[future_table]
+answer = 42
+
+[[external_prefixes]]
+prefix = "UX"
+url_template = "https://example.test/{id}"
+"#,
+        )
+        .unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert_eq!(s.id_prefix, "TIX");
+        assert_eq!(s.reviewer_cli, ReviewerCli::Codex);
+        assert_eq!(s.external_prefixes.len(), 1);
+        s.workspace_path = Some(PathBuf::from("ws"));
+        s.save(&path).unwrap();
+
+        let again = Settings::load(&path).unwrap();
+        assert_eq!(again, s);
+        assert_eq!(again.extra["future_flag"].as_bool(), Some(true));
+        assert_eq!(again.extra["future_table"]["answer"].as_integer(), Some(42));
+        // no temp files left behind
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    #[test]
+    fn invalid_toml_is_a_parse_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.toml");
+        fs::write(&p, "id_prefix = [").unwrap();
+        assert!(matches!(Settings::load(&p), Err(Error::Parse { .. })));
+    }
+
+    #[test]
+    fn dirs_override_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("cfg"), dir.path().join("data"));
+        Settings::default().save_to(&dirs).unwrap();
+        assert!(dir.path().join("cfg").join("settings.toml").is_file());
+        assert_eq!(Settings::load_from(&dirs).unwrap(), Settings::default());
+    }
+}

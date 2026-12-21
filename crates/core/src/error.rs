@@ -1,0 +1,42 @@
+use std::path::PathBuf;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{op} {}: {source}", path.display())]
+    Io {
+        op: &'static str,
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("cannot parse {}: {message}", path.display())]
+    Parse { path: PathBuf, message: String },
+    #[error("cannot serialize {what}: {message}")]
+    Serialize { what: &'static str, message: String },
+    #[error(
+        "invalid ID prefix {0:?}: use ASCII letters and digits, starting with a letter (e.g. KLN)"
+    )]
+    InvalidPrefix(String),
+    #[error("not a Kiln Workspace: {} has no .kiln/ folder (run `kiln workspace init`)", .0.display())]
+    NotAWorkspace(PathBuf),
+    #[error("{} is already a Kiln Workspace", .0.display())]
+    AlreadyAWorkspace(PathBuf),
+    #[error("unsupported Workspace format version {found} (this build supports {supported})")]
+    UnsupportedFormat { found: u32, supported: u32 },
+    #[error("Workspace is locked by another process ({})", .0.display())]
+    Locked(PathBuf),
+    #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
+    NoHomeDir,
+}
+
+impl Error {
+    pub(crate) fn io(op: &'static str, path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Io {
+            op,
+            path: path.into(),
+            source,
+        }
+    }
+}

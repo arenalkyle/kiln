@@ -1,0 +1,15 @@
+[package]
+name = "kiln-hook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kiln-hook"
+path = "src/main.rs"
+
+# Deliberately no dependencies yet: the hook must stay tiny (CLAUDE.md).
+[lints]
+workspace = true
