@@ -90,6 +90,6 @@ jobs:
           run
           EOS
           cat > /tmp/g.sh <<'EOS'
-          timeout 60 gdb -batch -x /tmp/cmds.gdb ./target/debug/examples/hello 2>&1 | grep -E "^BP|HELLO|Breakpoint [0-9]+ at|panicked" | sort | uniq -c | sort -rn | head -40
+          timeout 60 gdb -batch -x /tmp/cmds.gdb ./target/debug/examples/hello 2>&1 | grep -v "^Breakpoint|^[New|^[Thread|^static|^fn |^File|^$" | cut -c1-200 | sort | uniq -c | sort -rn | head -50
           EOS
           xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/g.sh
