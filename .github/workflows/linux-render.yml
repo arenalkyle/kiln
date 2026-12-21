@@ -31,7 +31,7 @@ jobs:
             libvulkan-dev libssl-dev libzstd-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
-            xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools weston x11-utils xserver-xephyr
+            openbox xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools weston x11-utils xserver-xephyr
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -41,57 +41,35 @@ jobs:
         continue-on-error: true
         run: vulkaninfo --summary | head -40
 
-      - name: "E1 hello under xvfb"
-        continue-on-error: true
-        env:
-          RUST_LOG: gpui=debug,gpui_platform_linux=debug,gpui_renderer_wgpu=debug,wgpu_hal=debug,wgpu_core=info
-        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ../spike/target/debug/examples/hello 2>&1 | tail -80
-
-      - name: "E4 hello under xvfb +Present +GLX"
-        continue-on-error: true
-        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +extension Present +extension RANDR" ../spike/target/debug/examples/hello 2>&1 | tail -30
-
-      - name: "E2 hello under weston headless"
-        continue-on-error: true
-        env:
-          RUST_LOG: gpui=debug,gpui_platform_linux=debug,gpui_renderer_wgpu=debug
-        run: |
-          export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 $XDG_RUNTIME_DIR
-          weston --backend=headless --renderer=pixman --socket=wl-test --idle-time=0 > /tmp/weston.log 2>&1 &
-          sleep 3; cat /tmp/weston.log | tail -10
-          env -u DISPLAY WAYLAND_DISPLAY=wl-test timeout 60 ./target/debug/examples/hello 2>&1 | tail -60
-
-      - name: "E2 hello under weston headless gl"
-        continue-on-error: true
-        run: |
-          export XDG_RUNTIME_DIR=$(mktemp -d); chmod 700 $XDG_RUNTIME_DIR
-          weston --backend=headless --renderer=gl --socket=wl-test2 --idle-time=0 > /tmp/weston2.log 2>&1 &
-          sleep 3; tail -10 /tmp/weston2.log
-          env -u DISPLAY WAYLAND_DISPLAY=wl-test2 timeout 60 ./target/debug/examples/hello 2>&1 | tail -30
-
-      - name: "E3 spike smoke under xvfb, debug logs"
-        continue-on-error: true
-        env:
-          RUST_LOG: debug,wgpu_core=info,wgpu_hal=info,naga=warn,cosmic_text=info
-        run: timeout 100 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/kiln-spike --smoke 2>&1 | grep -v "^\s*$" | head -150
-
-      - name: "E5 stack dump of stuck smoke"
-        continue-on-error: true
-        env:
-          RUST_LOG: info
-        run: |
-          sudo apt-get install -y --no-install-recommends gdb >/dev/null; sudo sysctl -w kernel.yama.ptrace_scope=0
-          cat > /tmp/run.sh <<'EOS'
-          ./target/debug/kiln-spike --smoke &
-          P=$!
-          sleep 10
-          gdb -p $P -batch -ex "thread apply all bt 25" 2>&1 | grep -v "^\[New\|warning" | head -250
-          kill $P
-          EOS
-          timeout 100 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/run.sh
-
-      - name: "E6 hello animated (multi-frame) under xvfb"
+      - name: "E7 anim hello, trace logs, bare xvfb"
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
-        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | tail -20
+          RUST_LOG: gpui_platform_linux=trace,gpui=debug
+        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | cut -c1-250 | tail -60
+
+      - name: "E8 anim hello under xvfb + openbox"
+        continue-on-error: true
+        env:
+          HELLO_ANIM: "1"
+          RUST_LOG: gpui_platform_linux=debug
+        run: |
+          cat > /tmp/wm.sh <<'EOS'
+          openbox >/tmp/ob.log 2>&1 &
+          sleep 2
+          ./target/debug/examples/hello
+          EOS
+          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/wm.sh 2>&1 | cut -c1-250 | tail -30
+
+      - name: "E9 anim hello under Xephyr nested in xvfb"
+        continue-on-error: true
+        env:
+          HELLO_ANIM: "1"
+          RUST_LOG: gpui_platform_linux=debug
+        run: |
+          cat > /tmp/xeph.sh <<'EOS'
+          Xephyr :77 -screen 1024x768 -ac >/tmp/xeph.log 2>&1 &
+          sleep 3
+          DISPLAY=:77 ./target/debug/examples/hello
+          EOS
+          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/xeph.sh 2>&1 | cut -c1-250 | tail -30
