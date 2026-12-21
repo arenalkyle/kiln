@@ -1,0 +1,58 @@
+# Kiln: phases
+
+Each phase splits into two sub-phases (N.1, N.2), each about half a context, one sub-agent each. Build, test and lint pass before hand-off. Plan: [PLAN.md](PLAN.md).
+
+## Phase 1: Spike (go/no-go for GPUI)
+- **1.1** GPUI window with a terminal (`alacritty_terminal` + `portable-pty`): pixel-smooth scrolling, scrollback stable while output streams, Claude Code TUI with mouse/wheel; tab detach to a new window and re-dock without losing state.
+- **1.2** Markdown card render, on-demand `wry` webview for an HTML file, CDP screencast of a Chromium page in a panel. CI builds on Windows, macOS, Linux. **Gate**: pass all criteria on all three OSes, or switch to Tauri (ADR-0001 fallback) and re-plan.
+
+## Phase 2: Foundations
+- **2.1** Cargo workspace (`core`, `app`, `cli`, `hook`), lint/test/CI matrix, settings file in OS-standard dir, Workspace model and `.kiln/` layout.
+- **2.2** First-run screen (pick/create Workspace) and Settings screen (Workspace path, ID prefix, agent command, reviewer CLI, retention days, external prefixes + URL templates).
+
+## Phase 3: Tickets core
+- **3.1** Ticket file format: round-trip-safe parse/write, IDs with locked counter, children, dependencies, Ready, legacy state mapping.
+- **3.2** SQLite index (rebuild + file watcher), duplicate-ID renumbering, `kiln` CLI: `create`, `list`, `ready`, `show`, `update`, `comment`, `close --reason`, all with `--json`.
+
+## Phase 4: Terminal shell
+- **4.1** Pty service in `core`; split panes, tabs, saved layouts.
+- **4.2** Multi-window: detach any tab to a window and back; scrolling regression tests from the spike.
+
+## Phase 5: Sessions
+- **5.1** `hook` binary (never blocks, never fails), event log store, Session lifecycle, binding to Ticket / External ticket (ID detection) / Scratch.
+- **5.2** Primer at SessionStart; drift detection → Decision card (card model minimal here).
+
+## Phase 6: Tickets UI and Working Doc
+- **6.1** Light ticket list (Ready, In Progress, Done retention), quick-create, ticket detail with short comments.
+- **6.2** Header chips for running Sessions; Working Doc (markdown viewer with light edits, HTML in webview, optional URL, open in editor); External ticket stubs.
+
+## Phase 7: Git
+- **7.1** Start/end snapshots, session and whole-ticket diffs, optional worktree per Ticket, shared-checkout warning.
+- **7.2** Diff sidebar (sessions per Ticket) and file activity log (read/edited, click → diff or open).
+
+## Phase 8: Cards and Ticker
+- **8.1** Decision and Info card rendering, session result toggle per Ticket, attach result to Working Doc.
+- **8.2** Ticker: running sessions, usage, blocked calls, card badges.
+
+## Phase 9: Review
+- **9.1** Reviewer runner (Codex CLI / Copilot CLI), fixed prompt, JSON findings schema → Decision cards.
+- **9.2** Accept/dismiss; accepted findings sent to the working agent's terminal.
+
+## Phase 10: Catch-up brief
+- **10.1** Fact gathering since last viewed, theme grouping, decisions and failures first.
+- **10.2** `claude -p` summaries, card cap, brief UI, optional end-of-day variant.
+
+## Phase 11: Scripts
+- **11.1** Detect long or repeated command paths and multi-hop lookups from the event log.
+- **11.2** Decision card → save to `scripts/` with machine tag; generated skill listing Scripts; Primer references it.
+
+## Phase 12: Playwright panel
+- **12.1** Kiln-launched Chromium with debug port; wire the agent's Playwright MCP via `--cdp-endpoint`.
+- **12.2** Screencast panel beside the Session's terminal with take-over input; headed fallback.
+
+## Phase 13: Distribution
+- **13.1** Installers for Windows, macOS, Linux via GitHub Actions releases.
+- **13.2** README, first-run polish, user docs.
+
+## Later
+Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

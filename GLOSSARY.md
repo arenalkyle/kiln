@@ -1,0 +1,61 @@
+# Kiln
+
+A lightweight desktop app for agentic work: CLI agents run in Kiln's terminals, each working on one ticket, and Kiln shows what they did and what needs your call.
+
+## Work
+
+**Workspace**:
+The folder Kiln works from, holding tickets, conventions, brain notes and scripts. Chosen in settings; any existing markdown folder can be one.
+_Avoid_: Vault
+
+**Ticket**:
+One unit of work, stored as a markdown file, in one of three states: Not Started, In Progress, Done.
+_Avoid_: Issue, task
+
+**Ticket ID**:
+A Workspace prefix plus an incrementing number, e.g. `kiln-12`. Child tickets add a suffix, e.g. `kiln-12.1`.
+
+**Dependency**:
+A typed link between Tickets: `blocks`, `parent`, or `discovered-from` (side-work found while on another Ticket). Only `blocks` holds a Ticket back.
+
+**Ready**:
+A Ticket that is Not Started and has no unfinished blocker.
+
+**External ticket**:
+A ticket that lives in another tracker (e.g. Linear `UX-692`), which Kiln recognises by its ID and attaches Sessions to, without syncing it.
+_Avoid_: Linear ticket, synced ticket
+
+**Session**:
+One agent run in one terminal, started on one Ticket. Its result may be a diff, an answer, or research for another Session.
+_Avoid_: Run, chat
+
+**Primer**:
+The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
+
+**Scratch session**:
+A Session started without a Ticket, for ad-hoc questions.
+
+**Working Doc**:
+The document a Ticket's agent works from, shown from the header bar; a local file by default, optionally an external link.
+_Avoid_: Artifact, spec
+
+**Script**:
+A saved command path for a repeated task or multi-hop lookup, recorded so agents reuse it instead of re-searching.
+_Avoid_: Recipe, macro
+
+## Attention
+
+**Decision card**:
+A card that needs your call, one decision per card.
+
+**Catch-up brief**:
+A capped set of cards covering everything since you last looked, grouped by theme rather than by Ticket.
+_Avoid_: Daily newsletter, TLDR
+
+**Info card**:
+A condensed summary card that needs no action; full text one click away.
+_Avoid_: Note, wall of text
+
+**Ticker**:
+The thin, horizontally scrolling strip of status and cards beside the terminals.
+_Avoid_: Command center, dashboard, newsletter
