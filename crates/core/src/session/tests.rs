@@ -314,3 +314,60 @@ fn hook_events_do_not_start_a_record() {
         Entry::Kiln(_) => None,
     };
 }
+
+/// What closing a terminal by hand really does: the process ends non-zero on every OS, and the
+/// Session records a close, not that status.
+#[test]
+fn closing_a_terminal_by_hand_is_not_a_failed_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = crate::Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let ws_dir = tmp.path().join("ws");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let ws = crate::Workspace::init(&ws_dir, "kiln").unwrap();
+    let settings = crate::Settings {
+        agent_command: if cfg!(windows) {
+            "ping -n 60 127.0.0.1".into()
+        } else {
+            "sleep 60".into()
+        },
+        ..crate::Settings::default()
+    };
+    let terminals = crate::terminal::TerminalService::new();
+    let started = start_session(
+        &ws,
+        &dirs,
+        &settings,
+        std::path::Path::new("kiln-hook"),
+        &terminals,
+        Binding::Scratch,
+        &ws_dir,
+    )
+    .unwrap();
+    let handle = terminals.get(started.terminal).unwrap();
+    assert!(handle.is_alive());
+    assert!(terminals.close(started.terminal));
+    let status = handle
+        .wait_exit(std::time::Duration::from_secs(20))
+        .expect("the closed child exits");
+    assert_ne!(status, 0, "a killed child never exits cleanly");
+    assert!(handle.killed_by_kiln());
+
+    let log = dirs.events_dir().join(format!("{}.jsonl", started.id));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let text = loop {
+        let text = std::fs::read_to_string(&log).unwrap();
+        if text.contains("terminal_exited") {
+            break text;
+        }
+        assert!(std::time::Instant::now() < until, "{text}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    };
+    let records: Vec<_> = text.lines().filter_map(|l| parse_line(l).ok()).collect();
+    let mut session = SessionRecord::from_started(&records[0]).unwrap();
+    for r in &records[1..] {
+        session.apply(r, &Detector::default());
+    }
+    assert_eq!(session.state, SessionState::Ended);
+    assert_eq!(session.end_reason.as_deref(), Some("terminal closed"));
+    assert_eq!(session.exit_code, None);
+}

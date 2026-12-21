@@ -154,7 +154,7 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
-fn is_claude(program: &str) -> bool {
+pub(crate) fn is_claude(program: &str) -> bool {
     // Both separators: a Windows path in Settings must be understood on any OS.
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let stem = file.split('.').next().unwrap_or(file);
@@ -363,6 +363,9 @@ impl PreparedSession {
         self.record(&KilnEvent::TerminalAttached {
             terminal: terminal.id().0,
         });
+        // Written before the kill, on the closing thread: it is on disk even when Kiln is quitting.
+        let closing = self.clone();
+        terminal.on_kill(move || closing.record(&KilnEvent::TerminalClosed));
         let (terminal, this) = (terminal.clone(), self.clone());
         let _ = std::thread::Builder::new()
             .name(format!("session-exit-{}", self.id))
@@ -377,7 +380,9 @@ impl PreparedSession {
                 if let Some(browser) = &this.browser {
                     browser.kill();
                 }
-                this.record(&KilnEvent::TerminalExited { code: Some(code) });
+                // The status of a process Kiln killed is not the Session's outcome.
+                let code = (!terminal.killed_by_kiln()).then_some(code);
+                this.record(&KilnEvent::TerminalExited { code });
             });
     }
 

@@ -330,6 +330,9 @@ impl SessionRecord {
                 self.exit_code = *code;
                 self.end(rec.ts, "terminal exited".into());
             }
+            Entry::Kiln(KilnEvent::TerminalClosed) => {
+                self.end(rec.ts, "terminal closed".into());
+            }
             Entry::Kiln(KilnEvent::StartFailed { error }) => {
                 self.end(rec.ts, format!("start failed: {error}"));
             }

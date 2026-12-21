@@ -112,6 +112,10 @@ struct Inner {
     writer: model::SharedWriter,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     exit: Mutex<Option<u32>>,
+    /// Set by [`TerminalHandle::kill`] while the child still ran: its exit status is Kiln's doing.
+    killed: AtomicBool,
+    /// Runs once, before that kill.
+    on_kill: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     subscribers: Mutex<Vec<flume::Sender<()>>>,
     pending_wake: AtomicBool,
     generation: AtomicU64,
@@ -242,6 +246,8 @@ impl TerminalHandle {
             writer,
             killer: Mutex::new(killer),
             exit: Mutex::new(None),
+            killed: AtomicBool::new(false),
+            on_kill: Mutex::new(None),
             subscribers: Mutex::new(Vec::new()),
             pending_wake: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -402,7 +408,27 @@ impl TerminalHandle {
 
     /// Stops the child. The terminal stays readable until it is closed in the service.
     pub fn kill(&self) {
+        if self.is_alive() {
+            self.0.killed.store(true, Ordering::Release);
+            let hook = self.0.on_kill.lock().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         self.0.hang_up();
+    }
+
+    /// True when Kiln stopped the child (closed the terminal, or quit). The exit status is then
+    /// non-zero on every OS (Windows: the process is terminated with 1; Unix: SIGHUP), and says
+    /// nothing about how the program did.
+    pub fn killed_by_kiln(&self) -> bool {
+        self.0.killed.load(Ordering::Acquire)
+    }
+
+    /// Runs `f` on the calling thread when [`kill`](Self::kill) finds the child still running,
+    /// before stopping it. One hook per terminal.
+    pub fn on_kill(&self, f: impl FnOnce() + Send + 'static) {
+        *self.0.on_kill.lock() = Some(Box::new(f));
     }
 
     /// Receiver that gets a unit message (coalesced) when output arrives, the title changes

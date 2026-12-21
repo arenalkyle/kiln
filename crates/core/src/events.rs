@@ -140,6 +140,8 @@ pub enum KilnEvent {
     TerminalExited {
         code: Option<u32>,
     },
+    /// Kiln is stopping the Session's running terminal (closed by hand, or Kiln quit).
+    TerminalClosed,
     StartFailed {
         error: String,
     },
@@ -171,6 +173,7 @@ impl KilnEvent {
             Self::SessionEnded { .. } => "session_ended",
             Self::TerminalAttached { .. } => "terminal_attached",
             Self::TerminalExited { .. } => "terminal_exited",
+            Self::TerminalClosed => "terminal_closed",
             Self::StartFailed { .. } => "start_failed",
             Self::SnapshotTaken { .. } => "snapshot_taken",
             Self::SnapshotFailed { .. } => "snapshot_failed",
@@ -193,6 +196,7 @@ impl KilnEvent {
                 Some(c) => format!("terminal exited with {c}"),
                 None => "terminal exited".into(),
             },
+            Self::TerminalClosed => "terminal closed".into(),
             Self::StartFailed { error } => format!("start failed: {error}"),
             Self::SnapshotTaken {
                 kind, commit, repo, ..
@@ -334,6 +338,7 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .and_then(Value::as_u64)
                 .and_then(|c| u32::try_from(c).ok()),
         }),
+        "terminal_closed" => Ok(KilnEvent::TerminalClosed),
         "start_failed" => Ok(KilnEvent::StartFailed {
             error: text("error")?,
         }),
@@ -421,6 +426,7 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             json!({"type": "terminal_attached", "terminal": terminal})
         }
         KilnEvent::TerminalExited { code } => json!({"type": "terminal_exited", "code": code}),
+        KilnEvent::TerminalClosed => json!({"type": "terminal_closed"}),
         KilnEvent::StartFailed { error } => json!({"type": "start_failed", "error": error}),
         KilnEvent::SnapshotTaken {
             kind,
