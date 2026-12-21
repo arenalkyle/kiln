@@ -383,3 +383,21 @@ fn fifty_thousand_events_group_quickly() {
     t.refresh(&log).unwrap();
     assert!(started.elapsed().as_millis() < 100);
 }
+
+#[test]
+fn an_aliased_session_folder_still_normalises_against_the_git_root() {
+    // The agent was started through a link (or a short Windows name); git reports the real path.
+    let ctx = PathCtx::new("/real/repo", "/link/repo/sub").with_alias("/link/repo", "/real/repo");
+    assert_eq!(ctx.normalize("/link/repo/src/a.rs"), "src/a.rs");
+    assert_eq!(ctx.normalize("/link/repo"), ".");
+    assert_eq!(ctx.normalize("x.rs"), "sub/x.rs");
+    assert_eq!(ctx.normalize("/real/repo/b.rs"), "b.rs");
+    assert_eq!(ctx.normalize("/link/other/c.rs"), "/link/other/c.rs");
+    // An alias equal to its target is dropped.
+    assert!(
+        PathCtx::new("/r", "/r")
+            .with_alias("/r", "/r")
+            .aliases
+            .is_empty()
+    );
+}

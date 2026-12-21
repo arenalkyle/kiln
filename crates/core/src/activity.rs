@@ -90,6 +90,9 @@ pub struct PathCtx {
     pub root: String,
     /// The Session's working folder; relative agent paths are taken from here.
     pub cwd: String,
+    /// `(path as the agent sees it, the same place as git reports it)`: a folder reached through
+    /// a symlink or a short Windows name.
+    pub aliases: Vec<(String, String)>,
 }
 
 impl PathCtx {
@@ -97,11 +100,36 @@ impl PathCtx {
         Self {
             root: clean(&slashes(root)),
             cwd: clean(&slashes(cwd)),
+            aliases: Vec::new(),
         }
     }
 
+    /// Paths under `from` are the same as paths under `to`.
+    pub fn with_alias(mut self, from: &str, to: &str) -> Self {
+        let (from, to) = (clean(&slashes(from)), clean(&slashes(to)));
+        if from != to {
+            self.aliases.push((from, to));
+        }
+        self
+    }
+
     pub fn normalize(&self, raw: &str) -> String {
-        normalize_path(raw, &self.root, &self.cwd)
+        let mut p = slashes(raw.trim());
+        if !is_absolute(&p) && !self.cwd.is_empty() {
+            p = format!("{}/{p}", self.cwd.trim_end_matches('/'));
+        }
+        let mut p = clean(&p);
+        for (from, to) in &self.aliases {
+            if let Some(rest) = relative_to(&p, from) {
+                p = if rest == "." {
+                    to.clone()
+                } else {
+                    format!("{}/{rest}", to.trim_end_matches('/'))
+                };
+                break;
+            }
+        }
+        normalize_path(&p, &self.root, &self.cwd)
     }
 }
 
@@ -395,6 +423,16 @@ impl ActivityCache {
     }
 }
 
+/// A folder as the file system names it (symlinks resolved), without the Windows verbatim prefix.
+fn canonical(path: &str) -> Option<String> {
+    let c = fs::canonicalize(path).ok()?;
+    let text = c.to_string_lossy().into_owned();
+    Some(
+        text.strip_prefix(r"\\?\")
+            .map_or(text.clone(), str::to_owned),
+    )
+}
+
 /// The path context of a Session: its repository root (from the start snapshot) or its folder.
 pub fn context_for(index: &Index, session: &SessionRecord) -> PathCtx {
     let root = index
@@ -406,7 +444,12 @@ pub fn context_for(index: &Index, session: &SessionRecord) -> PathCtx {
                 .map(|r| r.repo)
         })
         .unwrap_or_else(|| session.cwd.clone());
-    PathCtx::new(&root, &session.cwd)
+    let ctx = PathCtx::new(&root, &session.cwd);
+    // The agent names paths the way the Session's folder was given; git names them canonically.
+    match canonical(&session.cwd) {
+        Some(real) => ctx.with_alias(&session.cwd, &real),
+        None => ctx,
+    }
 }
 
 /// Refines entries with what the diff shows: a `Write` to a file the diff adds becomes Created,
