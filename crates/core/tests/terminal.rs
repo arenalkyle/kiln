@@ -156,7 +156,6 @@ fn only_text_keys_and_pastes_count_as_the_user_typing() {
         b"\x1b",
         b"\x1b[A",
         b"\x7f",
-        b"\x03",
         b"\x1bx",
     ] {
         t.write(bytes);
@@ -170,4 +169,24 @@ fn only_text_keys_and_pastes_count_as_the_user_typing() {
     let got: Vec<u32> = t.text_inputs().iter().map(|i| i.chars).collect();
     assert_eq!(got, [1, 1, 5]);
     t.kill();
+}
+
+#[test]
+fn typed_chars_counts_plain_text_only() {
+    use kiln_core::terminal::typed_chars;
+    assert_eq!(typed_chars(b"y"), Some(1));
+    assert_eq!(typed_chars(" ".as_bytes()), Some(1));
+    assert_eq!(typed_chars("\u{e9}\u{4e2d}".as_bytes()), Some(2));
+    for no in [
+        &b""[..],
+        b"\r",
+        b"\t",
+        b"\x03",
+        b"\x7f",
+        b"\x1b",
+        b"\x1b[A",
+        b"\x1bx",
+    ] {
+        assert_eq!(typed_chars(no), None, "{no:?}");
+    }
 }

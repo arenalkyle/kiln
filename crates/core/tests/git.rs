@@ -669,3 +669,61 @@ fn a_result_card_says_how_many_files_the_session_changed() {
             .contains("no code changes")
     );
 }
+
+fn set_mtime(path: &Path, t: std::time::SystemTime) {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(t)
+        .unwrap();
+}
+
+fn mtime(path: &Path) -> std::time::SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// Git calls an entry racily clean when its mtime is not older than the index file's, and then
+/// compares content. A temporary index copy with a fresher mtime hides that: a same-size edit in
+/// the same timestamp tick as the index would be missed (seen on Linux, where `fs::copy` stamps
+/// the copy with the current time).
+#[test]
+fn the_seeded_index_copy_keeps_the_real_indexes_mtime() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "proj");
+    let real = dir.join(".git").join("index");
+    let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+    set_mtime(&real, past);
+    let copy = dir.join(".git").join("kiln-test.index");
+    assert!(snapshot::seed_index(&real, &copy));
+    assert_eq!(mtime(&copy), mtime(&real), "the copy must not look newer");
+    assert!(!snapshot::seed_index(
+        &dir.join("missing"),
+        &dir.join(".git").join("x.index")
+    ));
+}
+
+#[test]
+fn a_same_size_edit_in_the_index_timestamp_tick_is_in_the_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = repo(tmp.path(), "proj");
+    // Make git trust only mtime and size, like a filesystem whose ctime tick is coarse.
+    g(&dir, &["config", "core.checkStat", "minimal"]);
+    g(&dir, &["config", "core.trustctime", "false"]);
+    let past = std::time::SystemTime::now() - Duration::from_secs(3600);
+    let a = dir.join("a.txt");
+    set_mtime(&a, past);
+    g(&dir, &["update-index", "--refresh"]);
+    // Same-size edit with the same mtime, and an index file as old as the entry.
+    fs::write(&a, "one\nTWO\nthree\n").unwrap();
+    set_mtime(&a, past);
+    set_mtime(&dir.join(".git").join("index"), past);
+    let snap = snapshot::take(&dir, "tick").unwrap().unwrap();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&dir)
+        .args(["show", &format!("{}:a.txt", snap.tree)])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "one\nTWO\nthree\n");
+}

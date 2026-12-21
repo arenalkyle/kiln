@@ -49,6 +49,32 @@ impl Drop for TempIndex {
     }
 }
 
+/// Copies the real index to `tmp` so the snapshot reuses its stat data, and gives the copy the
+/// real index's modification time. Git treats an entry as racily clean (and compares content) when
+/// its mtime is not older than the index file's; a copy with a fresh mtime would make such entries
+/// look trustworthy and a same-size edit made in the same timestamp tick would be missed. The
+/// time is read before the copy, so a concurrent index write can only make the copy look older.
+/// False (nothing left at `tmp`) when there is no index or the time cannot be copied; the caller
+/// then starts from `HEAD`, which is slower but always correct.
+pub fn seed_index(real: &Path, tmp: &Path) -> bool {
+    if !real.is_file() {
+        return false;
+    }
+    let Ok(mtime) = fs::metadata(real).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let ok = fs::copy(real, tmp).is_ok()
+        && fs::OpenOptions::new()
+            .write(true)
+            .open(tmp)
+            .and_then(|f| f.set_modified(mtime))
+            .is_ok();
+    if !ok {
+        let _ = fs::remove_file(tmp);
+    }
+    ok
+}
+
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Snapshots the working tree containing `cwd`, untracked files included, ignored files
@@ -65,7 +91,7 @@ pub fn take(cwd: &Path, label: &str) -> Result<Option<Snapshot>> {
         COUNTER.fetch_add(1, Ordering::Relaxed)
     )));
     let real = info.git_dir.join("index");
-    let seeded = real.is_file() && fs::copy(&real, &tmp.0).is_ok();
+    let seeded = seed_index(&real, &tmp.0);
     let env: [(&str, &OsStr); 1] = [("GIT_INDEX_FILE", tmp.0.as_os_str())];
     if !seeded && let Some(h) = &head {
         git(&info.toplevel, ["read-tree", h.as_str()], &env, LONG)?;
