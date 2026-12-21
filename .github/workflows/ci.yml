@@ -83,3 +83,7 @@ jobs:
           KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
           KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
         run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo run -p kiln-app -- --smoke
+
+      - name: crash reports (macos, after a failure)
+        if: failure() && runner.os == 'macOS'
+        run: python3 .github/scripts/macos-crash-reports.py
