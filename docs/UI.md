@@ -1,0 +1,24 @@
+# UI and motion decisions
+
+Decided by the user on 2026-12-21. They apply to all new and changed UI in `app`. Do not drop one silently: if GPUI cannot do it, use the closest version and say so in the commit message.
+
+The names are the user's. The explanations are a working reading of them; the user can correct them.
+
+## Motion
+
+- **Pulse to confirm**: when an action succeeds, the element acted on pulses once. Prefer this to a separate toast.
+- **Expand the same element**: details grow out of the element that was clicked (card, chip, row) and collapse back into it. Do not open a second, unrelated surface for the same thing.
+- **Crossfade icons with blur**: when an icon changes state, the old one fades and blurs out while the new one fades and sharpens in. No hard swap.
+- **Rubber band past the edge**: scrolling or dragging past a limit stretches with resistance and springs back. No dead stop.
+- **Reveal with masks**: content appears by a moving clip edge, so it is uncovered in place and does not shift the layout.
+- **Stage the focus**: one thing leads at a time. Bring in the primary element first, then supporting ones, and quieten the rest.
+
+## Interaction laws
+
+- **Fitts's law**: frequent and important targets are large and close to where the pointer already is. Hit areas may be larger than the visible control. Keep destructive actions away from common ones.
+- **Hick's law**: show few choices at once. One clear primary action; put the rest behind expansion or a menu.
+- **Doherty threshold**: respond to every input within 400 ms. If the work takes longer, show feedback within that time and keep the UI thread free. Animation never delays input.
+
+## Status
+
+UI built in Phases 2 to 9 predates this list and has not been checked against it. Not yet verified: whether the pinned GPUI supports element blur and clip-mask animation.

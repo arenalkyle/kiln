@@ -20,6 +20,10 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 - Nothing personal in source. Every user-specific value comes from Settings.
 - Workspace file-format changes (tickets, `.kiln/`, Working Docs, scripts) need an ADR first. Local app data formats (settings, layouts, index, event log) are versioned, keep reading older versions, and are documented in `docs/FORMATS.md`.
 
+## UI
+
+- All new and changed UI follows the user's motion and interaction decisions in `docs/UI.md`. Read it before touching `app` views.
+
 ## Platform
 
 - Windows, macOS and Linux are all first-class. Keep `cfg` branches small and unit-tested.
