@@ -42,7 +42,7 @@ jobs:
             libvulkan-dev libssl-dev libzstd-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
-            xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools openbox
+            xvfb mesa-vulkan-drivers libvulkan1
 
       - name: Toolchain from rust-toolchain.toml
         shell: bash
@@ -76,12 +76,12 @@ jobs:
 
       - name: smoke (linux, xvfb)
         if: runner.os == 'Linux'
+        # Known to fail on the runner: Xvfb + Mesa lavapipe (llvmpipe is detected
+        # by Vulkan) but the GPUI X11 window never lays out or paints, so the
+        # terminal view is never sized (see README, "Gate assessment"). Kept as
+        # continue-on-error so it records the result without blocking.
         continue-on-error: true
         env:
-          RUST_LOG: debug
-          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-          LIBGL_ALWAYS_SOFTWARE: "1"
-        run: |
-          ls /usr/share/vulkan/icd.d/ || true
-          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" bash -c '(openbox &) ; sleep 2; cargo run -- --smoke 2>&1 | grep -vE "cosmic_text|fontdb|naga" | tail -70' 2>&1 | tail -60
-          exit ${PIPESTATUS[0]}
+          RUST_LOG: info
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo run -- --smoke
