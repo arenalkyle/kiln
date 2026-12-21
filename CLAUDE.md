@@ -18,7 +18,7 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 - Ticket writes are round-trip safe: preserve unknown frontmatter keys and body content. Map legacy states on read; never rewrite them.
 - Workspace (chosen in Settings) holds tickets, scripts, conventions, brain and `.kiln/`. Local app data (OS-standard dir) holds the index, event log, snapshot metadata and settings.
 - Nothing personal in source. Every user-specific value comes from Settings.
-- File-format changes need an ADR first.
+- Workspace file-format changes (tickets, `.kiln/`, Working Docs, scripts) need an ADR first. Local app data formats (settings, layouts, index, event log) are versioned, keep reading older versions, and are documented in `docs/FORMATS.md`.
 
 ## Platform
 
