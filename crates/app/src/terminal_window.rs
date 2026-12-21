@@ -22,6 +22,7 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use crate::chips::Chip;
+use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
@@ -41,6 +42,7 @@ struct Snap {
     labels: HashMap<TerminalId, String>,
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
+    diffs: HashMap<TerminalId, Entity<DiffView>>,
     chips: Vec<Chip>,
     expanded: Option<String>,
     expanded_has_doc: bool,
@@ -141,6 +143,7 @@ impl TerminalWindow {
         let mut labels = HashMap::new();
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
+        let mut diffs = HashMap::new();
         for t in layout.terminal_ids() {
             if let Some(tab) = layout.tab(t) {
                 labels.insert(t, a.tab_label(tab));
@@ -150,6 +153,9 @@ impl TerminalWindow {
             }
             if let Some(d) = a.doc_view(t) {
                 docs.insert(t, d.clone());
+            }
+            if let Some(d) = a.diff_view(t) {
+                diffs.insert(t, d.clone());
             }
         }
         Snap {
@@ -176,6 +182,7 @@ impl TerminalWindow {
             labels,
             views,
             docs,
+            diffs,
         }
     }
 
@@ -643,6 +650,9 @@ impl TerminalWindow {
         let active = pane.active_tab().map(|t| t.terminal);
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
+            Some(t) if snap.diffs.contains_key(&t) => {
+                div().size_full().child(snap.diffs[&t].clone())
+            }
             Some(t) if snap.views.contains_key(&t) => {
                 div().size_full().child(snap.views[&t].clone())
             }

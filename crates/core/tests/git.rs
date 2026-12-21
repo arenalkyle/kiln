@@ -526,3 +526,84 @@ fn snapshot_time_of_a_real_repository() {
         );
     }
 }
+
+#[test]
+fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context() {
+    use kiln_core::git::overview::{PatchLoad, load_patch, session_overview, ticket_overview};
+    use kiln_core::git::patch::{self, LineKind};
+    use kiln_core::layout::DiffTarget;
+
+    let w = world();
+    let dir = repo(w.tmp.path(), "proj");
+    let mut index = w.index();
+    let first = w.start(Binding::Ticket("kiln-5".into()), &dir);
+    fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+    w.end(&mut index, &first);
+    let second = w.start(Binding::Ticket("kiln-5".into()), &dir);
+    w.end(&mut index, &second);
+    let scratch = w.start(Binding::Scratch, &dir);
+    index.sync_sessions(&w.env.dirs, &[]).unwrap();
+
+    let o = ticket_overview(&index, "KILN-5", &Default::default()).unwrap();
+    let ids: Vec<&str> = o.sessions.iter().map(|r| r.record.id.as_str()).collect();
+    assert_eq!(ids, [second.as_str(), first.as_str()]);
+    // The empty diff is normal: zero files, not "no diff".
+    assert_eq!(o.sessions[0].file_count(), Some(0));
+    assert_eq!(o.sessions[1].file_count(), Some(1));
+    assert_eq!(o.whole.len(), 1);
+    assert_eq!(o.whole[0].files.len(), 1);
+
+    // Reused diffs of ended Sessions are not asked from git again.
+    let reuse: kiln_core::git::overview::Reuse = o
+        .sessions
+        .iter()
+        .map(|r| (r.record.id.clone(), r.diff.clone()))
+        .collect();
+    let again = ticket_overview(&index, "kiln-5", &reuse).unwrap();
+    assert_eq!(again.sessions[1].diff, o.sessions[1].diff);
+
+    let s = session_overview(
+        &index,
+        index.session(&scratch).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!((s.ticket, s.sessions.len(), s.whole.len()), (None, 1, 0));
+
+    // A running Session's patch is "so far" and comes with the whole file as context.
+    fs::write(
+        dir.join("c.txt"),
+        "a long enough file\nso that rename detection\nsees the same content\nline four\nfive\nsix\nseven\neight\nnine\nten\nLIVE\n",
+    )
+    .unwrap();
+    let live = load_patch(&index, &DiffTarget::session(&scratch, "c.txt")).unwrap();
+    let PatchLoad::Patch { patch: p, live, .. } = live else {
+        panic!("{live:?}");
+    };
+    assert!(live);
+    assert_eq!(p.hunks.len(), 1);
+    assert!(
+        p.hunks[0]
+            .lines
+            .iter()
+            .any(|l| l.kind == LineKind::Added && l.text == "LIVE")
+    );
+    assert!(patch::rows(&p, &Default::default()).len() >= 3);
+
+    let whole = load_patch(&index, &DiffTarget::ticket("KILN-5", None, "a.txt")).unwrap();
+    let PatchLoad::Patch {
+        patch: p,
+        repo,
+        file,
+        ..
+    } = whole
+    else {
+        panic!("{whole:?}");
+    };
+    assert_eq!(file, "a.txt");
+    assert_eq!(p.counts(), (1, 1));
+    assert_eq!(PathBuf::from(&repo), canon(&dir));
+
+    let missing = load_patch(&index, &DiffTarget::session(&first, "nope.txt")).unwrap();
+    assert!(matches!(missing, PatchLoad::Unavailable(_)));
+}

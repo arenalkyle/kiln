@@ -278,7 +278,26 @@ A snapshot is a commit whose tree is a Session's working tree at start or end (d
 
 - **Refs**: `refs/kiln/sessions/<session id>/start` and `.../end` in the repository's shared git dir keep the commits alive. They are not branches or tags. `kiln git prune` (and the app, for Sessions that ended more than twice `done_retention_days` ago, at least 7 days) deletes them.
 - **Index table** `snapshots`: `session`, `kind`, `repo`, `common`, `head`, `tree`, `commit_id` (empty for a failed attempt), `error`, `ts`; primary key (`session`, `kind`). Derived from the log lines above; a rebuild restores it.
+- **Diff view patches** (7.2) are the same diff for one file with the whole file as context (`--unified=100000`), parsed by core into hunks of lines with old and new line numbers; context runs longer than the three lines kept on each side collapse behind an expandable gap. A binary file has no hunks; the viewer shows `binary file changed (size a -> b)` from `git cat-file -s`.
 - **Diffs** are `git diff -M <from> <to>` on those commits (`--name-status -z` and `--numstat -z` for the file list: status `A`, `M`, `D` or `R`, added and removed lines, binary files without counts). A running Session is diffed against a live snapshot that no ref keeps.
+
+## File activity
+
+The file activity log of a Session (7.2) is derived from its event log and never stored: the app and `kiln activity` read the log from a byte offset and keep the result in memory, so only appended lines are parsed (a log that gets shorter is read again from the start). Nothing about it is persisted in the index, ui.json or layouts.
+
+Each `PreToolUse` or `PostToolUse` line of a known tool gives one entry `{ts, last_ts, kind, path, detail, tool, subagent, count}`:
+
+| Tool | Kind | Notes |
+| --- | --- | --- |
+| `Read` | `read` | `tool_input.file_path` |
+| `Edit`, `MultiEdit`, `NotebookEdit` | `edited` | `file_path` (`notebook_path` for notebooks) |
+| `Write` | `edited`, or `created` | `created` when the `PostToolUse` `tool_response.type` is `create`, or when the Session's diff adds the file |
+| `Glob`, `Grep` | `searched` | no `path`; `detail` is the pattern, with ` in <folder>` when the call named one |
+| `Bash` | `command` | no `path`; `detail` is the command with whitespace collapsed, cut to 80 characters. Commands are not parsed for files. |
+
+Other tools are ignored. A `Pre` and the `Post` of the same call (same tool and input) are one entry; a call that never got its `Post` (denied, or still running) still shows. After the diff is known, edits to a file the diff deletes become `deleted`. Consecutive identical steps (same kind, path, detail, tool and sub-agent flag) are merged into one entry with a `count`. Entries from a sub-agent have `subagent: true`.
+
+Paths use `/`. They are relative to the repository root of the Session's start snapshot (its folder outside git); relative paths from the agent are taken from the Session's `cwd`; `.` and `..` are resolved; a path outside the root stays absolute. Windows drive paths match case-insensitively, and `\` and `/` are equivalent.
 
 ## Cards
 
@@ -304,7 +323,7 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "focus": 1,
   "windows": [
     {
@@ -330,12 +349,13 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 }
 ```
 
-- `version`: format version, currently `3`. Version `1` files (4.1, no detached windows) and version `2` files (4.2, no document tabs) are still read and are written back as version `3` on the next save; any other version is rejected, not rewritten.
+- `version`: format version, currently `4`. Version `1` files (4.1, no detached windows), version `2` files (4.2, no document tabs) and version `3` files (6.2, no diff tabs) are still read and are written back as version `4` on the next save; any other version is rejected, not rewritten.
 - `root` and `focus` describe the main window. `windows` (version 2, omitted when empty) lists the detached windows in creation order, each with its own pane tree (`root`, same node format) and `focus` (focused pane index in that tree's reading order), plus optional `bounds` (`x`, `y`, `w`, `h` in logical pixels, global screen coordinates). A saved layout never names live terminals: loading spawns every tab of every window fresh, main window first. On load, `bounds` is used only if its top-left corner is on a connected display and the size is at least 200 by 120; otherwise the window opens centered. Detached windows left with no tab (every spawn failed) are dropped.
 - `focus`: index of the focused pane in the main window in reading order (depth first, `first` before `second`).
 - Node `type: "split"`: `axis` is `row` (children side by side, `first` on the left) or `column` (stacked, `first` on top); `ratio` is the share given to `first`, clamped to 0.1 to 0.9 on read.
 - Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
 - Document tab (version 3): `{ "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" }`. `doc` is the file the Working Doc viewer shows (saved as given, normally absolute); such a tab has no terminal, so `program`, `args` and `cwd` are absent. Loading a layout opens the viewer on that path; a file that no longer exists shows the read error in the tab.
+- Diff tab (version 4): `{ "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } }` shows one file's diff in a Session; `{ "diff": { "ticket": "kiln-7", "repo": "/work/repo", "file": "src/b.txt" } }` shows it in the whole-Ticket diff (`repo` only when needed, `ticket` is ignored when `session` is present). Such a tab has no terminal either. Loading a layout opens the tab and loads the patch again (a running Session's patch is "so far"); a Session whose snapshots were pruned, or a file the diff no longer contains, shows the reason in the tab.
 - Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
 - Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.
 
@@ -345,11 +365,13 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 
 ```json
 {
-  "version": 1,
-  "sidebar": { "collapsed": false, "width": 300.0 }
+  "version": 2,
+  "sidebar": { "collapsed": false, "width": 300.0 },
+  "diff_panel": { "collapsed": true, "width": 360.0 }
 }
 ```
 
-- `version`: format version, currently `1`. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `2` (7.2 added `diff_panel`). Version `1` files are still read (the diff panel then has its defaults) and are written back as version `2` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
+- `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.

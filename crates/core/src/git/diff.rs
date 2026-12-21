@@ -135,24 +135,42 @@ pub fn summary(common: &Path, from: &str, to: &str) -> Result<Vec<FileChange>> {
         .collect())
 }
 
+/// Lines of context in a patch meant to be collapsed and expanded by the viewer: effectively
+/// the whole file.
+pub const FULL_CONTEXT: u32 = 100_000;
+
 /// The unified patch of one changed file (both paths for a rename).
 pub fn patch(common: &Path, from: &str, to: &str, change: &FileChange) -> Result<String> {
-    let mut args: Vec<&str> = vec![
-        "diff",
-        "-M",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        from,
-        to,
-        "--",
-    ];
+    patch_with_context(common, from, to, change, None)
+}
+
+/// Like [`patch`] with `context` lines around each change (git's default is 3).
+pub fn patch_with_context(
+    common: &Path,
+    from: &str,
+    to: &str,
+    change: &FileChange,
+    context: Option<u32>,
+) -> Result<String> {
+    let unified = context.map(|n| format!("--unified={n}"));
+    let mut args: Vec<&str> = vec!["diff", "-M", "--no-color", "--no-ext-diff", "--no-textconv"];
+    if let Some(u) = &unified {
+        args.push(u);
+    }
+    args.extend([from, to, "--"]);
     if let Some(old) = &change.old_path {
         args.push(old);
     }
     args.push(&change.path);
     let out = git_in_dir(common, args, LONG)?;
     Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The size in bytes of `path` in commit `commit`; `None` when it is not there.
+pub fn blob_size(common: &Path, commit: &str, path: &str) -> Option<u64> {
+    let spec = format!("{commit}:{path}");
+    let out = git_in_dir(common, ["cat-file", "-s", spec.as_str()], LONG).ok()?;
+    String::from_utf8_lossy(&out).trim().parse().ok()
 }
 
 /// The change at `path` (new or old path), for `kiln diff --patch <file>`.

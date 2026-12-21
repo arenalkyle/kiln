@@ -205,3 +205,81 @@ fn worktree_list_and_remove() {
     let v = json(&kiln(&e, &["worktree", "list", "--repo", repo, "--json"]));
     assert!(v["worktrees"].as_array().unwrap().is_empty());
 }
+
+/// A hook line as `kiln-hook` writes it.
+fn hook_line(id: &str, secs: u32, payload: &serde_json::Value) -> String {
+    format!(
+        "{}\n",
+        serde_json::json!({
+            "v": 1,
+            "ts": format!("2026-12-21T10:00:{secs:02}.000Z"),
+            "session": id,
+            "payload": payload,
+        })
+    )
+}
+
+#[test]
+fn activity_lists_and_groups_what_a_session_did() {
+    let e = env();
+    let abs = |name: &str| e.repo.join(name).to_string_lossy().into_owned();
+    let id = session(&e, Binding::Ticket("kiln-3".into()), &e.repo, || {
+        fs::write(e.repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        fs::write(e.repo.join("new.txt"), "n\n").unwrap();
+    });
+    let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+    let call = |tool: &str, input: serde_json::Value| {
+        serde_json::json!({
+            "hook_event_name": "PostToolUse", "tool_name": tool,
+            "tool_input": input, "tool_response": {},
+        })
+    };
+    let calls = [
+        call("Read", serde_json::json!({"file_path": abs("a.txt")})),
+        call("Edit", serde_json::json!({"file_path": abs("a.txt")})),
+        call("Write", serde_json::json!({"file_path": abs("new.txt")})),
+        call("Grep", serde_json::json!({"pattern": "two"})),
+        call("Bash", serde_json::json!({"command": "ls"})),
+    ];
+    for (n, c) in calls.iter().enumerate() {
+        let secs = 10 + u32::try_from(n).unwrap();
+        append_line(&log, &hook_line(&id, secs, c)).unwrap();
+    }
+
+    let v = json(&kiln(&e, &["activity", &id, "--json"]));
+    assert_eq!(v["session"], id);
+    let got: Vec<(String, String)> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            let what = x["path"].as_str().or(x["detail"].as_str()).unwrap();
+            (x["kind"].as_str().unwrap().to_owned(), what.to_owned())
+        })
+        .collect();
+    let want = [
+        ("read", "a.txt"),
+        ("edited", "a.txt"),
+        ("created", "new.txt"),
+        ("searched", "two"),
+        ("command", "ls"),
+    ];
+    assert_eq!(
+        got,
+        want.map(|(k, w)| (k.to_owned(), w.to_owned())).to_vec()
+    );
+
+    let g = json(&kiln(&e, &["activity", &id[..10], "--by-file", "--json"]));
+    let files = g["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let a = files.iter().find(|f| f["path"] == "a.txt").unwrap();
+    assert_eq!(
+        (a["reads"].clone(), a["edits"].clone()),
+        (1.into(), 1.into())
+    );
+
+    let text = kiln(&e, &["activity", &id]);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("created  new.txt"), "{text}");
+    assert_eq!(kiln(&e, &["activity", "ffff"]).status.code(), Some(2));
+}

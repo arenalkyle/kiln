@@ -1,6 +1,6 @@
 //! `ui.json`: small UI state kept in local app data (docs/FORMATS.md, "UI state file").
-//! Currently the ticket sidebar's width and collapsed flag. Never holds anything that only
-//! lives here and matters: losing the file resets the sidebar to its defaults.
+//! The ticket sidebar's and the diff panel's width and collapsed flag. Never holds anything that
+//! only lives here and matters: losing the file resets both to their defaults.
 
 use std::fs;
 
@@ -10,8 +10,11 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
 
-/// Current `ui.json` format version.
-pub const UI_STATE_VERSION: u64 = 1;
+/// Current `ui.json` format version (2 added the diff panel).
+pub const UI_STATE_VERSION: u64 = 2;
+/// Oldest `ui.json` version this build still reads.
+pub const MIN_UI_STATE_VERSION: u64 = 1;
+pub const DIFF_PANEL_DEFAULT_WIDTH: f32 = 360.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
@@ -40,52 +43,85 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     }
 }
 
+/// The right-hand diff panel: collapsed by default until the user opens it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiffPanelState {
+    pub collapsed: bool,
+    pub width: f32,
+}
+
+impl Default for DiffPanelState {
+    fn default() -> Self {
+        Self {
+            collapsed: true,
+            width: DIFF_PANEL_DEFAULT_WIDTH,
+        }
+    }
+}
+
+/// The parsed file when it is a readable version.
+fn read_doc(dirs: &Dirs) -> Option<Value> {
+    let text = fs::read_to_string(dirs.ui_state_file()).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    let version = v.get("version")?.as_u64()?;
+    (MIN_UI_STATE_VERSION..=UI_STATE_VERSION)
+        .contains(&version)
+        .then_some(v)
+}
+
+fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
+    let Some(p) = read_doc(dirs).and_then(|v| v.get(key).cloned()) else {
+        return default;
+    };
+    (
+        p.get("collapsed")
+            .and_then(Value::as_bool)
+            .unwrap_or(default.0),
+        p.get("width")
+            .and_then(Value::as_f64)
+            .map_or(default.1, |w| clamp_sidebar_width(w as f32)),
+    )
+}
+
+/// Writes `key` atomically, keeping any other keys already in the file. An older file is
+/// upgraded to the current version.
+fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()> {
+    let path = dirs.ui_state_file();
+    let mut doc = read_doc(dirs).unwrap_or_else(|| json!({}));
+    doc["version"] = json!(UI_STATE_VERSION);
+    doc[key] = json!({
+        "collapsed": collapsed,
+        "width": f64::from(clamp_sidebar_width(width)),
+    });
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| Error::Serialize {
+        what: "ui state",
+        message: e.to_string(),
+    })?;
+    write_atomic(&path, text.as_bytes())
+}
+
 impl SidebarState {
     /// Reads the saved state. A missing, unreadable or unknown-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
-        let Ok(text) = fs::read_to_string(dirs.ui_state_file()) else {
-            return Self::default();
-        };
-        Self::from_json(&text).unwrap_or_default()
-    }
-
-    fn from_json(text: &str) -> Option<Self> {
-        let v: Value = serde_json::from_str(text).ok()?;
-        if v.get("version")?.as_u64()? != UI_STATE_VERSION {
-            return None;
-        }
-        let s = v.get("sidebar")?;
         let d = Self::default();
-        Some(Self {
-            collapsed: s
-                .get("collapsed")
-                .and_then(Value::as_bool)
-                .unwrap_or(d.collapsed),
-            width: s
-                .get("width")
-                .and_then(Value::as_f64)
-                .map_or(d.width, |w| clamp_sidebar_width(w as f32)),
-        })
+        let (collapsed, width) = read_panel(dirs, "sidebar", (d.collapsed, d.width));
+        Self { collapsed, width }
     }
 
-    /// Writes the state atomically, keeping any other keys already in the file.
     pub fn save(&self, dirs: &Dirs) -> Result<()> {
-        let path = dirs.ui_state_file();
-        let mut doc = fs::read_to_string(&path)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .filter(|v| v.get("version").and_then(Value::as_u64) == Some(UI_STATE_VERSION))
-            .unwrap_or_else(|| json!({}));
-        doc["version"] = json!(UI_STATE_VERSION);
-        doc["sidebar"] = json!({
-            "collapsed": self.collapsed,
-            "width": f64::from(clamp_sidebar_width(self.width)),
-        });
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| Error::Serialize {
-            what: "ui state",
-            message: e.to_string(),
-        })?;
-        write_atomic(&path, text.as_bytes())
+        write_panel(dirs, "sidebar", self.collapsed, self.width)
+    }
+}
+
+impl DiffPanelState {
+    pub fn load(dirs: &Dirs) -> Self {
+        let d = Self::default();
+        let (collapsed, width) = read_panel(dirs, "diff_panel", (d.collapsed, d.width));
+        Self { collapsed, width }
+    }
+
+    pub fn save(&self, dirs: &Dirs) -> Result<()> {
+        write_panel(dirs, "diff_panel", self.collapsed, self.width)
     }
 }
 
@@ -138,10 +174,61 @@ mod tests {
         assert_eq!(SidebarState::load(&d), SidebarState::default());
         fs::write(d.ui_state_file(), "not json").unwrap();
         assert_eq!(SidebarState::load(&d), SidebarState::default());
-        fs::write(d.ui_state_file(), r#"{"version":1,"future":{"a":1}}"#).unwrap();
+        fs::write(d.ui_state_file(), r#"{"version":2,"future":{"a":1}}"#).unwrap();
         SidebarState::default().save(&d).unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
         assert_eq!(v["future"]["a"], 1);
+    }
+
+    #[test]
+    fn version_1_files_still_read_and_upgrade_on_save() {
+        let (_t, d) = dirs();
+        fs::create_dir_all(d.data_dir()).unwrap();
+        fs::write(
+            d.ui_state_file(),
+            r#"{"version":1,"sidebar":{"collapsed":true,"width":410}}"#,
+        )
+        .unwrap();
+        let s = SidebarState::load(&d);
+        assert!(s.collapsed);
+        assert_eq!(s.width, 410.0);
+        // No diff panel in a version 1 file: its defaults (collapsed).
+        assert_eq!(DiffPanelState::load(&d), DiffPanelState::default());
+        assert!(DiffPanelState::default().collapsed);
+        DiffPanelState {
+            collapsed: false,
+            width: 500.0,
+        }
+        .save(&d)
+        .unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
+        assert_eq!(v["version"], 2);
+        // The sidebar entry survives the upgrade.
+        assert_eq!(v["sidebar"]["width"], 410.0);
+        assert_eq!(SidebarState::load(&d).width, 410.0);
+        let p = DiffPanelState::load(&d);
+        assert!(!p.collapsed);
+        assert_eq!(p.width, 500.0);
+    }
+
+    #[test]
+    fn diff_panel_width_is_clamped_and_saves_do_not_disturb_the_sidebar() {
+        let (_t, d) = dirs();
+        SidebarState {
+            collapsed: false,
+            width: 250.0,
+        }
+        .save(&d)
+        .unwrap();
+        DiffPanelState {
+            collapsed: false,
+            width: 9999.0,
+        }
+        .save(&d)
+        .unwrap();
+        assert_eq!(DiffPanelState::load(&d).width, SIDEBAR_MAX_WIDTH);
+        assert_eq!(SidebarState::load(&d).width, 250.0);
     }
 }

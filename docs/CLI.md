@@ -29,6 +29,7 @@
 | `cards show <card> [--json]` | One card (ID or unique prefix). |
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
+| `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
@@ -121,6 +122,20 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 ```
 
 `diff` is `null` unless `status` is `ok`. `status` is `A` (added), `M`, `D` or `R` (renamed; `old_path` is the previous name); binary files have `null` counts. An empty `files` list is normal. `diff --ticket <ID> --json` prints `{"ticket": "kiln-12", "repos": [<diff>, ...]}` with one `<diff>` (as above, `sessions` listing every contributing Session) per repository. `--patch <file> --json` prints `{"session": "...", "file": "src/a.rs", "patch": "unified diff text"}`.
+
+`activity <session> --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "entries": [
+    {"ts": "2026-12-21T10:00:11Z", "last_ts": "2026-12-21T10:00:11Z", "kind": "read | edited | created | deleted | searched | command",
+     "path": "src/a.rs", "detail": null, "tool": "Read", "subagent": false, "count": 1}
+  ]
+}
+```
+
+`path` is relative to the repository root (absolute outside it) and `null` for `searched` and `command`, whose `detail` holds the pattern or the first 80 characters of the command. `count` merges consecutive identical steps; `ts` is the first and `last_ts` the last of the run. With `--by-file` it prints `{"session": "...", "files": [{"path": "src/a.rs", "reads": 2, "edits": 1, "last_ts": "...", "last_kind": "edited", "subagent_only": false}]}`.
 
 `git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`. `worktree list --json` prints `{"worktrees": [{"ticket": "kiln-12", "path": "/work/repo.worktrees/kiln-12", "branch": "kiln/kiln-12", "head": "<sha>", "dirty": false}]}`; `worktree remove --json` prints `{"ticket": "kiln-12", "path": "...", "branch": "kiln/kiln-12"}`.
 

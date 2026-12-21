@@ -26,8 +26,8 @@ use kiln_core::git::{shared, worktree};
 use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
-    Axis, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab, TabSpec,
-    WindowRect,
+    Axis, DiffTarget, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab,
+    TabSpec, WindowRect,
 };
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -41,6 +41,7 @@ use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::chips::{self, Chip, title_key};
+use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::terminal_view::{TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
@@ -78,6 +79,17 @@ pub fn doc_target(binding: &Binding) -> Option<DocTarget> {
         Binding::External { id, .. } => Some(DocTarget::External(id.clone())),
         Binding::Scratch => None,
     }
+}
+
+/// True when `path` is `root` or lies under it (case-insensitive on Windows, either separator).
+pub fn path_inside(path: &Path, root: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let (p, r) = (norm(path), norm(root));
+    let r = r.trim_end_matches('/');
+    p == r || p.strip_prefix(r).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// Terminal IDs at or above this number belong to document tabs, which have no terminal.
@@ -189,6 +201,11 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-f",
         mac: "cmd-shift-f",
     },
+    KeyRow {
+        action: "Show or hide the diff panel",
+        other: "ctrl-shift-g",
+        mac: "cmd-shift-g",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -217,6 +234,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(14), crate::sidebar::ToggleSidebar, app),
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
+        KeyBinding::new(k(17), crate::diff_panel::ToggleDiffPanel, app),
     ]);
 }
 
@@ -239,6 +257,8 @@ pub struct TerminalArea {
     views: HashMap<TerminalId, Entity<TerminalView>>,
     /// Document tabs (Working Doc viewers), keyed by their virtual tab ID.
     docs: HashMap<TerminalId, Entity<DocView>>,
+    /// Diff tabs, keyed by their virtual tab ID (same ID space as `docs`).
+    diffs: HashMap<TerminalId, Entity<DiffView>>,
     next_doc: u64,
     /// Titles of the Tickets and External tickets that running Sessions are bound to.
     titles: HashMap<String, String>,
@@ -399,6 +419,7 @@ impl TerminalArea {
             windows: Windows::new(),
             views: HashMap::new(),
             docs: HashMap::new(),
+            diffs: HashMap::new(),
             next_doc: 0,
             titles: HashMap::new(),
             git: HashMap::new(),
@@ -589,6 +610,61 @@ impl TerminalArea {
 
     pub fn doc_view(&self, id: TerminalId) -> Option<&Entity<DocView>> {
         self.docs.get(&id)
+    }
+
+    pub fn diff_view(&self, id: TerminalId) -> Option<&Entity<DiffView>> {
+        self.diffs.get(&id)
+    }
+
+    /// The active tab of the focused pane of the focused window.
+    pub fn focused_tab(&self) -> Option<Tab> {
+        let l = self.windows.layout(self.windows.focused())?;
+        l.pane(l.focus())?.active_tab().cloned()
+    }
+
+    /// Shows one file's diff in a tab of the focused window, or selects the tab that already
+    /// shows it.
+    pub fn open_diff_tab(
+        &mut self,
+        target: DiffTarget,
+        cx: &mut Context<Self>,
+    ) -> Option<TerminalId> {
+        let existing = self.windows.terminal_ids().into_iter().find(|id| {
+            self.windows
+                .tab(*id)
+                .is_some_and(|t| t.spec.diff.as_ref() == Some(&target))
+        });
+        if let Some(id) = existing {
+            self.activate(id, cx);
+            return Some(id);
+        }
+        let window = self.windows.focused();
+        self.open_tab(window, TabSpec::diff_tab(target), cx)
+    }
+
+    /// Opens a file of the working tree: markdown inside the Workspace in the Working Doc
+    /// viewer, anything else in the system editor.
+    pub fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
+        if !path.is_file() {
+            return Err(format!("{} no longer exists", path.display()));
+        }
+        let markdown = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
+        let inside = self
+            .context
+            .as_ref()
+            .is_some_and(|(ws, _)| path_inside(path, ws.root()));
+        if markdown && inside {
+            let title = path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            let window = self.windows.focused();
+            self.open_doc_tab(window, path, &title, cx);
+            return Ok(());
+        }
+        crate::sidebar::open_in_default_app(path)
     }
 
     fn ticket_path(&self, ws: &Workspace, id: &str) -> Result<PathBuf, String> {
@@ -797,7 +873,7 @@ impl TerminalArea {
             .windows
             .terminal_ids()
             .into_iter()
-            .filter(|id| !self.docs.contains_key(id))
+            .filter(|id| !self.docs.contains_key(id) && !self.diffs.contains_key(id))
             .collect();
         AreaSummary {
             panes: self.windows.main().pane_count(),
@@ -852,6 +928,7 @@ impl TerminalArea {
             args: Vec::new(),
             cwd: Some(self.cwd.clone()),
             doc: None,
+            diff: None,
         }
     }
 
@@ -860,6 +937,16 @@ impl TerminalArea {
             let id = TerminalId(DOC_TAB_BASE + self.next_doc);
             self.next_doc += 1;
             self.docs.insert(id, cx.new(|cx| DocView::new(path, cx)));
+            return Some(id);
+        }
+        if let Some(target) = &spec.diff {
+            let id = TerminalId(DOC_TAB_BASE + self.next_doc);
+            self.next_doc += 1;
+            let ws = self.context.as_ref().map(|(ws, _)| ws.clone());
+            let (dirs, area) = (self.dirs.clone(), cx.entity().downgrade());
+            let target = target.clone();
+            self.diffs
+                .insert(id, cx.new(|cx| DiffView::new(target, ws, dirs, area, cx)));
             return Some(id);
         }
         let sp = SpawnSpec {
@@ -891,6 +978,7 @@ impl TerminalArea {
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
         self.docs.remove(&id);
+        self.diffs.remove(&id);
         self.views.remove(&id);
         self.subs.remove(&id);
         self.service.close(id);
@@ -1106,6 +1194,7 @@ impl TerminalArea {
             args: Vec::new(),
             cwd: prepared.spawn.cwd.clone(),
             doc: None,
+            diff: None,
         };
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.forget_terminal(terminal);
@@ -1410,6 +1499,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn path_inside_compares_whole_components() {
+        let root = Path::new("/ws/notes");
+        assert!(path_inside(Path::new("/ws/notes/a.md"), root));
+        assert!(path_inside(Path::new("/ws/notes"), root));
+        assert!(!path_inside(Path::new("/ws/notes2/a.md"), root));
+        assert!(!path_inside(Path::new("/ws"), root));
+        assert!(path_inside(Path::new(r"/ws\notes\sub\a.md"), root));
     }
 
     #[test]

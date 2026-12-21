@@ -17,9 +17,9 @@ use crate::terminal::TerminalId;
 pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
 /// Current layout file format version.
-pub const LAYOUT_VERSION: u32 = 3;
+pub const LAYOUT_VERSION: u32 = 4;
 /// Oldest layout file version this build still reads (version 1 has no detached windows, version
-/// 2 no document tabs).
+/// 2 no document tabs, version 3 no diff tabs).
 pub const MIN_LAYOUT_VERSION: u32 = 1;
 /// Name of the layout restored on start and rewritten on every change.
 pub const LAST_LAYOUT: &str = "last";
@@ -59,6 +59,70 @@ pub struct TabSpec {
     /// other fields are unused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<PathBuf>,
+    /// A diff tab (version 4): one file's diff in a Session or a whole Ticket. Such a tab has
+    /// no terminal either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<DiffTarget>,
+}
+
+/// What a diff tab shows: a file in one Session's diff or in a Ticket's whole diff.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiffTarget {
+    /// The Session ID (a Session diff).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The Ticket ID (a whole-Ticket diff, when no Session is named).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<String>,
+    /// The repository root, when the Ticket worked in several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The file's path in the repository.
+    pub file: String,
+}
+
+impl DiffTarget {
+    pub fn session(session: impl Into<String>, file: impl Into<String>) -> Self {
+        Self {
+            session: Some(session.into()),
+            file: file.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn ticket(
+        ticket: impl Into<String>,
+        repo: Option<String>,
+        file: impl Into<String>,
+    ) -> Self {
+        Self {
+            ticket: Some(ticket.into()),
+            repo,
+            file: file.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Tab title: `<file name> (<session short id>|<ticket>)`.
+    pub fn title(&self) -> String {
+        let name = self.file.rsplit('/').next().unwrap_or(&self.file);
+        match (&self.session, &self.ticket) {
+            (Some(s), _) => format!("{name} ({})", crate::session::short_id(s)),
+            (None, Some(t)) => format!("{name} ({t})"),
+            _ => name.to_owned(),
+        }
+    }
+}
+
+impl TabSpec {
+    /// A diff tab for `target`.
+    pub fn diff_tab(target: DiffTarget) -> Self {
+        Self {
+            title: target.title(),
+            diff: Some(target),
+            ..Self::default()
+        }
+    }
 }
 
 impl TabSpec {
@@ -1088,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn version_3_saves_document_tabs_by_path_and_versions_1_and_2_still_read() {
+    fn version_4_saves_document_tabs_by_path_and_versions_1_to_3_still_read() {
         let mut l = Layout::new();
         let a = l.focus();
         l.add_tab(a, tab(1));
@@ -1100,7 +1164,7 @@ mod tests {
             },
         );
         let saved = l.to_saved();
-        assert_eq!(saved.version, 3);
+        assert_eq!(saved.version, 4);
         let json = saved.to_json().unwrap();
         assert!(
             json.contains("\"doc\": \"/ws/tickets/kiln-1/doc.md\""),
@@ -1109,21 +1173,58 @@ mod tests {
         // A plain tab writes no `doc` key.
         assert_eq!(json.matches("\"doc\"").count(), 1);
         assert_eq!(SavedLayout::from_json(&json).unwrap(), saved);
-        for old in [1, 2] {
+        for old in [1, 2, 3] {
             let text = format!(
                 r#"{{"version":{old},"focus":0,"root":{{"type":"pane","active":0,"tabs":[{{"title":"sh","cwd":"/w"}}]}}}}"#
             );
             let read = SavedLayout::from_json(&text).unwrap();
-            assert_eq!(read.version, 3, "older files are rewritten as version 3");
+            assert_eq!(read.version, 4, "older files are rewritten as version 4");
             assert_eq!(read.spawn_specs()[0].doc, None);
             assert_eq!(read.spawn_specs()[0].cwd.as_deref(), Some(Path::new("/w")));
         }
     }
 
     #[test]
+    fn diff_tabs_save_by_session_or_ticket_and_file() {
+        let mut l = Layout::new();
+        let a = l.focus();
+        l.add_tab(a, tab(1));
+        for (n, target) in [
+            (2, DiffTarget::session("0a1b2c3d", "src/lib.rs")),
+            (
+                3,
+                DiffTarget::ticket("kiln-7", Some("/repo".into()), "a/b.txt"),
+            ),
+        ] {
+            l.add_tab(
+                a,
+                Tab {
+                    terminal: TerminalId(n),
+                    spec: TabSpec::diff_tab(target),
+                },
+            );
+        }
+        let json = l.to_saved().to_json().unwrap();
+        assert!(json.contains("\"session\": \"0a1b2c3d\""), "{json}");
+        assert!(json.contains("\"file\": \"a/b.txt\""), "{json}");
+        let back = SavedLayout::from_json(&json).unwrap();
+        assert_eq!(back, l.to_saved());
+        let specs = back.spawn_specs();
+        assert_eq!(specs[1].title, "lib.rs (1b2c3d)");
+        assert_eq!(specs[2].title, "b.txt (kiln-7)");
+        assert_eq!(
+            specs[2].diff.as_ref().unwrap().repo.as_deref(),
+            Some("/repo")
+        );
+        assert_eq!(specs[0].diff, None);
+        // A plain tab writes no `diff` key.
+        assert_eq!(json.matches("\"diff\"").count(), 2);
+    }
+
+    #[test]
     fn bad_files_are_rejected_and_ratios_clamped() {
         assert!(SavedLayout::from_json("not json").is_err());
-        for bad in [0, 4] {
+        for bad in [0, 5] {
             let text = format!(r#"{{"version":{bad},"root":{{"type":"pane","tabs":[]}}}}"#);
             assert!(
                 SavedLayout::from_json(&text)
@@ -1156,6 +1257,7 @@ mod tests {
                     args: vec!["-l".into()],
                     cwd: Some("/work".into()),
                     doc: None,
+                    diff: None,
                 },
             },
         );

@@ -40,12 +40,35 @@ impl RepoDiff {
 
     /// The unified patch of `path` (new or old path).
     pub fn patch(&self, path: &str) -> Result<Option<String>> {
+        self.patch_with_context(path, None)
+    }
+
+    /// Like [`RepoDiff::patch`] with `context` lines around each change.
+    pub fn patch_with_context(&self, path: &str, context: Option<u32>) -> Result<Option<String>> {
         match diff::find(&self.files, path) {
-            Some(change) => {
-                diff::patch(Path::new(&self.common), &self.from, &self.to, change).map(Some)
-            }
+            Some(change) => diff::patch_with_context(
+                Path::new(&self.common),
+                &self.from,
+                &self.to,
+                change,
+                context,
+            )
+            .map(Some),
             None => Ok(None),
         }
+    }
+
+    /// The sizes of `path` before and after, for the note on a binary file.
+    pub fn sizes(&self, path: &str) -> (Option<u64>, Option<u64>) {
+        let Some(change) = diff::find(&self.files, path) else {
+            return (None, None);
+        };
+        let common = Path::new(&self.common);
+        let old = change.old_path.as_deref().unwrap_or(&change.path);
+        (
+            diff::blob_size(common, &self.from, old),
+            diff::blob_size(common, &self.to, &change.path),
+        )
     }
 }
 

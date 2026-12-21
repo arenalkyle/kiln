@@ -286,6 +286,7 @@ async fn detached_windows(
         args: vec!["--smoke-stream".into()],
         cwd: None,
         doc: None,
+        diff: None,
     };
     let id = area
         .update(cx, |a, cx| a.open_tab(MAIN_WINDOW, spec, cx))
@@ -444,18 +445,70 @@ pub fn agent_child() -> ! {
             fail(&format!("fake agent cannot edit files: {e}"));
         }
     }
+    let tools = args.iter().any(|a| a == "--smoke-tools");
+    let work_dir = std::env::current_dir().unwrap_or_default();
+    if tools {
+        // Like an agent that reads a.txt, edits b.txt, writes a new c.txt and searches.
+        let edit = || -> std::io::Result<()> {
+            let mut f = fs::OpenOptions::new().append(true).open("b.txt")?;
+            f.write_all(b"edited by tool\n")?;
+            fs::write("c.txt", "brand new\n")
+        };
+        if let Err(e) = edit() {
+            fail(&format!("fake agent cannot use its tools: {e}"));
+        }
+    }
     let ticket = std::env::var("KILN_TICKET").ok();
     let base = r#""session_id":"smoke-agent","transcript_path":"/t.jsonl","cwd":"/w""#;
     let prompt = match &other {
         Some(id) => format!("also do {id}"),
         None => "fix UX-12".to_owned(),
     };
-    let payloads = [
+    let mut payloads = vec![
         format!(r#"{{{base},"hook_event_name":"SessionStart","source":"startup"}}"#),
         format!(r#"{{{base},"hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#),
-        format!(r#"{{{base},"hook_event_name":"Stop"}}"#),
-        format!(r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#),
     ];
+    if tools {
+        let quoted = |name: &str| {
+            let p = work_dir.join(name).to_string_lossy().into_owned();
+            format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""))
+        };
+        let mut call = |tool: &str, input: String, response: &str| {
+            for event in ["PreToolUse", "PostToolUse"] {
+                let extra = if event == "PostToolUse" {
+                    format!(r#","tool_response":{response}"#)
+                } else {
+                    String::new()
+                };
+                payloads.push(format!(
+                    r#"{{{base},"hook_event_name":"{event}","tool_name":"{tool}","tool_input":{input}{extra}}}"#
+                ));
+            }
+        };
+        call(
+            "Read",
+            format!(r#"{{"file_path":{}}}"#, quoted("a.txt")),
+            r#"{"type":"text"}"#,
+        );
+        call(
+            "Edit",
+            format!(r#"{{"file_path":{}}}"#, quoted("b.txt")),
+            "{}",
+        );
+        call(
+            "Write",
+            format!(
+                r#"{{"file_path":{},"content":"brand new"}}"#,
+                quoted("c.txt")
+            ),
+            r#"{"type":"create"}"#,
+        );
+        call("Grep", r#"{"pattern":"needle"}"#.to_owned(), "{}");
+    }
+    payloads.push(format!(r#"{{{base},"hook_event_name":"Stop"}}"#));
+    payloads.push(format!(
+        r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#
+    ));
     let mut code = 0;
     for (n, payload) in payloads.iter().enumerate() {
         if hold && n > 0 {
@@ -507,6 +560,7 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 /// and does not.
 async fn git_snapshots(
     cx: &mut AsyncWindowContext,
+    view: &Entity<AppView>,
     area: &Entity<TerminalArea>,
     env: &SmokeEnv,
     ws_root: &Path,
@@ -518,6 +572,8 @@ async fn git_snapshots(
     fs::create_dir_all(&repo).unwrap_or_else(|e| fail(&e.to_string()));
     let ready = git_ok(&repo, &["init", "-q"])
         && fs::write(repo.join("tracked.txt"), "one\n").is_ok()
+        && fs::write(repo.join("a.txt"), "read me\n").is_ok()
+        && fs::write(repo.join("b.txt"), "edit me\n").is_ok()
         && git_ok(&repo, &["add", "-A"])
         && git_ok(&repo, &["commit", "-q", "-m", "init"]);
     if !ready {
@@ -577,6 +633,7 @@ async fn git_snapshots(
     }
     println!("smoke: Session diff shows 1 M and 1 A (+2 -0): {got:?}");
     area.update(cx, |a, acx| a.close_all(acx));
+    diff_panel_step(cx, view, area, env, &mut index, &settings, &tid).await;
 
     // 2. Two held Sessions in one checkout: one card, a warning on both chips.
     settings.agent_command = format!("\"{}\" --smoke-agent --smoke-hold", exe.display());
@@ -664,6 +721,171 @@ async fn git_snapshots(
         a.close_all(acx);
         a.set_cwd(ws_root.to_path_buf());
     });
+}
+
+/// Step 11, diff panel and file activity (7.2): a Ticket Session whose fake agent reads a.txt,
+/// edits b.txt, writes a new c.txt and searches. After it ends the panel's activity shows all
+/// four, the diff list shows the edit and the new file, a diff tab for b.txt holds one hunk with
+/// the edit, and a saved layout with that tab reloads it.
+async fn diff_panel_step(
+    cx: &mut AsyncWindowContext,
+    view: &Entity<AppView>,
+    area: &Entity<TerminalArea>,
+    env: &SmokeEnv,
+    index: &mut Index,
+    settings: &Settings,
+    tid: &str,
+) {
+    use crate::diff_panel::{PanelTab, Sel, Subject};
+    use crate::diff_view::ViewState;
+    use kiln_core::activity::ActivityKind;
+    use kiln_core::git::patch::LineKind;
+    use kiln_core::layout::DiffTarget;
+
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let mut settings = settings.clone();
+    settings.agent_command = format!("\"{}\" --smoke-agent --smoke-tools", exe.display());
+    let id = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.to_owned()), acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the tools Session: {e}")));
+    let id = id.as_str().to_owned();
+    wait_for(cx, "the tools Session's end snapshot", |_| {
+        let _ = index.sync_sessions(&env.dirs, &settings.external_prefixes);
+        index
+            .snapshots(&id)
+            .is_ok_and(|rows| rows.iter().filter(|r| r.is_ok()).count() == 2)
+    })
+    .await;
+
+    // Open the panel on the Ticket and select that Session.
+    view.update(cx, |v, vcx| v.set_diff_panel_collapsed(false, vcx));
+    let panel = view
+        .read_with(cx, |v, _| v.diff_panel().cloned())
+        .unwrap_or_else(|| fail("diff panel missing"));
+    let (sid, ticket) = (id.clone(), tid.to_owned());
+    panel.update(cx, |p, pcx| {
+        p.pin(Subject::Ticket(ticket), Some(sid), pcx);
+        p.set_tab(PanelTab::Files, pcx);
+    });
+    wait_for(cx, "the panel to list the Session", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.overview().sessions.iter().any(|r| r.record.id == id)
+        })
+    })
+    .await;
+    panel.update(cx, |p, pcx| p.select(Sel::Session(id.clone()), pcx));
+    wait_for(cx, "the panel's activity", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.selected() == Some(&Sel::Session(id.clone()))
+                && !p.is_loading()
+                && !p.activity().is_empty()
+        })
+    })
+    .await;
+    let got: Vec<(ActivityKind, String)> = panel.read_with(cx, |p, _| {
+        p.activity()
+            .iter()
+            .map(|e| {
+                let what = e
+                    .path
+                    .clone()
+                    .or_else(|| e.detail.clone())
+                    .unwrap_or_default();
+                (e.kind, what)
+            })
+            .collect()
+    });
+    let want = [
+        (ActivityKind::Read, "a.txt"),
+        (ActivityKind::Edited, "b.txt"),
+        (ActivityKind::Created, "c.txt"),
+        (ActivityKind::Searched, "needle"),
+    ];
+    if got.len() != want.len() || got.iter().zip(want).any(|(g, w)| g.0 != w.0 || g.1 != w.1) {
+        fail(&format!("unexpected file activity: {got:?}"));
+    }
+    let (line, touched) = panel.read_with(cx, |p, _| {
+        (
+            p.session_lines().into_iter().find(|l| l.id == id),
+            p.file_activity().len(),
+        )
+    });
+    if line.map(|l| l.files) != Some("2 files".to_owned()) || touched != 3 {
+        fail(&format!(
+            "unexpected panel summary: {touched} files touched"
+        ));
+    }
+    println!(
+        "smoke: activity view-model shows Read a.txt, Edited b.txt, Created c.txt, Searched: {got:?}"
+    );
+    let changed: Vec<String> = panel.update(cx, |p, pcx| {
+        p.set_tab(PanelTab::Diff, pcx);
+        p.rows()
+            .iter()
+            .filter_map(|r| match r {
+                crate::diff_panel::ListRow::Change { change, .. } => Some(change.path.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    if changed != ["b.txt", "c.txt"] {
+        fail(&format!("unexpected diff list in the panel: {changed:?}"));
+    }
+
+    // A diff tab for b.txt: one hunk with the edit.
+    if !panel.update(cx, |p, pcx| p.open_diff("b.txt", pcx)) {
+        fail("the panel would not open b.txt's diff");
+    }
+    let target = DiffTarget::session(id.clone(), "b.txt");
+    let find_view = |cx: &mut AsyncWindowContext| {
+        area.read_with(cx, |a, _| {
+            a.windows().terminal_ids().into_iter().find_map(|t| {
+                let v = a.diff_view(t)?;
+                (a.windows().tab(t)?.spec.diff.as_ref() == Some(&target)).then(|| v.clone())
+            })
+        })
+    };
+    let ready = |cx: &mut AsyncWindowContext| {
+        find_view(cx)
+            .is_some_and(|v| v.read_with(cx, |v, _| matches!(v.state(), ViewState::Ready(_))))
+    };
+    wait_for(cx, "the diff tab to load", |cx| ready(cx)).await;
+    let dv = find_view(cx).unwrap_or_else(|| fail("diff tab missing"));
+    let (hunks, added): (usize, Vec<String>) = dv.read_with(cx, |v, _| {
+        let p = v.patch_model();
+        (
+            p.map_or(0, |p| p.hunks.len()),
+            p.map(|p| {
+                p.hunks
+                    .iter()
+                    .flat_map(|h| &h.lines)
+                    .filter(|l| l.kind == LineKind::Added)
+                    .map(|l| l.text.clone())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        )
+    });
+    if hunks != 1 || added != ["edited by tool"] {
+        fail(&format!(
+            "unexpected patch for b.txt: {hunks} hunk(s), added {added:?}"
+        ));
+    }
+    println!("smoke: diff tab for b.txt has 1 hunk with the edit");
+
+    // The layout with the diff tab reloads it.
+    area.update(cx, |a, acx| a.save_layout("smoke-diff", acx));
+    area.update(cx, |a, acx| a.close_all(acx));
+    if find_view(cx).is_some() {
+        fail("the diff tab survived close_all");
+    }
+    area.update(cx, |a, acx| a.load_layout("smoke-diff", acx));
+    wait_for(cx, "the reloaded diff tab", |cx| ready(cx)).await;
+    println!("smoke: a saved layout reloads the diff tab");
+    view.update(cx, |v, vcx| v.set_diff_panel_collapsed(true, vcx));
+    area.update(cx, |a, acx| a.close_all(acx));
 }
 
 /// The text of every line of `text` as a sorted list, for a multiset comparison.
@@ -932,7 +1154,7 @@ async fn sessions(
     area.update(cx, |a, acx| a.close_all(acx));
     drift(cx, &area, env, ws_root).await;
     working_docs(cx, &area, env, ws_root).await;
-    git_snapshots(cx, &area, env, ws_root).await;
+    git_snapshots(cx, view, &area, env, ws_root).await;
 }
 
 /// Step 8, Primer and drift: a Ticket Session's agent gets the Primer at `SessionStart`, then

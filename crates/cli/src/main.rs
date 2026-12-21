@@ -1,5 +1,6 @@
 //! `kiln`: CLI for agents and scripts. Every read command takes `--json`.
 
+mod activity;
 mod cards;
 mod git;
 mod sessions;
@@ -69,6 +70,8 @@ enum Command {
     },
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
     Diff(git::DiffArgs),
+    /// What a Session read, edited, created, searched and ran.
+    Activity(activity::ActivityArgs),
     /// Git housekeeping.
     Git {
         #[command(subcommand)]
@@ -187,6 +190,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Diff(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             git::diff(&mut session, &dirs, args)?;
+        }
+        Command::Activity(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            activity::run(&mut session, &dirs, args)?;
         }
         Command::Git { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;

@@ -5,6 +5,8 @@
 //! never touches the user's index, working tree, stash list or `HEAD`.
 
 pub mod diff;
+pub mod overview;
+pub mod patch;
 pub mod report;
 pub mod shared;
 pub mod snapshot;

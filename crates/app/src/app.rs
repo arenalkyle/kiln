@@ -9,9 +9,10 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use gpui_component::Selectable;
 use gpui_component::button::Button;
-use kiln_core::ui_state::{SidebarState, clamp_sidebar_width};
+use kiln_core::ui_state::{DiffPanelState, SidebarState, clamp_sidebar_width};
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::diff_panel::{DiffPanel, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
@@ -42,6 +43,10 @@ pub struct AppView {
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
     sidebar_drag: bool,
+    diff_panel: Option<Entity<DiffPanel>>,
+    diff_root: Option<PathBuf>,
+    diff_state: DiffPanelState,
+    diff_drag: bool,
     area_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -78,6 +83,7 @@ impl AppView {
             ScreenKind::FirstRun
         };
         let sidebar_state = SidebarState::load(&dirs);
+        let diff_state = DiffPanelState::load(&dirs);
         let mut this = Self {
             dirs,
             settings,
@@ -91,6 +97,10 @@ impl AppView {
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
+            diff_panel: None,
+            diff_root: None,
+            diff_state,
+            diff_drag: false,
             area_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
@@ -143,8 +153,35 @@ impl AppView {
         }
         let (ws, area, dirs) = (ws.clone(), area.clone(), self.dirs.clone());
         let (root, days) = (ws.root().to_path_buf(), self.settings.done_retention_days);
-        self.sidebar = Some(cx.new(|cx| TicketsSidebar::new(ws, dirs, area, days, window, cx)));
+        let sidebar = cx.new(|cx| {
+            TicketsSidebar::new(ws.clone(), dirs.clone(), area.clone(), days, window, cx)
+        });
+        let visible = !self.diff_state.collapsed;
+        self.diff_panel =
+            Some(cx.new(|cx| DiffPanel::new(ws, dirs, area, sidebar.clone(), visible, cx)));
+        self.diff_root = Some(root.clone());
+        self.sidebar = Some(sidebar);
         self.sidebar_root = Some(root);
+    }
+
+    pub fn diff_panel(&self) -> Option<&Entity<DiffPanel>> {
+        self.diff_panel.as_ref()
+    }
+
+    pub fn set_diff_panel_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.diff_state.collapsed != collapsed {
+            self.diff_state.collapsed = collapsed;
+            // A convenience only: a failed write loses the remembered state.
+            let _ = self.diff_state.save(&self.dirs);
+            if let Some(p) = &self.diff_panel {
+                p.update(cx, |p, cx| p.set_visible(!collapsed, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_diff_panel(&mut self, cx: &mut Context<Self>) {
+        self.set_diff_panel_collapsed(!self.diff_state.collapsed, cx);
     }
 
     pub fn sidebar(&self) -> Option<&Entity<TicketsSidebar>> {
@@ -183,21 +220,29 @@ impl AppView {
         }
     }
 
-    fn drag_sidebar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if !self.sidebar_drag {
+    fn drag_sidebar(&mut self, ev: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
+        if !self.sidebar_drag && !self.diff_drag {
             return;
         }
         if ev.pressed_button != Some(MouseButton::Left) {
             self.end_sidebar_drag();
             return;
         }
-        self.sidebar_state.width = clamp_sidebar_width(ev.position.x.as_f32());
+        if self.sidebar_drag {
+            self.sidebar_state.width = clamp_sidebar_width(ev.position.x.as_f32());
+        } else {
+            let right = window.viewport_size().width.as_f32() - ev.position.x.as_f32();
+            self.diff_state.width = clamp_sidebar_width(right);
+        }
         cx.notify();
     }
 
     fn end_sidebar_drag(&mut self) {
         if std::mem::take(&mut self.sidebar_drag) {
             self.save_sidebar_state();
+        }
+        if std::mem::take(&mut self.diff_drag) {
+            let _ = self.diff_state.save(&self.dirs);
         }
     }
 
@@ -342,6 +387,12 @@ impl Render for AppView {
                                 .child(path),
                         )
                         .child(
+                            Button::new("toggle-diff-panel")
+                                .label("Diff")
+                                .selected(!self.diff_state.collapsed)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
+                        )
+                        .child(
                             Button::new("toggle-sidebar")
                                 .label("Tickets")
                                 .selected(!self.sidebar_state.collapsed)
@@ -381,6 +432,32 @@ impl Render for AppView {
                 if let Some(t) = &self.main_terminals {
                     main = main.child(div().flex_1().min_w_0().h_full().child(t.clone()));
                 }
+                if let (Some(panel), false) = (&self.diff_panel, self.diff_state.collapsed) {
+                    main = main
+                        .child(
+                            div()
+                                .id("diff-divider")
+                                .flex_none()
+                                .h_full()
+                                .w(px(4.0))
+                                .bg(cx.theme().border)
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                        this.diff_drag = true;
+                                        cx.stop_propagation();
+                                    }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .h_full()
+                                .w(px(self.diff_state.width))
+                                .child(panel.clone()),
+                        );
+                }
                 body = body.child(main);
                 body.child(paint_probe("main"))
             }
@@ -393,15 +470,16 @@ impl Render for AppView {
                 this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &ToggleDiffPanel, _, cx| this.toggle_diff_panel(cx)))
             .on_action(cx.listener(|this, _: &FocusQuickCreate, _, cx| {
                 this.focus_sidebar(FocusTarget::Quick, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, _, cx| {
                 this.focus_sidebar(FocusTarget::Filter, cx);
             }))
-            .on_mouse_move(
-                cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_sidebar(ev, cx)),
-            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                this.drag_sidebar(ev, window, cx)
+            }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.end_sidebar_drag()),

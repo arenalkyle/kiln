@@ -3,6 +3,8 @@
 
 mod app;
 mod chips;
+mod diff_panel;
+mod diff_view;
 mod doc_view;
 mod first_run;
 mod markdown;

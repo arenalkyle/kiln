@@ -65,6 +65,13 @@ impl std::fmt::Display for SessionId {
     }
 }
 
+/// The last six characters of a Session ID: the random part, so it tells Sessions apart (the
+/// start is the clock).
+pub fn short_id(id: &str) -> &str {
+    let from = id.len().saturating_sub(6);
+    id.get(from..).unwrap_or(id)
+}
+
 /// What a Session works on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Binding {

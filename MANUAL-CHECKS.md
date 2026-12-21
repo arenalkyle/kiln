@@ -293,3 +293,31 @@ Setup: `cargo build --workspace`, `cargo run -p kiln-app` with a Workspace whose
 | 5 Warning chip | | | |
 | 6 Prune | | | |
 | 7 Smoke | | | |
+
+## 7.2 Diff panel, diff view, file activity
+
+Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository (one ended, one running or just ended) where the agent read, edited and created files. Keys: `Ctrl+Shift+G` (macOS `Cmd+Shift+G`) shows or hides the diff panel; the toolbar "Diff" button does the same.
+
+1. **Panel follows focus.** Open the panel. Focus a Session tab of Ticket A: the panel names A, lists its Sessions newest first (state dot, start time, short ID, "N files" or "empty diff") and a "Whole ticket" row, and selects the focused Session. Focus Session tab of Ticket B: the panel switches. Focus a plain shell tab or a Working Doc tab: the panel shows the Ticket open in the sidebar's detail (or "Nothing selected" when none). Click "Whole ticket": the file list shows every repository's files. A Scratch Session shows only itself. Pass: no flicker, no stale Ticket after switching tabs.
+2. **Width and state persist.** Drag the divider left of the panel (width stays between 200 and 640), hide the panel, restart Kiln: the panel comes back with the same state and width. Delete `ui.json` and restart: the panel is hidden at its default width; the ticket sidebar is unaffected either way.
+3. **Live diff.** With a running Session editing files, select it: the header says "so far (live)"; the file list grows within about five seconds without the UI stalling, and "Refresh" updates it at once. After the Session ends the "so far" label disappears and the list is final.
+4. **Diff readability.** Click a modified file: a tab opens beside the terminals with old and new line numbers, green added and red removed lines, hunk headers and a muted "N unchanged lines (expand)" row for long unchanged stretches. Click it: the lines appear. Check light and dark themes, long lines (clipped, no layout break), tabs, and a file without a final newline ("No newline at end of file"). A renamed file shows `old -> new`; a binary file shows "binary file changed (size a -> b)". Clicking the same file again selects the existing tab.
+5. **Big patch scroll.** Generate a patch of at least 10,000 changed lines (for example reformat a large file), open its diff tab and drag the scrollbar, hold Page Down and use the wheel. Pass: scrolling stays smooth and the window never freezes while the patch loads.
+6. **Open file.** In a diff tab click "Open file": a source file opens in the system editor; a markdown file inside the Workspace opens in the Working Doc viewer; a file deleted by the Session shows "no longer exists" in the tab.
+7. **File activity click-through.** In the panel's "Files" tab: the list shows each touched file with read and edit counts (R2 E1) and the last time; "In order" shows every step in time order, repeated steps merged with a count, searches and commands as text rows, sub-agent rows dimmed. Click an edited or created file: its diff tab opens (live for a running Session). Click a file that was only read: it opens in the editor (or the viewer for markdown in the Workspace). `kiln activity <session>` and `--by-file` list the same steps.
+8. **Layout.** Open two diff tabs, save a layout, restart or load it: both diff tabs return and show their patches (a pruned Session shows why it has no diff).
+9. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: activity view-model shows Read a.txt, Edited b.txt, Created c.txt, Searched`, `smoke: diff tab for b.txt has 1 hunk with the edit` and `smoke: a saved layout reloads the diff tab`.
+
+### 7.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Panel follows focus | | | |
+| 2 Width and state persist | | | |
+| 3 Live diff | | | |
+| 4 Diff readability | | | |
+| 5 Big patch scroll | | | |
+| 6 Open file | | | |
+| 7 Activity click-through | | | |
+| 8 Layout | | | |
+| 9 Smoke | | | |
