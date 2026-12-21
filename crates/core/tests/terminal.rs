@@ -238,15 +238,19 @@ fn closing_a_terminal_that_is_still_starting_returns() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::with_scrollback(100);
     let (done, closed) = std::sync::mpsc::channel();
-    let (closer, cwd) = (svc.clone(), tmp.path().to_path_buf());
-    std::thread::spawn(move || {
-        for i in 0..100 {
-            let id = closer.spawn(spec(&cwd)).unwrap();
-            std::thread::sleep(Duration::from_millis([0, 1, 3, 10, 30][i % 5]));
-            closer.close(id);
-            done.send(()).unwrap();
-        }
-    });
+    // Four workers: pty spawns dominate, and each spawn/close pair is independent.
+    for w in 0..4 {
+        let (closer, cwd, done) = (svc.clone(), tmp.path().to_path_buf(), done.clone());
+        std::thread::spawn(move || {
+            for i in 0..25 {
+                let id = closer.spawn(spec(&cwd)).unwrap();
+                std::thread::sleep(Duration::from_millis([0, 1, 3, 10, 30][(w + i) % 5]));
+                closer.close(id);
+                done.send(()).unwrap();
+            }
+        });
+    }
+    drop(done);
     for n in 0..100 {
         assert!(closed.recv_timeout(WAIT).is_ok(), "close {n} hung");
     }

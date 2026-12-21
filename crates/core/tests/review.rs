@@ -417,7 +417,7 @@ fn a_timeout_kills_the_reviewers_grandchild() {
         "codex",
         &format!("canned=tree \"pidfile={}\"", pidfile.display()),
     );
-    let renv = w.review_env(ReviewerCli::Codex, cmd, 3);
+    let renv = w.review_env(ReviewerCli::Codex, cmd, 1);
     let out = review(&renv, &req).unwrap();
     assert_eq!(out.status, Status::Timeout);
     let pid = read_pid(&pidfile).expect("the fake reviewer started a grandchild");
