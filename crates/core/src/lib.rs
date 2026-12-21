@@ -17,6 +17,7 @@ pub mod primer;
 pub mod proc;
 pub mod result;
 pub mod review;
+pub mod scripts;
 pub mod session;
 pub mod settings;
 pub mod terminal;

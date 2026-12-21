@@ -134,3 +134,26 @@ fn empty_list() {
     let list = json(&kiln(&e, &["session", "list", "--json"]));
     assert_eq!(list["sessions"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn script_candidates_as_json() {
+    let e = env();
+    seed(&e);
+    let id = "0000aaaaaaaa00000001";
+    let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+    let payload = r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"npm run build -- --prod"}}"#;
+    for sec in 10..13 {
+        let line = format!(
+            "{{\"v\":1,\"ts\":\"2027-01-15T08:00:{sec}Z\",\"session\":\"{id}\",\"payload\":{payload}}}\n"
+        );
+        append_line(&log, &line).unwrap();
+    }
+    let v = json(&kiln(
+        &e,
+        &["scripts", "candidates", "--session", "0000aa", "--json"],
+    ));
+    let c = &v["candidates"][0];
+    assert_eq!(c["kind"], "repeated");
+    assert_eq!(c["steps"][0]["preview"], "npm run build -- --prod");
+    assert_eq!(c["occurrences"].as_array().unwrap().len(), 3);
+}
