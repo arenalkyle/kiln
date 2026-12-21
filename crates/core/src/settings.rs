@@ -50,6 +50,9 @@ pub struct Settings {
     pub workspace_path: Option<PathBuf>,
     pub id_prefix: String,
     pub agent_command: String,
+    /// Command that starts the Playwright MCP server (e.g. `npx @playwright/mcp@latest`).
+    /// When set, a Claude Session gets its own browser (ADR-0008); empty means off.
+    pub playwright_mcp_command: String,
     pub reviewer_cli: ReviewerCli,
     /// Overrides the reviewer's built-in command template (placeholders `{prompt_file}`,
     /// `{schema_file}`, `{output_file}`, `{cwd}`, `{prompt_dir}`); blank means the default.
@@ -74,6 +77,7 @@ impl Default for Settings {
             workspace_path: None,
             id_prefix: DEFAULT_ID_PREFIX.into(),
             agent_command: "claude".into(),
+            playwright_mcp_command: String::new(),
             reviewer_cli: ReviewerCli::None,
             reviewer_command: None,
             review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
