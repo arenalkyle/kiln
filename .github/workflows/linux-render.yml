@@ -41,9 +41,61 @@ jobs:
         continue-on-error: true
         run: vulkaninfo --summary | head -40
 
-      - name: "E11 anim hello, all debug logs"
+      - name: "E12 gdb breakpoints on x11 refresh path"
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
-          RUST_LOG: debug,naga=warn,cosmic_text=info,calloop=info
-        run: timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | grep -v calloop | cut -c1-260 | head -120
+        run: |
+          sudo apt-get install -y --no-install-recommends gdb >/dev/null
+          cat > /tmp/cmds.gdb <<'EOS'
+          set pagination off
+          set breakpoint pending on
+          set auto-load safe-path /
+          rbreak ^gpui_platform_linux::linux::x11::client::.*update_refresh_loop
+          commands
+          silent
+          printf "BP update_refresh_loop
+"
+          continue
+          end
+          rbreak ^gpui_platform_linux::linux::x11::client::.*start_refresh_loop
+          commands
+          silent
+          printf "BP start_refresh_loop
+"
+          continue
+          end
+          rbreak ^gpui_platform_linux::linux::x11::client::handle_visibility_changed
+          commands
+          silent
+          printf "BP handle_visibility_changed
+"
+          continue
+          end
+          rbreak ^gpui_platform_linux::linux::x11::window::.*X11WindowStatePtr::refresh
+          commands
+          silent
+          printf "BP window.refresh
+"
+          continue
+          end
+          rbreak ^gpui_platform_linux::linux::x11::window::.*set_visibility
+          commands
+          silent
+          printf "BP set_visibility
+"
+          continue
+          end
+          rbreak ^gpui_renderer_wgpu::.*::draw
+          commands
+          silent
+          printf "BP wgpu draw
+"
+          continue
+          end
+          run
+          EOS
+          cat > /tmp/g.sh <<'EOS'
+          timeout 60 gdb -batch -x /tmp/cmds.gdb ./target/debug/examples/hello 2>&1 | grep -E "^BP|HELLO|Breakpoint [0-9]+ at|panicked" | sort | uniq -c | sort -rn | head -40
+          EOS
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/g.sh
