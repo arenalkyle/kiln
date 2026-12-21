@@ -74,3 +74,14 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` pointing at an empty temp dir
 | 6 Settings round-trip via UI: edit agent command, reviewer CLI, retention days, add/remove external prefix rows, Save, restart, values persist; invalid input (0 days, bad prefix, template without {id}) shows inline errors and does not save | | | |
 | 7 `ctrl-,` (`cmd-,` on macOS) opens Settings from the main screen | | | |
 | 8 Text inputs: typing, selection, copy/paste work; light/dark follows the system | | | |
+
+## 3.2 CLI and index
+
+Mostly automated. Spot-check once per OS with a throwaway Workspace (`KILN_CONFIG_DIR` and `KILN_DATA_DIR` set to temp folders):
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 `kiln workspace init ws`, `cd ws`, `kiln create "A"`, `kiln list`, `kiln ready --json` work from a subfolder of `ws` | | | |
+| 2 Edit a Ticket file in an editor and save; `kiln show <ID>` shows the change | | | |
+| 3 Copy `tickets/kiln-1.md` to `tickets/copy.md`, run `kiln list`: the copy is renumbered (new file name, `id`, comment) | | | |
+| 4 Delete the `index/*.sqlite` file in the data folder; `kiln list` still works | | | |

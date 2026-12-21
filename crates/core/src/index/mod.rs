@@ -1,0 +1,377 @@
+//! SQLite index over the Workspace's Ticket files (ADR-0002). Derived data only: deleting the
+//! database loses nothing, the next `sync` rebuilds it from the markdown files.
+
+mod query;
+mod service;
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+pub use query::{IndexedTicket, ListQuery};
+pub use service::IndexService;
+
+use crate::dirs::Dirs;
+use crate::error::{Error, Result};
+use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
+use crate::workspace::Workspace;
+
+/// Bump when the schema changes; an index with another version is deleted and rebuilt.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Files modified this recently are always re-read: a same-size rewrite within the file system's
+/// timestamp granularity would otherwise go unnoticed.
+const RACY_WINDOW_NS: i64 = 2_000_000_000;
+
+const SCHEMA: &str = "
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE tickets (
+    path TEXT PRIMARY KEY,
+    id TEXT NOT NULL COLLATE NOCASE,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    priority TEXT,
+    parent TEXT COLLATE NOCASE,
+    created INTEGER NOT NULL,
+    updated INTEGER NOT NULL,
+    closed INTEGER,
+    mtime_ns INTEGER NOT NULL,
+    size INTEGER NOT NULL
+);
+CREATE INDEX tickets_id ON tickets (id);
+CREATE INDEX tickets_parent ON tickets (parent);
+CREATE TABLE labels (
+    path TEXT NOT NULL,
+    label TEXT NOT NULL COLLATE NOCASE,
+    PRIMARY KEY (path, label)
+);
+CREATE INDEX labels_label ON labels (label);
+CREATE TABLE edges (
+    owner TEXT NOT NULL,
+    from_id TEXT NOT NULL COLLATE NOCASE,
+    to_id TEXT NOT NULL COLLATE NOCASE,
+    kind TEXT NOT NULL
+);
+CREATE INDEX edges_owner ON edges (owner);
+CREATE INDEX edges_to ON edges (to_id, kind);
+CREATE INDEX edges_from ON edges (from_id, kind);
+";
+
+/// What a `sync` or `rebuild` did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SyncReport {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    /// Tickets given a new ID because another file claimed the same one.
+    pub renumbered: Vec<Renumbered>,
+    /// Files that could not be parsed: `(file name, message)`. They are left out of the index.
+    pub errors: Vec<(String, String)>,
+}
+
+impl SyncReport {
+    pub fn changed(&self) -> bool {
+        self.added + self.updated + self.removed > 0 || !self.renumbered.is_empty()
+    }
+}
+
+/// Stable 64-bit FNV-1a, used to name the per-Workspace database file.
+fn fnv1a(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `<data dir>/index/<hash of canonical Workspace path>.sqlite`.
+pub fn index_path(ws: &Workspace, dirs: &Dirs) -> PathBuf {
+    let root = fs::canonicalize(ws.root()).unwrap_or_else(|_| ws.root().to_path_buf());
+    let hash = fnv1a(&root.to_string_lossy());
+    dirs.data_dir()
+        .join("index")
+        .join(format!("{hash:016x}.sqlite"))
+}
+
+struct FileStat {
+    name: String,
+    mtime_ns: i64,
+    size: i64,
+}
+
+fn scan(dir: &Path) -> Result<Vec<FileStat>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(Error::io("read", dir, e)),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| Error::io("read", dir, e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !name.ends_with(".md") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_nanos()).ok())
+            .unwrap_or(0);
+        out.push(FileStat {
+            name,
+            mtime_ns,
+            size: i64::try_from(meta.len()).unwrap_or(i64::MAX),
+        });
+    }
+    Ok(out)
+}
+
+fn now_ns() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_nanos()).ok())
+        .unwrap_or(0)
+}
+
+fn remove_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(name));
+    }
+}
+
+/// Opens (or creates) the database at `path`, deleting and recreating it when it is corrupt or has
+/// another schema version.
+fn open_db(path: &Path) -> Result<Connection> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
+    }
+    if path.exists() {
+        if let Ok(conn) = try_open_existing(path) {
+            return Ok(conn);
+        }
+        remove_db_files(path);
+    }
+    let conn = connect(path)?;
+    conn.execute_batch(SCHEMA)?;
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
+        [SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(conn)
+}
+
+fn connect(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    Ok(conn)
+}
+
+fn try_open_existing(path: &Path) -> Result<Connection> {
+    let conn = connect(path)?;
+    let version: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'schema_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if version.as_deref() != Some(&SCHEMA_VERSION.to_string()) {
+        return Err(Error::Index("schema version mismatch".to_owned()));
+    }
+    let check: String = conn.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(Error::Index(format!("integrity check failed: {check}")));
+    }
+    Ok(conn)
+}
+
+pub struct Index {
+    ws: Workspace,
+    conn: Connection,
+}
+
+impl Index {
+    /// Opens the index for `ws` in local app data. Call `sync` to bring it up to date.
+    pub fn open(ws: &Workspace, dirs: &Dirs) -> Result<Self> {
+        Self::open_at(ws, &index_path(ws, dirs))
+    }
+
+    pub fn open_at(ws: &Workspace, db_path: &Path) -> Result<Self> {
+        Ok(Self {
+            ws: ws.clone(),
+            conn: open_db(db_path)?,
+        })
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.ws
+    }
+
+    /// Drops everything and re-reads every Ticket file.
+    pub fn rebuild(&mut self) -> Result<SyncReport> {
+        self.conn
+            .execute_batch("DELETE FROM tickets; DELETE FROM labels; DELETE FROM edges;")?;
+        self.sync()
+    }
+
+    /// Re-reads only files whose size or modification time changed, drops rows of removed files,
+    /// and renumbers duplicate IDs (rewriting the affected files) before returning.
+    pub fn sync(&mut self) -> Result<SyncReport> {
+        let mut total = SyncReport::default();
+        for _ in 0..3 {
+            let pass = self.apply_scan()?;
+            total.added += pass.added;
+            total.updated += pass.updated;
+            total.removed += pass.removed;
+            total.errors = pass.errors;
+            if !self.has_duplicates()? {
+                break;
+            }
+            let renumbered = renumber_duplicates(&self.ws)?;
+            if renumbered.is_empty() {
+                break;
+            }
+            total.renumbered.extend(renumbered);
+        }
+        Ok(total)
+    }
+
+    fn has_duplicates(&self) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM tickets GROUP BY id HAVING COUNT(*) > 1 LIMIT 1",
+                [],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    fn apply_scan(&mut self) -> Result<SyncReport> {
+        let dir = self.ws.tickets_dir();
+        let files = scan(&dir)?;
+        let mut stored: HashMap<String, (i64, i64)> = HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT path, mtime_ns, size FROM tickets")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+            for row in rows {
+                let (path, stat) = row?;
+                stored.insert(path, stat);
+            }
+        }
+        let now = now_ns();
+        let present: HashSet<&str> = files.iter().map(|f| f.name.as_str()).collect();
+        let mut report = SyncReport::default();
+        let mut parsed: Vec<(&FileStat, Ticket)> = Vec::new();
+        let mut stale: Vec<&str> = Vec::new();
+        for file in &files {
+            let known = stored.get(&file.name);
+            let fresh = known == Some(&(file.mtime_ns, file.size))
+                && now.saturating_sub(file.mtime_ns) > RACY_WINDOW_NS;
+            if fresh {
+                continue;
+            }
+            match Ticket::read(&dir.join(&file.name)) {
+                Ok(ticket) => {
+                    if known.is_some() {
+                        report.updated += 1;
+                    } else {
+                        report.added += 1;
+                    }
+                    parsed.push((file, ticket));
+                }
+                Err(e) => {
+                    report.errors.push((file.name.clone(), e.to_string()));
+                    if known.is_some() {
+                        stale.push(&file.name);
+                    }
+                }
+            }
+        }
+        let removed: Vec<&str> = stored
+            .keys()
+            .map(String::as_str)
+            .filter(|p| !present.contains(p))
+            .collect();
+        report.removed = removed.len();
+
+        let tx = self.conn.transaction()?;
+        for path in removed.iter().chain(stale.iter()) {
+            delete_rows(&tx, path)?;
+        }
+        for (file, ticket) in &parsed {
+            delete_rows(&tx, &file.name)?;
+            insert_rows(&tx, file, ticket)?;
+        }
+        tx.commit()?;
+        Ok(report)
+    }
+}
+
+fn delete_rows(tx: &rusqlite::Transaction<'_>, path: &str) -> Result<()> {
+    tx.execute("DELETE FROM tickets WHERE path = ?1", [path])?;
+    tx.execute("DELETE FROM labels WHERE path = ?1", [path])?;
+    tx.execute("DELETE FROM edges WHERE owner = ?1", [path])?;
+    Ok(())
+}
+
+fn insert_rows(tx: &rusqlite::Transaction<'_>, file: &FileStat, t: &Ticket) -> Result<()> {
+    let id = t.id.to_string();
+    tx.execute(
+        "INSERT INTO tickets (path, id, title, state, priority, parent, created, updated, closed, mtime_ns, size)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            file.name,
+            id,
+            t.title,
+            t.state.as_str(),
+            t.priority.map(|p| p.as_str()),
+            t.parent.as_ref().map(ToString::to_string),
+            t.created.unix_timestamp(),
+            t.updated.unix_timestamp(),
+            t.closed.map(|c| c.unix_timestamp()),
+            file.mtime_ns,
+            file.size,
+        ],
+    )?;
+    for label in &t.labels {
+        tx.execute(
+            "INSERT OR IGNORE INTO labels (path, label) VALUES (?1, ?2)",
+            params![file.name, label],
+        )?;
+    }
+    let edge = |from: &str, to: &str, kind: &str| -> Result<()> {
+        tx.execute(
+            "INSERT INTO edges (owner, from_id, to_id, kind) VALUES (?1, ?2, ?3, ?4)",
+            params![file.name, from, to, kind],
+        )?;
+        Ok(())
+    };
+    for blocked in &t.blocks {
+        edge(&id, &blocked.to_string(), "blocks")?;
+    }
+    for blocker in &t.legacy_blocked_by {
+        edge(&blocker.to_string(), &id, "blocks")?;
+    }
+    if let Some(parent) = &t.parent {
+        edge(&id, &parent.to_string(), "parent")?;
+    }
+    for source in &t.discovered_from {
+        edge(&id, &source.to_string(), "discovered_from")?;
+    }
+    Ok(())
+}

@@ -29,8 +29,22 @@ pub enum Error {
     Locked(PathBuf),
     #[error("invalid Ticket ID {0:?}: expected <prefix>-<n>[.<n>...] with n >= 1 (e.g. kiln-12.1)")]
     InvalidTicketId(String),
+    #[error("no Ticket matches {0:?}")]
+    TicketNotFound(String),
+    #[error("Ticket ID {text:?} is ambiguous: matches {}", matches.join(", "))]
+    AmbiguousTicketId { text: String, matches: Vec<String> },
+    #[error("index error: {0}")]
+    Index(String),
+    #[error("file watcher error: {0}")]
+    Watch(String),
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Index(e.to_string())
+    }
 }
 
 impl Error {

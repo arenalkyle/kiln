@@ -1,5 +1,7 @@
 //! `kiln`: CLI for agents and scripts. Every read command takes `--json`.
 
+mod tickets;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -11,6 +13,10 @@ use serde_json::json;
 #[derive(Parser)]
 #[command(name = "kiln", version, about = "Kiln command line")]
 struct Cli {
+    /// Workspace folder. Default: KILN_WORKSPACE, else the nearest folder above the current
+    /// directory that has `.kiln/`, else the Workspace path in Settings.
+    #[arg(long, global = true)]
+    workspace: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -27,6 +33,27 @@ enum Command {
         #[command(subcommand)]
         command: SettingsCmd,
     },
+    /// Create a Ticket and print its ID.
+    Create(tickets::CreateArgs),
+    /// List Tickets (Done older than the retention window are hidden unless --all).
+    List(tickets::ListArgs),
+    /// List Ready Tickets: Not Started with no unfinished blocker.
+    Ready {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one Ticket (ID or unique ID prefix, case-insensitive).
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change Ticket fields.
+    Update(tickets::UpdateArgs),
+    /// Append a comment.
+    Comment(tickets::CommentArgs),
+    /// Mark a Ticket Done with a reason.
+    Close(tickets::CloseArgs),
 }
 
 #[derive(Subcommand)]
@@ -105,6 +132,25 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         },
+        Command::Create(_)
+        | Command::List(_)
+        | Command::Ready { .. }
+        | Command::Show { .. }
+        | Command::Update(_)
+        | Command::Comment(_)
+        | Command::Close(_) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            match cli.command {
+                Command::Create(a) => tickets::create(&mut session, a)?,
+                Command::List(a) => tickets::list(&session, a)?,
+                Command::Ready { json } => tickets::ready(&session, json)?,
+                Command::Show { id, json } => tickets::show(&session, &id, json)?,
+                Command::Update(a) => tickets::update(&mut session, a)?,
+                Command::Comment(a) => tickets::comment(&mut session, a)?,
+                Command::Close(a) => tickets::close(&mut session, a)?,
+                _ => {}
+            }
+        }
         Command::Settings { command } => match command {
             SettingsCmd::Show { json } => {
                 let s = Settings::load_from(&dirs)?;
@@ -121,11 +167,24 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    // Exit codes: 0 ok, 1 error (including bad usage), 2 Ticket not found.
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            let ok = !e.use_stderr();
+            let _ = e.print();
+            return if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(1)
+            };
+        }
+    };
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
-            ExitCode::from(1)
+            ExitCode::from(tickets::exit_code(&e))
         }
     }
 }

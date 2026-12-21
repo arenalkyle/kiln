@@ -10,6 +10,7 @@ mod deps;
 mod file;
 mod frontmatter;
 mod id;
+mod renumber;
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +25,7 @@ pub use comments::Comment;
 pub use deps::{is_ready, ready};
 pub use id::TicketId;
 use id::{allocate_child, allocate_top};
+pub use renumber::{Renumbered, renumber_duplicates};
 
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
@@ -105,15 +107,49 @@ pub fn create_ticket(
     title: impl Into<String>,
     parent: Option<&TicketId>,
 ) -> Result<Ticket> {
+    create_ticket_with(ws, title, parent, |_| {})
+}
+
+/// Like [`create_ticket`], but `init` may fill in fields (priority, labels, links, body) before the
+/// file is written, so the new Ticket appears on disk complete. `parent` sets `parent` too.
+pub fn create_ticket_with(
+    ws: &Workspace,
+    title: impl Into<String>,
+    parent: Option<&TicketId>,
+    init: impl FnOnce(&mut Ticket),
+) -> Result<Ticket> {
     let _lock = ws.lock(LOCK_TIMEOUT)?;
     let id = match parent {
         Some(parent) => allocate_child(ws, parent)?,
         None => allocate_top(ws)?,
     };
-    let ticket = Ticket::new(id, title);
+    let mut ticket = Ticket::new(id, title);
+    ticket.parent = parent.cloned();
+    init(&mut ticket);
     let path = ws.tickets_dir().join(format!("{}.md", ticket.id));
     create_new(&path, ticket.render()?.as_bytes())?;
     Ok(ticket)
+}
+
+/// Reads the Ticket at `path`, applies `change`, bumps `updated` and saves it, all under the
+/// Workspace lock. Only the fields `change` altered (plus `updated`) differ in the written file.
+pub fn edit_ticket(
+    ws: &Workspace,
+    path: &Path,
+    change: impl FnOnce(&mut Ticket) -> Result<()>,
+) -> Result<Ticket> {
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let mut ticket = Ticket::read(path)?;
+    change(&mut ticket)?;
+    ticket.updated = now_utc();
+    ticket.save(path)?;
+    Ok(ticket)
+}
+
+/// The current time in UTC, truncated to whole seconds.
+pub fn now_utc() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    now.replace_nanosecond(0).unwrap_or(now)
 }
 
 /// Writes `path` only if it does not exist: temp file, then hard link (fails when the target
@@ -169,8 +205,7 @@ pub struct Ticket {
 impl Ticket {
     /// A new Not Started Ticket with no body. Timestamps are truncated to whole seconds.
     pub fn new(id: TicketId, title: impl Into<String>) -> Self {
-        let now = OffsetDateTime::now_utc();
-        let now = now.replace_nanosecond(0).unwrap_or(now);
+        let now = now_utc();
         Self {
             id,
             title: title.into(),
@@ -189,6 +224,22 @@ impl Ticket {
             doc: Document::empty(),
             baseline: Vec::new(),
         }
+    }
+
+    /// The body text after the frontmatter, including the `## Comments` section.
+    pub fn body(&self) -> &str {
+        &self.doc.body
+    }
+
+    /// Replaces the whole body (comments included). Meant for new Tickets; a trailing line break
+    /// is added when missing.
+    pub fn set_body(&mut self, text: &str) {
+        self.doc.ensure_close_eol();
+        let mut body = text.to_owned();
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push_str(self.doc.eol);
+        }
+        self.doc.body = body;
     }
 
     /// Reads and parses a Ticket file.

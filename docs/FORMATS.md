@@ -136,3 +136,24 @@ Writing a legacy file changes only fields the caller modified. A modified `state
 - A value is written plain when it is safe, otherwise single-quoted. Titles with line breaks are an error.
 - Comments are added by inserting one line. No other body text changes.
 - Writes are atomic (temp file and rename).
+
+## Duplicate IDs
+
+After a git sync two files can claim the same Ticket ID (the `id` key, or the file name for legacy files). `Index::sync` and `Index::rebuild` detect this and call `ticket::renumber_duplicates`, which holds `.kiln/lock` and applies these rules:
+
+- The Ticket with the earliest `created` keeps the ID. A tie goes to the lexicographically smaller file name. Every other Ticket in the group is renumbered.
+- A renumbered top-level Ticket gets the next ID from `.kiln/counter` (IDs already used by any file are skipped). A renumbered child gets the next free child number under its parent.
+- The file moves to `tickets/<new id>.md`, its `id` key is updated, `updated` is bumped and a comment `kiln: renumbered from <old> to <new>: duplicate ID after sync` is appended. Every other byte of the file is kept (round-trip rules above).
+- Children: when the parent ID is itself a duplicate group, the renumbered child of that group (a Ticket that also lost its own duplicate-ID tie) follows the renumbered parent: it gets an ID under the parent's new ID and its `parent` key is rewritten to it. This applies recursively (grandchildren). Children whose own IDs are not duplicated cannot be told apart by side, so they stay with the Ticket that kept the ID.
+- References are not rewritten. A `blocks`, `parent`, `discovered_from` or `blockedBy` entry in any other Ticket that names a duplicated ID is ambiguous, so it keeps pointing at the Ticket that kept the ID. Those other files are never touched.
+- Files that fail to parse are ignored by renumbering. A second sync finds no duplicates and changes nothing.
+
+## Index
+
+The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR` overrides the data folder; `<hash>` is a 64-bit FNV-1a hash of the canonical Workspace path, one file per Workspace). It is derived data: deleting it loses nothing.
+
+- Tables: `meta` (`schema_version`), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
+- Schema version mismatch, a failed integrity check, or a file that is not a database: the file is deleted and recreated, and the next `sync` re-reads every Ticket file.
+- `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
+- Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
+- `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.

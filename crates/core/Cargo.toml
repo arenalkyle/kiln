@@ -8,6 +8,9 @@ publish.workspace = true
 
 [dependencies]
 directories.workspace = true
+notify = "9.0.1"
+notify-debouncer-mini = "0.8.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde.workspace = true
 thiserror.workspace = true
 time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
