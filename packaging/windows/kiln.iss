@@ -1,0 +1,34 @@
+; Built by .github/workflows/package.yml: iscc /DAppVersion=x /DBinDir=y /DOutDir=z kiln.iss
+; All three binaries go in one folder: the app finds `kiln-hook` and `kiln` next to itself.
+[Setup]
+AppId={{6F0B6B5E-3C0E-4C7B-9C55-1B7C2D9A4E31}
+AppName=Kiln
+AppVersion={#AppVersion}
+AppPublisher=Kiln
+DefaultDirName={autopf}\Kiln
+DefaultGroupName=Kiln
+DisableProgramGroupPage=yes
+; Per-user install, no administrator rights.
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir={#OutDir}
+OutputBaseFilename=kiln-{#AppVersion}-windows-x64-setup
+Compression=lzma2
+SolidCompression=yes
+UninstallDisplayIcon={app}\kiln-desktop.exe
+
+[Files]
+Source: "{#BinDir}\kiln-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\kiln.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\kiln-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\Kiln"; Filename: "{app}\kiln-desktop.exe"
+Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln-desktop.exe"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
+
+[Run]
+Filename: "{app}\kiln-desktop.exe"; Description: "Start Kiln"; Flags: nowait postinstall skipifsilent

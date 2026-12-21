@@ -1,0 +1,158 @@
+# Builds the installers as run artifacts (ADR-0003: one app binary, plus `kiln` and `kiln-hook`).
+# Nothing is released unless someone starts this by hand on main with `publish` ticked, and even
+# then the release is only a draft. Installers are not code signed.
+name: package
+
+on:
+  push:
+    branches: ["ci/13.1"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Create a DRAFT GitHub release from these installers"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies (gpui and wry)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential dpkg-dev pkg-config clang cmake \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libvulkan-dev libssl-dev libzstd-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev
+
+      - name: Toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package
+
+      - name: release build
+        run: |
+          # No Visual C++ redistributable needed on the user's machine.
+          if [ "$RUNNER_OS" = Windows ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --locked -p kiln-app -p kiln-cli -p kiln-hook
+
+      - name: version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          test -n "$version"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      # Inno Setup 6.7.4, checked by hash.
+      - name: installer (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $setup
+          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+          if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "bad hash $hash" }
+          $dir = "$env:RUNNER_TEMP\inno"
+          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir"
+          & "$dir\ISCC.exe" "/DAppVersion=$env:VERSION" "/DBinDir=$PWD\target\release" "/DOutDir=$PWD\dist" packaging\windows\kiln.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: installer (macos)
+        if: runner.os == 'macOS'
+        run: bash packaging/macos/package.sh "$VERSION" target/release dist
+
+      - name: installer (linux)
+        if: runner.os == 'Linux'
+        run: bash packaging/linux/package.sh "$VERSION" target/release dist
+
+      # Install on the throwaway runner and run what can run without a window.
+      - name: check the installed files (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\*-setup.exe).FullName
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          if ($p.ExitCode) { throw "installer exit $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\Kiln"
+          foreach ($exe in 'kiln-desktop.exe', 'kiln.exe', 'kiln-hook.exe') {
+            if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
+          }
+          & "$dir\kiln.exe" --version
+          if ($LASTEXITCODE) { throw "kiln failed" }
+          '{}' | & "$dir\kiln-hook.exe"
+          if ($LASTEXITCODE) { throw "kiln-hook failed" }
+
+      - name: check the installed files (macos)
+        if: runner.os == 'macOS'
+        run: |
+          mnt="$RUNNER_TEMP/mnt"
+          hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -readonly
+          cp -R "$mnt/Kiln.app" "$RUNNER_TEMP/"
+          hdiutil detach "$mnt"
+          dir="$RUNNER_TEMP/Kiln.app/Contents/MacOS"
+          test -x "$dir/kiln-desktop"
+          "$dir/kiln" --version
+          echo '{}' | "$dir/kiln-hook"
+
+      - name: check the installed files (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./dist/*.deb
+          test -x /usr/lib/kiln/kiln-desktop
+          if ldd /usr/lib/kiln/kiln-desktop | grep 'not found'; then exit 1; fi
+          kiln --version
+          echo '{}' | /usr/lib/kiln/kiln-hook
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ runner.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  draft-release:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: installer-*
+          merge-multiple: true
+      # A draft creates no tag; publishing it on GitHub is a separate, human step.
+      - name: create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          gh release create "v$version" dist/* --draft --target "$GITHUB_SHA" \
+            --title "Kiln $version" --notes "Unsigned installers."
