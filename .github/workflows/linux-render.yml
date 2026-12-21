@@ -54,36 +54,31 @@ jobs:
           rbreak ^gpui_platform_linux::linux::x11::client::.*update_refresh_loop
           commands
           silent
-          printf "BP update_refresh_loop
-"
+          printf "BP update_refresh_loop\n"
           continue
           end
           rbreak ^gpui_platform_linux::linux::x11::client::.*start_refresh_loop
           commands
           silent
-          printf "BP start_refresh_loop
-"
+          printf "BP start_refresh_loop\n"
           continue
           end
           rbreak ^gpui_platform_linux::linux::x11::client::handle_visibility_changed
           commands
           silent
-          printf "BP handle_visibility_changed
-"
+          printf "BP handle_visibility_changed\n"
           continue
           end
           rbreak ^gpui_platform_linux::linux::x11::window::.*X11WindowStatePtr::refresh
           commands
           silent
-          printf "BP window.refresh
-"
+          printf "BP window.refresh\n"
           continue
           end
           rbreak ^gpui_platform_linux::linux::x11::window::.*set_visibility
           commands
           silent
-          printf "BP set_visibility
-"
+          printf "BP set_visibility\n"
           continue
           end
           rbreak ^gpui_renderer_wgpu::.*::draw
