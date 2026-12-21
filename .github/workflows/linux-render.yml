@@ -41,35 +41,18 @@ jobs:
         continue-on-error: true
         run: vulkaninfo --summary | head -40
 
-      - name: "E7 anim hello, trace logs, bare xvfb"
+      - name: "E10 xtrace of anim hello"
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
-          RUST_LOG: gpui_platform_linux=trace,gpui=debug
-        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | cut -c1-250 | tail -60
-
-      - name: "E8 anim hello under xvfb + openbox"
-        continue-on-error: true
-        env:
-          HELLO_ANIM: "1"
-          RUST_LOG: gpui_platform_linux=debug
         run: |
-          cat > /tmp/wm.sh <<'EOS'
-          openbox >/tmp/ob.log 2>&1 &
-          sleep 2
-          ./target/debug/examples/hello
+          sudo apt-get install -y --no-install-recommends xtrace x11-xserver-utils >/dev/null
+          cat > /tmp/xt.sh <<'EOS'
+          xrandr 2>&1 | head
+          xdpyinfo | grep -i -A12 "number of extensions"
+          xtrace -n -o /tmp/xt.out ./target/debug/examples/hello 2>&1 | tail -3
+          grep -n -E "Event|Visibility|MapNotify|Expose|Unmap|ConfigureNotify" /tmp/xt.out | cut -c1-200 | head -60
+          grep -c . /tmp/xt.out
+          grep -E "RRGetScreenResources|RRGetCrtcInfo|GetScreenResourcesCurrent|Crtc" /tmp/xt.out | cut -c1-300 | head
           EOS
-          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/wm.sh 2>&1 | cut -c1-250 | tail -30
-
-      - name: "E9 anim hello under Xephyr nested in xvfb"
-        continue-on-error: true
-        env:
-          HELLO_ANIM: "1"
-          RUST_LOG: gpui_platform_linux=debug
-        run: |
-          cat > /tmp/xeph.sh <<'EOS'
-          Xephyr :77 -screen 1024x768 -ac >/tmp/xeph.log 2>&1 &
-          sleep 3
-          DISPLAY=:77 ./target/debug/examples/hello
-          EOS
-          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/xeph.sh 2>&1 | cut -c1-250 | tail -30
+          timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/xt.sh
