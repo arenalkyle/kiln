@@ -115,7 +115,7 @@ fn a_drift_card_is_listed_shown_and_resolved() {
     );
     let text = kiln(&e, &["cards", "list"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("open"));
-    let shown = json(&kiln(&e, &["cards", "show", &id[..12], "--json"]));
+    let shown = json(&kiln(&e, &["cards", "show", &id, "--json"]));
     assert_eq!(shown["id"], id.as_str());
 
     // Bad options and unknown cards fail.
@@ -274,10 +274,7 @@ fn accepting_a_finding_queues_a_delivery_and_dismissing_does_not() {
     let e = env();
     let a = finding_card(&e, "Bug A");
     let b = finding_card(&e, "Bug B");
-    let v = json(&kiln(
-        &e,
-        &["cards", "resolve", &a[..12], "accept", "--json"],
-    ));
+    let v = json(&kiln(&e, &["cards", "resolve", &a, "accept", "--json"]));
     assert_eq!(v["resolved"]["option"], "accept");
     assert_eq!(v["delivery"]["status"], "pending");
     assert_eq!(v["delivery"]["session"], S);
