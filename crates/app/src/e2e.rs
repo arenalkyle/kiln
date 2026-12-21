@@ -1,0 +1,349 @@
+//! Headless end-to-end tests: the real `AppView` in GPUI's `HeadlessAppContext` (no window is
+//! shown), driven by keystrokes and view methods, with screenshots compared to baselines.
+//!
+//! What GPUI 0.3.0 offers per OS:
+//! - macOS (Metal) and Linux (wgpu): screenshots are compared with `crates/app/e2e/<os>/`.
+//! - Windows: no headless renderer in `gpui_platform`. The wgpu one is used when the machine
+//!   has Vulkan or GL, only to write PNGs; its output depends on the GPU, so nothing is compared.
+//!
+//! PNGs of the last run are in `target/e2e/out/`. `KILN_E2E_BLESS=1` writes the baselines
+//! (refused when `CI` is set). `--smoke` stays: it is the only check of real windows.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyWindowHandle, App, AppContext, Entity, Focusable, HeadlessAppContext, Keystroke,
+    PlatformTextSystem, px, size,
+};
+use gpui_component::{Root, Theme, ThemeMode};
+use image::RgbaImage;
+use kiln_core::ticket::{Priority, Ticket};
+use kiln_core::{Dirs, Settings, Workspace};
+
+use crate::app::{AppView, ScreenKind};
+
+/// Real time a condition may take (watcher threads and shells are real).
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(target_os = "macos")]
+fn text_system() -> Arc<dyn PlatformTextSystem> {
+    Arc::new(gpui_platform_apple::AppleTextSystem::new())
+}
+
+#[cfg(target_os = "linux")]
+fn text_system() -> Arc<dyn PlatformTextSystem> {
+    gpui_platform::current_platform(true).text_system()
+}
+
+#[cfg(windows)]
+fn text_system() -> Arc<dyn PlatformTextSystem> {
+    Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("Segoe UI"))
+}
+
+/// The renderer for screenshots; `None` only on a Windows machine without Vulkan or GL.
+fn renderer() -> anyhow::Result<Option<Box<dyn gpui::PlatformHeadlessRenderer>>> {
+    #[cfg(windows)]
+    {
+        Ok(gpui_renderer_wgpu::WgpuHeadlessRenderer::new()
+            .map(|r| Box::new(r) as Box<dyn gpui::PlatformHeadlessRenderer>)
+            .ok())
+    }
+    #[cfg(not(windows))]
+    {
+        gpui_platform::current_headless_renderer()
+    }
+}
+
+struct Harness {
+    cx: HeadlessAppContext,
+    window: AnyWindowHandle,
+    view: Entity<AppView>,
+    dirs: Dirs,
+    /// Relative to the package dir (the tests' working dir), so that paths shown in the UI are
+    /// the same on every machine.
+    root: PathBuf,
+    /// Screenshot mismatches, reported by [`Harness::finish`] so that one run writes every PNG.
+    mismatches: Vec<String>,
+}
+
+impl Harness {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from("../../target/e2e").join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("scratch dir");
+        let dirs = Dirs::new(root.join("config"), root.join("data"));
+
+        let mut cx = HeadlessAppContext::with_platform(text_system(), Arc::new(()), renderer);
+        cx.allow_parking();
+        cx.update(crate::init_app);
+        let slot = Rc::new(RefCell::new(None));
+        let (out, app_dirs) = (slot.clone(), dirs.clone());
+        let window = cx
+            .open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+                Theme::change(ThemeMode::Dark, Some(window), cx);
+                let view = cx.new(|cx| AppView::new(app_dirs, window, cx));
+                *out.borrow_mut() = Some(view.clone());
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .expect("headless window");
+        let view = slot.borrow_mut().take().expect("root view");
+        let mut this = Self {
+            cx,
+            window: window.into(),
+            view,
+            dirs,
+            root,
+            mismatches: Vec::new(),
+        };
+        this.settle();
+        this
+    }
+
+    fn update<R>(&mut self, f: impl FnOnce(&mut gpui::Window, &mut App) -> R) -> R {
+        self.cx
+            .update_window(self.window, |_, window, cx| f(window, cx))
+            .expect("window is open")
+    }
+
+    /// Runs due tasks and draws a frame.
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.update(|window, cx| window.draw(cx).clear(cx));
+        self.cx.run_until_parked();
+    }
+
+    fn wait_for(&mut self, what: &str, mut ok: impl FnMut(&mut Self) -> bool) {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            self.settle();
+            if ok(self) {
+                return;
+            }
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.cx.advance_clock(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn press(&mut self, key: &'static str) {
+        let key = Keystroke::parse(key).expect("keystroke");
+        self.update(|window, cx| window.dispatch_keystroke(key, cx));
+        self.settle();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            let key = Keystroke {
+                key: if c == ' ' {
+                    "space".to_owned()
+                } else {
+                    c.to_string()
+                },
+                key_char: Some(c.to_string()),
+                ..Default::default()
+            };
+            self.update(|window, cx| window.dispatch_keystroke(key, cx));
+        }
+        self.settle();
+    }
+
+    fn screen(&mut self) -> ScreenKind {
+        self.view.clone().read_with(&self.cx, |v, _| v.screen())
+    }
+
+    /// First run to the main screen over a new Workspace, with the start-up shell closed (its
+    /// output differs from run to run).
+    fn open_workspace(&mut self) -> Workspace {
+        let folder = self.root.join("ws");
+        fs::create_dir_all(&folder).expect("workspace folder");
+        let ws = Workspace::init(&folder, "kiln").expect("init Workspace");
+        let (view, opened) = (self.view.clone(), ws.clone());
+        self.update(|window, cx| {
+            view.update(cx, |v, cx| v.workspace_opened(opened, window, cx));
+        });
+        let area = self
+            .view
+            .read_with(&self.cx, |v, _| v.terminals().cloned())
+            .expect("terminal area");
+        self.wait_for("the start-up shell", |h| {
+            area.read_with(&h.cx, |a, _| a.summary().alive == 1)
+        });
+        self.cx
+            .update(|cx| area.update(cx, |a, cx| a.close_all(cx)));
+        self.wait_for("the shell to close", |h| {
+            area.read_with(&h.cx, |a, _| a.summary().terminals == 0)
+        });
+        ws
+    }
+
+    /// Focuses the root view, as a click on the header would: app-wide key bindings apply only
+    /// while something inside it has focus.
+    fn focus_app(&mut self) {
+        let view = self.view.clone();
+        self.update(|window, cx| {
+            let focus = view.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        self.settle();
+    }
+
+    /// Writes `target/e2e/out/<name>.png` and, off Windows, compares it with the baseline.
+    fn screenshot(&mut self, name: &str) {
+        self.update(|window, cx| {
+            window.blur(cx);
+            window.refresh();
+        });
+        // Let transitions finish.
+        self.cx.advance_clock(Duration::from_secs(2));
+        self.settle();
+        let first = match self.cx.capture_screenshot(self.window) {
+            Ok(image) => image,
+            Err(e) if cfg!(windows) => {
+                println!("screenshot {name} skipped: {e:#}");
+                return;
+            }
+            Err(e) => panic!("screenshot {name}: {e:#}"),
+        };
+        self.settle();
+        let second = self.cx.capture_screenshot(self.window).expect("screenshot");
+        assert!(first == second, "{name}: two captures of one frame differ");
+        self.mismatches.extend(check_image(name, &first).err());
+    }
+
+    /// Every test that takes screenshots ends with this.
+    fn finish(self) {
+        assert!(self.mismatches.is_empty(), "{}", self.mismatches.join("\n"));
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        let view = self.view.clone();
+        if let Some(area) = view.read_with(&self.cx, |v, _| v.terminals().cloned()) {
+            self.cx
+                .update(|cx| area.update(cx, |a, cx| a.close_all(cx)));
+        }
+    }
+}
+
+fn check_image(name: &str, image: &RgbaImage) -> Result<(), String> {
+    let file = format!("{name}.png");
+    let out = Path::new("../../target/e2e/out");
+    fs::create_dir_all(out).expect("output dir");
+    image.save(out.join(&file)).expect("save screenshot");
+    if cfg!(windows) {
+        return Ok(());
+    }
+    let dir = Path::new("e2e").join(std::env::consts::OS);
+    let baseline = dir.join(&file);
+    if std::env::var_os("KILN_E2E_BLESS").is_some() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "baselines are never written in CI"
+        );
+        fs::create_dir_all(&dir).expect("baseline dir");
+        image.save(&baseline).expect("save baseline");
+        return Ok(());
+    }
+    let expected = image::open(&baseline)
+        .map_err(|e| {
+            format!(
+                "no baseline {} ({e}); review target/e2e/out/{file} and add it",
+                baseline.display()
+            )
+        })?
+        .to_rgba8();
+    if expected.dimensions() != image.dimensions() {
+        return Err(format!("{name}: size differs from {}", baseline.display()));
+    }
+    let differing = expected
+        .pixels()
+        .zip(image.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    if differing != 0 {
+        return Err(format!(
+            "{name}: {differing} pixels differ from {}; see target/e2e/out/{file}",
+            baseline.display()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn first_run_to_main_screen() {
+    let mut h = Harness::new("first-run");
+    assert_eq!(h.screen(), ScreenKind::FirstRun);
+    h.screenshot("first-run");
+
+    let ws = h.open_workspace();
+    assert_eq!(h.screen(), ScreenKind::Main);
+    let saved = Settings::load_from(&h.dirs).expect("settings");
+    assert_eq!(saved.workspace_path.as_deref(), Some(ws.root()));
+    h.screenshot("main-empty");
+    h.finish();
+}
+
+#[test]
+fn settings_open_by_keystroke_and_save() {
+    let mut h = Harness::new("settings");
+    h.open_workspace();
+    h.focus_app();
+    h.press(crate::SETTINGS_KEY);
+    assert_eq!(h.screen(), ScreenKind::Settings);
+    h.screenshot("settings");
+
+    let settings = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            s.set_agent_command("my-agent --fast", window, cx);
+            s.save(cx);
+        });
+    });
+    h.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    let saved = Settings::load_from(&h.dirs).expect("settings");
+    assert_eq!(saved.agent_command, "my-agent --fast");
+    h.finish();
+}
+
+#[test]
+fn quick_create_a_ticket_by_typing() {
+    let mut h = Harness::new("quick-create");
+    let ws = h.open_workspace();
+    let sidebar = h
+        .view
+        .read_with(&h.cx, |v, _| v.sidebar().cloned())
+        .expect("sidebar");
+    h.wait_for("the sidebar to load", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.loaded())
+    });
+    let new_ticket = if cfg!(target_os = "macos") {
+        "cmd-n"
+    } else {
+        "ctrl-shift-n"
+    };
+    h.focus_app();
+    h.press(new_ticket);
+    h.type_text("Fix login #auth !high");
+    h.press("enter");
+    h.wait_for("the new row", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.groups().ready.len() == 1)
+    });
+    let id = sidebar
+        .read_with(&h.cx, |s, _| s.selected().map(str::to_owned))
+        .expect("the new ticket is selected");
+    let ticket = Ticket::read(&ws.tickets_dir().join(format!("{id}.md"))).expect("ticket file");
+    assert_eq!(ticket.title, "Fix login");
+    assert_eq!(ticket.labels, ["auth"]);
+    assert_eq!(ticket.priority, Some(Priority::High));
+    h.screenshot("quick-create");
+    h.finish();
+}

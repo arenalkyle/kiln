@@ -8,6 +8,8 @@ mod chips;
 mod diff_panel;
 mod diff_view;
 mod doc_view;
+#[cfg(test)]
+mod e2e;
 mod first_run;
 mod markdown;
 mod settings_view;
@@ -35,6 +37,15 @@ use crate::app::{AppView, OpenSettings};
 const SETTINGS_KEY: &str = "cmd-,";
 #[cfg(not(target_os = "macos"))]
 const SETTINGS_KEY: &str = "ctrl-,";
+
+/// App-wide setup shared by `main` and the headless tests (`e2e`).
+fn init_app(cx: &mut App) {
+    gpui_component::init(cx);
+    cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
+    terminal_area::bind_keys(cx);
+    sidebar::bind_keys(cx);
+    cards_panel::bind_keys(cx);
+}
 
 fn main() {
     // The HTML helper: a webview window in its own process, never reaching GPUI (ADR-0003).
@@ -75,11 +86,7 @@ fn main() {
         });
     }
     application().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
-        terminal_area::bind_keys(cx);
-        sidebar::bind_keys(cx);
-        cards_panel::bind_keys(cx);
+        init_app(cx);
         let bounds = if scenario.is_some() {
             smoke::window_bounds(&args)
         } else {
