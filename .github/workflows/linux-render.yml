@@ -45,5 +45,5 @@ jobs:
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
-          RUST_LOG: debug,naga=warn,cosmic_text=info,calloop=trace
-        run: timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | cut -c1-260 | head -150
+          RUST_LOG: debug,naga=warn,cosmic_text=info,calloop=info
+        run: timeout 90 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | grep -v calloop | cut -c1-260 | head -120
