@@ -74,3 +74,18 @@ jobs:
         env:
           RUST_LOG: debug,wgpu_core=info,wgpu_hal=info,naga=warn,cosmic_text=info
         run: timeout 100 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/kiln-spike --smoke 2>&1 | grep -v "^\s*$" | head -150
+
+      - name: "E5 stack dump of stuck smoke"
+        continue-on-error: true
+        env:
+          RUST_LOG: info
+        run: |
+          sudo apt-get install -y --no-install-recommends gdb >/dev/null
+          cat > /tmp/run.sh <<'EOS'
+          ./target/debug/kiln-spike --smoke &
+          P=$!
+          sleep 10
+          gdb -p $P -batch -ex "thread apply all bt 25" 2>&1 | grep -v "^\[New\|warning" | head -250
+          kill $P
+          EOS
+          timeout 100 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/run.sh
