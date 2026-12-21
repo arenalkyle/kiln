@@ -33,10 +33,10 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 ## Commands (workspace root; workspace created in 2.1)
 
 - `cargo build --workspace`
-- `cargo test --workspace`
+- `cargo nextest run --workspace` (install: `cargo install --locked cargo-nextest`; hung tests are killed, no retries, `.config/nextest.toml`); doctests, which nextest skips: `cargo test --workspace --doc`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo fmt --all --check`
-- GUI smoke: run the app with `--smoke`. CI matrix (windows, macos, ubuntu) must be green.
+- GUI smoke: run the app with `--smoke` (all scenarios, in parallel processes; `--smoke-scenario <name>` for one, `crates/app/src/smoke/`). CI matrix (windows, macos, ubuntu) must be green.
 - `spike/` is a standalone throwaway reference crate, excluded from the workspace. Do not add it to workspace members or depend on it.
 
 ## Testing

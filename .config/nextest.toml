@@ -1,0 +1,9 @@
+# cargo-nextest (CI pins the version in .github/workflows/ci.yml).
+[profile.default]
+# A failing test fails the run: retries would hide flaky tests.
+retries = 0
+# Report a test as SLOW every 30 s and kill it (and fail) at 90 s, so a hung test cannot hang
+# the run.
+slow-timeout = { period = "30s", terminate-after = 3, grace-period = "5s" }
+# One run reports every failure.
+fail-fast = false

@@ -53,10 +53,19 @@ jobs:
       - name: build
         run: cargo build --workspace
 
-      - name: test
-        run: cargo test --workspace
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest@0.9.154
 
-      # The smoke run opens a real GPUI window. Windows and macOS runners have a desktop
+      # Settings, hung-test kill and no retries: .config/nextest.toml.
+      - name: test
+        run: cargo nextest run --workspace
+
+      # nextest does not run doctests.
+      - name: doctests
+        run: cargo test --workspace --doc
+
+      # The smoke run opens real GPUI windows, one process per scenario, several at a time. Windows and macOS runners have a desktop
       # session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
       - name: smoke (windows, macos)
         if: runner.os != 'Linux'
