@@ -266,7 +266,7 @@ impl Session {
             .name("kiln-cdp".into())
             .spawn(move || {
                 if let Err(e) = run(&ws_url, &url, rx, wake_tx, &sh) {
-                    log::error!("cdp session ended: {e:#}");
+                    log::debug!("cdp session ended: {e:#}");
                     *sh.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
                 }
             })?;

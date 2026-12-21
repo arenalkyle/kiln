@@ -29,3 +29,33 @@ Setup: `cd spike && cargo run --release`. A window opens with one shell tab. Sho
 | 7 Detach mid-stream and re-dock | | | |
 | 8 CJK and emoji glyph width | | | |
 | 9 Keyboard | | | |
+
+## 1.2 Cards, webview, screencast
+
+Setup: `cd spike && cargo run --release`. The tab strip has buttons "Cards", "Browser" and "Open HTML...". CLI equivalents: `--cards`, `--browser [url]` (add `--headed` or `KILN_HEADED=1` for a visible browser), `--html <file>`. A Chromium-family browser is found via `KILN_CHROME` or the usual install paths per OS. Use a sample HTML file with a button, a text field and a scrolling body.
+
+1. **Card rendering.** Click "Cards". Pass: a Decision card (title, body with bold, italic, inline code, a styled link, a bullet list and a numbered list, "Accept" and "Dismiss" buttons) and an Info card (heading, paragraph, fenced code block in a monospace box with a border, bullets, a rule) render without overlapping, clipped or unstyled text; wrapping follows the window width when you resize it.
+2. **Decision buttons.** Click "Accept", then "Dismiss". Pass: the label "Last action: accepted/dismissed" updates and the terminal that started the app prints `decision card: ...`.
+3. **Expand toggle.** On the Info card click "Show full text", then "Collapse". Pass: the condensed card (heading and first paragraph, no code block) grows to the full text and shrinks back; the button label switches between the two.
+4. **HTML webview opens and is interactive.** Click "Open HTML..." (or run with `--html file.html`) and pick the sample file. Pass: a separate window opens with the page rendered; the button responds to clicks, the text field takes typing, the body scrolls with the wheel, and closing the window ends its process.
+5. **Webview is lazy.** Before step 4, with only the main window open, check the process list (Task Manager / Activity Monitor / `ps`): there is no `msedgewebview2` (Windows), no `com.apple.WebKit.*` child of kiln (macOS), no `WebKitWebProcess` (Linux). Pass: none of those exist until "Open HTML..." is used.
+6. **Screencast streams smoothly.** Click "Browser" (opens the demo page; or run `--browser https://example.com`). Pass: within a few seconds the page appears in the panel, scrolling a long page (take over, wheel) and a CSS animation (for example `--browser https://www.testufo.com`) look smooth with no tearing and no lag over about half a second; the footer frame counter keeps rising; the page keeps its aspect ratio (letterboxed) when you resize the window.
+7. **Take-over input.** Click "Take over", then on the demo page click "Click me" and type in the input field. Pass: the page title changes to `clicked` (visible in the headed browser, or the button visibly reacts), typed characters, Backspace, Enter and arrow keys appear in the field, mouse hover effects follow the pointer, and the wheel scrolls the page. Click "Take over" again: input is no longer forwarded.
+8. **Browser gone after close.** Note the browser pid in the panel footer, close the panel window (and, separately, quit the app with the main window X). Pass: no `chrome`/`msedge`/`chromium` process whose command line contains `kiln-spike-chrome` remains (Windows: `Get-CimInstance Win32_Process | ? CommandLine -match kiln-spike-chrome`; macOS/Linux: `pgrep -fl kiln-spike-chrome`), and the temp profile folder is gone or removable.
+9. **Headed fallback.** Run `cargo run --release -- --browser --headed`. Pass: a visible browser window opens, and the panel streams it; closing the panel closes that window.
+10. **Smoke.** `cargo run --release -- --smoke` exits 0 and prints `ok:` lines for cards, screencast frames, click, browser killed and webview.
+
+### 1.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Card rendering | | | |
+| 2 Decision buttons | | | |
+| 3 Expand toggle | | | |
+| 4 HTML webview interactive | | | |
+| 5 Webview lazy | | | |
+| 6 Screencast smooth | | | |
+| 7 Take-over input | | | |
+| 8 Browser gone after close | | | |
+| 9 Headed fallback | | | |
+| 10 Smoke | | | |

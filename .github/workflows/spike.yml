@@ -42,7 +42,7 @@ jobs:
             libvulkan-dev libssl-dev libzstd-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
-            xvfb mesa-vulkan-drivers libvulkan1
+            xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools
 
       - name: Toolchain from rust-toolchain.toml
         shell: bash
@@ -77,4 +77,8 @@ jobs:
       - name: smoke (linux, xvfb)
         if: runner.os == 'Linux'
         continue-on-error: true
-        run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo run -- --smoke
+        env:
+          RUST_LOG: info,gpui=debug,gpui_platform=debug,gpui_linux=debug,wgpu=info
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" bash -c 'vulkaninfo --summary 2>&1 | head -30; cargo run -- --smoke' 2>&1 | tail -80
+          exit ${PIPESTATUS[0]}
