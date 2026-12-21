@@ -46,6 +46,22 @@ a = "    let is_set ="
 assert a in s
 s = s.replace(a, '    eprintln!("DBG select_backend wayland={:?} x11={:?}", environment.wayland_display, environment.x11_display);\n    ' + a.lstrip(), 1)
 open(f, 'w').write(s)
+
+f = '/tmp/gpl/src/linux/x11/client.rs'
+s = open(f).read()
+a = "        let this = self.0.borrow().this.clone();\n        let xcb_connection = self.0.borrow().xcb_connection.clone();\n"
+assert a in s
+s = s.replace(a, '        eprintln!("DBG register_sources");\n' + a, 1)
+a = "                    move |_readiness, _, _| {\n                        if let Some(client) = this.get_client() {"
+assert a in s
+s = s.replace(a, "                    move |_readiness, _, _| {\n                        eprintln!(\"DBG x11 fd readable\");\n                        if let Some(client) = this.get_client() {", 1)
+a = "        state.common.borrow_mut().after_runnable = None;\n"
+assert a in s
+s = s.replace(a, '        eprintln!("DBG X11Connection dropped");\n' + a, 1)
+a = "        common.borrow_mut().after_runnable = Some(Rc::new(move || {\n"
+assert a in s
+s = s.replace(a, a + '            eprintln!("DBG after_runnable");\n', 1)
+open(f, 'w').write(s)
 EOP
 python3 /tmp/patch.py || exit 1
 grep -c DBG /tmp/gpl/src/linux/x11/client.rs /tmp/gpui/src/window.rs
