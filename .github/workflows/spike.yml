@@ -42,7 +42,7 @@ jobs:
             libvulkan-dev libssl-dev libzstd-dev \
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
-            xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools
+            xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools openbox
 
       - name: Toolchain from rust-toolchain.toml
         shell: bash
@@ -78,10 +78,10 @@ jobs:
         if: runner.os == 'Linux'
         continue-on-error: true
         env:
-          RUST_LOG: info,gpui=debug,gpui_platform=debug,gpui_platform_linux=debug,gpui_wgpu=debug,wgpu=debug,wgpu_hal=debug
+          RUST_LOG: debug
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           ls /usr/share/vulkan/icd.d/ || true
-          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" bash -c 'vulkaninfo --summary 2>&1 | grep -iE "deviceName|driverName|GPU[0-9]" ; cargo run -- --smoke' 2>&1 | tail -60
+          xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX" bash -c '(openbox &) ; sleep 2; cargo run -- --smoke 2>&1 | grep -vE "cosmic_text|fontdb|naga" | tail -70' 2>&1 | tail -60
           exit ${PIPESTATUS[0]}
