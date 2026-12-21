@@ -36,60 +36,44 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spike
-      - run: cargo build --example hello --bin kiln-spike
-      - name: vulkaninfo
-        continue-on-error: true
-        run: vulkaninfo --summary | head -40
-
-      - name: "E12 gdb breakpoints on x11 refresh path"
+      - name: "E13 patched gpui with debug eprintln"
         continue-on-error: true
         env:
           HELLO_ANIM: "1"
         run: |
-          sudo apt-get install -y --no-install-recommends gdb >/dev/null
-          cat > /tmp/cmds.gdb <<'EOS'
-          set pagination off
-          set breakpoint pending on
-          set auto-load safe-path /
-          rbreak update_refresh_loop
-          commands
-          silent
-          printf "BP update_refresh_loop\n"
-          continue
-          end
-          rbreak start_refresh_loop
-          commands
-          silent
-          printf "BP start_refresh_loop\n"
-          continue
-          end
-          rbreak handle_visibility_changed
-          commands
-          silent
-          printf "BP handle_visibility_changed\n"
-          continue
-          end
-          rbreak X11WindowStatePtr::refresh
-          commands
-          silent
-          printf "BP window.refresh\n"
-          continue
-          end
-          rbreak X11WindowStatePtr::set_visibility
-          commands
-          silent
-          printf "BP set_visibility\n"
-          continue
-          end
-          rbreak WgpuRenderer::draw
-          commands
-          silent
-          printf "BP wgpu draw\n"
-          continue
-          end
-          run
-          EOS
-          cat > /tmp/g.sh <<'EOS'
-          timeout 60 gdb -batch -x /tmp/cmds.gdb ./target/debug/examples/hello > /tmp/gdb.out 2>&1; cat /tmp/gdb.out | cut -c1-250; grep -a "^BP\|HELLO\|rror\|panick" /tmp/gdb.out | cut -c1-200 | sort | uniq -c | sort -rn | head -40; wc -l /tmp/gdb.out
-          EOS
-          xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/g.sh
+          cargo fetch
+          R=$(ls -d ~/.cargo/registry/src/*/ | head -1)
+          cp -r ${R}gpui_platform_linux-0.3.0 /tmp/gpl
+          cp -r ${R}gpui-0.3.0 /tmp/gpui
+          python3 - <<'EOP'
+          import re
+          f='/tmp/gpl/src/linux/x11/client.rs'
+          s=open(f).read()
+          s=s.replace("let is_visible = window_ref.visibility().is_visible();","let is_visible = window_ref.visibility().is_visible(); eprintln!(\"DBG update_refresh_loop visible={is_visible} state={}\", match &window_ref.refresh_state { None=>\"none\", Some(RefreshState::Hidden{..})=>\"hidden\", _=>\"periodic\"});",1)
+          s=s.replace("                            window.refresh(RequestFrameOptions {
+                                require_presentation: false,","                            eprintln!(\"DBG timer refresh\");
+                            window.refresh(RequestFrameOptions {
+                                require_presentation: false,",1)
+          s=s.replace("                if let Some(window) = window {
+                    window.refresh(RequestFrameOptions {
+                        require_presentation: true,","                eprintln!(\"DBG expose refresh mapped={}\", window.is_some());
+                if let Some(window) = window {
+                    window.refresh(RequestFrameOptions {
+                        require_presentation: true,",1)
+          open(f,'w').write(s)
+          f='/tmp/gpui/src/window.rs'
+          s=open(f).read()
+          s=s.replace("                let should_draw = invalidator.is_dirty() || force_render;","                let should_draw = invalidator.is_dirty() || force_render;
+                eprintln!(\"DBG frame req: should_draw={should_draw} dirty={} presentreq={} active={}\", invalidator.is_dirty(), request_frame_options.require_presentation, active.get());",1)
+          s=s.replace("                if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {","                if has_frame_demand && frame_pacer.should_defer(now, min_frame_interval) {
+                    eprintln!(\"DBG deferred interval={:?}\", min_frame_interval);",1)
+          open(f,'w').write(s)
+          EOP
+          grep -c DBG /tmp/gpl/src/linux/x11/client.rs /tmp/gpui/src/window.rs
+          printf '
+[patch.crates-io]
+gpui_platform_linux = { path = "/tmp/gpl" }
+gpui = { path = "/tmp/gpui" }
+' >> Cargo.toml
+          cargo build --example hello 2>&1 | tail -3
+          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello > /tmp/out.txt 2>&1; sort /tmp/out.txt | uniq -c | sort -rn | head -30
