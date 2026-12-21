@@ -51,37 +51,37 @@ jobs:
           set pagination off
           set breakpoint pending on
           set auto-load safe-path /
-          rbreak ^gpui_platform_linux::linux::x11::client::.*update_refresh_loop
+          rbreak update_refresh_loop
           commands
           silent
           printf "BP update_refresh_loop\n"
           continue
           end
-          rbreak ^gpui_platform_linux::linux::x11::client::.*start_refresh_loop
+          rbreak start_refresh_loop
           commands
           silent
           printf "BP start_refresh_loop\n"
           continue
           end
-          rbreak ^gpui_platform_linux::linux::x11::client::handle_visibility_changed
+          rbreak handle_visibility_changed
           commands
           silent
           printf "BP handle_visibility_changed\n"
           continue
           end
-          rbreak ^gpui_platform_linux::linux::x11::window::.*X11WindowStatePtr::refresh
+          rbreak X11WindowStatePtr::refresh
           commands
           silent
           printf "BP window.refresh\n"
           continue
           end
-          rbreak ^gpui_platform_linux::linux::x11::window::.*set_visibility
+          rbreak X11WindowStatePtr::set_visibility
           commands
           silent
           printf "BP set_visibility\n"
           continue
           end
-          rbreak ^gpui_renderer_wgpu::.*::draw
+          rbreak WgpuRenderer::draw
           commands
           silent
           printf "BP wgpu draw\n"
