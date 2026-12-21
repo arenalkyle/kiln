@@ -152,7 +152,7 @@ After a git sync two files can claim the same Ticket ID (the `id` key, or the fi
 
 The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR` overrides the data folder; `<hash>` is a 64-bit FNV-1a hash of the canonical Workspace path, one file per Workspace). It is derived data: deleting it loses nothing.
 
-- Schema version 2. Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
+- Schema version 3 (3 added `sessions.pid`; a version 2 index is migrated in place, keeping its read offsets). Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
 - Schema version mismatch, a failed integrity check, or a file that is not a database: the file is deleted and recreated, and the next `sync` re-reads every Ticket file.
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
@@ -176,13 +176,15 @@ Hook line, written by `kiln-hook` (one `write` of one whole line):
 Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload`:
 
 ```json
-{"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix"}}
+{"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix","pid":4242}}
 ```
 
-- `session_started`: written before the terminal is spawned. `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`.
+- `session_started`: written before the terminal is spawned. `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2).
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `start_failed`: `{"type":"start_failed","error":"..."}`.
+- `session_rebound`: `{"type":"session_rebound","binding":{"kind":"ticket","id":"kiln-3"}}`. The Session's binding becomes `binding` (same shapes as in `session_started`). Written when a drift card is resolved with `rebind` or `discovered`; folding the log in order gives the same binding after an index rebuild.
+- `session_ended`: `{"type":"session_ended","reason":"stale"}`. Written by Kiln when it ends a Session on its own (see Sessions, "stale"); the Session is `ended` with that reason.
 
 ### Agent settings file
 
@@ -194,6 +196,18 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 
 It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
 
+### Primer file
+
+Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description>` per `scripts/*.md` (description from its frontmatter, omitted when the folder is empty); `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
+
+At `SessionStart` (matched by `"hook_event_name":"SessionStart"` in the payload) `kiln-hook`, after spooling the event, prints one line to stdout, the Claude Code shape for added context, and exits 0 as always:
+
+```json
+{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"<the Primer, JSON-escaped>"}}
+```
+
+No other event prints. A missing or blank Primer file prints nothing; it is read up to 64 KiB.
+
 ### Sessions
 
 A Session is one agent run in one terminal, bound to exactly one of a Ticket, an External ticket or Scratch. States:
@@ -202,11 +216,27 @@ A Session is one agent run in one terminal, bound to exactly one of a Ticket, an
 | --- | --- |
 | `starting` | `session_started` is logged. |
 | `running` | the first hook event arrives. |
-| `ended` | the main agent's `SessionEnd` event, `start_failed`, or `terminal_exited`, whichever comes first (an exit code arriving later is still recorded). |
+| `ended` | the main agent's `SessionEnd` event, `start_failed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
 
-Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. Later prompts never rebind; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
+Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. A `session_rebound` line changes the binding at that point in the log. Later prompts never rebind a Scratch Session that already has one; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
+
+Stale: a Session that is not `ended` is ended with reason `stale` on a sync (a `session_ended` line is appended, so a rebuild agrees) when either its Kiln process (`pid` of `session_started`, not the syncing process itself) is no longer running, or the syncing process is the Kiln app that started it, the Session's terminal no longer exists in that app, and its log file has not been written for 10 minutes. The CLI never applies the terminal part, since it has no terminals. A rebuild (`rebuild_sessions`) never ends Sessions as stale.
+
+Drift: for a Session bound to Ticket A or an External ticket (never Scratch) core looks at main-agent events when it ingests them (sub-agent events never count): a `UserPromptSubmit` whose text names a different existing Workspace Ticket (`<prefix>-<n>[.<n>...]`) or External ticket and not A; the git branch (`git rev-parse --abbrev-ref HEAD` in `cwd`, 2 s limit, checked once per sync that saw a `Stop`) when it differs from the branch at start and names another ticket and not A; a `PreToolUse` `Bash` command that runs `kiln update`, `kiln comment` or `kiln close` on another existing Ticket. Each raises a Decision card (see Cards), never blocks the agent, and is raised at most once per (Session, other ticket) while a card for it is open or was resolved with `keep`. A rebuild raises no cards.
 
 Index tables (derived, rebuilt from the logs): `sessions` (one row per Session of any Workspace, with its `workspace` key and the counters shown by `kiln session show`) and `session_files` (per log: byte offset read so far, and whether the log belongs to another Workspace). `sync_sessions` reads only the bytes after the stored offset, and drops rows whose log is gone. Detection depends on the Settings prefixes at the time a prompt is read; rebuilding applies the current ones.
+
+## Cards
+
+Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN_DATA_DIR` overrides the data folder), shared by all Workspaces (each card names its own). Append-only JSON lines, UTF-8, `\n`-terminated; every record has `"v":1`, `"ts"` (RFC 3339 UTC, milliseconds) and `"type"`. Readers skip and count lines that are not valid records or carry another `v`, ignore an unfinished last line, and ignore a resolution of an unknown card; the first resolution of a card wins.
+
+```json
+{"v":1,"ts":"2026-12-21T10:00:00.000Z","type":"card_created","card":{"id":"01a297f1437c943970f2","kind":"decision","title":"Session 01a297f1437c may be working on kiln-2 instead of kiln-1","body_md":"...","options":[{"key":"rebind","label":"Switch this Session to kiln-2"},{"key":"keep","label":"..."}],"session":"01a2...","ticket":"kiln-1","workspace":"/canonical/workspace","meta":{"type":"drift","from":{"kind":"ticket","id":"kiln-1"},"other":{"kind":"ticket","id":"kiln-2"},"source":"prompt","hint":"first line of the prompt"},"created":"2026-12-21T10:00:00.000Z"}}
+{"v":1,"ts":"2026-12-21T10:05:00.000Z","type":"card_resolved","id":"01a297f1437c943970f2","option":"rebind"}
+```
+
+- `kind`: `decision` (needs a call) or `info`. `session` and `ticket` may be `null`. `meta` is opaque to the store (`null` when unused).
+- Drift cards (`meta.type` `drift`) offer `rebind` (append `session_rebound` to the Session's log with the other ticket), `keep` (no log line; no further drift cards for that ticket in that Session) and `discovered` (create a Ticket whose title is the first line of the prompt, at most 80 characters, with `discovered_from` the bound Ticket when it is a Workspace Ticket, then `session_rebound` to it). `meta.source` is `prompt`, `branch` or `command`; `hint` is the prompt's first line, the branch or the command. The side effect runs first and the `card_resolved` line is written after it, so a crash in between leaves the card open.
 
 ## Layout files
 

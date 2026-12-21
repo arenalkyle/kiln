@@ -185,3 +185,31 @@ Setup: `cargo build --workspace` (so `kiln-hook` sits next to `kiln-desktop`), t
 | 4 External ticket from a branch | | | |
 | 5 Exit without SessionEnd | | | |
 | 6 Smoke | | | |
+
+## 5.2 Primer, drift cards and stale Sessions
+
+Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. A Workspace is open, `claude` is installed and logged in, and it has two Tickets (`kiln create "first"`, `kiln create "second"`). Optionally put `scripts/deploy.md` in the Workspace with `description: Ship to staging` in its frontmatter.
+
+1. **Primer reaches Claude Code.** Click "New Session...", type the first Ticket's ID, Start. In the Claude Code TUI ask "What Ticket are you working on? Which Scripts exist?". Pass: it names the Ticket (ID and title), mentions the Script if you made one, and `<local app data>/primers/<session id>.md` exists. Run `/clear`: the Primer is injected again (the hook runs at every `SessionStart`).
+2. **Scratch and External Primers.** Start a Scratch Session and ask what it knows: it should say it is a Scratch Session. Start another Scratch Session whose first prompt is `look at UX-5` with a `UX` prefix in Settings: after the Session binds, the tab title changes from "Scratch" to `UX-5` within a few seconds.
+3. **Drift card from a prompt.** In the first Ticket's Session type `now please work on kiln-2`. Pass: within a few seconds the toolbar shows a "1 card" button; clicking it lists "Session <id> may be working on kiln-2 instead of kiln-1" with three buttons; the agent was not interrupted. Type another prompt naming kiln-2: still one card.
+4. **Resolve.** Click "Switch this Session to kiln-2": the card disappears, the tab title becomes `kiln-2`, `kiln session show <id>` shows the `ticket` binding `kiln-2`. Repeat with a new Session and "Keep ...": mention the other Ticket again, no new card. Repeat with "New Ticket discovered ...": `kiln list` shows a new Ticket whose title is the prompt's first line and whose `discovered_from` is the first Ticket; the tab shows the new ID.
+5. **CLI.** `kiln cards list`, `kiln cards show <id>`, `kiln cards resolve <id> keep` agree with the app (`--json` too).
+6. **Drift from a command and a branch.** In a Ticket Session make Claude run `kiln comment kiln-2 "x"`: a drift card appears. In a repository, switch to a branch like `feature/kiln-2-x` while a Ticket Session on kiln-1 runs, then let the agent finish a turn: a card appears after that turn.
+7. **Stale Sessions.** Start a Session, then kill the Kiln process from the task manager (not the tab). Start Kiln again and run `kiln session list`. Pass: the old Session is `ended` with reason `stale`.
+8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: Primer printed at SessionStart; drift card raised and resolved, Session <id> rebound to kiln-2`.
+9. **Real Claude (automated, opt-in).** `KILN_REAL_CLAUDE=1 cargo test -p kiln-hook --test real_claude -- --nocapture` prints a reply containing the Ticket ID.
+
+### 5.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Primer reaches Claude Code | | | |
+| 2 Scratch and External Primers | | | |
+| 3 Drift card from a prompt | | | |
+| 4 Resolve | | | |
+| 5 CLI | | | |
+| 6 Drift from a command and a branch | | | |
+| 7 Stale Sessions | | | |
+| 8 Smoke | | | |
+| 9 Real Claude | | | |

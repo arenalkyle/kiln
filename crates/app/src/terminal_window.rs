@@ -14,6 +14,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Sizable};
+use kiln_core::cards::Card;
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId, WindowRect};
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
@@ -41,6 +42,8 @@ struct Snap {
     name: Entity<InputState>,
     session_input: Entity<InputState>,
     session_prompt: bool,
+    cards: Vec<Card>,
+    cards_open: bool,
     notice: Option<String>,
 }
 
@@ -149,6 +152,8 @@ impl TerminalWindow {
             name: a.name_input().clone(),
             session_input: a.session_input().clone(),
             session_prompt: a.session_prompt_open(),
+            cards: a.cards().to_vec(),
+            cards_open: a.cards_open(),
             notice: a.notice().map(str::to_string),
             layout,
             labels,
@@ -228,6 +233,18 @@ impl TerminalWindow {
                     .label("Detach")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
             );
+        if !snap.cards.is_empty() {
+            bar = bar.child(
+                Button::new("term-cards")
+                    .small()
+                    .label(format!(
+                        "{} card{}",
+                        snap.cards.len(),
+                        if snap.cards.len() == 1 { "" } else { "s" }
+                    ))
+                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_cards(acx))),
+            );
+        }
         if snap.session_prompt {
             bar = bar
                 .child(div().w(px(220.0)).child(Input::new(&snap.session_input)))
@@ -287,6 +304,44 @@ impl TerminalWindow {
                 );
         }
         bar.into_any_element()
+    }
+
+    /// The open cards with one button per option (the full card UI comes later).
+    fn render_cards(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
+        let mut col = div()
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap_2()
+            .p_2()
+            .max_h(px(260.0))
+            .overflow_hidden()
+            .border_b_1()
+            .border_color(cx.theme().border);
+        for card in &snap.cards {
+            let mut row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().text_sm().child(card.title.clone()));
+            for option in &card.options {
+                let (id, key) = (card.id.clone(), option.key.clone());
+                row = row.child(
+                    Button::new(SharedString::from(format!(
+                        "card-{}-{}",
+                        card.id, option.key
+                    )))
+                    .small()
+                    .label(option.label.clone())
+                    .on_click(self.on::<ClickEvent>(move |a, _, acx| {
+                        a.resolve_card_option(&id, &key, acx);
+                    })),
+                );
+            }
+            col = col.child(row);
+        }
+        col.into_any_element()
     }
 
     fn render_node(
@@ -534,6 +589,9 @@ impl Render for TerminalWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(toolbar)
+            .children(
+                (snap.cards_open && !snap.cards.is_empty()).then(|| self.render_cards(&snap, cx)),
+            )
             .child(div().flex_1().min_h_0().child(tree));
         if let Some(n) = &snap.notice {
             col = col.child(

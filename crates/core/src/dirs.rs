@@ -62,6 +62,17 @@ impl Dirs {
         self.data.join("events")
     }
 
+    /// Primers written before a Session starts: `<session id>.md`, read by the hook at
+    /// `SessionStart`. See `docs/FORMATS.md`, "Primer file".
+    pub fn primers_dir(&self) -> PathBuf {
+        self.data.join("primers")
+    }
+
+    /// Cards store (append-only): see `docs/FORMATS.md`, "Cards".
+    pub fn cards_file(&self) -> PathBuf {
+        self.data.join("cards.jsonl")
+    }
+
     /// Kiln-generated agent files (the Claude Code `--settings` file).
     pub fn agent_dir(&self) -> PathBuf {
         self.data.join("agent")

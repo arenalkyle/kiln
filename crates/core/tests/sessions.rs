@@ -50,6 +50,7 @@ fn start(env: &Env, id: &str, binding: Binding, branch: Option<&str>) {
             cwd: env.ws.root().to_string_lossy().into_owned(),
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
+            pid: None,
         },
     );
 }
@@ -166,6 +167,7 @@ fn other_workspaces_and_foreign_logs_are_ignored() {
             cwd: "/x".into(),
             agent: "claude".into(),
             branch: None,
+            pid: None,
         },
     );
     // No started line first: not ours either.

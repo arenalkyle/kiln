@@ -77,14 +77,19 @@ fn exited_terminal_stays_readable_with_its_scrollback() {
     assert!(svc.is_empty());
 }
 
+/// The program, its arguments and its environment all come from the spec. The command goes in
+/// as an argument, not as keystrokes: typing into an interactive shell right after spawn races
+/// the shell's own start-up (job control and line editor set-up can reset or discard typed-ahead
+/// input), which made the earlier form of this test time out now and then on Linux.
 #[test]
 fn explicit_program_and_env_are_used() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::new();
-    let (program, args, cmd): (&str, &[&str], &[u8]) = if cfg!(windows) {
-        ("cmd.exe", &[], b"echo %KILN_TEST_VAR%\r")
+    // The program stays alive after printing, so its output is never lost to a fast exit.
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("cmd.exe", &["/k", "echo %KILN_TEST_VAR%"])
     } else {
-        ("sh", &[], b"echo $KILN_TEST_VAR\r")
+        ("sh", &["-c", "echo $KILN_TEST_VAR; sleep 60"])
     };
     let id = svc
         .spawn(SpawnSpec {
@@ -95,8 +100,14 @@ fn explicit_program_and_env_are_used() {
         })
         .unwrap();
     let t = svc.get(id).unwrap();
-    t.write(cmd);
-    assert!(t.wait_for(WAIT, |m| m.screen_has_line("from-env")));
+    assert!(
+        t.wait_for(WAIT, |m| m.screen_has_line("from-env")),
+        "no output; screen: {}",
+        t.with_model(|m| (0..6)
+            .map(|l| m.line_text(l))
+            .collect::<Vec<_>>()
+            .join(" | "))
+    );
     svc.close_all();
 }
 

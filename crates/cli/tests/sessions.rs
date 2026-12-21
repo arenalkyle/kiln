@@ -48,6 +48,7 @@ fn seed(e: &Env) {
         cwd: "/w".into(),
         agent: "claude".into(),
         branch: Some("main".into()),
+        pid: None,
     };
     append_line(&log, &kiln_line(id, ts, &started)).unwrap();
     for (sec, payload) in [

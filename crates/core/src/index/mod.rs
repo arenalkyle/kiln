@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub use query::{IndexedTicket, ListQuery};
 pub use service::IndexService;
-pub use sessions::SessionSyncReport;
+pub use sessions::{SessionSyncReport, SyncOptions};
 
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
@@ -22,7 +22,7 @@ use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
 /// Bump when the schema changes; an index with another version is deleted and rebuilt.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
 /// timestamp granularity would otherwise go unnoticed.
@@ -79,7 +79,8 @@ CREATE TABLE sessions (
     subagent_events INTEGER NOT NULL,
     prompts INTEGER NOT NULL,
     tools INTEGER NOT NULL,
-    skipped_lines INTEGER NOT NULL
+    skipped_lines INTEGER NOT NULL,
+    pid INTEGER
 );
 CREATE INDEX sessions_workspace ON sessions (workspace);
 CREATE TABLE session_files (
@@ -215,6 +216,15 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
             |r| r.get(0),
         )
         .optional()?;
+    if version.as_deref() == Some("2") {
+        // 5.2 added `sessions.pid`; keep the stored offsets so old logs are not re-read.
+        conn.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
+        conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [SCHEMA_VERSION.to_string()],
+        )?;
+        return Ok(conn);
+    }
     if version.as_deref() != Some(&SCHEMA_VERSION.to_string()) {
         return Err(Error::Index("schema version mismatch".to_owned()));
     }

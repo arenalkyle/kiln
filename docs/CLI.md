@@ -25,6 +25,9 @@
 | `session list [--json]` | This Workspace's Sessions, newest first. |
 | `session show <session> [--json]` | One Session with a summary of its events. |
 | `session events <session> [--json]` | Every event of a Session, in log order. |
+| `cards list [--open\|--all] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all. Reads new Session events first, so drift cards are up to date. |
+| `cards show <card> [--json]` | One card (ID or unique prefix). |
+| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; see `docs/FORMATS.md`, "Cards"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 ## JSON schema
 
@@ -73,7 +76,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
   "workspace": "/canonical/workspace", "cwd": "/work/repo", "agent": "claude",
   "branch": "ux-12-fix | null", "terminal": 3,
   "started_at": "2026-12-21T10:00:00Z", "last_event_at": "... | null",
-  "ended_at": "... | null", "end_reason": "other | terminal exited | start failed: ... | null",
+  "ended_at": "... | null", "end_reason": "other | terminal exited | stale | start failed: ... | null",
   "exit_code": 0, "agent_session": "id the agent gave itself | null",
   "events": 6, "subagent_events": 0, "prompts": 1, "tools": 1, "skipped_lines": 0,
   "summary": {
@@ -92,4 +95,22 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
  "subagent": false, "tool": "Bash | null", "summary": "Bash cargo test", "raw": {}}
 ```
 
-`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+
+## Cards
+
+`cards list --json` prints `{"cards": [<card>, ...]}`; `cards show --json` and `cards resolve --json` print one `<card>` (as resolved, for `resolve`):
+
+```json
+{
+  "id": "01a297f1437c943970f2", "kind": "decision | info",
+  "title": "Session 01a297f1437c may be working on kiln-2 instead of kiln-1",
+  "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch this Session to kiln-2"}],
+  "session": "01a297f1437c943970f2 | null", "ticket": "kiln-1 | null",
+  "workspace": "/canonical/workspace", "meta": {"type": "drift"},
+  "created": "2026-12-21T10:00:00Z",
+  "resolved": null
+}
+```
+
+`resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`.

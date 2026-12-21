@@ -3,6 +3,10 @@
 //! Appends one line per invocation to the Session's spool file
 //! `<KILN_DATA_DIR>/events/<KILN_SESSION>.jsonl` (format: `docs/FORMATS.md`, "Event log").
 //! Outside Kiln (no `KILN_SESSION`/`KILN_DATA_DIR`) it does nothing. Standard library only.
+//!
+//! At `SessionStart` it also prints the Session's Primer (`<KILN_DATA_DIR>/primers/<session>.md`,
+//! written by Kiln before the agent starts) as Claude Code `additionalContext`. No other event
+//! prints anything, and a missing Primer prints nothing.
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -16,6 +20,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const READ_BUDGET: Duration = Duration::from_secs(2);
 /// Upper bound on bytes read.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
+/// Largest Primer printed, in bytes (Kiln writes at most about 3 KiB).
+const MAX_PRIMER: u64 = 64 * 1024;
 /// Spool line format version.
 const VERSION: u32 = 1;
 
@@ -185,6 +191,43 @@ fn append_error(dir: &Path, message: &str) -> std::io::Result<()> {
     writeln!(file, "{} {message}", rfc3339_utc(millis))
 }
 
+/// True when the (compacted) payload is a `SessionStart` event.
+fn is_session_start(payload: &str) -> bool {
+    payload.contains("\"hook_event_name\":\"SessionStart\"")
+}
+
+/// The JSON Claude Code reads from a `SessionStart` hook to add `primer` to the context.
+fn session_start_output(primer: &str) -> String {
+    format!(
+        "{{\"hookSpecificOutput\":{{\"hookEventName\":\"SessionStart\",\"additionalContext\":{}}}}}",
+        json_string(primer)
+    )
+}
+
+/// The Session's Primer, when the file exists and has text.
+fn read_primer(dir: &Path, session: &str) -> Option<String> {
+    let file = fs::File::open(dir.join("primers").join(format!("{session}.md"))).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PRIMER).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+fn print_primer(dir: &Path, session: &str, input: &[u8]) {
+    if !is_session_start(&payload_json(input)) {
+        return;
+    }
+    if let Some(primer) = read_primer(dir, session) {
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(session_start_output(&primer).as_bytes());
+        let _ = out.write_all(
+            b"
+",
+        );
+        let _ = out.flush();
+    }
+}
+
 fn run() {
     let session = std::env::var("KILN_SESSION").unwrap_or_default();
     let data = std::env::var_os("KILN_DATA_DIR")
@@ -195,6 +238,7 @@ fn run() {
     };
     let input = read_stdin();
     record(&data, &session, &input);
+    print_primer(&data, &session, &input);
 }
 
 fn main() -> ExitCode {
@@ -270,6 +314,31 @@ mod tests {
     fn oversized_input_becomes_a_marker() {
         let big = vec![b'x'; usize::try_from(MAX_INPUT).unwrap_or(0)];
         assert!(payload_json(&big).starts_with("{\"kiln_truncated\":true"));
+    }
+
+    #[test]
+    fn only_session_start_events_are_recognised() {
+        let start = payload_json(br#"{ "session_id": "x", "hook_event_name": "SessionStart" }"#);
+        assert!(is_session_start(&start));
+        for other in [
+            r#"{"hook_event_name":"UserPromptSubmit","prompt":"say \"hook_event_name\":\"SessionStart\""}"#,
+            r#"{"hook_event_name":"Stop"}"#,
+            "SessionStart",
+        ] {
+            assert!(
+                !is_session_start(&payload_json(other.as_bytes())),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn output_is_a_json_object_with_the_escaped_primer() {
+        let out = session_start_output("a \"b\"\nc\\d é");
+        assert_eq!(
+            out,
+            r#"{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"a \"b\"\nc\\d é"}}"#
+        );
     }
 
     #[test]

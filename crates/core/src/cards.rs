@@ -1,0 +1,399 @@
+//! Cards: things that need the user's call (Decision cards) or are worth knowing (Info cards).
+//! This is the minimal model of 5.2; the full card UI comes later.
+//!
+//! The store is one append-only file in local app data (`cards.jsonl`, format: `docs/FORMATS.md`,
+//! "Cards"). Reading is tolerant: bad lines are skipped and counted, an unfinished last line is
+//! ignored, and records with another version are skipped.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use crate::error::{Error, Result};
+use crate::events::{append_line, format_ts};
+use crate::session::SessionId;
+
+/// Card line format version this build writes and reads.
+pub const CARDS_VERSION: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardKind {
+    Decision,
+    Info,
+}
+
+impl CardKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::Info => "info",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "decision" => Some(Self::Decision),
+            "info" => Some(Self::Info),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardOption {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolution {
+    pub option_key: String,
+    pub at: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    /// Time-sortable unique ID (same shape as a Session ID).
+    pub id: String,
+    pub kind: CardKind,
+    pub title: String,
+    pub body_md: String,
+    pub options: Vec<CardOption>,
+    pub session: Option<SessionId>,
+    pub ticket: Option<String>,
+    /// Canonical Workspace root the card belongs to.
+    pub workspace: String,
+    /// What the card is about, for the code that acts on the decision (opaque to the store).
+    pub meta: Value,
+    pub created: OffsetDateTime,
+    pub resolved: Option<Resolution>,
+}
+
+impl Card {
+    /// A new open card with a fresh ID and no Session, Ticket or options.
+    pub fn new(kind: CardKind, title: impl Into<String>, workspace: impl Into<String>) -> Self {
+        Self {
+            id: SessionId::generate().to_string(),
+            kind,
+            title: title.into(),
+            body_md: String::new(),
+            options: Vec::new(),
+            session: None,
+            ticket: None,
+            workspace: workspace.into(),
+            meta: Value::Null,
+            created: OffsetDateTime::now_utc(),
+            resolved: None,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.resolved.is_none()
+    }
+
+    pub fn has_option(&self, key: &str) -> bool {
+        self.options.iter().any(|o| o.key == key)
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "id": self.id,
+            "kind": self.kind.as_str(),
+            "title": self.title,
+            "body_md": self.body_md,
+            "options": self.options.iter()
+                .map(|o| json!({"key": o.key, "label": o.label}))
+                .collect::<Vec<_>>(),
+            "session": self.session.as_ref().map(SessionId::as_str),
+            "ticket": self.ticket,
+            "workspace": self.workspace,
+            "meta": self.meta,
+            "created": format_ts(self.created),
+        })
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        let options = v
+            .get("options")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter_map(|o| {
+                        Some(CardOption {
+                            key: o.get("key")?.as_str()?.to_owned(),
+                            label: o.get("label")?.as_str()?.to_owned(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            id: text("id").filter(|id| !id.is_empty())?,
+            kind: CardKind::parse(v.get("kind")?.as_str()?)?,
+            title: text("title")?,
+            body_md: text("body_md").unwrap_or_default(),
+            options,
+            session: text("session").and_then(|s| SessionId::parse(&s).ok()),
+            ticket: text("ticket"),
+            workspace: text("workspace").unwrap_or_default(),
+            meta: v.get("meta").cloned().unwrap_or(Value::Null),
+            created: parse_ts(v.get("created")?.as_str()?)?,
+            resolved: None,
+        })
+    }
+}
+
+fn parse_ts(text: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(text, &Rfc3339).ok()
+}
+
+/// Everything read from the store.
+#[derive(Debug, Default)]
+pub struct CardLog {
+    /// Oldest first.
+    pub cards: Vec<Card>,
+    /// Lines that were not valid records.
+    pub skipped: usize,
+}
+
+impl CardLog {
+    pub fn open(&self) -> impl Iterator<Item = &Card> {
+        self.cards.iter().filter(|c| c.is_open())
+    }
+
+    /// The card whose ID is `text` or its unique prefix.
+    pub fn find(&self, text: &str) -> Result<&Card> {
+        let text = text.trim();
+        if let Some(c) = self.cards.iter().find(|c| c.id == text) {
+            return Ok(c);
+        }
+        let found: Vec<&Card> = self
+            .cards
+            .iter()
+            .filter(|c| !text.is_empty() && c.id.starts_with(text))
+            .collect();
+        match found.as_slice() {
+            [] => Err(Error::CardNotFound(text.to_owned())),
+            [one] => Ok(one),
+            many => Err(Error::AmbiguousCardId {
+                text: text.to_owned(),
+                matches: many.iter().map(|c| c.id.clone()).collect(),
+            }),
+        }
+    }
+}
+
+/// The cards file.
+#[derive(Debug, Clone)]
+pub struct CardStore {
+    path: PathBuf,
+}
+
+impl CardStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn line(ty: &str, ts: OffsetDateTime, fields: Value) -> String {
+        let mut obj = json!({"v": CARDS_VERSION, "ts": format_ts(ts), "type": ty});
+        if let (Some(o), Some(extra)) = (obj.as_object_mut(), fields.as_object()) {
+            o.extend(extra.clone());
+        }
+        format!("{obj}\n")
+    }
+
+    pub fn append_created(&self, card: &Card) -> Result<()> {
+        let line = Self::line(
+            "card_created",
+            card.created,
+            json!({ "card": card.to_json() }),
+        );
+        append_line(&self.path, &line)
+    }
+
+    pub fn append_resolved(&self, id: &str, option_key: &str, at: OffsetDateTime) -> Result<()> {
+        let line = Self::line("card_resolved", at, json!({"id": id, "option": option_key}));
+        append_line(&self.path, &line)
+    }
+
+    /// Replays the file. A missing file is empty. The first resolution of a card wins.
+    pub fn load(&self) -> Result<CardLog> {
+        let bytes = match fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CardLog::default()),
+            Err(e) => return Err(Error::io("read", &self.path, e)),
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut log = CardLog::default();
+        let complete = text.ends_with('\n');
+        let lines: Vec<&str> = text.split('\n').collect();
+        for (i, raw) in lines.iter().enumerate() {
+            let last = i + 1 == lines.len();
+            let line = raw.trim_end_matches('\r');
+            if line.trim().is_empty() || (last && !complete) {
+                // An unfinished last line is left for the next read.
+                continue;
+            }
+            if !log.apply_line(line) {
+                log.skipped += 1;
+            }
+        }
+        Ok(log)
+    }
+
+    /// Open cards of one Workspace, oldest first.
+    pub fn open_for(&self, workspace: &str) -> Result<Vec<Card>> {
+        Ok(self
+            .load()?
+            .cards
+            .into_iter()
+            .filter(|c| c.is_open() && c.workspace == workspace)
+            .collect())
+    }
+}
+
+impl CardLog {
+    fn apply_line(&mut self, line: &str) -> bool {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return false;
+        };
+        if v.get("v").and_then(Value::as_u64) != Some(CARDS_VERSION) {
+            return false;
+        }
+        match v.get("type").and_then(Value::as_str) {
+            Some("card_created") => match v.get("card").and_then(Card::from_json) {
+                Some(card) => {
+                    if !self.cards.iter().any(|c| c.id == card.id) {
+                        self.cards.push(card);
+                    }
+                    true
+                }
+                None => false,
+            },
+            Some("card_resolved") => {
+                let id = v.get("id").and_then(Value::as_str);
+                let option = v.get("option").and_then(Value::as_str);
+                let at = v.get("ts").and_then(Value::as_str).and_then(parse_ts);
+                let (Some(id), Some(option), Some(at)) = (id, option, at) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id)
+                    && card.resolved.is_none()
+                {
+                    card.resolved = Some(Resolution {
+                        option_key: option.to_owned(),
+                        at,
+                    });
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, CardStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = CardStore::new(dir.path().join("data").join("cards.jsonl"));
+        (dir, store)
+    }
+
+    fn sample() -> Card {
+        let mut c = Card::new(CardKind::Decision, "Pick \"one\"\nplease é", "/w");
+        c.body_md = "Some *markdown*\n\nwith lines".into();
+        c.options = vec![
+            CardOption {
+                key: "a".into(),
+                label: "Option A".into(),
+            },
+            CardOption {
+                key: "b".into(),
+                label: "Option B".into(),
+            },
+        ];
+        c.session = Some(SessionId::parse("s-1").unwrap());
+        c.ticket = Some("kiln-3".into());
+        c.meta = json!({"type": "x", "n": 1});
+        c.created = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        c
+    }
+
+    #[test]
+    fn cards_round_trip_and_resolve() {
+        let (_d, store) = store();
+        assert!(store.load().unwrap().cards.is_empty());
+        let card = sample();
+        store.append_created(&card).unwrap();
+        let log = store.load().unwrap();
+        assert_eq!(log.cards, vec![card.clone()]);
+        assert_eq!(log.open().count(), 1);
+
+        let at = OffsetDateTime::from_unix_timestamp(1_800_000_100).unwrap();
+        store.append_resolved(&card.id, "b", at).unwrap();
+        // A second resolution of the same card is ignored.
+        store.append_resolved(&card.id, "a", at).unwrap();
+        let log = store.load().unwrap();
+        assert_eq!(log.open().count(), 0);
+        assert_eq!(
+            log.cards[0].resolved,
+            Some(Resolution {
+                option_key: "b".into(),
+                at
+            })
+        );
+        assert!(store.open_for("/w").unwrap().is_empty());
+    }
+
+    #[test]
+    fn reader_is_tolerant() {
+        let (_d, store) = store();
+        let card = sample();
+        store.append_created(&card).unwrap();
+        let mut text = fs::read_to_string(store.path()).unwrap();
+        text.push_str("not json\n");
+        text.push_str("{\"v\":2,\"type\":\"card_created\"}\n");
+        text.push_str("{\"v\":1,\"type\":\"mystery\"}\n");
+        text.push_str("{\"v\":1,\"type\":\"card_resolved\",\"id\":\"nope\",\"option\":\"a\",\"ts\":\"2026-01-01T00:00:00.000Z\"}\n");
+        text.push_str("{\"v\":1,\"type\":\"card_cre");
+        fs::write(store.path(), text).unwrap();
+        let log = store.load().unwrap();
+        assert_eq!(log.cards.len(), 1);
+        // The bad line, the other version and the unknown type; a resolution of an unknown
+        // card is harmless and not an error; the unfinished last line is not counted.
+        assert_eq!(log.skipped, 3);
+        assert_eq!(store.open_for("/w").unwrap().len(), 1);
+        assert!(store.open_for("/other").unwrap().is_empty());
+    }
+
+    #[test]
+    fn cards_are_found_by_unique_prefix() {
+        let (_d, store) = store();
+        let mut a = sample();
+        a.id = "0000aaaa1".into();
+        let mut b = sample();
+        b.id = "0000aaab2".into();
+        store.append_created(&a).unwrap();
+        store.append_created(&b).unwrap();
+        let log = store.load().unwrap();
+        assert_eq!(log.find("0000aaaa").unwrap().id, "0000aaaa1");
+        assert!(matches!(
+            log.find("0000aaa"),
+            Err(Error::AmbiguousCardId { .. })
+        ));
+        assert!(matches!(log.find("zzz"), Err(Error::CardNotFound(_))));
+        assert!(matches!(log.find(""), Err(Error::CardNotFound(_))));
+    }
+}

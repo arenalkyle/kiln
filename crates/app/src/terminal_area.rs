@@ -19,12 +19,16 @@ use gpui::{
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
-use kiln_core::index::Index;
+use kiln_core::cards::{Card, CardStore};
+use kiln_core::drift::resolve_card;
+use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab, TabSpec,
     WindowRect,
 };
-use kiln_core::session::{Binding, PreparedSession, SessionId, default_hook_path, prepare_session};
+use kiln_core::session::{
+    Binding, PreparedSession, SessionId, default_hook_path, prepare_session, workspace_key_of,
+};
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
 use kiln_core::{Dirs, Settings, Workspace};
@@ -180,6 +184,9 @@ pub struct TerminalArea {
     session_prompt: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
     session_labels: HashMap<TerminalId, String>,
+    /// Open cards of the Workspace, as of the last poll.
+    cards: Vec<Card>,
+    cards_open: bool,
     name: Entity<InputState>,
     saved_names: Vec<String>,
     notice: Option<String>,
@@ -189,6 +196,49 @@ pub struct TerminalArea {
     opening: HashSet<WindowId>,
     _quit: Subscription,
     _enter: Subscription,
+}
+
+/// How often Session events are read.
+const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What one poll needs, copied out of the hub so it can run on a background thread.
+struct PollJob {
+    ws: Workspace,
+    dirs: Dirs,
+    settings: Settings,
+    live: HashSet<u64>,
+}
+
+struct PollResult {
+    cards: Vec<Card>,
+    /// Tab titles by terminal number, for the Sessions of this process.
+    labels: HashMap<u64, String>,
+}
+
+impl PollJob {
+    fn run(self) -> Option<PollResult> {
+        let mut index = Index::open(&self.ws, &self.dirs).ok()?;
+        index.sync().ok()?;
+        let opts = SyncOptions {
+            live_terminals: Some(self.live),
+            ..SyncOptions::default()
+        };
+        index
+            .sync_sessions_and_cards(&self.dirs, &self.settings.external_prefixes, &opts)
+            .ok()?;
+        let own = std::process::id();
+        let labels = index
+            .sessions()
+            .ok()?
+            .into_iter()
+            .filter(|s| s.pid.is_none_or(|p| p == own))
+            .filter_map(|s| Some((s.terminal?, s.binding.label())))
+            .collect();
+        let cards = CardStore::new(self.dirs.cards_file())
+            .open_for(&workspace_key_of(&self.ws))
+            .ok()?;
+        Some(PollResult { cards, labels })
+    }
 }
 
 /// Default size of a detached window.
@@ -230,6 +280,8 @@ impl TerminalArea {
             session_input,
             session_prompt: false,
             session_labels: HashMap::new(),
+            cards: Vec::new(),
+            cards_open: false,
             name,
             notice: None,
             handles: HashMap::new(),
@@ -246,7 +298,89 @@ impl TerminalArea {
             this.new_tab(MAIN_WINDOW, cx);
         }
         this.sync_windows(cx);
+        this.start_polling(cx);
         this
+    }
+
+    /// Every [`POLL_EVERY`]: reads new Session events (raising drift cards, ending stale
+    /// Sessions) off the UI thread, then refreshes tab titles and the card badge.
+    fn start_polling(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_EVERY).await;
+                let Ok(job) = this.update(cx, |a, _| a.poll_job()) else {
+                    break;
+                };
+                let Some(job) = job else { continue };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { job.run() })
+                    .await;
+                if this.update(cx, |a, acx| a.apply_poll(result, acx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn poll_job(&self) -> Option<PollJob> {
+        let (ws, settings) = self.context.clone()?;
+        Some(PollJob {
+            ws,
+            dirs: self.dirs.clone(),
+            settings,
+            live: self.service.ids().iter().map(|t| t.0).collect(),
+        })
+    }
+
+    fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
+        let Some(result) = result else { return };
+        let mut changed = result.cards != self.cards;
+        self.cards = result.cards;
+        for (terminal, label) in result.labels {
+            let id = TerminalId(terminal);
+            if let Some(current) = self.session_labels.get_mut(&id)
+                && *current != label
+            {
+                *current = label;
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn cards(&self) -> &[Card] {
+        &self.cards
+    }
+
+    pub fn cards_open(&self) -> bool {
+        self.cards_open
+    }
+
+    pub fn toggle_cards(&mut self, cx: &mut Context<Self>) {
+        self.cards_open = !self.cards_open;
+        cx.notify();
+    }
+
+    /// Carries out `option` of the open card `id` and drops it from the list.
+    pub fn resolve_card_option(&mut self, id: &str, option: &str, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        match resolve_card(&ws, &self.dirs, id, option) {
+            Ok(_) => {
+                self.cards.retain(|c| c.id != id);
+                self.notice = None;
+            }
+            Err(e) => self.notice = Some(format!("Could not resolve the card: {e}")),
+        }
+        if self.cards.is_empty() {
+            self.cards_open = false;
+        }
+        cx.notify();
     }
 
     pub fn service(&self) -> &TerminalService {

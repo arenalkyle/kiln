@@ -181,6 +181,7 @@ fn kiln_lines_round_trip() {
             cwd: "/w/r".into(),
             agent: "claude".into(),
             branch: Some("main".into()),
+            pid: Some(42),
         },
         KilnEvent::SessionStarted {
             binding: Binding::Scratch,
@@ -188,6 +189,10 @@ fn kiln_lines_round_trip() {
             cwd: "/w".into(),
             agent: "a b".into(),
             branch: None,
+            pid: None,
+        },
+        KilnEvent::SessionRebound {
+            binding: Binding::Ticket("kiln-3".into()),
         },
         KilnEvent::TerminalAttached { terminal: 7 },
         KilnEvent::TerminalExited { code: Some(3) },

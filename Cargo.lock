@@ -3284,6 +3284,7 @@ name = "kiln-hook"
 version = "0.0.0"
 dependencies = [
  "kiln-core",
+ "serde_json",
  "tempfile",
 ]
 

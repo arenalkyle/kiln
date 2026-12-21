@@ -469,7 +469,7 @@ pub fn close(s: &mut Session, a: CloseArgs) -> Result<()> {
 /// Exit code for an error: 2 when a Ticket or Session was not found, else 1.
 pub fn exit_code(e: &anyhow::Error) -> u8 {
     match e.downcast_ref::<Error>() {
-        Some(Error::TicketNotFound(_) | Error::SessionNotFound(_)) => 2,
+        Some(Error::TicketNotFound(_) | Error::SessionNotFound(_) | Error::CardNotFound(_)) => 2,
         _ => 1,
     }
 }

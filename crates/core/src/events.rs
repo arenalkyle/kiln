@@ -97,6 +97,16 @@ pub enum KilnEvent {
         cwd: String,
         agent: String,
         branch: Option<String>,
+        /// Process ID of the Kiln process that started the Session (stale detection).
+        pid: Option<u32>,
+    },
+    /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
+    SessionRebound {
+        binding: Binding,
+    },
+    /// Kiln ended the Session without hearing from the agent or its terminal (`stale`).
+    SessionEnded {
+        reason: String,
     },
     TerminalAttached {
         terminal: u64,
@@ -114,6 +124,8 @@ impl KilnEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::SessionStarted { .. } => "session_started",
+            Self::SessionRebound { .. } => "session_rebound",
+            Self::SessionEnded { .. } => "session_ended",
             Self::TerminalAttached { .. } => "terminal_attached",
             Self::TerminalExited { .. } => "terminal_exited",
             Self::StartFailed { .. } => "start_failed",
@@ -129,6 +141,8 @@ impl KilnEvent {
                 agent,
                 ..
             } => format!("started {} in {cwd}: {agent}", binding.label()),
+            Self::SessionRebound { binding } => format!("rebound to {}", binding.label()),
+            Self::SessionEnded { reason } => format!("ended: {reason}"),
             Self::TerminalAttached { terminal } => format!("terminal {terminal}"),
             Self::TerminalExited { code } => match code {
                 Some(c) => format!("terminal exited with {c}"),
@@ -240,6 +254,17 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
             cwd: text("cwd")?,
             agent: text("agent")?,
             branch: str_of(v, "branch"),
+            pid: v
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|p| u32::try_from(p).ok()),
+        }),
+        "session_rebound" => Ok(KilnEvent::SessionRebound {
+            binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
+                .ok_or("bad binding")?,
+        }),
+        "session_ended" => Ok(KilnEvent::SessionEnded {
+            reason: text("reason")?,
         }),
         "terminal_attached" => Ok(KilnEvent::TerminalAttached {
             terminal: v
@@ -311,10 +336,17 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             cwd,
             agent,
             branch,
+            pid,
         } => json!({
             "type": "session_started", "binding": binding.to_json(),
-            "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch,
+            "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
         }),
+        KilnEvent::SessionRebound { binding } => {
+            json!({"type": "session_rebound", "binding": binding.to_json()})
+        }
+        KilnEvent::SessionEnded { reason } => {
+            json!({"type": "session_ended", "reason": reason})
+        }
         KilnEvent::TerminalAttached { terminal } => {
             json!({"type": "terminal_attached", "terminal": terminal})
         }

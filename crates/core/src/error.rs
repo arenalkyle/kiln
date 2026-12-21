@@ -49,6 +49,12 @@ pub enum Error {
     SessionNotFound(String),
     #[error("Session ID {text:?} is ambiguous: matches {}", matches.join(", "))]
     AmbiguousSessionId { text: String, matches: Vec<String> },
+    #[error("no card matches {0:?}")]
+    CardNotFound(String),
+    #[error("card ID {text:?} is ambiguous: matches {}", matches.join(", "))]
+    AmbiguousCardId { text: String, matches: Vec<String> },
+    #[error("card error: {0}")]
+    Card(String),
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
 }

@@ -1,18 +1,25 @@
 //! Sessions in the index: derived from the spool files in `<data>/events/`, tailed by byte
 //! offset, rebuildable at any time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::{OptionalExtension, Row, params};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Index;
+use crate::cards::{Card, CardStore};
 use crate::dirs::Dirs;
+use crate::drift::{self, Drift, DriftEnv};
 use crate::error::{Error, Result};
-use crate::events::read_from;
-use crate::session::{Binding, Detector, SessionRecord, SessionState, workspace_key_of};
+use crate::events::{Entry, HookKind, KilnEvent, append_line, kiln_line, read_from};
+use crate::proc;
+use crate::session::{
+    Binding, Detector, SessionRecord, SessionState, current_branch, workspace_key_of,
+};
 use crate::settings::ExternalPrefix;
 
 /// What a Session sync did.
@@ -32,7 +39,65 @@ impl SessionSyncReport {
 
 const COLUMNS: &str = "id, state, binding, workspace, cwd, agent, branch, terminal, started_at, \
     last_event_at, ended_at, end_reason, exit_code, agent_session, events, subagent_events, \
-    prompts, tools, skipped_lines";
+    prompts, tools, skipped_lines, pid";
+
+/// What a Session sync may also do besides reading logs.
+#[derive(Debug, Clone)]
+pub struct SyncOptions {
+    /// Terminal numbers that exist in this Kiln process. `None` (the CLI) skips the terminal
+    /// part of the stale rule.
+    pub live_terminals: Option<HashSet<u64>>,
+    /// The current time (a parameter for tests).
+    pub now: OffsetDateTime,
+    /// How long a log must be quiet before a missing terminal ends its Session.
+    pub quiet: Duration,
+    /// Is this process alive? (a parameter for tests)
+    pub alive: fn(u32) -> bool,
+    /// Raise drift cards for the new events.
+    pub drift: bool,
+}
+
+impl Default for SyncOptions {
+    fn default() -> Self {
+        Self {
+            live_terminals: None,
+            now: OffsetDateTime::now_utc(),
+            quiet: Duration::from_secs(600),
+            alive: proc::is_alive,
+            drift: true,
+        }
+    }
+}
+
+/// True when `s` (not ended) should be ended as `stale`: its Kiln process is gone, or this
+/// process no longer has its terminal and its log has been quiet for `opts.quiet`.
+pub fn is_stale(s: &SessionRecord, quiet_for: Duration, opts: &SyncOptions) -> bool {
+    if s.state == SessionState::Ended {
+        return false;
+    }
+    let own = std::process::id();
+    if let Some(pid) = s.pid
+        && pid != own
+        && !(opts.alive)(pid)
+    {
+        return true;
+    }
+    match (&opts.live_terminals, s.terminal) {
+        (Some(live), Some(t)) if s.pid.is_none_or(|p| p == own) => {
+            !live.contains(&t) && quiet_for >= opts.quiet
+        }
+        _ => false,
+    }
+}
+
+/// Events of one Session that may raise drift cards.
+struct Pending {
+    /// The Session as of the end of the batch.
+    record: SessionRecord,
+    drifts: Vec<Drift>,
+    /// A `Stop` arrived: look at the branch.
+    check_branch: bool,
+}
 
 fn fmt_ts(t: OffsetDateTime) -> String {
     t.format(&Rfc3339).unwrap_or_default()
@@ -91,6 +156,9 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         prompts: count(r, 16)?,
         tools: count(r, 17)?,
         skipped_lines: count(r, 18)?,
+        pid: r
+            .get::<_, Option<i64>>(19)?
+            .and_then(|p| u32::try_from(p).ok()),
     })
 }
 
@@ -102,7 +170,7 @@ fn save(tx: &rusqlite::Transaction<'_>, s: &SessionRecord) -> Result<()> {
     tx.execute(
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
         ),
         params![
             s.id,
@@ -124,21 +192,74 @@ fn save(tx: &rusqlite::Transaction<'_>, s: &SessionRecord) -> Result<()> {
             int(s.prompts),
             int(s.tools),
             int(s.skipped_lines),
+            s.pid.map(i64::from),
         ],
     )?;
     Ok(())
 }
 
+/// Existing Workspace Tickets: lowercase ID to the ID as written.
+fn known_tickets(conn: &rusqlite::Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT id FROM tickets")?;
+    let ids = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut out = HashMap::new();
+    for id in ids {
+        let id = id?;
+        out.insert(id.to_lowercase(), id);
+    }
+    Ok(out)
+}
+
 impl Index {
-    /// Reads new spool lines and updates the Sessions of this Workspace. Logs whose first line
-    /// names another Workspace are remembered and skipped. `prefixes` are the Settings External
-    /// ticket prefixes used to bind Scratch Sessions.
+    /// Reads new spool lines and updates the Sessions of this Workspace, raising drift cards
+    /// and ending stale Sessions on the way (see [`Index::sync_sessions_and_cards`]); the cards
+    /// are discarded here. Logs whose first line names another Workspace are remembered and
+    /// skipped. `prefixes` are the Settings External ticket prefixes used to bind Scratch
+    /// Sessions.
     pub fn sync_sessions(
         &mut self,
         dirs: &Dirs,
         prefixes: &[ExternalPrefix],
     ) -> Result<SessionSyncReport> {
+        Ok(self
+            .sync_sessions_and_cards(dirs, prefixes, &SyncOptions::default())?
+            .0)
+    }
+
+    /// Like [`Index::sync_sessions`], also returning the cards raised for the new events
+    /// (drift: a main-agent prompt, a branch seen at a `Stop`, or a `kiln update|comment|close`
+    /// command naming another ticket than the Session's own) and ending Sessions that are
+    /// `stale` (see [`is_stale`]).
+    pub fn sync_sessions_and_cards(
+        &mut self,
+        dirs: &Dirs,
+        prefixes: &[ExternalPrefix],
+        opts: &SyncOptions,
+    ) -> Result<(SessionSyncReport, Vec<Card>)> {
         let detector = Detector::new(prefixes);
+        let (mut report, pending, known) = self.read_logs(dirs, &detector, opts.drift)?;
+        let cards = match known {
+            Some(known) => self.raise_cards(dirs, &detector, &known, pending)?,
+            None => Vec::new(),
+        };
+        if self.end_stale(dirs, opts)? > 0 {
+            let (again, _, _) = self.read_logs(dirs, &detector, false)?;
+            report.updated += again.updated;
+        }
+        Ok((report, cards))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn read_logs(
+        &mut self,
+        dirs: &Dirs,
+        detector: &Detector,
+        with_drift: bool,
+    ) -> Result<(
+        SessionSyncReport,
+        Vec<Pending>,
+        Option<HashMap<String, String>>,
+    )> {
         let key = workspace_key_of(&self.ws);
         let mut files: HashMap<String, std::path::PathBuf> = HashMap::new();
         if let Ok(read) = fs::read_dir(dirs.events_dir()) {
@@ -149,11 +270,14 @@ impl Index {
                 }
             }
         }
+        // The write lock is taken first, so two processes syncing at once (app and CLI) never
+        // both apply the same new lines.
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut stored: HashMap<String, (i64, bool)> = HashMap::new();
         {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, offset, foreign_ws FROM session_files")?;
+            let mut stmt = tx.prepare("SELECT id, offset, foreign_ws FROM session_files")?;
             for row in stmt.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -164,8 +288,20 @@ impl Index {
                 stored.insert(id, v);
             }
         }
+        // Tickets are looked up only when some log has grown.
+        let grew = files.iter().any(|(id, path)| {
+            let (offset, foreign) = stored.get(id).copied().unwrap_or((0, false));
+            !foreign
+                && fs::metadata(path).map_or(0, |m| m.len()) != u64::try_from(offset).unwrap_or(0)
+        });
+        let known = if with_drift && grew {
+            Some(known_tickets(&tx)?)
+        } else {
+            None
+        };
+        let prefix = self.ws.prefix().to_owned();
+        let mut pending: Vec<Pending> = Vec::new();
         let mut report = SessionSyncReport::default();
-        let tx = self.conn.transaction()?;
         for id in stored.keys().filter(|id| !files.contains_key(*id)) {
             report.removed +=
                 usize::from(tx.execute("DELETE FROM sessions WHERE id = ?1", [id])? > 0);
@@ -194,6 +330,8 @@ impl Index {
             }
             let tail = read_from(path, u64::try_from(offset).unwrap_or(0))?;
             let mut is_foreign = false;
+            let mut drifts: Vec<Drift> = Vec::new();
+            let mut check_branch = false;
             for rec in &tail.records {
                 match &mut record {
                     None => match SessionRecord::from_started(rec) {
@@ -203,7 +341,31 @@ impl Index {
                             break;
                         }
                     },
-                    Some(s) => s.apply(rec, &detector),
+                    Some(s) => {
+                        if let (Some(known), Entry::Hook(h)) = (&known, &rec.entry)
+                            && !h.subagent
+                            && s.state != SessionState::Ended
+                        {
+                            let env = DriftEnv {
+                                prefix: &prefix,
+                                known,
+                                detector,
+                            };
+                            let found = match &h.kind {
+                                HookKind::UserPrompt { text } => {
+                                    drift::prompt_drift(&s.binding, text, &env)
+                                }
+                                HookKind::PreTool { tool, input } if tool == "Bash" => input
+                                    .get("command")
+                                    .and_then(serde_json::Value::as_str)
+                                    .and_then(|c| drift::command_drift(&s.binding, c, &env)),
+                                _ => None,
+                            };
+                            drifts.extend(found);
+                            check_branch |= matches!(h.kind, HookKind::Stop);
+                        }
+                        s.apply(rec, detector);
+                    }
                 }
             }
             if let Some(s) = &mut record
@@ -212,6 +374,13 @@ impl Index {
                 s.skipped_lines += tail.skipped as u64;
                 save(&tx, s)?;
                 report.updated += 1;
+                if !drifts.is_empty() || check_branch {
+                    pending.push(Pending {
+                        record: s.clone(),
+                        drifts,
+                        check_branch,
+                    });
+                }
             }
             let advanced = int(tail.next_offset);
             if is_foreign || record.is_some() || tail.next_offset > 0 {
@@ -222,10 +391,84 @@ impl Index {
             }
         }
         tx.commit()?;
-        Ok(report)
+        pending.sort_by(|a, b| a.record.id.cmp(&b.record.id));
+        Ok((report, pending, known))
     }
 
-    /// Drops every Session and re-reads all spool files.
+    /// Appends the drift cards for `pending` that are not already raised or kept.
+    fn raise_cards(
+        &self,
+        dirs: &Dirs,
+        detector: &Detector,
+        known: &HashMap<String, String>,
+        pending: Vec<Pending>,
+    ) -> Result<Vec<Card>> {
+        let store = CardStore::new(dirs.cards_file());
+        let mut log = store.load()?;
+        let mut created = Vec::new();
+        for mut p in pending {
+            if p.check_branch
+                && p.record.state != SessionState::Ended
+                && p.record.binding != Binding::Scratch
+                && let Some(branch) = current_branch(Path::new(&p.record.cwd))
+                && p.record.branch.as_deref() != Some(branch.as_str())
+            {
+                let env = DriftEnv {
+                    prefix: self.ws.prefix(),
+                    known,
+                    detector,
+                };
+                p.drifts
+                    .extend(drift::branch_drift(&p.record.binding, &branch, &env));
+            }
+            for d in p.drifts {
+                if drift::suppressed(&log, &p.record.id, &d.other) {
+                    continue;
+                }
+                let card = drift::drift_card(&p.record, &d);
+                store.append_created(&card)?;
+                log.cards.push(card.clone());
+                created.push(card);
+            }
+        }
+        Ok(created)
+    }
+
+    /// Writes a `session_ended` (`stale`) line for each Session that [`is_stale`]; the next
+    /// read picks it up. Returns how many.
+    fn end_stale(&self, dirs: &Dirs, opts: &SyncOptions) -> Result<usize> {
+        let mut ended = 0;
+        for s in self.sessions()? {
+            if s.state == SessionState::Ended {
+                continue;
+            }
+            let path = dirs.events_dir().join(format!("{}.jsonl", s.id));
+            let quiet_for = fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(OffsetDateTime::from)
+                .map_or(Duration::ZERO, |t| {
+                    Duration::try_from(opts.now - t).unwrap_or(Duration::ZERO)
+                });
+            if is_stale(&s, quiet_for, opts) {
+                append_line(
+                    &path,
+                    &kiln_line(
+                        &s.id,
+                        opts.now,
+                        &KilnEvent::SessionEnded {
+                            reason: "stale".into(),
+                        },
+                    ),
+                )?;
+                ended += 1;
+            }
+        }
+        Ok(ended)
+    }
+
+    /// Drops every Session and re-reads all spool files. History raises no cards and ends
+    /// no Sessions as stale.
     pub fn rebuild_sessions(
         &mut self,
         dirs: &Dirs,
@@ -233,7 +476,7 @@ impl Index {
     ) -> Result<SessionSyncReport> {
         self.conn
             .execute_batch("DELETE FROM sessions; DELETE FROM session_files;")?;
-        self.sync_sessions(dirs, prefixes)
+        Ok(self.read_logs(dirs, &Detector::new(prefixes), false)?.0)
     }
 
     /// Sessions of this Workspace, newest first.

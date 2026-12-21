@@ -1,5 +1,6 @@
 //! `kiln`: CLI for agents and scripts. Every read command takes `--json`.
 
+mod cards;
 mod sessions;
 mod tickets;
 
@@ -59,6 +60,11 @@ enum Command {
     Session {
         #[command(subcommand)]
         command: sessions::SessionCmd,
+    },
+    /// Cards: decisions that need your call.
+    Cards {
+        #[command(subcommand)]
+        command: cards::CardsCmd,
     },
 }
 
@@ -160,6 +166,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Session { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;
             sessions::run(session, &dirs, command)?;
+        }
+        Command::Cards { command } => {
+            let session = tickets::Session::open(cli.workspace, &dirs)?;
+            cards::run(session, &dirs, command)?;
         }
         Command::Settings { command } => match command {
             SettingsCmd::Show { json } => {

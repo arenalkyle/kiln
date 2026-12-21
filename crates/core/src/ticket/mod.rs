@@ -226,6 +226,24 @@ impl Ticket {
         }
     }
 
+    /// The text value of a frontmatter key this build does not model (`working_doc: <url>`),
+    /// without surrounding quotes; `None` when absent or empty.
+    pub fn frontmatter_value(&self, key: &str) -> Option<String> {
+        let entry = self
+            .doc
+            .entries
+            .iter()
+            .find(|e| e.key.as_deref() == Some(key))?;
+        let line = entry.raw.lines().next()?;
+        let value = line
+            .split_once(':')?
+            .1
+            .trim()
+            .trim_matches(['"', '\''])
+            .trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+
     /// The body text after the frontmatter, including the `## Comments` section.
     pub fn body(&self) -> &str {
         &self.doc.body

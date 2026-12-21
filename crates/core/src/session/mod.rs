@@ -165,6 +165,8 @@ pub struct SessionRecord {
     pub agent: String,
     pub branch: Option<String>,
     pub terminal: Option<u64>,
+    /// Process ID of the Kiln process that started the Session.
+    pub pid: Option<u32>,
     pub started_at: OffsetDateTime,
     pub last_event_at: Option<OffsetDateTime>,
     pub ended_at: Option<OffsetDateTime>,
@@ -206,6 +208,12 @@ impl Detector {
     /// The earliest `\b(PREFIX)-\d+\b` match (case-insensitive) in `text`. The ID is normalised
     /// to the prefix as written in Settings.
     pub fn detect(&self, text: &str) -> Option<Binding> {
+        self.detect_all(text).into_iter().next()
+    }
+
+    /// Every External ticket ID in `text` (word-bounded, case-insensitive), in order.
+    pub fn detect_all(&self, text: &str) -> Vec<Binding> {
+        let mut found = Vec::new();
         let chars: Vec<(usize, char)> = text.char_indices().collect();
         for start in 0..chars.len() {
             if start > 0 && is_word(chars[start - 1].1) {
@@ -215,11 +223,12 @@ impl Detector {
                 if let Some(digits) = match_at(&chars, start, &p.prefix) {
                     let id = format!("{}-{digits}", p.prefix);
                     let url = p.url_template.replace("{id}", &id);
-                    return Some(Binding::External { id, url });
+                    found.push(Binding::External { id, url });
+                    break;
                 }
             }
         }
-        None
+        found
     }
 }
 
@@ -256,6 +265,7 @@ impl SessionRecord {
             cwd,
             agent,
             branch,
+            pid,
         }) = &rec.entry
         else {
             return None;
@@ -269,6 +279,7 @@ impl SessionRecord {
             agent: agent.clone(),
             branch: branch.clone(),
             terminal: None,
+            pid: *pid,
             started_at: rec.ts,
             last_event_at: None,
             ended_at: None,
@@ -298,6 +309,8 @@ impl SessionRecord {
     pub fn apply(&mut self, rec: &Record, detector: &Detector) {
         match &rec.entry {
             Entry::Kiln(KilnEvent::SessionStarted { .. }) => {}
+            Entry::Kiln(KilnEvent::SessionRebound { binding }) => self.binding = binding.clone(),
+            Entry::Kiln(KilnEvent::SessionEnded { reason }) => self.end(rec.ts, reason.clone()),
             Entry::Kiln(KilnEvent::TerminalAttached { terminal }) => {
                 self.terminal = Some(*terminal)
             }

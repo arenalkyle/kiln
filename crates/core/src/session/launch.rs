@@ -207,7 +207,11 @@ pub fn prepare_session(
         cwd: cwd.to_string_lossy().into_owned(),
         agent: settings.agent_command.clone(),
         branch: current_branch(cwd),
+        pid: Some(std::process::id()),
     };
+    // Best effort: a Session still starts without a Primer.
+    crate::primer::write_primer_for(ws, dirs, &id, &binding);
+    crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
     append_line(
         &log,
         &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
