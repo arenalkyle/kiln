@@ -38,6 +38,14 @@ Each phase splits into two sub-phases (N.1, N.2), each about half a context, one
 - **9.1** Reviewer runner (Codex CLI / Copilot CLI), fixed prompt, JSON findings schema → Decision cards.
 - **9.2** Accept/dismiss; accepted findings sent to the working agent's terminal.
 
+## Phase 9A: Faster, better tests (before Phase 10)
+- **9A.1** `cargo-nextest` locally and in CI (hung tests killed, no retries that hide flakes). Split `--smoke` into independent scenarios that can run in parallel; injectable clock for the delivery waits. Record times before and after (2026-12-21, Windows: test binaries about 21 s, smoke 54 s).
+- **9A.2** Headless e2e with GPUI's `HeadlessAppContext`: drive real flows and compare screenshots. If it does not work on all three OSes, say so and keep `--smoke`.
+
+## Phase 9B: UI pass (before Phase 10)
+- **9B.1** Kiln design tokens (colour, type, spacing, radius, motion) replacing the stock theme; shared motion helpers for `docs/UI.md`. GPUI 0.3.0 seems to have no element blur: use the closest version.
+- **9B.2** Restyle sidebar, cards and session header, then check every other screen against `docs/UI.md`. Compare screenshots with github.com/anomalyco/rune; the user decides whether a Rune trial of one screen with a live terminal is needed. Stay on GPUI until then (ADR-0003).
+
 ## Phase 10: Catch-up brief
 - **10.1** Fact gathering since last viewed, theme grouping, decisions and failures first.
 - **10.2** `claude -p` summaries, card cap, brief UI, optional end-of-day variant.

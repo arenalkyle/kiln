@@ -14,8 +14,7 @@ Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) �
   - Phase 7: git snapshots via temp index + `refs/kiln/` ([ADR-0005](docs/adr/0005-git-snapshots.md)), Session/Ticket diffs, worktree per Ticket, shared-checkout card; diff panel + virtualised diff tab; file activity log; `kiln diff/activity/worktree/git prune`.
   - Phase 8: card component + cards popover (filters, expand, options), Session result Info cards (opt-in per Ticket, in local `ticket_prefs.json`), attach result to Working Doc (`results.md` for HTML/URL docs). Ticker strip per window (needs-you first, decision/info badges, running Sessions, token usage 5h/7d; `kiln usage`).
   - Phase 9: reviewer runner (Codex/Copilot CLI, command overridable in Settings), fixed prompt, JSON findings → Decision cards; `kiln review`, diff panel Review (CLI flags unverified against real CLIs, see MANUAL-CHECKS). Accept queues the finding and the app pastes it into the Session's agent terminal only when safe (never at a permission prompt or a shell); dismiss keeps it from coming back; `kiln cards deliveries`.
-- **In progress**: none.
-- **Next**: 10.1 catch-up brief: fact gathering since last viewed, theme grouping.
-- **Also to do**: check the UI from Phases 2 to 9 against [docs/UI.md](docs/UI.md) (not started; GPUI support for blur and mask effects unverified).
+- **In progress**: 9.2 is on `ci/9.2`, not on `main`: Linux CI fails in `crates/cli/tests/cards.rs` because the test cuts card IDs to 12 characters, which is ambiguous for cards made in the same millisecond (test bug; use full IDs).
+- **Next**: fix that test and land 9.2, then 9A (tests), 9B (UI pass), then 10.1.
 - **Watch**: a terminal test process hung once during 9.2 on Windows; cause unknown, not reproduced since.
 - **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).
