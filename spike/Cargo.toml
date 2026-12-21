@@ -8,7 +8,8 @@ publish = false
 
 [dependencies]
 gpui = "=0.3.0"
-gpui_platform = "=0.3.0"
+# On Linux the display backends are opt-in on gpui_platform; without them the app runs headless.
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 alacritty_terminal = "=0.26.0"
 portable-pty = "=0.9.0"
 parking_lot = "0.12"

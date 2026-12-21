@@ -36,6 +36,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: spike
-      - name: "E13 patched gpui debug"
+      - name: "E14 hello anim with x11+wayland features"
         continue-on-error: true
-        run: bash ../.github/ci/gpui-debug.sh
+        env:
+          HELLO_ANIM: "1"
+        run: |
+          cargo build --example hello --bin kiln-spike
+          timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | tail -5
+
+      - name: "E15 spike smoke under xvfb"
+        env:
+          RUST_LOG: info
+        run: timeout 170 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/kiln-spike --smoke 2>&1 | tail -40
