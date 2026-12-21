@@ -11,14 +11,15 @@ jobs:
     timeout-minutes: 75
     env:
       RUST_BACKTRACE: "1"
-      KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
-      KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace
       - name: repeat --smoke
+        env:
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
         run: |
           sw_vers; sysctl -n hw.ncpu; system_profiler SPDisplaysDataType | grep -i resolution || true
           fails=0
