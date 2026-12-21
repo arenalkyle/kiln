@@ -18,7 +18,7 @@ pub const CODEX_TEMPLATE: &str = "codex exec --sandbox read-only --skip-git-repo
 /// Copilot CLI: `-p` takes a short instruction that points at the prompt file (the real prompt can
 /// be far longer than a command line allows). `-s` prints only the answer; tools: read only, no
 /// writes, no shell, no URLs. The prompt folder is allowed for reading with `--add-dir`.
-pub const COPILOT_TEMPLATE: &str = "copilot -p \"Read the file {prompt_file} and follow the instructions in it exactly. Reply with only the JSON object it asks for.\" -s --no-ask-user --add-dir \"{prompt_dir}\" --deny-tool=write --deny-tool=shell --deny-tool=url";
+pub const COPILOT_TEMPLATE: &str = "copilot -p \"Read the file {prompt_file} and follow the instructions in it exactly. Reply with only the JSON object it asks for.\" -s --no-ask-user --no-color --stream=off --add-dir \"{prompt_dir}\" --allow-tool=read --deny-tool=write --deny-tool=shell --deny-tool=url --deny-tool=memory";
 
 pub fn default_template(reviewer: ReviewerCli) -> Option<&'static str> {
     match reviewer {
@@ -140,6 +140,9 @@ mod tests {
         assert!(r.args.iter().any(|a| a == "-s"));
         assert!(r.args.iter().any(|a| a == "--deny-tool=write"));
         assert!(r.args.iter().any(|a| a == "--deny-tool=shell"));
+        assert!(r.args.iter().any(|a| a == "--deny-tool=url"));
+        assert!(r.args.iter().any(|a| a == "--allow-tool=read"));
+        assert!(r.args.iter().any(|a| a == "--stream=off"));
     }
 
     #[test]

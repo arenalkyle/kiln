@@ -352,7 +352,7 @@ Local app data. Manual runs only (`kiln review`, or Review in the diff panel).
 Settings `reviewer_command` is a command template, split into words first and then filled in, so a path with spaces stays one argument; no shell is involved. Placeholders: `{prompt_file}`, `{schema_file}`, `{output_file}`, `{cwd}`, `{prompt_dir}`. The prompt is also piped to the reviewer's stdin. Defaults (from each CLI's documentation; change them in Settings if a flag turns out wrong):
 
 - Codex: `codex exec --sandbox read-only --skip-git-repo-check --ephemeral --color never --json --output-schema "{schema_file}" --output-last-message "{output_file}" -C "{cwd}" -`
-- Copilot: `copilot -p "Read the file {prompt_file} and follow the instructions in it exactly. Reply with only the JSON object it asks for." -s --no-ask-user --add-dir "{prompt_dir}" --deny-tool=write --deny-tool=shell --deny-tool=url`
+- Copilot: `copilot -p "Read the file {prompt_file} and follow the instructions in it exactly. Reply with only the JSON object it asks for." -s --no-ask-user --no-color --stream=off --add-dir "{prompt_dir}" --allow-tool=read --deny-tool=write --deny-tool=shell --deny-tool=url --deny-tool=memory`
 
 ### Findings schema v1
 
@@ -360,7 +360,7 @@ The reviewer returns one JSON object: `{"version":1,"summary":"...","findings":[
 
 ### Review log
 
-`<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir`; `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Each run's prompt, schema, `job.json`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
+`<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir`; `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Closing a review's terminal cancels it: the run ends `failed` with error "cancelled: ...", and the reviewer's whole process tree is killed (the runner records the reviewer's PID in `reviewer.pid`; the reviewing process kills that tree, process group on Unix, `taskkill /T` on Windows). Each run's prompt, schema, `job.json`, `reviewer.pid`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
 
 Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, finding, severity, file, line, title, detail, suggestion, reviewer`). A finding is skipped when an open finding card with the same Ticket, file and title exists, so re-running a review does not duplicate cards. Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
 

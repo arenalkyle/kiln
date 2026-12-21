@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 use super::cards::{cards_for, failed_card, invalid_card};
 use super::command::{Placeholders, effective_template, render};
-use super::exec::{ENV_JOB, EXEC_FLAG, Job, JobResult, TIMEOUT_EXIT};
+use super::exec::{ENV_JOB, EXEC_FLAG, Job, JobResult, TIMEOUT_EXIT, kill_orphan};
 use super::extract::{extract, tail};
 use super::prompt::{DiffFile, PROMPT_VERSION, PromptInput, build};
 use super::schema::SCHEMA_JSON;
@@ -259,6 +259,7 @@ pub fn review(env: &Env, req: &Request) -> Result<Outcome> {
         stdout_file: dir.join("stdout.txt"),
         stderr_file: dir.join("stderr.txt"),
         result_file: dir.join("result.json"),
+        pid_file: Some(dir.join("reviewer.pid")),
         timeout_secs: timeout,
     };
     let job_file = dir.join("job.json");
@@ -307,6 +308,13 @@ pub fn review(env: &Env, req: &Request) -> Result<Outcome> {
         killed = true;
     }
     let result = JobResult::read(&job.result_file);
+    if result.is_none() {
+        // The runner never finished (cancelled, or hung): its terminal's kill does not reach
+        // the reviewer, so end the reviewer's tree here.
+        if let Some(f) = &job.pid_file {
+            kill_orphan(f);
+        }
+    }
     let stdout = read_text(&job.stdout_file);
     let output = read_text(&output_file);
     finish(
@@ -378,10 +386,16 @@ fn finish(
                     )
                 }
                 Err(no) => {
-                    let failed = runner_error.is_some() || exit.is_some_and(|c| c != 0);
+                    let cancelled = input.result.is_none();
+                    let failed =
+                        cancelled || runner_error.is_some() || exit.is_some_and(|c| c != 0);
                     if failed {
                         let why = runner_error.unwrap_or_else(|| {
-                            format!("it exited with code {}", exit.unwrap_or(-1))
+                            if cancelled {
+                                "cancelled: the review's terminal was closed before the reviewer finished".to_owned()
+                            } else {
+                                format!("it exited with code {}", exit.unwrap_or(-1))
+                            }
                         });
                         let card = failed_card(started, "failed", &why, &raw_tail);
                         (Status::Failed, 0, None, None, Some(why), vec![card])

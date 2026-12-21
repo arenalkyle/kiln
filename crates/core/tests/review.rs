@@ -367,3 +367,97 @@ fn ticket_requests_cover_each_repository_and_empty_diffs_are_refused() {
     let _ = session;
     assert!(ticket_requests(&w.index, &w.env.ws, "kiln-99").is_err());
 }
+
+// ---- process cleanup ----
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let out = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&pid.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        // `ps` prints nothing for a gone process; a zombie (unreaped, e.g. no init) is dead too.
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        let stat = stat.trim();
+        !stat.is_empty() && !stat.starts_with('Z')
+    }
+}
+
+fn wait_until(limit: Duration, mut ok: impl FnMut() -> bool) -> bool {
+    let t = Instant::now();
+    while t.elapsed() < limit {
+        if ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    ok()
+}
+
+fn read_pid(file: &Path) -> Option<u32> {
+    fs::read_to_string(file).ok()?.trim().parse().ok()
+}
+
+#[test]
+fn a_timeout_kills_the_reviewers_grandchild() {
+    let mut w = world();
+    let session = w.session();
+    let req = session_request(&w.index, &w.env.ws, &session).unwrap();
+    let pidfile = w.tmp.path().join("grandchild.pid");
+    let cmd = fake_command(
+        "codex",
+        &format!("canned=tree \"pidfile={}\"", pidfile.display()),
+    );
+    let renv = w.review_env(ReviewerCli::Codex, cmd, 3);
+    let out = review(&renv, &req).unwrap();
+    assert_eq!(out.status, Status::Timeout);
+    let pid = read_pid(&pidfile).expect("the fake reviewer started a grandchild");
+    assert!(
+        wait_until(Duration::from_secs(15), || !process_alive(pid)),
+        "grandchild {pid} survived the timeout"
+    );
+}
+
+#[test]
+fn closing_the_review_terminal_cancels_and_kills_the_reviewers_tree() {
+    let mut w = world();
+    let session = w.session();
+    let req = session_request(&w.index, &w.env.ws, &session).unwrap();
+    let pidfile = w.tmp.path().join("grandchild.pid");
+    let cmd = fake_command(
+        "codex",
+        &format!("canned=tree \"pidfile={}\"", pidfile.display()),
+    );
+    let renv = w.review_env(ReviewerCli::Codex, cmd, 120);
+    let thread_env = renv.clone();
+    let worker = std::thread::spawn(move || review(&thread_env, &req));
+    assert!(
+        wait_until(Duration::from_secs(60), || read_pid(&pidfile).is_some()),
+        "the reviewer never started its grandchild"
+    );
+    let pid = read_pid(&pidfile).unwrap();
+    assert!(process_alive(pid));
+    renv.service.close_all();
+    let out = worker.join().unwrap().unwrap();
+    assert_eq!(out.status, Status::Failed);
+    assert!(out.error.as_deref().unwrap().contains("cancelled"));
+    assert!(
+        wait_until(Duration::from_secs(15), || !process_alive(pid)),
+        "grandchild {pid} survived the cancel"
+    );
+    let runs = ReviewStore::new(w.env.dirs.reviews_file()).load().unwrap();
+    let f = runs[0]
+        .finished
+        .as_ref()
+        .expect("a cancelled run is finished, not running");
+    assert_eq!(f.status, Status::Failed);
+}

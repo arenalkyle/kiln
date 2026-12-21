@@ -1,6 +1,6 @@
 //! A stand-in reviewer for tests and the GUI smoke run: it mimics the output format of each real
 //! CLI (as documented, see `docs/FORMATS.md`) and answers with canned findings. Reachable as
-//! `kiln-desktop --smoke-reviewer <codex|copilot> [--canned two|none|invalid|slow|fail] [...]`, so a
+//! `kiln-desktop --smoke-reviewer <codex|copilot> [--canned two|none|invalid|slow|tree|fail] [...]`, so a
 //! Settings `reviewer_command` override can point at it.
 
 use std::io::{Read, Write};
@@ -69,7 +69,9 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 /// the format first, then flags. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
     let Some(kind) = args.first().map(String::as_str) else {
-        eprintln!("usage: --smoke-reviewer <codex|copilot> [--canned two|none|invalid|slow|fail]");
+        eprintln!(
+            "usage: --smoke-reviewer <codex|copilot> [--canned two|none|invalid|slow|tree|fail]"
+        );
         return 2;
     };
     let mut prompt = String::new();
@@ -79,7 +81,26 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("the reviewer failed: not logged in");
         return 3;
     }
-    if canned_kind == "slow" {
+    if canned_kind == "tree" {
+        // Starts a grandchild (this same command, `slow`) and records its PID in `pidfile=`.
+        let argv: Vec<String> = std::env::args().skip(1).collect();
+        let argv: Vec<String> = argv
+            .iter()
+            .map(|a| a.replace("canned=tree", "canned=slow"))
+            .collect();
+        if let (Ok(exe), Some(file)) = (std::env::current_exe(), flag_value(args, "pidfile")) {
+            let child = std::process::Command::new(exe)
+                .args(&argv)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(c) = child {
+                let _ = std::fs::write(file, c.id().to_string());
+            }
+        }
+    }
+    if canned_kind == "slow" || canned_kind == "tree" {
         std::thread::sleep(std::time::Duration::from_secs(120));
     }
     let message = canned(&canned_kind);

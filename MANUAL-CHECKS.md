@@ -383,11 +383,12 @@ Setup: a Workspace with a Ticket and a real Claude Code Session on it (Settings 
 Neither CLI was available when this was built; defaults come from their docs, tests use a fake reviewer. Set Settings Reviewer CLI, make a Session with a small change, then run `kiln review <session>` and the diff panel's Review button.
 
 1. **Codex CLI.** Review finishes within the timeout; background terminal shows output; findings appear as Decision cards (accept/dismiss). If a flag is rejected, fix `reviewer_command` in Settings.
-2. **Copilot CLI.** Same; confirm `--add-dir`, `--deny-tool=...`, `-s` and `--no-ask-user` are accepted and the prompt file is read.
-3. **Read-only.** The reviewer changed no file in the repository.
-4. **Re-run.** Reviewing again does not duplicate open finding cards.
-5. **Timeout.** Set `review_timeout_secs` to 5: the reviewer process tree is gone and a "Review timeout" Info card appears.
-6. **Spaces.** A Workspace/repo path with spaces works.
+2. **Copilot CLI.** Same; flags are from the official command reference (`--deny-tool`/`--allow-tool` take `Kind(argument)`, kinds `read`, `write`, `shell`, `url`, `memory`; argument omitted = all). Not run for real: confirm the CLI accepts them, the prompt file is read despite `--deny-tool=shell`, and a write attempt is denied. Unconfirmed: whether a bare `--deny-tool=url` also blocks shell-based URL access (the docs list `--deny-url` as the URL rule; add `--deny-url=*` via `reviewer_command` if not).
+3. **Cancel.** Close the review terminal mid-run: the review ends as "failed: cancelled", and no `codex`/`copilot` process (or its children) is left running (check Task Manager / `ps`).
+4. **Read-only.** The reviewer changed no file in the repository.
+5. **Re-run.** Reviewing again does not duplicate open finding cards.
+6. **Timeout.** Set `review_timeout_secs` to 5: the reviewer process tree is gone and a "Review timeout" Info card appears.
+7. **Spaces.** A Workspace/repo path with spaces works.
 
 ### 9.1 Results
 
@@ -395,7 +396,8 @@ Neither CLI was available when this was built; defaults come from their docs, te
 | --- | --- | --- | --- |
 | 1 Codex | | | |
 | 2 Copilot | | | |
-| 3 Read-only | | | |
-| 4 Re-run | | | |
-| 5 Timeout | | | |
-| 6 Spaces | | | |
+| 3 Cancel | | | |
+| 4 Read-only | | | |
+| 5 Re-run | | | |
+| 6 Timeout | | | |
+| 7 Spaces | | | |

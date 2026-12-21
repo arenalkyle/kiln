@@ -30,6 +30,10 @@ pub struct Job {
     pub stdout_file: PathBuf,
     pub stderr_file: PathBuf,
     pub result_file: PathBuf,
+    /// Where the runner writes the reviewer's process ID once started, so whoever cancels the
+    /// terminal can still kill the reviewer's tree (see [`kill_orphan`]).
+    #[serde(default)]
+    pub pid_file: Option<PathBuf>,
     pub timeout_secs: u64,
 }
 
@@ -90,29 +94,44 @@ pub fn resolve_program(program: &str) -> PathBuf {
     PathBuf::from(program)
 }
 
-#[cfg(windows)]
-fn kill_tree(child: &mut std::process::Child) {
-    use std::os::windows::process::CommandExt;
-    let _ = Command::new("taskkill")
-        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+/// Kills `pid` and everything it started. Windows: `taskkill /T /F`; elsewhere the reviewer
+/// leads its own process group (see `run_job`), and the group is killed.
+pub fn kill_pid_tree(pid: u32) {
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("taskkill");
+        c.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("kill");
+        c.args(["-KILL", "--", &format!("-{pid}")]);
+        c
+    };
+    let _ = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(0x0800_0000)
         .status();
+}
+
+fn kill_tree(child: &mut std::process::Child) {
+    kill_pid_tree(child.id());
     let _ = child.kill();
 }
 
-#[cfg(not(windows))]
-fn kill_tree(child: &mut std::process::Child) {
-    // The reviewer leads its own process group (see `run_job`): kill the whole group.
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
+/// For a cancelled review: the runner was killed (its terminal closed), which on every OS leaves
+/// the reviewer and its children running. Kills the tree whose root PID the runner recorded.
+pub fn kill_orphan(pid_file: &Path) {
+    if let Some(pid) = fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+    {
+        kill_pid_tree(pid);
+    }
 }
 
 /// Copies `from` to a file and to `echo`, until the pipe closes.
@@ -178,6 +197,9 @@ pub fn run_job(job: &Job) -> JobResult {
         std::thread::spawn(move || {
             let _ = stdin.write_all(&prompt);
         });
+    }
+    if let Some(f) = &job.pid_file {
+        let _ = fs::write(f, child.id().to_string());
     }
     let out = child
         .stdout
@@ -274,6 +296,7 @@ mod tests {
             stdout_file: dir.join("stdout.txt"),
             stderr_file: dir.join("stderr.txt"),
             result_file: dir.join("result.json"),
+            pid_file: None,
             timeout_secs: 20,
         }
     }
