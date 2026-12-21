@@ -10,6 +10,11 @@ publish.workspace = true
 name = "kiln-hook"
 path = "src/main.rs"
 
-# Deliberately no dependencies yet: the hook must stay tiny (CLAUDE.md).
+# Deliberately no dependencies: the hook must stay tiny (CLAUDE.md). The dev-dependency is for
+# the lifecycle integration test only and does not reach the binary.
+[dev-dependencies]
+kiln-core.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

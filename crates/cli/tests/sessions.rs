@@ -1,0 +1,134 @@
+#![allow(clippy::unwrap_used)]
+
+use std::process::{Command, Output};
+
+use kiln_core::events::{KilnEvent, append_line, kiln_line};
+use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::{Dirs, Workspace};
+use time::OffsetDateTime;
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    root: std::path::PathBuf,
+    ws: Workspace,
+    dirs: Dirs,
+}
+
+fn env() -> Env {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    Env {
+        _tmp: tmp,
+        root,
+        ws,
+        dirs,
+    }
+}
+
+fn kiln(e: &Env, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(args)
+        .arg("--workspace")
+        .arg(e.ws.root())
+        .env("KILN_CONFIG_DIR", e.root.join("config"))
+        .env("KILN_DATA_DIR", e.root.join("data"))
+        .output()
+        .unwrap()
+}
+
+fn seed(e: &Env) {
+    let id = "0000aaaaaaaa00000001";
+    let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+    let ts = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let started = KilnEvent::SessionStarted {
+        binding: Binding::Ticket("kiln-1".into()),
+        workspace: workspace_key_of(&e.ws),
+        cwd: "/w".into(),
+        agent: "claude".into(),
+        branch: Some("main".into()),
+    };
+    append_line(&log, &kiln_line(id, ts, &started)).unwrap();
+    for (sec, payload) in [
+        (
+            1,
+            r#"{"hook_event_name":"UserPromptSubmit","prompt":"hello there"}"#,
+        ),
+        (
+            2,
+            r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+        ),
+        (3, r#"{"hook_event_name":"SessionEnd","reason":"other"}"#),
+    ] {
+        let t = kiln_core::events::format_ts(ts + time::Duration::seconds(sec));
+        let line =
+            format!("{{\"v\":1,\"ts\":\"{t}\",\"session\":\"{id}\",\"payload\":{payload}}}\n");
+        append_line(&log, &line).unwrap();
+    }
+    append_line(&log, "oops\n").unwrap();
+}
+
+fn json(o: &Output) -> serde_json::Value {
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+#[test]
+fn list_show_events() {
+    let e = env();
+    seed(&e);
+    let list = json(&kiln(&e, &["session", "list", "--json"]));
+    let s = &list["sessions"][0];
+    assert_eq!(s["id"], "0000aaaaaaaa00000001");
+    assert_eq!(s["state"], "ended");
+    assert_eq!(s["binding"]["kind"], "ticket");
+    assert_eq!(s["binding"]["id"], "kiln-1");
+    assert_eq!(s["events"], 3);
+    assert_eq!(s["skipped_lines"], 1);
+    assert_eq!(s["ended_at"], "2027-01-15T08:00:03Z");
+
+    let show = json(&kiln(&e, &["session", "show", "0000aaaa", "--json"]));
+    assert_eq!(show["summary"]["by_type"]["pre_tool"], 1);
+    assert_eq!(show["summary"]["tools"]["Bash"], 1);
+    assert_eq!(show["summary"]["first_prompt"], "hello there");
+    assert_eq!(show["summary"]["log_lines_skipped"], 1);
+
+    let events = json(&kiln(&e, &["session", "events", "0000aaaa", "--json"]));
+    let types: Vec<_> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["type"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        types,
+        ["session_started", "user_prompt", "pre_tool", "session_end"]
+    );
+    assert_eq!(events["events"][2]["tool"], "Bash");
+    assert_eq!(events["events"][2]["summary"], "Bash ls");
+    assert_eq!(events["skipped"], 1);
+
+    for cmd in ["list", "show 0000aaaa", "events 0000aaaa"] {
+        let args: Vec<&str> = ["session"].into_iter().chain(cmd.split(' ')).collect();
+        let out = kiln(&e, &args);
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("kiln-1"));
+    }
+}
+
+#[test]
+fn unknown_session_exits_two() {
+    let e = env();
+    seed(&e);
+    let out = kiln(&e, &["session", "show", "nope"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no Session matches"));
+}
+
+#[test]
+fn empty_list() {
+    let e = env();
+    let list = json(&kiln(&e, &["session", "list", "--json"]));
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 0);
+}

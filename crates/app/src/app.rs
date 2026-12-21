@@ -87,11 +87,19 @@ impl AppView {
     fn ensure_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
         let root = ws.root().to_path_buf();
+        let (ws, settings) = (ws.clone(), self.settings.clone());
         match &self.terminals {
-            Some(area) => area.update(cx, |a, _| a.set_cwd(root)),
+            Some(area) => area.update(cx, |a, _| {
+                a.set_cwd(root);
+                a.set_context(ws, settings);
+            }),
             None => {
                 let dirs = self.dirs.clone();
-                let area = cx.new(|cx| TerminalArea::new(&dirs, root, window, cx));
+                let area = cx.new(|cx| {
+                    let mut a = TerminalArea::new(&dirs, root, window, cx);
+                    a.set_context(ws, settings);
+                    a
+                });
                 let main = {
                     let area = area.clone();
                     cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
@@ -172,8 +180,11 @@ impl AppView {
         }
         self.settings = saved;
         if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
-            let root = ws.root().to_path_buf();
-            area.update(cx, |a, _| a.set_cwd(root));
+            let (root, ws, settings) = (ws.root().to_path_buf(), ws.clone(), self.settings.clone());
+            area.update(cx, |a, _| {
+                a.set_cwd(root);
+                a.set_context(ws, settings);
+            });
         }
         self.close_settings(cx);
     }

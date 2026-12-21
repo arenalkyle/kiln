@@ -3,6 +3,7 @@
 
 mod query;
 mod service;
+mod sessions;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,6 +14,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 pub use query::{IndexedTicket, ListQuery};
 pub use service::IndexService;
+pub use sessions::SessionSyncReport;
 
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
@@ -20,7 +22,7 @@ use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
 /// Bump when the schema changes; an index with another version is deleted and rebuilt.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
 /// timestamp granularity would otherwise go unnoticed.
@@ -58,6 +60,33 @@ CREATE TABLE edges (
 CREATE INDEX edges_owner ON edges (owner);
 CREATE INDEX edges_to ON edges (to_id, kind);
 CREATE INDEX edges_from ON edges (from_id, kind);
+CREATE TABLE sessions (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    branch TEXT,
+    terminal INTEGER,
+    started_at TEXT NOT NULL,
+    last_event_at TEXT,
+    ended_at TEXT,
+    end_reason TEXT,
+    exit_code INTEGER,
+    agent_session TEXT,
+    events INTEGER NOT NULL,
+    subagent_events INTEGER NOT NULL,
+    prompts INTEGER NOT NULL,
+    tools INTEGER NOT NULL,
+    skipped_lines INTEGER NOT NULL
+);
+CREATE INDEX sessions_workspace ON sessions (workspace);
+CREATE TABLE session_files (
+    id TEXT PRIMARY KEY,
+    offset INTEGER NOT NULL,
+    foreign_ws INTEGER NOT NULL
+);
 ";
 
 /// What a `sync` or `rebuild` did.

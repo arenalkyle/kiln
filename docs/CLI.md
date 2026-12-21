@@ -6,7 +6,7 @@
 
 - Workspace: `--workspace <path>`, else `KILN_WORKSPACE`, else the nearest folder above the current directory with `.kiln/`, else the Workspace path in Settings.
 - `KILN_CONFIG_DIR` / `KILN_DATA_DIR` override the Settings and index locations (tests use these).
-- Exit codes: `0` ok, `1` error (bad usage, invalid value, ambiguous ID, I/O), `2` Ticket not found.
+- Exit codes: `0` ok, `1` error (bad usage, invalid value, ambiguous ID, I/O), `2` Ticket or Session not found.
 - Errors go to stderr as `error: <message>`. With `--json`, successful output is a single JSON document on stdout.
 - `<ID>` is a Ticket ID or a unique ID prefix, case-insensitive (`KILN-12`, `kiln-1`). An exact ID always wins over longer IDs sharing the prefix.
 - State arguments: `not-started`, `in-progress`, `done` (case, spaces, `-` and `_` ignored). Priorities: `urgent`, `high`, `medium`, `low`.
@@ -22,6 +22,9 @@
 | `update <ID> [--title t] [--state s] [--priority p] [--add-label l]... [--remove-label l]... [--add-blocks ID]... [--remove-blocks ID]... [--parent ID\|none] [--json]` | Changes only the named fields and bumps `updated`. Setting Done sets `closed`; leaving Done clears `closed` and `close_reason`. Prints the ID (`--json`: the Ticket). |
 | `comment <ID> <text> [--author name] [--json]` | Appends a one-line comment; author defaults to `user`. |
 | `close <ID> --reason <text> [--json]` | Sets Done, `closed` and `close_reason`. |
+| `session list [--json]` | This Workspace's Sessions, newest first. |
+| `session show <session> [--json]` | One Session with a summary of its events. |
+| `session events <session> [--json]` | Every event of a Session, in log order. |
 
 ## JSON schema
 
@@ -55,3 +58,38 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 ```
 
 `blocked_by` lists every Ticket that blocks this one (any state, legacy `blockedBy` included); `ready` is true when the Ticket is Ready.
+
+## Sessions
+
+`<session>` is a Session ID or a unique prefix of one. Session commands read the event log (`docs/FORMATS.md`, "Event log") and need no running app.
+
+`session list --json` prints `{"sessions": [<session>, ...]}`; `session show --json` prints `<session>` plus `summary`:
+
+```json
+{
+  "id": "01a297f1437c943970f2",
+  "state": "starting | running | ended",
+  "binding": {"kind": "ticket", "id": "kiln-12"},
+  "workspace": "/canonical/workspace", "cwd": "/work/repo", "agent": "claude",
+  "branch": "ux-12-fix | null", "terminal": 3,
+  "started_at": "2026-12-21T10:00:00Z", "last_event_at": "... | null",
+  "ended_at": "... | null", "end_reason": "other | terminal exited | start failed: ... | null",
+  "exit_code": 0, "agent_session": "id the agent gave itself | null",
+  "events": 6, "subagent_events": 0, "prompts": 1, "tools": 1, "skipped_lines": 0,
+  "summary": {
+    "by_type": {"user_prompt": 1, "pre_tool": 1},
+    "tools": {"Bash": 1}, "first_prompt": "text | null", "log_lines_skipped": 0
+  }
+}
+```
+
+`binding` is `{"kind": "ticket", "id": "kiln-12"}`, `{"kind": "external", "id": "UX-12", "url": "https://..."}` or `{"kind": "scratch"}`. `events` counts hook events (sub-agent ones included in `subagent_events` too); `tools` counts main-agent `PreToolUse` events.
+
+`session events --json` prints `{"session": "<id>", "skipped": 0, "events": [...]}`, each event:
+
+```json
+{"ts": "2026-12-21T10:00:00.250Z", "source": "hook | kiln", "type": "pre_tool",
+ "subagent": false, "tool": "Bash | null", "summary": "Bash cargo test", "raw": {}}
+```
+
+`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).

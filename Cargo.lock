@@ -3282,6 +3282,10 @@ dependencies = [
 [[package]]
 name = "kiln-hook"
 version = "0.0.0"
+dependencies = [
+ "kiln-core",
+ "tempfile",
+]
 
 [[package]]
 name = "kqueue"

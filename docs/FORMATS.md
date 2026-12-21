@@ -152,11 +152,61 @@ After a git sync two files can claim the same Ticket ID (the `id` key, or the fi
 
 The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR` overrides the data folder; `<hash>` is a 64-bit FNV-1a hash of the canonical Workspace path, one file per Workspace). It is derived data: deleting it loses nothing.
 
-- Tables: `meta` (`schema_version`), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
+- Schema version 2. Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
 - Schema version mismatch, a failed integrity check, or a file that is not a database: the file is deleted and recreated, and the next `sync` re-reads every Ticket file.
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
 - `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.
+
+## Event log
+
+Local app data, never part of a Workspace. One spool file per Session: `<local app data>/events/<session id>.jsonl` (`KILN_DATA_DIR` overrides the data folder). Session IDs are 20 lowercase hex digits (12 of Unix milliseconds, 8 random), so they sort by start time; the hook accepts only ASCII letters, digits, `-` and `_`. One JSON object per line, UTF-8, `\n`-terminated, append-only. Readers skip and count lines that are not valid events, leave an unfinished last line for the next read, and resume by byte offset. A line with another `v` is skipped.
+
+Hook line, written by `kiln-hook` (one `write` of one whole line):
+
+```json
+{"v":1,"ts":"2026-12-21T10:00:00.250Z","session":"01a297f1437c943970f2","payload":{"session_id":"abc","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}}
+```
+
+- `ts`: RFC 3339 UTC with milliseconds. `session`: the `KILN_SESSION` ID.
+- `payload`: the Claude Code hook JSON, verbatim apart from whitespace outside strings (so the line stays one line). If stdin is not a JSON object (it must start with `{`, end with `}`, balance brackets and close its strings) it is stored as a JSON string. A payload of 4 MiB or more is replaced by `{"kiln_truncated":true,"bytes":N}`. Empty stdin writes nothing.
+- Without `KILN_SESSION` or `KILN_DATA_DIR`, or with an unsafe session ID, the hook does nothing. Failures to write are swallowed (best effort: one line in `<data>/hook-errors.log`).
+- Event type comes from `hook_event_name`: `SessionStart`, `UserPromptSubmit` (`prompt`), `PreToolUse` (`tool_name`, `tool_input`), `PostToolUse` (also `tool_response`, summarised to 200 characters), `Notification` (`message`), `Stop`, `SubagentStop`, `SessionEnd` (`reason`); anything else is an unknown event, kept raw. An event is tagged sub-agent when the type is `SubagentStop` or the payload has a non-null `agent_id`, `subagent_id` or `parent_tool_use_id`, or `is_sidechain: true`.
+
+Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload`:
+
+```json
+{"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix"}}
+```
+
+- `session_started`: written before the terminal is spawned. `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`.
+- `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
+- `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
+- `start_failed`: `{"type":"start_failed","error":"..."}`.
+
+### Agent settings file
+
+When Kiln starts a Session whose agent command is `claude` (program name `claude`, any extension), it adds `--settings <local app data>/agent/claude-settings.json` and does not touch the user's own Claude settings. The file registers `kiln-hook` (absolute path of the binary next to the running Kiln executable, quoted, forward slashes) for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd`; the two tool events carry `"matcher": "*"`:
+
+```json
+{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}],"Stop":[{"hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}]}}
+```
+
+It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
+
+### Sessions
+
+A Session is one agent run in one terminal, bound to exactly one of a Ticket, an External ticket or Scratch. States:
+
+| State | Entered when |
+| --- | --- |
+| `starting` | `session_started` is logged. |
+| `running` | the first hook event arrives. |
+| `ended` | the main agent's `SessionEnd` event, `start_failed`, or `terminal_exited`, whichever comes first (an exit code arriving later is still recorded). |
+
+Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. Later prompts never rebind; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
+
+Index tables (derived, rebuilt from the logs): `sessions` (one row per Session of any Workspace, with its `workspace` key and the counters shown by `kiln session show`) and `session_files` (per log: byte offset read so far, and whether the log belongs to another Workspace). `sync_sessions` reads only the bytes after the stored offset, and drops rows whose log is gone. Detection depends on the Settings prefixes at the time a prompt is read; rebuilding applies the current ones.
 
 ## Layout files
 

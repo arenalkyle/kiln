@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{AsyncWindowContext, Entity};
+use kiln_core::index::Index;
 use kiln_core::layout::TabSpec;
 use kiln_core::layout::{Axis, LAST_LAYOUT, LayoutStore};
+use kiln_core::session::{Binding, SessionState, default_hook_path};
 use kiln_core::terminal::GridSize;
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::{Dirs, Settings, Workspace, dirs::ENV_CONFIG_DIR, dirs::ENV_DATA_DIR};
@@ -131,6 +133,7 @@ pub async fn run(cx: &mut AsyncWindowContext, view: Entity<AppView>, env: &Smoke
     println!("smoke: settings persisted");
 
     terminals(cx, &view, env).await;
+    sessions(cx, &view, env, &ws_root).await;
     println!("SMOKE OK");
     let _ = fs::remove_dir_all(&env.root);
 }
@@ -405,4 +408,89 @@ async fn detached_windows(
     println!("smoke: layout with a detached window loaded (2 OS windows)");
     area.update(cx, |a, cx| a.close_all(cx));
     wait_for(cx, "back to one window", |cx| os_windows(cx) == 1).await;
+}
+
+/// Child process for the Session smoke (`kiln-desktop --smoke-agent`): a fake agent that runs
+/// the real `kiln-hook` with Claude Code style payloads, under the env Kiln set.
+pub fn agent_child() -> ! {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let hook = default_hook_path().unwrap_or_else(|e| fail(&e.to_string()));
+    let base = r#""session_id":"smoke-agent","transcript_path":"/t.jsonl","cwd":"/w""#;
+    let payloads = [
+        format!(r#"{{{base},"hook_event_name":"SessionStart","source":"startup"}}"#),
+        format!(r#"{{{base},"hook_event_name":"UserPromptSubmit","prompt":"fix UX-12"}}"#),
+        format!(r#"{{{base},"hook_event_name":"Stop"}}"#),
+        format!(r#"{{{base},"hook_event_name":"SessionEnd","reason":"other"}}"#),
+    ];
+    for payload in payloads {
+        let mut child = Command::new(&hook)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap_or_else(|e| fail(&format!("cannot run kiln-hook: {e}")));
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+        let _ = child.wait();
+    }
+    std::process::exit(0);
+}
+
+/// Step 7, Sessions: a Scratch Session whose agent is `--smoke-agent` reaches Ended and binds to the
+/// External ticket named in its prompt.
+async fn sessions(
+    cx: &mut AsyncWindowContext,
+    view: &Entity<AppView>,
+    env: &SmokeEnv,
+    ws_root: &Path,
+) {
+    let area = view
+        .read_with(cx, |v, _| v.terminals().cloned())
+        .unwrap_or_else(|| fail("terminal area missing"));
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    settings.agent_command = format!("\"{}\" --smoke-agent", exe.display());
+    let id = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Scratch, acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the Session: {e}")));
+    let label = area.read_with(cx, |a, _| {
+        let l = a.layout();
+        l.terminal_ids()
+            .iter()
+            .filter_map(|t| l.tab(*t))
+            .map(|tab| a.tab_label(tab))
+            .collect::<Vec<_>>()
+    });
+    if !label.iter().any(|l| l.starts_with("Scratch")) {
+        fail(&format!("no Scratch tab title in {label:?}"));
+    }
+    let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
+    let mut index = Index::open(&ws, &env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "the Session to end", |_| {
+        let _ = index.sync_sessions(&env.dirs, &settings.external_prefixes);
+        index
+            .session(id.as_str())
+            .is_ok_and(|s| s.state == SessionState::Ended && s.exit_code.is_some())
+    })
+    .await;
+    let s = index
+        .session(id.as_str())
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    let ok_binding = matches!(
+        &s.binding,
+        Binding::External { id, url } if id == "UX-12" && url == "https://linear.app/acme/issue/UX-12"
+    );
+    if !ok_binding || s.events != 4 || s.prompts != 1 || s.exit_code != Some(0) {
+        fail(&format!("unexpected Session record: {s:?}"));
+    }
+    println!(
+        "smoke: Session {} ended, bound to {} ({} events)",
+        s.id,
+        s.binding.label(),
+        s.events
+    );
+    area.update(cx, |a, acx| a.close_all(acx));
 }

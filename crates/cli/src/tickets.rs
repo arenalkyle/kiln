@@ -84,11 +84,11 @@ fn parse_priority(text: &str) -> Result<Priority> {
         .with_context(|| format!("unknown priority {text:?}: use urgent, high, medium or low"))
 }
 
-fn stamp(t: OffsetDateTime) -> Result<String> {
+pub fn stamp(t: OffsetDateTime) -> Result<String> {
     Ok(t.to_offset(time::UtcOffset::UTC).format(&Rfc3339)?)
 }
 
-fn opt_stamp(t: Option<OffsetDateTime>) -> Result<Value> {
+pub fn opt_stamp(t: Option<OffsetDateTime>) -> Result<Value> {
     Ok(match t {
         Some(t) => Value::String(stamp(t)?),
         None => Value::Null,
@@ -140,7 +140,7 @@ fn show_json(s: &Session, t: &IndexedTicket) -> Result<Value> {
     Ok(v)
 }
 
-fn print_json(v: &Value) -> Result<()> {
+pub fn print_json(v: &Value) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
@@ -466,10 +466,10 @@ pub fn close(s: &mut Session, a: CloseArgs) -> Result<()> {
     print_after_write(s, &t, a.json)
 }
 
-/// Exit code for an error: 2 when a Ticket was not found, else 1.
+/// Exit code for an error: 2 when a Ticket or Session was not found, else 1.
 pub fn exit_code(e: &anyhow::Error) -> u8 {
     match e.downcast_ref::<Error>() {
-        Some(Error::TicketNotFound(_)) => 2,
+        Some(Error::TicketNotFound(_) | Error::SessionNotFound(_)) => 2,
         _ => 1,
     }
 }

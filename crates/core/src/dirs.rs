@@ -57,6 +57,16 @@ impl Dirs {
         self.data.join("layouts")
     }
 
+    /// Session event spool: one `<session id>.jsonl` per Session, see `docs/FORMATS.md`.
+    pub fn events_dir(&self) -> PathBuf {
+        self.data.join("events")
+    }
+
+    /// Kiln-generated agent files (the Claude Code `--settings` file).
+    pub fn agent_dir(&self) -> PathBuf {
+        self.data.join("agent")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.toml")
     }

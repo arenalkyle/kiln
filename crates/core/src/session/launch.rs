@@ -1,0 +1,369 @@
+//! Starting a Session: the agent command, the Kiln-generated Claude Code settings that register
+//! `kiln-hook`, the environment the hook relies on, and the Kiln-written log lines.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
+use super::{Binding, SessionId};
+use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
+use crate::error::{Error, Result};
+use crate::events::{KilnEvent, append_line, kiln_line};
+use crate::settings::{Settings, write_atomic};
+use crate::terminal::{GridSize, SpawnSpec, TerminalHandle, TerminalId, TerminalService};
+use crate::workspace::Workspace;
+
+/// Claude Code hook events registered for every Session.
+pub const AGENT_HOOK_EVENTS: [&str; 8] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "Notification",
+    "Stop",
+    "SubagentStop",
+    "SessionEnd",
+];
+
+/// Splits an agent command line into program and arguments. Whitespace separates words;
+/// double quotes group (no escapes, so Windows paths stay intact).
+pub fn split_command(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let (mut in_quotes, mut started) = (false, false);
+    for c in line.chars() {
+        match c {
+            '"' => {
+                in_quotes = !in_quotes;
+                started = true;
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if started {
+                    words.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(cur);
+    }
+    words
+}
+
+/// The hook command for the generated settings: the quoted absolute path with forward
+/// slashes, which Claude Code's shell accepts on every OS.
+pub fn hook_command(hook: &Path) -> String {
+    format!("\"{}\"", hook.to_string_lossy().replace('\\', "/"))
+}
+
+/// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`]. Only
+/// tool events carry a matcher.
+pub fn agent_settings_json(hook: &Path) -> String {
+    let command = hook_command(hook);
+    let mut hooks = serde_json::Map::new();
+    for event in AGENT_HOOK_EVENTS {
+        let mut group = serde_json::Map::new();
+        if event.ends_with("ToolUse") {
+            group.insert("matcher".into(), json!("*"));
+        }
+        group.insert(
+            "hooks".into(),
+            json!([{ "type": "command", "command": command }]),
+        );
+        hooks.insert(event.into(), Value::Array(vec![Value::Object(group)]));
+    }
+    let doc = json!({ "hooks": Value::Object(hooks) });
+    serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
+}
+
+/// `kiln-hook` next to the running executable, or next to its parent folder (test binaries run
+/// from `target/<profile>/deps`).
+pub fn default_hook_path() -> Result<PathBuf> {
+    let name = format!("kiln-hook{}", std::env::consts::EXE_SUFFIX);
+    let exe = std::env::current_exe().map_err(|e| Error::Session(format!("no exe path: {e}")))?;
+    let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+    let candidates = [Some(dir.clone()), dir.parent().map(Path::to_path_buf)];
+    candidates
+        .into_iter()
+        .flatten()
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
+        .ok_or_else(|| {
+            Error::Session(format!(
+                "{name} not found next to {} (build it with `cargo build --workspace`)",
+                exe.display()
+            ))
+        })
+}
+
+/// Current branch of the repository containing `cwd`; `None` outside a repository, on a
+/// detached HEAD, when git is missing, or when it takes longer than two seconds.
+pub fn current_branch(cwd: &Path) -> Option<String> {
+    let mut child = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if start.elapsed() < Duration::from_secs(2) => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let out = child.wait_with_output().ok()?;
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    (!branch.is_empty() && branch != "HEAD").then_some(branch)
+}
+
+fn is_claude(program: &str) -> bool {
+    Path::new(program)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("claude"))
+}
+
+/// A Session whose log has its `session_started` line and whose terminal is ready to spawn.
+#[derive(Debug, Clone)]
+pub struct PreparedSession {
+    pub id: SessionId,
+    pub binding: Binding,
+    /// Run this in a terminal (see [`TerminalService::spawn`]).
+    pub spawn: SpawnSpec,
+    /// Tab title: the Ticket ID or "Scratch".
+    pub title: String,
+    log: PathBuf,
+}
+
+fn log_path(dirs: &Dirs, id: &SessionId) -> PathBuf {
+    dirs.events_dir().join(format!("{id}.jsonl"))
+}
+
+fn workspace_key(ws: &Workspace) -> String {
+    std::fs::canonicalize(ws.root())
+        .unwrap_or_else(|_| ws.root().to_path_buf())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Canonical Workspace key as written to the log (what the index matches Sessions on).
+pub fn workspace_key_of(ws: &Workspace) -> String {
+    workspace_key(ws)
+}
+
+/// Writes the agent settings and the `session_started` log line, and builds the terminal spec.
+/// Spawn the terminal next, then call [`PreparedSession::attached`] (or
+/// [`PreparedSession::failed`]). `hook` is the `kiln-hook` binary ([`default_hook_path`]).
+pub fn prepare_session(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    hook: &Path,
+    binding: Binding,
+    cwd: &Path,
+) -> Result<PreparedSession> {
+    let mut words = split_command(&settings.agent_command);
+    if words.is_empty() {
+        return Err(Error::Session(
+            "the agent command in Settings is empty".into(),
+        ));
+    }
+    let program = words.remove(0);
+    let id = SessionId::generate();
+    if is_claude(&program) {
+        let file = dirs.agent_dir().join("claude-settings.json");
+        let text = agent_settings_json(hook);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+            write_atomic(&file, text.as_bytes())?;
+        }
+        words.push("--settings".into());
+        words.push(file.to_string_lossy().into_owned());
+    }
+    let log = log_path(dirs, &id);
+    let started = KilnEvent::SessionStarted {
+        binding: binding.clone(),
+        workspace: workspace_key(ws),
+        cwd: cwd.to_string_lossy().into_owned(),
+        agent: settings.agent_command.clone(),
+        branch: current_branch(cwd),
+    };
+    append_line(
+        &log,
+        &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
+    )?;
+    let mut env = vec![
+        ("KILN_SESSION".to_owned(), id.to_string()),
+        (
+            ENV_DATA_DIR.to_owned(),
+            dirs.data_dir().to_string_lossy().into_owned(),
+        ),
+        (
+            ENV_CONFIG_DIR.to_owned(),
+            dirs.config_dir().to_string_lossy().into_owned(),
+        ),
+        (
+            "KILN_WORKSPACE".to_owned(),
+            ws.root().to_string_lossy().into_owned(),
+        ),
+    ];
+    if let Binding::Ticket(ticket) = &binding {
+        env.push(("KILN_TICKET".to_owned(), ticket.clone()));
+    }
+    Ok(PreparedSession {
+        title: binding.label(),
+        id,
+        binding,
+        spawn: SpawnSpec {
+            program: Some(program),
+            args: words,
+            cwd: Some(cwd.to_path_buf()),
+            env,
+            size: GridSize::DEFAULT,
+        },
+        log,
+    })
+}
+
+impl PreparedSession {
+    fn record(&self, event: &KilnEvent) {
+        // Best effort: a Session still works when its log cannot be appended to.
+        let _ = append_line(
+            &self.log,
+            &kiln_line(self.id.as_str(), OffsetDateTime::now_utc(), event),
+        );
+    }
+
+    /// Records the terminal and, in the background, its exit.
+    pub fn attached(&self, terminal: &TerminalHandle) {
+        self.record(&KilnEvent::TerminalAttached {
+            terminal: terminal.id().0,
+        });
+        let (terminal, this) = (terminal.clone(), self.clone());
+        let _ = std::thread::Builder::new()
+            .name(format!("session-exit-{}", self.id))
+            .spawn(move || {
+                // Polling: waiting on the handle would need a lock path of its own.
+                let code = loop {
+                    if let Some(code) = terminal.exit_status() {
+                        break code;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                };
+                this.record(&KilnEvent::TerminalExited { code: Some(code) });
+            });
+    }
+
+    /// Records that the terminal could not be started.
+    pub fn failed(&self, error: &str) {
+        self.record(&KilnEvent::StartFailed {
+            error: error.to_owned(),
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedSession {
+    pub id: SessionId,
+    pub terminal: TerminalId,
+}
+
+/// Starts a Session in a new terminal of `terminals`: [`prepare_session`], spawn, attach.
+pub fn start_session(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    hook: &Path,
+    terminals: &TerminalService,
+    binding: Binding,
+    cwd: &Path,
+) -> Result<StartedSession> {
+    let prepared = prepare_session(ws, dirs, settings, hook, binding, cwd)?;
+    match terminals.spawn(prepared.spawn.clone()) {
+        Ok(terminal) => {
+            if let Some(handle) = terminals.get(terminal) {
+                prepared.attached(&handle);
+            }
+            Ok(StartedSession {
+                id: prepared.id,
+                terminal,
+            })
+        }
+        Err(e) => {
+            prepared.failed(&e.to_string());
+            Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_lines_split_into_words() {
+        assert_eq!(split_command("claude"), ["claude"]);
+        assert_eq!(
+            split_command("  my-agent --fast  x "),
+            ["my-agent", "--fast", "x"]
+        );
+        assert_eq!(
+            split_command(r#""C:\Program Files\a b\agent.exe" --flag "two words" """#),
+            [r"C:\Program Files\a b\agent.exe", "--flag", "two words", ""]
+        );
+        assert!(split_command("   ").is_empty());
+    }
+
+    #[test]
+    fn hook_command_is_quoted_with_forward_slashes() {
+        assert_eq!(
+            hook_command(Path::new(r"C:\Users\a b\kiln-hook.exe")),
+            "\"C:/Users/a b/kiln-hook.exe\""
+        );
+    }
+
+    #[test]
+    fn agent_settings_register_every_event_once() {
+        let text = agent_settings_json(Path::new("/opt/kiln/kiln-hook"));
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let hooks = v["hooks"].as_object().unwrap();
+        assert_eq!(hooks.len(), AGENT_HOOK_EVENTS.len());
+        for event in AGENT_HOOK_EVENTS {
+            let groups = hooks[event].as_array().unwrap();
+            assert_eq!(groups.len(), 1);
+            let inner = groups[0]["hooks"].as_array().unwrap();
+            assert_eq!(inner[0]["type"], "command");
+            assert_eq!(inner[0]["command"], "\"/opt/kiln/kiln-hook\"");
+            let tool_event = matches!(event, "PreToolUse" | "PostToolUse");
+            assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
+        }
+    }
+
+    #[test]
+    fn only_claude_gets_the_settings_flag() {
+        assert!(is_claude("claude"));
+        assert!(is_claude(r"C:\x\Claude.cmd"));
+        assert!(!is_claude("my-agent"));
+        assert!(!is_claude("claude-fake"));
+    }
+}

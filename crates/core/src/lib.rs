@@ -2,8 +2,10 @@
 
 pub mod dirs;
 pub mod error;
+pub mod events;
 pub mod index;
 pub mod layout;
+pub mod session;
 pub mod settings;
 pub mod terminal;
 pub mod ticket;

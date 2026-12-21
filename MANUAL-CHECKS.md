@@ -163,3 +163,25 @@ Setup as for 4.1. New keys (Windows/Linux, macOS): detach the active tab `ctrl-s
 | 8 Old layouts | | | |
 | 9 Scrollback cap | | | |
 | 10 Smoke | | | |
+
+## 5.1 Sessions and the hook
+
+Setup: `cargo build --workspace` (so `kiln-hook` sits next to `kiln-desktop`), then `cargo run -p kiln-app`. A Workspace is open, `claude` is installed and logged in. In Settings add an External prefix (for example `UX`, URL `https://example.test/{id}`) and note `~/.claude/settings.json` (size and modification time) before starting.
+
+1. **Real Claude Code records events.** Click "New Session..." and Start with the box blank (Scratch). Ask `claude` something that runs a tool (for example "list the files here"), then `/exit`. In a shell run `kiln session list` and `kiln session show <id>`. Pass: the tab was titled "Scratch"; the Session is `ended`; the summary lists `session_start`, `user_prompt`, `pre_tool`/`post_tool` for the tool, `stop` and `session_end`; `kiln session events <id>` shows them in order; no "skipped" lines.
+2. **User settings untouched.** Compare `~/.claude/settings.json` with the note from setup. Pass: unchanged (the hooks come from `<local app data>/agent/claude-settings.json` through `--settings`). Running `claude` in another terminal outside Kiln records nothing new in `<local app data>/events/`.
+3. **Ticket Session.** Create a Ticket (`kiln create "try it"`), click "New Session...", type its ID, Start. Pass: the tab shows the Ticket ID; `kiln session show <id>` shows the `ticket` binding; an unknown ID shows a notice and starts nothing.
+4. **External ticket from a branch.** In a git repository on a branch named like `feature/ux-692-login`, start Kiln from a Workspace whose root is inside that repository (or open a Session from it), start a Scratch Session and send any prompt without an ID. Pass: `kiln session show <id>` shows binding `external` with ID `UX-692` and the URL from the template. Repeat on a branch without an ID and with a prompt "fix UX-5": binding `UX-5` (the prompt wins).
+5. **Exit without SessionEnd.** Start a Session and close its tab with the tab's close button while `claude` is running. Pass: the Session ends (`terminal exited`) within a few seconds.
+6. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: Session <id> ended, bound to UX-12 (4 events)`.
+
+### 5.1 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Real Claude Code records events | | | |
+| 2 User settings untouched | | | |
+| 3 Ticket Session | | | |
+| 4 External ticket from a branch | | | |
+| 5 Exit without SessionEnd | | | |
+| 6 Smoke | | | |

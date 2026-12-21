@@ -43,6 +43,12 @@ pub enum Error {
         "invalid layout name {0:?}: use up to 64 letters, digits, spaces, '-', '_' or '.', not starting with '.'"
     )]
     InvalidLayoutName(String),
+    #[error("session error: {0}")]
+    Session(String),
+    #[error("no Session matches {0:?}")]
+    SessionNotFound(String),
+    #[error("Session ID {text:?} is ambiguous: matches {}", matches.join(", "))]
+    AmbiguousSessionId { text: String, matches: Vec<String> },
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
 }

@@ -28,6 +28,9 @@ fn main() {
     if std::env::args().any(|a| a == "--smoke-stream") {
         smoke::stream_child();
     }
+    if std::env::args().any(|a| a == "--smoke-agent") {
+        smoke::agent_child();
+    }
     let smoke = std::env::args().any(|a| a == "--smoke");
     let smoke_env = smoke.then(smoke::SmokeEnv::new);
     let dirs = match &smoke_env {

@@ -1,5 +1,6 @@
 //! `kiln`: CLI for agents and scripts. Every read command takes `--json`.
 
+mod sessions;
 mod tickets;
 
 use std::path::PathBuf;
@@ -54,6 +55,11 @@ enum Command {
     Comment(tickets::CommentArgs),
     /// Mark a Ticket Done with a reason.
     Close(tickets::CloseArgs),
+    /// Agent Sessions and their event logs.
+    Session {
+        #[command(subcommand)]
+        command: sessions::SessionCmd,
+    },
 }
 
 #[derive(Subcommand)]
@@ -150,6 +156,10 @@ fn run(cli: Cli) -> Result<()> {
                 Command::Close(a) => tickets::close(&mut session, a)?,
                 _ => {}
             }
+        }
+        Command::Session { command } => {
+            let session = tickets::Session::open(cli.workspace, &dirs)?;
+            sessions::run(session, &dirs, command)?;
         }
         Command::Settings { command } => match command {
             SettingsCmd::Show { json } => {

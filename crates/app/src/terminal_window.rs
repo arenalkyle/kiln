@@ -39,6 +39,8 @@ struct Snap {
     others: Vec<(WindowId, String)>,
     saved_names: Vec<String>,
     name: Entity<InputState>,
+    session_input: Entity<InputState>,
+    session_prompt: bool,
     notice: Option<String>,
 }
 
@@ -145,6 +147,8 @@ impl TerminalWindow {
                 .collect(),
             saved_names: a.saved_names().to_vec(),
             name: a.name_input().clone(),
+            session_input: a.session_input().clone(),
+            session_prompt: a.session_prompt_open(),
             notice: a.notice().map(str::to_string),
             layout,
             labels,
@@ -201,6 +205,12 @@ impl TerminalWindow {
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.new_tab(w, acx))),
             )
             .child(
+                Button::new("term-new-session")
+                    .small()
+                    .label("New Session...")
+                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_session_prompt(acx))),
+            )
+            .child(
                 Button::new("term-split-right")
                     .small()
                     .label("Split right")
@@ -218,6 +228,18 @@ impl TerminalWindow {
                     .label("Detach")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
             );
+        if snap.session_prompt {
+            bar = bar
+                .child(div().w(px(220.0)).child(Input::new(&snap.session_input)))
+                .child(
+                    Button::new("term-start-session")
+                        .small()
+                        .label("Start")
+                        .on_click(
+                            self.on::<ClickEvent>(|a, w, acx| a.submit_session_prompt(w, acx)),
+                        ),
+                );
+        }
         // "Move to window": one button per other window ("Main" re-docks).
         for (target, label) in &snap.others {
             let target = *target;
