@@ -4,7 +4,7 @@ _Last updated: 2026-12-21_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
-- **Done**: 1.1 terminal spike (`spike/`, gpui 0.3.0 on Rust 1.100.1): window-independent terminal handle, pixel scroll, SGR mouse, tab detach/re-dock; 24 unit tests + `--smoke` pass on Windows.
-- **In progress**: 1.2 spike (markdown card, `wry` HTML webview, CDP screencast, CI on Windows/macOS/Linux).
-- **Next**: GPUI go/no-go gate after 1.2, then 2.1.
-- **Known gaps (spike)**: IME not wired, no selection/copy/search/scrollbar, macOS/Linux unbuilt until 1.2 CI, manual checks not yet run.
+- **Done**: Phase 1 spike (`spike/`, gpui 0.3.0, Rust 1.100.1): terminal with pixel scroll, SGR mouse, detach/re-dock; markdown cards; on-demand `wry` HTML view; CDP screencast with take-over. CI green with GUI smoke on Windows, macOS, Linux. Gate passed: keep GPUI ([ADR-0003](docs/adr/0003-phase-1-gate-keep-gpui.md)).
+- **In progress**: CLAUDE.md crate rules, then 2.1 (Cargo workspace, CI matrix, settings, Workspace model).
+- **Next**: 2.2 first-run and Settings screens.
+- **Open**: manual checks (trackpad, Claude Code TUI feel, IME/CJK, emoji) not yet run on any OS.
