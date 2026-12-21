@@ -89,3 +89,9 @@ jobs:
           kill $P
           EOS
           timeout 100 xvfb-run -a -s "-screen 0 1280x1024x24" bash /tmp/run.sh
+
+      - name: "E6 hello animated (multi-frame) under xvfb"
+        continue-on-error: true
+        env:
+          HELLO_ANIM: "1"
+        run: timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello 2>&1 | tail -20
