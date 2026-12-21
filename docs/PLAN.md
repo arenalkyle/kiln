@@ -15,8 +15,8 @@ Cargo workspace:
 
 | Crate | Role |
 |---|---|
-| `core` | Domain (Tickets, Sessions, Cards), Workspace store, SQLite index, event log, git snapshots/diffs, pty service. No UI. |
-| `app` | GPUI desktop app (`gpui` + `gpui-component`). Terminals via `alacritty_terminal` + `portable-pty`. `wry` webview opened only for HTML. |
+| `core` | Domain (Tickets, Sessions, Cards), Workspace store, SQLite index, event log, git snapshots/diffs, terminal service (`portable-pty` + `alacritty_terminal` emulator state). No UI. |
+| `app` | GPUI desktop app (`gpui` + `gpui-component`); renders `core` terminals. `wry`/`tao` webview only for HTML, in a helper process of the same binary (ADR-0003). |
 | `cli` | `kiln` CLI for agents and scripts; `--json` on every read command. |
 | `hook` | Claude Code hook binary. Records events; must never block or fail the agent. |
 

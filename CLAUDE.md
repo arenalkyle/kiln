@@ -1,0 +1,56 @@
+# Kiln: agent guide
+
+Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run in Kiln's terminals, one Session per Ticket, and Kiln shows what they did and what needs the user's call. It is a rewrite of the kyle-hub Obsidian plugin, borrowing ideas, not code. Before changing architecture, read `GLOSSARY.md`, `docs/PLAN.md`, `docs/PHASES.md` and `docs/adr/`. Use glossary terms and avoid their _Avoid_ lists. Do not re-open settled ADRs; propose a new ADR instead. Current state: `STATUS.md`.
+
+## Crates and dependencies (ADR-0001, PLAN Architecture)
+
+- `core`: domain (Tickets, Sessions, Cards), Workspace store, SQLite index, event log, git snapshots/diffs, terminal service. No UI, no `gpui`.
+- `app`: GPUI desktop UI (`gpui`, `gpui-component`). Renders terminals; owns no terminal state.
+- `cli`: `kiln` binary for agents and scripts. Every read command takes `--json`.
+- `hook`: Claude Code hook binary. Never blocks, never fails, always exits 0, bounded run time, no network. Keep it small: no `gpui`, no heavy deps.
+- Dependency direction: `app`, `cli`, `hook` depend on `core`. `core` depends on none of them. No dependencies between `app`, `cli` and `hook`.
+- Terminals (pty + `alacritty_terminal` emulator state, incl. scrollback) live in `core`'s terminal service; windows are views onto them. Never tie a terminal's lifetime to a window.
+- `wry`/`tao` run only in the HTML helper process (same binary, ADR-0003), never embedded in a tab.
+
+## Data (ADR-0002, PLAN Data)
+
+- Markdown files are the source of truth. The SQLite index is derived and rebuildable. Never store anything only in the index or in local app data.
+- Ticket writes are round-trip safe: preserve unknown frontmatter keys and body content. Map legacy states on read; never rewrite them.
+- Workspace (chosen in Settings) holds tickets, scripts, conventions, brain and `.kiln/`. Local app data (OS-standard dir) holds the index, event log, snapshot metadata and settings.
+- Nothing personal in source. Every user-specific value comes from Settings.
+- File-format changes need an ADR first.
+
+## Platform
+
+- Windows, macOS and Linux are all first-class. Keep `cfg` branches small and unit-tested.
+- `gpui_platform` must enable the `x11` and `wayland` features (ADR-0003). Without them GPUI silently runs headless.
+- Toolchain pinned to Rust 1.100.1; `gpui` and `gpui_platform` pinned to 0.3.0. Bumps are deliberate, one per commit, never mixed with feature work.
+
+## Commands (workspace root; workspace created in 2.1)
+
+- `cargo build --workspace`
+- `cargo test --workspace`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo fmt --all --check`
+- GUI smoke: run the app with `--smoke`. CI matrix (windows, macos, ubuntu) must be green.
+- `spike/` is a standalone throwaway reference crate, excluded from the workspace. Do not add it to workspace members or depend on it.
+
+## Testing
+
+- Test pure logic without a window or GPU. `core` and `cli` never import `gpui`.
+- Tests never touch the real user Settings or app-data dirs. Override via env vars or temp dirs.
+- Tests that need a browser or a CLI agent skip cleanly, with a message, when it is absent.
+
+## Dependencies
+
+- Prefer crates already named in PLAN.md and the spike: `gpui`, `gpui-component`, `gpui_platform`, `alacritty_terminal`, `portable-pty`, `wry`, `tao`, `flume`.
+- Any unusual or heavy dependency needs a stated reason in the commit message or PR body.
+
+## Workflow
+
+- One sub-phase at a time: `docs/PHASES.md` N.1 / N.2.
+- Before hand-off: build, test, clippy (`-D warnings`) and fmt all pass.
+- Conventional commits, e.g. `feat(core): ...`, `fix(app): ...`, `chore(deps): ...`.
+- `STATUS.md` is current state only: overwrite in place, keep a last-updated date, no changelog.
+- Manual checks (trackpad feel, Claude Code TUI, IME/CJK, emoji width) go in `MANUAL-CHECKS.md`.
+- Expect GPUI API churn on version bumps. Keep bumps out of feature commits.
