@@ -76,11 +76,6 @@ jobs:
 
       - name: smoke (linux, xvfb)
         if: runner.os == 'Linux'
-        # Known to fail on the runner: Xvfb + Mesa lavapipe (llvmpipe is detected
-        # by Vulkan) but the GPUI X11 window never lays out or paints, so the
-        # terminal view is never sized (see README, "Gate assessment"). Kept as
-        # continue-on-error so it records the result without blocking.
-        continue-on-error: true
         env:
           RUST_LOG: info
           VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
