@@ -14,7 +14,7 @@ mod scroll_regression;
 pub mod snapshot;
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -108,7 +108,7 @@ struct Inner {
     id: TerminalId,
     spec: SpawnSpec,
     model: Mutex<TermModel>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: model::SharedWriter,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     exit: Mutex<Option<u32>>,
@@ -127,9 +127,53 @@ impl Inner {
     }
 }
 
+fn pty_size(size: GridSize) -> PtySize {
+    PtySize {
+        rows: size.lines.min(u16::MAX as usize) as u16,
+        cols: size.cols.min(u16::MAX as usize) as u16,
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+impl Inner {
+    /// Stops the child.
+    fn hang_up(&self) {
+        let _ = self.killer.lock().kill();
+        // A starting ConPTY waits for the answer to its cursor query, and spins forever if its
+        // input closes first (a close, or Kiln quitting, right after a spawn). Answer it now; a
+        // running one passes this to a child that is already dead.
+        if cfg!(windows)
+            && let Some(mut writer) = self.writer.try_lock()
+            && let Some(w) = writer.as_mut()
+        {
+            let _ = w.write_all(b"\x1b[1;1R");
+            let _ = w.flush();
+        }
+    }
+
+    fn resize_pty(&self, size: GridSize) {
+        if let Some(master) = self.master.lock().as_ref() {
+            let _ = master.resize(pty_size(size));
+        }
+    }
+}
+
 impl Drop for Inner {
     fn drop(&mut self) {
-        let _ = self.killer.lock().kill();
+        self.hang_up();
+        // Closing a ConPTY blocks until conhost has exited, which on Windows 10 can take forever
+        // while it is still starting. Never make the caller (the UI thread) wait for it.
+        if let Some(master) = self.master.get_mut().take() {
+            let writer = Arc::clone(&self.writer);
+            let _ = std::thread::Builder::new()
+                .name(format!("pty-close-{}", self.id.0))
+                .spawn(move || {
+                    drop(master);
+                    // The input stays open until the ConPTY is gone.
+                    drop(writer);
+                });
+        }
     }
 }
 
@@ -142,12 +186,7 @@ impl TerminalHandle {
         let err = |what: &str, e: &dyn std::fmt::Display| Error::Terminal(format!("{what}: {e}"));
         let size = spec.size;
         let pair = native_pty_system()
-            .openpty(PtySize {
-                rows: size.lines.min(u16::MAX as usize) as u16,
-                cols: size.cols.min(u16::MAX as usize) as u16,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
+            .openpty(pty_size(size))
             .map_err(|e| err("cannot open a pty", &e))?;
         let (program, args) = match &spec.program {
             Some(p) => (p.clone(), spec.args.clone()),
@@ -199,7 +238,7 @@ impl TerminalHandle {
             id,
             spec,
             model: Mutex::new(model),
-            master: Mutex::new(pair.master),
+            master: Mutex::new(Some(pair.master)),
             writer,
             killer: Mutex::new(killer),
             exit: Mutex::new(None),
@@ -214,13 +253,28 @@ impl TerminalHandle {
             .name(format!("pty-reader-{}", id.0))
             .spawn(move || {
                 let mut buf = vec![0u8; 64 * 1024];
+                // ConPTY (seen on Windows 10) drops a resize sent while it is still starting and
+                // keeps the old width. Its first output shows it is up: send the size again.
+                let mut resend_size = cfg!(windows);
                 loop {
                     let n = match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    let Some(inner) = weak.upgrade() else { break };
+                    let Some(inner) = weak.upgrade() else {
+                        // A ConPTY being closed waits for its output to be read.
+                        if cfg!(windows) {
+                            continue;
+                        }
+                        break;
+                    };
                     inner.model.lock().feed(&buf[..n]);
+                    if std::mem::take(&mut resend_size) {
+                        let now = inner.model.lock().size();
+                        if now != inner.spec.size {
+                            inner.resize_pty(now);
+                        }
+                    }
                     inner.generation.fetch_add(1, Ordering::Relaxed);
                     inner.wake();
                 }
@@ -284,7 +338,6 @@ impl TerminalHandle {
     }
 
     pub fn write(&self, bytes: &[u8]) {
-        use std::io::Write;
         if let Some(w) = self.0.writer.lock().as_mut() {
             let _ = w.write_all(bytes);
             let _ = w.flush();
@@ -343,18 +396,13 @@ impl TerminalHandle {
             changed
         });
         if changed {
-            let _ = self.0.master.lock().resize(PtySize {
-                rows: size.lines.min(u16::MAX as usize) as u16,
-                cols: size.cols.min(u16::MAX as usize) as u16,
-                pixel_width: 0,
-                pixel_height: 0,
-            });
+            self.0.resize_pty(size);
         }
     }
 
     /// Stops the child. The terminal stays readable until it is closed in the service.
     pub fn kill(&self) {
-        let _ = self.0.killer.lock().kill();
+        self.0.hang_up();
     }
 
     /// Receiver that gets a unit message (coalesced) when output arrives, the title changes

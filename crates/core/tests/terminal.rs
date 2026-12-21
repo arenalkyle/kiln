@@ -190,3 +190,64 @@ fn typed_chars_counts_plain_text_only() {
         assert_eq!(typed_chars(no), None, "{no:?}");
     }
 }
+
+/// Windows 10's ConPTY drops a resize that arrives while it is starting, leaving the program at
+/// the old width while the grid has the new one (lines then overwrite each other).
+#[cfg(windows)]
+#[test]
+fn a_resize_right_after_spawn_reaches_the_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::with_scrollback(100);
+    let script = "Start-Sleep -Milliseconds 1500; \"w=$($Host.UI.RawUI.WindowSize.Width)\"; \
+                  Start-Sleep 60";
+    let terminals: Vec<_> = (0..6)
+        .map(|_| {
+            let id = svc
+                .spawn(SpawnSpec {
+                    program: Some("powershell.exe".into()),
+                    args: ["-NoProfile", "-Command", script].map(str::to_owned).into(),
+                    ..spec(tmp.path())
+                })
+                .unwrap();
+            let t = svc.get(id).unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+            t.resize(GridSize {
+                cols: 60,
+                lines: 30,
+            });
+            t
+        })
+        .collect();
+    for t in &terminals {
+        let shows = |m: &kiln_core::terminal::TermModel, start: &str| {
+            (0..30).any(|l| m.line_text(l).starts_with(start))
+        };
+        assert!(t.wait_for(WAIT, |m| shows(m, "w=")), "no width printed");
+        assert!(
+            t.with_model(|m| shows(m, "w=60")),
+            "the program kept the old width"
+        );
+    }
+    svc.close_all();
+}
+
+/// Closing a terminal returns even while its program is still starting. Windows 10's
+/// `ClosePseudoConsole` can block forever then, so it must not run on the caller's thread.
+#[test]
+fn closing_a_terminal_that_is_still_starting_returns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::with_scrollback(100);
+    let (done, closed) = std::sync::mpsc::channel();
+    let (closer, cwd) = (svc.clone(), tmp.path().to_path_buf());
+    std::thread::spawn(move || {
+        for i in 0..100 {
+            let id = closer.spawn(spec(&cwd)).unwrap();
+            std::thread::sleep(Duration::from_millis([0, 1, 3, 10, 30][i % 5]));
+            closer.close(id);
+            done.send(()).unwrap();
+        }
+    });
+    for n in 0..100 {
+        assert!(closed.recv_timeout(WAIT).is_ok(), "close {n} hung");
+    }
+}
