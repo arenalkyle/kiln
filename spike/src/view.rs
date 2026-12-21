@@ -27,11 +27,11 @@ pub static PAINTS: AtomicU64 = AtomicU64::new(0);
 const FONT_SIZE: f32 = 14.0;
 
 #[cfg(target_os = "windows")]
-const FONT_FAMILY: &str = "Consolas";
+pub const FONT_FAMILY: &str = "Consolas";
 #[cfg(target_os = "macos")]
-const FONT_FAMILY: &str = "Menlo";
+pub const FONT_FAMILY: &str = "Menlo";
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-const FONT_FAMILY: &str = "DejaVu Sans Mono";
+pub const FONT_FAMILY: &str = "DejaVu Sans Mono";
 
 #[derive(Clone, Copy, Default)]
 struct Metrics {

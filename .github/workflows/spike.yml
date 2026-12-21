@@ -1,0 +1,80 @@
+name: spike
+
+on:
+  push:
+    branches: [main, "ci/**"]
+    paths: ["spike/**", ".github/workflows/spike.yml"]
+  pull_request:
+    paths: ["spike/**", ".github/workflows/spike.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  # Chromium cannot use its sandbox on the Linux runners (user namespaces are restricted).
+  KILN_CHROME_NO_SANDBOX: "1"
+
+jobs:
+  spike:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: spike
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system dependencies (gpui and wry)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang cmake \
+            libasound2-dev libfontconfig-dev libfreetype-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-xkb-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libvulkan-dev libssl-dev libzstd-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
+            xvfb mesa-vulkan-drivers libvulkan1
+
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install   # reads spike/rust-toolchain.toml
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: spike
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: build
+        run: cargo build --all-targets
+
+      - name: test
+        run: cargo test
+
+      # The smoke test opens real GPUI windows (and a webview), so it needs a
+      # display and a GPU or software rasteriser. Windows and macOS runners
+      # have a desktop session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
+      - name: smoke (windows, macos)
+        if: runner.os != 'Linux'
+        continue-on-error: true
+        run: cargo run -- --smoke
+
+      - name: smoke (linux, xvfb)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" cargo run -- --smoke

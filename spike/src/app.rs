@@ -5,15 +5,22 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
+use std::path::PathBuf;
+
 use gpui::{
-    div, prelude::*, px, rgb, size, App, Bounds, Context, Entity, SharedString, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size, App, AsyncApp, Bounds, Context, Entity, PathPromptOptions,
+    SharedString, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowHandle,
+    WindowOptions,
 };
 
+use crate::browser::{find_browser, Browser, Session};
+use crate::cards::CardsView;
+use crate::screencast::ScreencastView;
 use crate::term::{
     default_shell, GridSize, ShellSpec, TerminalHandle, TerminalId, DEFAULT_SCROLLBACK,
 };
 use crate::view::TerminalView;
+use crate::webview;
 use crate::workspace::{WindowId, Workspace, MAIN_WINDOW};
 
 pub struct AppState {
@@ -263,6 +270,25 @@ impl Render for WindowRoot {
                     });
                 },
             )));
+            for (label, id) in [
+                ("Cards", "cards"),
+                ("Browser", "browser"),
+                ("Open HTML...", "html"),
+            ] {
+                strip = strip.child(Self::button(label, id).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.defer(move |cx| match id {
+                            "cards" => open_cards_window(cx).detach_and_log_err(cx),
+                            "browser" => start_browser_panel(
+                                DEMO_URL.to_string(),
+                                std::env::var_os("KILN_HEADED").is_some(),
+                                cx,
+                            ),
+                            _ => open_html_dialog(cx),
+                        });
+                    },
+                )));
+            }
         }
 
         let body = active.and_then(|t| self.views.get(&t).cloned());
@@ -318,3 +344,97 @@ pub fn new_state(cx: &mut App) -> Entity<AppState> {
         shell: default_shell(),
     })
 }
+
+/// Opens the markdown cards demo window.
+pub fn open_cards_window(cx: &mut App) -> Task<Result<WindowHandle<CardsView>>> {
+    let bounds = Bounds::centered(None, size(px(720.0), px(760.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Kiln spike: cards".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        |_, cx| cx.new(|_| CardsView::new()),
+    )
+}
+
+/// Launches a browser, starts a screencast of `url` and opens a panel window
+/// for it. The browser is killed when the window closes or the view drops.
+pub async fn open_browser_panel(
+    cx: &AsyncApp,
+    exe: PathBuf,
+    url: String,
+    headed: bool,
+) -> Result<WindowHandle<ScreencastView>> {
+    let (browser, session) = cx
+        .background_executor()
+        .spawn(async move {
+            let browser = Browser::launch_with_fallback(&exe, headed)?;
+            let session = Session::start(&browser, &url)?;
+            anyhow::Ok((browser, session))
+        })
+        .await?;
+    let task = cx.update(|cx| {
+        let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Kiln spike: browser panel".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |window, cx| {
+                let view = cx.new(|cx| ScreencastView::new(browser, session, window, cx));
+                let v = view.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    v.read(cx).browser().kill();
+                    true
+                });
+                view
+            },
+        )
+    });
+    task.await
+}
+
+/// Starts the browser panel from a UI action, logging failures.
+pub fn start_browser_panel(url: String, headed: bool, cx: &mut App) {
+    let Some(exe) = find_browser() else {
+        log::error!("no Chromium-family browser found (set KILN_CHROME)");
+        return;
+    };
+    cx.spawn(async move |cx| {
+        if let Err(e) = open_browser_panel(cx, exe, url, headed).await {
+            log::error!("browser panel: {e:#}");
+        }
+    })
+    .detach();
+}
+
+/// "Open HTML..." action: pick a file, then open it in the webview helper.
+pub fn open_html_dialog(cx: &mut App) {
+    let rx = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Open HTML".into()),
+    });
+    cx.spawn(async move |_| {
+        if let Ok(Ok(Some(paths))) = rx.await {
+            if let Some(p) = paths.first() {
+                if let Err(e) = webview::spawn_window(p, false) {
+                    log::error!("webview: {e:#}");
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// Demo page for the screencast panel: clicking the button changes the title.
+pub const DEMO_URL: &str = "data:text/html,<title>kiln</title><button%20id=b%20onclick=document.title='clicked'%20style=font-size:40px>Click%20me</button><br><input%20style=font-size:30px>";
