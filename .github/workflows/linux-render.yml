@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: ["ci/linux-render"]
-    paths: ["spike/**", ".github/workflows/linux-render.yml"]
+    paths: ["spike/**", ".github/workflows/linux-render.yml", ".github/ci/**"]
 
 env:
   CARGO_TERM_COLOR: always
