@@ -6,7 +6,7 @@ use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 
-use super::colors::{self, DEFAULT_BG};
+use super::colors::{self, Palette};
 use super::model::TermModel;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,7 +54,7 @@ pub struct Snapshot {
     pub history: usize,
 }
 
-pub fn snapshot(model: &TermModel, include_above: bool) -> Snapshot {
+pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapshot {
     let size = model.size();
     let grid = model.term().grid();
     let d = grid.display_offset() as i32;
@@ -78,8 +78,8 @@ pub fn snapshot(model: &TermModel, include_above: bool) -> Snapshot {
             if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let mut fg = colors::resolve(cell.fg);
-            let mut bg = colors::resolve(cell.bg);
+            let mut fg = colors::resolve(cell.fg, pal);
+            let mut bg = colors::resolve(cell.bg, pal);
             if flags.contains(Flags::INVERSE) {
                 std::mem::swap(&mut fg, &mut bg);
             }
@@ -92,7 +92,7 @@ pub fn snapshot(model: &TermModel, include_above: bool) -> Snapshot {
             }
             let wide = flags.contains(Flags::WIDE_CHAR);
             let width = if wide { 2 } else { 1 };
-            if bg != DEFAULT_BG {
+            if bg != pal.bg {
                 match snap.bgs.last_mut() {
                     Some(last) if last.color == bg && last.col + last.cells == c => {
                         last.cells += width
@@ -185,12 +185,12 @@ mod tests {
     fn styles_split_segments() {
         let mut m = model();
         m.feed(b"ab\x1b[1;31mCD\x1b[0m ef\x1b[3mG\x1b[0m");
-        let s = snapshot(&m, false);
+        let s = snapshot(&m, false, &Palette::default());
         let segs = &s.rows[0].segs;
         assert_eq!(segs[0].text, "ab");
         assert_eq!(segs[1].text, "CD");
         assert!(segs[1].bold);
-        assert_eq!(segs[1].fg, colors::indexed(1));
+        assert_eq!(segs[1].fg, colors::indexed(1, &Palette::default()));
         assert!(segs.iter().any(|s| s.text == "G" && s.italic));
     }
 
@@ -198,7 +198,7 @@ mod tests {
     fn wide_chars_are_their_own_segment_two_cells() {
         let mut m = model();
         m.feed("a世b".as_bytes());
-        let s = snapshot(&m, false);
+        let s = snapshot(&m, false, &Palette::default());
         let segs = &s.rows[0].segs;
         assert_eq!(segs.len(), 3);
         assert!(segs[1].wide && segs[1].cells == 2 && segs[1].col == 1);
@@ -213,11 +213,11 @@ mod tests {
         }
         m.feed(b"\x1b[41mxx\x1b[0m");
         m.scroll_lines(3);
-        let s = snapshot(&m, true);
+        let s = snapshot(&m, true, &Palette::default());
         assert_eq!(s.rows[0].row, -1);
         assert!(s.cursor.is_none(), "cursor hidden while scrolled up");
         m.scroll_to_bottom();
-        let s = snapshot(&m, false);
+        let s = snapshot(&m, false, &Palette::default());
         assert_eq!(s.rows[0].row, 0);
         assert!(s.rows.iter().any(|r| r.bgs.iter().any(|b| b.cells == 2)));
         assert!(s.cursor.is_some());

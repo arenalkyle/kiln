@@ -320,8 +320,8 @@ impl TerminalHandle {
     }
 
     /// A GPUI-free description of what to draw (see [`snapshot::Snapshot`]).
-    pub fn snapshot(&self, include_above: bool) -> snapshot::Snapshot {
-        self.with_model(|m| snapshot::snapshot(m, include_above))
+    pub fn snapshot(&self, include_above: bool, pal: &colors::Palette) -> snapshot::Snapshot {
+        self.with_model(|m| snapshot::snapshot(m, include_above, pal))
     }
 
     pub fn title(&self) -> Option<String> {

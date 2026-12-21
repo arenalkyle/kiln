@@ -661,7 +661,12 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .border_1()
-            .border_color(if focused { theme.primary } else { theme.border })
+            // A quiet cue: the accent at low strength, not the full ember.
+            .border_color(if focused {
+                theme.primary.opacity(0.4)
+            } else {
+                theme.border
+            })
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 area.update(cx, |a, acx| a.focus_pane(wid, pane_id, acx));
             })

@@ -43,7 +43,12 @@ fn shell_spawns_echoes_resizes_and_is_killed() {
     };
     t.resize(bigger);
     assert_eq!(t.with_model(|m| m.size()), bigger);
-    assert_eq!(t.snapshot(false).rows.len(), 40);
+    assert_eq!(
+        t.snapshot(false, &kiln_core::terminal::colors::Palette::default())
+            .rows
+            .len(),
+        40
+    );
     assert!(t.is_alive());
 
     t.kill();
