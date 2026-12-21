@@ -138,10 +138,10 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
 }
 
 fn is_claude(program: &str) -> bool {
-    Path::new(program)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|s| s.eq_ignore_ascii_case("claude"))
+    // Both separators: a Windows path in Settings must be understood on any OS.
+    let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let stem = file.split('.').next().unwrap_or(file);
+    stem.eq_ignore_ascii_case("claude")
 }
 
 /// A Session whose log has its `session_started` line and whose terminal is ready to spawn.
