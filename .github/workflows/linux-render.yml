@@ -84,8 +84,7 @@ jobs:
           rbreak ^gpui_renderer_wgpu::.*::draw
           commands
           silent
-          printf "BP wgpu draw
-"
+          printf "BP wgpu draw\n"
           continue
           end
           run
