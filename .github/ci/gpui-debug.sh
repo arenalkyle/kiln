@@ -38,7 +38,7 @@ grep -c DBG /tmp/gpl/src/linux/x11/client.rs /tmp/gpui/src/window.rs
   echo 'gpui_platform_linux = { path = "/tmp/gpl" }'
   echo 'gpui = { path = "/tmp/gpui" }'
 } >> Cargo.toml
-cargo build --example hello 2>&1 | tail -5
+cargo build --example hello 2>&1 | grep -i "patch|warning: unused|Compiling gpui|error" | head; tail -8 Cargo.toml; cargo tree -i gpui_platform_linux --target x86_64-unknown-linux-gnu | head -3
 set +x
 HELLO_ANIM=1 timeout 60 xvfb-run -a -s "-screen 0 1280x1024x24" ./target/debug/examples/hello > /tmp/out.txt 2>&1
 sort /tmp/out.txt | uniq -c | sort -rn | head -30
