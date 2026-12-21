@@ -278,7 +278,12 @@ impl TerminalWindow {
             );
         if snap.session_prompt {
             bar = bar
-                .child(div().w(px(220.0)).child(Input::new(&snap.session_input)))
+                .child(
+                    div()
+                        .w(px(220.0))
+                        .flex_none()
+                        .child(Input::new(&snap.session_input)),
+                )
                 .child(
                     Checkbox::new("term-use-worktree")
                         .label("Use worktree")
@@ -332,7 +337,7 @@ impl TerminalWindow {
             let name_input = snap.name.clone();
             bar = bar
                 .child(div().flex_1().min_w_0().child(saved))
-                .child(div().w(px(150.0)).child(Input::new(&snap.name)))
+                .child(div().w(px(150.0)).flex_none().child(Input::new(&snap.name)))
                 .child(
                     Button::new("term-save-layout")
                         .small()

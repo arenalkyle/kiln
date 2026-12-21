@@ -974,6 +974,7 @@ impl TicketsSidebar {
     fn render_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let base = div()
+            .w_full()
             .h(px(ROW_HEIGHT))
             .flex()
             .flex_none()

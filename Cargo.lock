@@ -3950,12 +3950,14 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui_platform",
  "gpui_platform_apple",
  "gpui_renderer_wgpu",
  "image",
  "kiln-core",
+ "serde_json",
  "tao",
  "wry",
 ]
