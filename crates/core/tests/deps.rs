@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -13,7 +14,13 @@ struct Graph {
 }
 
 impl Graph {
-    fn load() -> Self {
+    /// Parsed once per test process: `cargo metadata` is slow, and every test needs the same graph.
+    fn load() -> &'static Self {
+        static GRAPH: OnceLock<Graph> = OnceLock::new();
+        GRAPH.get_or_init(Self::read)
+    }
+
+    fn read() -> Self {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let out = Command::new(cargo)
             .args(["metadata", "--format-version", "1", "--locked"])
