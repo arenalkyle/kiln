@@ -11,9 +11,6 @@
 //! | Stage the focus          | [`staged`], [`crate::tokens::QUIET_OPACITY`] |
 //! | Doherty threshold        | [`busy_after`] |
 
-// Screens take these up in 9B.2.
-#![allow(dead_code)]
-
 use std::time::Duration;
 
 use gpui::{
@@ -221,9 +218,12 @@ impl Wipe {
         }
     }
 
-    fn mask(&self, mut bounds: Bounds<Pixels>) -> ContentMask<Pixels> {
-        bounds.size.height *= self.progress.clamp(0.0, 1.0);
-        ContentMask { bounds }
+    /// None once uncovered, so that shadows and outlines are no longer clipped.
+    fn mask(&self, mut bounds: Bounds<Pixels>) -> Option<ContentMask<Pixels>> {
+        (self.progress < 1.0).then(|| {
+            bounds.size.height *= self.progress.max(0.0);
+            ContentMask { bounds }
+        })
     }
 }
 
@@ -271,7 +271,7 @@ impl Element for Wipe {
         cx: &mut App,
     ) {
         // Masked here too, so that what is still covered cannot be clicked.
-        window.with_content_mask(Some(self.mask(bounds)), |window| {
+        window.with_content_mask(self.mask(bounds), |window| {
             self.child.prepaint(window, cx);
         });
     }
@@ -286,7 +286,7 @@ impl Element for Wipe {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_content_mask(Some(self.mask(bounds)), |window| {
+        window.with_content_mask(self.mask(bounds), |window| {
             self.child.paint(window, cx);
         });
     }

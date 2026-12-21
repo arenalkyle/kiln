@@ -8,20 +8,27 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::Selectable;
-use gpui_component::button::Button;
-use kiln_core::ui_state::{DiffPanelState, SidebarState, clamp_sidebar_width};
+use gpui_component::button::{Button, ButtonVariants};
+use kiln_core::ui_state::{
+    DiffPanelState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, clamp_sidebar_width,
+};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::diff_panel::{DiffPanel, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
+use crate::motion::{rubber_clamp, settle};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
+use crate::tokens::{space, text};
 use crate::ui::{paint_probe, screen};
 use kiln_core::windows::MAIN_WINDOW;
 
 actions!(kiln, [OpenSettings]);
+
+/// Room a divider stretches into past its least or greatest width.
+const DIVIDER_STRETCH: f32 = 96.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScreenKind {
@@ -43,6 +50,9 @@ pub struct AppView {
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
     sidebar_drag: bool,
+    /// How far a divider drag is stretched past a width limit; springs back to 0 on release.
+    sidebar_over: f32,
+    diff_over: f32,
     diff_panel: Option<Entity<DiffPanel>>,
     diff_root: Option<PathBuf>,
     diff_state: DiffPanelState,
@@ -97,6 +107,8 @@ impl AppView {
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
+            sidebar_over: 0.0,
+            diff_over: 0.0,
             diff_panel: None,
             diff_root: None,
             diff_state,
@@ -225,24 +237,28 @@ impl AppView {
             return;
         }
         if ev.pressed_button != Some(MouseButton::Left) {
-            self.end_sidebar_drag();
+            self.end_sidebar_drag(cx);
             return;
         }
         if self.sidebar_drag {
-            self.sidebar_state.width = clamp_sidebar_width(ev.position.x.as_f32());
+            (self.sidebar_state.width, self.sidebar_over) = stretched(ev.position.x.as_f32());
         } else {
             let right = window.viewport_size().width.as_f32() - ev.position.x.as_f32();
-            self.diff_state.width = clamp_sidebar_width(right);
+            (self.diff_state.width, self.diff_over) = stretched(right);
         }
         cx.notify();
     }
 
-    fn end_sidebar_drag(&mut self) {
+    fn end_sidebar_drag(&mut self, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.sidebar_drag) {
+            self.sidebar_over = 0.0;
             self.save_sidebar_state();
+            cx.notify();
         }
         if std::mem::take(&mut self.diff_drag) {
+            self.diff_over = 0.0;
             let _ = self.diff_state.save(&self.dirs);
+            cx.notify();
         }
     }
 
@@ -344,6 +360,20 @@ impl AppView {
     }
 }
 
+/// The width to keep for a divider dragged to `raw`, and how far it stretches past it meanwhile.
+fn stretched(raw: f32) -> (f32, f32) {
+    let width = clamp_sidebar_width(raw);
+    let stretched = rubber_clamp(raw, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, DIVIDER_STRETCH);
+    (
+        width,
+        if raw.is_finite() {
+            stretched - width
+        } else {
+            0.0
+        },
+    )
+}
+
 impl Focusable for AppView {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -358,6 +388,12 @@ impl Render for AppView {
                 window.focus(&self.focus, cx);
             }
         }
+        let sidebar_width = self
+            .sidebar_state
+            .width
+            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
+            + settle("sidebar-stretch", self.sidebar_over, window, cx);
+        let diff_width = self.diff_state.width + settle("diff-stretch", self.diff_over, window, cx);
         let body = match self.screen {
             ScreenKind::FirstRun => div().size_full().child(self.first_run.clone()),
             ScreenKind::Settings => {
@@ -378,34 +414,41 @@ impl Render for AppView {
                         .flex_none()
                         .items_center()
                         .justify_between()
-                        .gap_3()
-                        .px_3()
-                        .py_1()
-                        .child(div().text_lg().child("Kiln"))
+                        .gap(space::MD)
+                        .px(space::MD)
+                        .py(space::XS)
+                        .child(div().text_size(text::TITLE).child("Kiln"))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_sm()
+                                .text_size(text::SMALL)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(path),
                         )
                         .child(
                             Button::new("toggle-diff-panel")
+                                .ghost()
                                 .label("Diff")
                                 .selected(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
                         )
                         .child(
                             Button::new("toggle-sidebar")
+                                .ghost()
                                 .label("Tickets")
                                 .selected(!self.sidebar_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
                         )
-                        .child(Button::new("open-settings").label("Settings").on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings(window, cx)),
-                        )),
+                        .child(
+                            Button::new("open-settings")
+                                .ghost()
+                                .label("Settings")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_settings(window, cx)
+                                })),
+                        ),
                 );
                 let mut main = div().flex().flex_1().min_h_0();
                 if let (Some(sb), false) = (&self.sidebar, self.sidebar_state.collapsed) {
@@ -414,7 +457,7 @@ impl Render for AppView {
                             div()
                                 .flex_none()
                                 .h_full()
-                                .w(px(self.sidebar_state.width))
+                                .w(px(sidebar_width))
                                 .child(sb.clone()),
                         )
                         .child(
@@ -422,7 +465,7 @@ impl Render for AppView {
                                 .id("sidebar-divider")
                                 .flex_none()
                                 .h_full()
-                                .w(px(4.0))
+                                .w(space::XS)
                                 .bg(cx.theme().border)
                                 .cursor_col_resize()
                                 .on_mouse_down(
@@ -444,7 +487,7 @@ impl Render for AppView {
                                 .id("diff-divider")
                                 .flex_none()
                                 .h_full()
-                                .w(px(4.0))
+                                .w(space::XS)
                                 .bg(cx.theme().border)
                                 .cursor_col_resize()
                                 .on_mouse_down(
@@ -459,7 +502,7 @@ impl Render for AppView {
                             div()
                                 .flex_none()
                                 .h_full()
-                                .w(px(self.diff_state.width))
+                                .w(px(diff_width))
                                 .child(panel.clone()),
                         );
                 }
@@ -487,9 +530,25 @@ impl Render for AppView {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.end_sidebar_drag()),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_sidebar_drag(cx)),
             )
             .size_full()
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_divider_stretches_past_its_limits_and_keeps_the_limit() {
+        assert_eq!(stretched(300.0), (300.0, 0.0));
+        let (width, over) = stretched(SIDEBAR_MAX_WIDTH + 50.0);
+        assert_eq!(width, SIDEBAR_MAX_WIDTH);
+        assert!(over > 0.0 && over < 50.0);
+        let (width, over) = stretched(SIDEBAR_MIN_WIDTH - 50.0);
+        assert_eq!(width, SIDEBAR_MIN_WIDTH);
+        assert!(over < 0.0 && over > -50.0);
     }
 }

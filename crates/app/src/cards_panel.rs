@@ -14,6 +14,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
 use kiln_core::cards::CardKind;
 use kiln_core::md::Doc;
@@ -21,7 +22,10 @@ use kiln_core::time::OffsetDateTime;
 
 use crate::cards_model::{CardFilter, CardView, PanelState, card_view, open_counts, visible};
 use crate::markdown::{DocRender, render_doc};
+use crate::motion::{pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
+use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
+use crate::ui::Pulses;
 
 actions!(kiln_cards, [CardPrimary, CardEscape]);
 
@@ -56,7 +60,7 @@ pub type CardHandler<V> = fn(&mut V, CardCmd, &mut Window, &mut Context<V>);
 fn kind_color(kind: CardKind, theme: &Theme) -> gpui::Hsla {
     match kind {
         CardKind::Decision => theme.warning,
-        CardKind::Info => theme.primary,
+        CardKind::Info => theme.muted_foreground,
     }
 }
 
@@ -103,25 +107,26 @@ pub fn render_card<V: 'static>(
         .flex()
         .flex_none()
         .flex_col()
-        .gap_1()
-        .p_2()
-        .rounded_md()
+        .gap(space::XS)
+        .p(space::MD)
+        .rounded(radius::LG)
         .border_1()
         .border_color(if focused { theme.primary } else { theme.border })
-        .when(v.resolved.is_some(), |d| d.opacity(0.6));
+        .bg(theme.popover)
+        .when(v.resolved.is_some(), |d| d.opacity(QUIET_OPACITY));
 
     // Marker, title.
     card = card.child(
         div()
             .flex()
             .items_start()
-            .gap_2()
+            .gap(space::SM)
             .child(
                 div()
                     .flex_none()
-                    .px_1()
-                    .rounded_sm()
-                    .text_xs()
+                    .px(space::XS)
+                    .rounded(radius::SM)
+                    .text_size(text::CAPTION)
                     .text_color(accent)
                     .border_1()
                     .border_color(accent)
@@ -131,14 +136,14 @@ pub fn render_card<V: 'static>(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .text_size(text::BODY)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child(v.title.clone()),
             ),
     );
     card = card.child(
         div()
-            .text_xs()
+            .text_size(text::CAPTION)
             .text_color(theme.muted_foreground)
             .child(v.source.clone()),
     );
@@ -153,16 +158,24 @@ pub fn render_card<V: 'static>(
             on_action: None,
             editing: None,
         };
-        let mut body = div().text_sm().child(render_doc(&doc, &mut r));
+        let mut body = div().text_size(text::SMALL).child(render_doc(&doc, &mut r));
         if v.body.truncated {
             body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
         }
-        card = card.child(body);
+        // The full body is uncovered in place.
+        card = if v.expanded {
+            card.child(wipe_in(
+                SharedString::from(format!("card-full-{}", v.id)),
+                body,
+            ))
+        } else {
+            card.child(body)
+        };
     }
     if let Some(f) = &v.facts {
         card = card.child(
             div()
-                .text_xs()
+                .text_size(text::CAPTION)
                 .text_color(theme.muted_foreground)
                 .child(f.clone()),
         );
@@ -172,14 +185,19 @@ pub fn render_card<V: 'static>(
         card = card.child(
             div()
                 .id(SharedString::from(format!("card-delivery-{}", v.id)))
-                .text_xs()
+                .text_size(text::CAPTION)
                 .text_color(if d.sent { theme.success } else { theme.warning })
                 .child(d.label.clone()),
         );
     }
 
     // Buttons.
-    let mut row = div().flex().flex_wrap().items_center().gap_1();
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::XS)
+        .pt(space::XS);
     if v.expandable {
         row = row.child(
             Button::new(SharedString::from(format!("card-expand-{}", v.id)))
@@ -197,10 +215,17 @@ pub fn render_card<V: 'static>(
     for (n, o) in v.options.iter().enumerate() {
         let (id, key) = (id.clone(), o.key.clone());
         let mut b = Button::new(SharedString::from(format!("card-{}-{}", v.id, o.key)))
-            .xsmall()
+            .small()
+            .h(HIT_TARGET)
             .label(o.label.clone());
+        // One primary action per card.
         if v.kind == CardKind::Decision && n == 0 {
             b = b.primary();
+        } else {
+            b = b.ghost();
+        }
+        if o.key == "dismiss" && n > 0 {
+            b = b.ml(space::DESTRUCTIVE);
         }
         row = row.child(b.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
             on(
@@ -245,6 +270,7 @@ pub fn render_card<V: 'static>(
                 Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
                     .xsmall()
                     .ghost()
+                    .ml(space::DESTRUCTIVE)
                     .label("Cancel send")
                     .on_click(cx.listener({
                         let id = id.clone();
@@ -258,7 +284,7 @@ pub fn render_card<V: 'static>(
     if let Some(done) = &v.resolved {
         row = row.child(
             div()
-                .text_xs()
+                .text_size(text::CAPTION)
                 .text_color(theme.muted_foreground)
                 .child(format!("Resolved: {done}")),
         );
@@ -274,6 +300,7 @@ pub struct CardsPanel {
     /// Focus the first card at the next render (the popover just opened).
     focus_first: bool,
     was_open: bool,
+    pulses: Pulses,
     _sub: Subscription,
 }
 
@@ -293,6 +320,7 @@ impl CardsPanel {
             card_focus: HashMap::new(),
             focus_first: false,
             was_open: false,
+            pulses: Pulses::default(),
             _sub: sub,
         }
     }
@@ -332,8 +360,14 @@ impl CardsPanel {
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
             CardCmd::Option { id, key } => {
-                self.area
-                    .update(cx, |a, acx| a.resolve_card_option(&id, &key, acx));
+                let resolved = self.area.update(cx, |a, acx| {
+                    a.resolve_card_option(&id, &key, acx);
+                    a.cards().iter().any(|c| c.id == id && c.resolved.is_some())
+                });
+                if resolved {
+                    // The card usually leaves the list, so the open count confirms it.
+                    self.pulses.fire("counts");
+                }
             }
             CardCmd::SendNow(id) => self.area.update(cx, |a, acx| a.send_delivery_now(&id, acx)),
             CardCmd::CancelDelivery(id) => {
@@ -381,11 +415,12 @@ impl Render for CardsPanel {
         }
         let (decisions, infos) = open_counts(&cards);
 
-        let mut filters = div().flex().items_center().gap_1();
+        let mut filters = div().flex().items_center().gap(space::XS);
         for f in CardFilter::ALL {
             filters = filters.child(
                 Button::new(SharedString::from(format!("cards-filter-{}", f.label())))
-                    .xsmall()
+                    .small()
+                    .ghost()
                     .label(f.label())
                     .selected(self.state.filter == f)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -397,7 +432,7 @@ impl Render for CardsPanel {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap(space::SM)
             .child(filters)
             .child(
                 Checkbox::new("cards-show-resolved")
@@ -422,19 +457,22 @@ impl Render for CardsPanel {
             .id("cards-scroll")
             .flex()
             .flex_col()
-            .gap_2()
-            .overflow_y_scroll()
+            .gap(space::SM)
             .max_h(px(440.0));
         if shown.is_empty() {
-            list = list.child(div().text_sm().text_color(theme.muted_foreground).child(
-                if cards.is_empty() {
-                    "No cards yet."
-                } else {
-                    "No cards match."
-                },
-            ));
+            list = list.child(
+                div()
+                    .text_size(text::BODY)
+                    .text_color(theme.muted_foreground)
+                    .child(if cards.is_empty() {
+                        "No cards yet."
+                    } else {
+                        "No cards match."
+                    }),
+            );
         }
-        for c in &shown {
+        // Decisions come first in `shown`, so the leading card is also staged first.
+        for (rank, c) in (0_u32..).zip(&shown) {
             let mut view = card_view(c, self.state.expanded.contains(&c.id), now);
             view.delivery = self.area.read(cx).delivery_view(&c.id);
             let focus = self
@@ -442,13 +480,11 @@ impl Render for CardsPanel {
                 .get(&c.id)
                 .cloned()
                 .unwrap_or_else(|| cx.focus_handle());
-            list = list.child(render_card(
-                &view,
-                &focus,
-                window,
-                &theme,
-                cx,
-                Self::on_card,
+            let card = render_card(&view, &focus, window, &theme, cx, Self::on_card);
+            list = list.child(staged(
+                div().flex_none().child(card),
+                SharedString::from(format!("card-stage-{}", c.id)),
+                rank.min(4),
             ));
         }
 
@@ -457,25 +493,31 @@ impl Render for CardsPanel {
             .occlude()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2()
+            .gap(space::SM)
+            .p(space::SM)
             .w(px(440.0))
-            .rounded_md()
+            .rounded(radius::LG)
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_lg()
             .child(
                 div()
-                    .text_xs()
+                    .relative()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(format!(
                         "{decisions} decision{} and {infos} info open",
                         if decisions == 1 { "" } else { "s" }
+                    ))
+                    .children(pulse(
+                        "cards-count-pulse",
+                        self.pulses.count("counts"),
+                        theme.success,
                     )),
             )
             .child(header)
-            .child(list)
+            .child(list.overflow_y_scrollbar().scroll_bounce(true))
             .child(crate::ui::paint_probe("cards-panel"))
     }
 }

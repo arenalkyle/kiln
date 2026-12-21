@@ -21,4 +21,4 @@ The names are the user's. The explanations are a working reading of them; the us
 
 ## Status
 
-UI built in Phases 2 to 9 predates this list and has not been checked against it. Not yet verified: whether the pinned GPUI supports element blur and clip-mask animation.
+Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows), terminal scrollback and pane splits.

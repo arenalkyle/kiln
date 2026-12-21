@@ -2,6 +2,7 @@
 //! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0 (see `smoke`).
 
 mod app;
+mod assets;
 mod cards_model;
 mod cards_panel;
 mod chips;
@@ -88,7 +89,8 @@ fn main() {
             smoke::fail("overall timeout");
         });
     }
-    application().run(move |cx: &mut App| {
+    let app = application().with_assets(assets::Assets);
+    app.run(move |cx: &mut App| {
         init_app(cx);
         let bounds = if scenario.is_some() {
             smoke::window_bounds(&args)

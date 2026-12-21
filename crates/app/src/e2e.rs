@@ -78,9 +78,15 @@ impl Harness {
         fs::create_dir_all(&root).expect("scratch dir");
         let dirs = Dirs::new(root.join("config"), root.join("data"));
 
-        let mut cx = HeadlessAppContext::with_platform(text_system(), Arc::new(()), renderer);
+        let mut cx = HeadlessAppContext::with_platform(
+            text_system(),
+            Arc::new(crate::assets::Assets),
+            renderer,
+        );
         cx.allow_parking();
         cx.update(crate::init_app);
+        // Screenshots show end states, never an animation in flight.
+        cx.update(|cx| cx.set_reduce_motion(true));
         let slot = Rc::new(RefCell::new(None));
         let (out, app_dirs) = (slot.clone(), dirs.clone());
         let window = cx

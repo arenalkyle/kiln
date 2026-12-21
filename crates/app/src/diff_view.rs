@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, FocusHandle, Focusable, Hsla, IntoElement, Render,
     SharedString, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::git::overview::{PatchLoad, load_patch};
 use kiln_core::git::patch::{self, FilePatch, GapId, LineKind, Row};
@@ -21,7 +21,9 @@ use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
 use kiln_core::{Dirs, Workspace};
 
+use crate::motion::busy_after;
 use crate::terminal_area::TerminalArea;
+use crate::tokens::{space, text};
 use crate::ui::paint_probe;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -313,7 +315,17 @@ impl DiffView {
                 .into_any_element()
         };
         let loaded = match &self.state {
-            ViewState::Loading => return note("Loading the diff...".into()),
+            ViewState::Loading => {
+                return busy_after(
+                    div()
+                        .p(space::MD)
+                        .text_size(text::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child("Loading the diff..."),
+                    "diff-busy",
+                )
+                .into_any_element();
+            }
             ViewState::Unavailable(why) => return note(why.clone()),
             ViewState::Ready(l) => l.clone(),
         };
@@ -389,14 +401,16 @@ impl Render for DiffView {
             );
             head = head.child(
                 Button::new("diff-refresh")
-                    .xsmall()
+                    .small()
+                    .ghost()
                     .label("Refresh")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reload(cx))),
             );
         }
         head = head.child(
             Button::new("diff-open-file")
-                .xsmall()
+                .small()
+                .ghost()
                 .label("Open file")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_file(cx))),
         );

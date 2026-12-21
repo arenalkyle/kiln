@@ -14,14 +14,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding,
-    Render, ScrollStrategy, SharedString, Subscription, UniformListScrollHandle, Window, actions,
-    div, prelude::*, px, uniform_list,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyBinding, Pixels, Render, ScrollStrategy, SharedString, Subscription,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, Selectable, Sizable};
+use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::index::{Index, IndexService, ListQuery};
 use kiln_core::md::Doc;
 use kiln_core::session::{Binding, SessionRecord, SessionState, workspace_key_of};
@@ -33,12 +34,14 @@ use kiln_core::workdoc::{self, WorkingDoc};
 use kiln_core::{Dirs, Workspace};
 
 use crate::markdown::{DocRender, render_doc};
+use crate::motion::{IconSwap, busy_after, expand, pulse, wipe_in};
 use crate::terminal_area::{AreaEvent, DocTarget, TerminalArea};
 use crate::tickets_model::{
     BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
     move_selection, parse_quick_create, relations, sessions_for,
 };
-use crate::ui::paint_probe;
+use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
+use crate::ui::{Pulses, hit_box, paint_probe};
 
 actions!(
     kiln_sidebar,
@@ -63,7 +66,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const ROW_HEIGHT: f32 = 26.0;
+const ROW_HEIGHT: Pixels = HIT_TARGET;
 const COMMENTS_SHOWN: usize = 12;
 /// How often the UI checks whether the watcher flagged a change (an atomic read, not file I/O).
 const WATCH_CHECK: Duration = Duration::from_millis(150);
@@ -125,6 +128,7 @@ pub struct TicketsSidebar {
     list_focus: FocusHandle,
     scroll: UniformListScrollHandle,
     notice: Option<String>,
+    pulses: Pulses,
     loading: bool,
     /// "Use worktree" next to Start Session.
     use_worktree: bool,
@@ -200,6 +204,7 @@ impl TicketsSidebar {
             list_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             notice: None,
+            pulses: Pulses::default(),
             loading: false,
             use_worktree: false,
             reload: false,
@@ -471,6 +476,7 @@ impl TicketsSidebar {
         match created {
             Ok(t) => {
                 self.notice = None;
+                self.pulses.fire(format!("row:{}", t.id));
                 self.selected = Some(t.id.to_string());
                 self.scroll_to_selected = true;
                 let quick = self.quick.clone();
@@ -502,6 +508,9 @@ impl TicketsSidebar {
         };
         let (tid, path) = (found.id.clone(), found.path.clone());
         let tid_text = tid.to_string();
+        if self.detail.as_ref().is_none_or(|d| d.id != tid) {
+            self.pulses = Pulses::default();
+        }
         match Ticket::read(&path) {
             Ok(ticket) => {
                 self.selected = Some(tid.to_string());
@@ -581,8 +590,10 @@ impl TicketsSidebar {
     }
 
     /// Applies `change` to the open Ticket through core (round-trip safe), then syncs the index.
+    /// On success the detail element `done` pulses.
     fn edit(
         &mut self,
+        done: &'static str,
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()>,
     ) {
@@ -592,6 +603,7 @@ impl TicketsSidebar {
                 d.loaded_title = t.title.clone();
                 d.ticket = t;
                 d.error = None;
+                self.pulses.fire(done);
             }
             Err(e) => d.error = Some(e.to_string()),
         }
@@ -608,7 +620,7 @@ impl TicketsSidebar {
             return;
         }
         let text = text.to_owned();
-        self.edit(cx, move |t| {
+        self.edit("title", cx, move |t| {
             t.title = text;
             Ok(())
         });
@@ -623,7 +635,9 @@ impl TicketsSidebar {
         }
         let text = text.to_owned();
         let before = self.detail.as_ref().map_or(0, |d| d.ticket.comments.len());
-        self.edit(cx, move |t| t.add_comment(now_utc(), "user", &text));
+        self.edit("comments", cx, move |t| {
+            t.add_comment(now_utc(), "user", &text)
+        });
         if self
             .detail
             .as_ref()
@@ -644,7 +658,7 @@ impl TicketsSidebar {
             return;
         }
         let label = label.to_owned();
-        self.edit(cx, move |t| {
+        self.edit("labels", cx, move |t| {
             if !t.labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
                 t.labels.push(label);
             }
@@ -656,14 +670,14 @@ impl TicketsSidebar {
 
     pub fn remove_label(&mut self, label: &str, cx: &mut Context<Self>) {
         let label = label.to_owned();
-        self.edit(cx, move |t| {
+        self.edit("labels", cx, move |t| {
             t.labels.retain(|l| *l != label);
             Ok(())
         });
     }
 
     pub fn set_priority(&mut self, p: Option<Priority>, cx: &mut Context<Self>) {
-        self.edit(cx, move |t| {
+        self.edit("priority", cx, move |t| {
             t.priority = p;
             Ok(())
         });
@@ -675,7 +689,7 @@ impl TicketsSidebar {
         if let Some(d) = &mut self.detail {
             d.closing = false;
         }
-        self.edit(cx, move |t| {
+        self.edit("state", cx, move |t| {
             t.state = state;
             if state == State::Done {
                 t.closed.get_or_insert_with(now_utc);
@@ -701,6 +715,7 @@ impl TicketsSidebar {
             Ok(()) => {
                 d.result_cards = on;
                 d.error = None;
+                self.pulses.fire("result-cards");
             }
             Err(e) => d.error = Some(format!("Could not save the preference: {e}")),
         }
@@ -858,7 +873,7 @@ impl Render for TicketsSidebar {
             }
         }
         let body = if self.detail.is_some() {
-            self.render_detail(cx).into_any_element()
+            self.render_detail(window, cx)
         } else {
             self.render_list(cx).into_any_element()
         };
@@ -886,9 +901,9 @@ impl Render for TicketsSidebar {
             root = root.child(
                 div()
                     .flex_none()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(text::SMALL)
                     .text_color(cx.theme().danger)
                     .border_t_1()
                     .border_color(cx.theme().border)
@@ -899,21 +914,35 @@ impl Render for TicketsSidebar {
     }
 }
 
-fn heading(text: &'static str, theme: &gpui_component::Theme) -> gpui::Div {
+fn heading(label: &'static str, theme: &gpui_component::Theme) -> gpui::Div {
     div()
-        .text_xs()
+        .pt(space::XS)
+        .text_size(text::CAPTION)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
-        .child(text.to_uppercase())
+        .child(label.to_uppercase())
 }
 
-fn chip(text: &str, theme: &gpui_component::Theme) -> gpui::Div {
+fn chip(label: &str, theme: &gpui_component::Theme) -> gpui::Div {
     div()
         .flex_none()
-        .px_1()
-        .rounded_sm()
+        .px(space::XS)
+        .rounded(radius::SM)
         .bg(theme.secondary)
-        .text_xs()
-        .child(text.to_owned())
+        .text_size(text::CAPTION)
+        .text_color(theme.muted_foreground)
+        .child(label.to_owned())
+}
+
+/// A `relative()` row of the detail that pulses `key` after a success.
+fn pulsing(
+    pulses: &Pulses,
+    key: &'static str,
+    theme: &gpui_component::Theme,
+    row: gpui::Div,
+) -> gpui::Div {
+    row.relative()
+        .children(pulse(key, pulses.count(key), theme.primary))
 }
 
 impl TicketsSidebar {
@@ -930,8 +959,8 @@ impl TicketsSidebar {
                     .flex()
                     .flex_none()
                     .flex_col()
-                    .gap_1()
-                    .p_2()
+                    .gap(space::XS)
+                    .p(space::SM)
                     .child(Input::new(&self.quick))
                     .child(Input::new(&self.filter)),
             )
@@ -949,10 +978,20 @@ impl TicketsSidebar {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .child(if empty {
+                    .child(if !self.loaded_once {
+                        busy_after(
+                            div()
+                                .p(space::MD)
+                                .text_size(text::SMALL)
+                                .text_color(theme.muted_foreground)
+                                .child("Loading tickets\u{2026}"),
+                            "tickets-busy",
+                        )
+                        .into_any_element()
+                    } else if empty {
                         div()
-                            .p_3()
-                            .text_sm()
+                            .p(space::MD)
+                            .text_size(text::BODY)
                             .text_color(theme.muted_foreground)
                             .child("No tickets. Type a title above and press Enter.")
                             .into_any_element()
@@ -975,11 +1014,11 @@ impl TicketsSidebar {
         let theme = cx.theme().clone();
         let base = div()
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(ROW_HEIGHT)
             .flex()
             .flex_none()
             .items_center()
-            .gap_1();
+            .gap(space::XS);
         match &self.items[ix] {
             Item::Header {
                 group,
@@ -991,14 +1030,26 @@ impl TicketsSidebar {
                 let group = *group;
                 let mut h = base
                     .id(("group", ix))
-                    .px_2()
+                    .px(space::SM)
                     .cursor_pointer()
-                    .text_xs()
+                    .text_size(text::CAPTION)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
+                    .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_group(group, cx);
                     }))
-                    .child(if *collapsed { ">" } else { "v" })
+                    .child(
+                        IconSwap::new(
+                            SharedString::from(format!("group-icon-{}", group.title())),
+                            if *collapsed {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            },
+                        )
+                        .color(theme.muted_foreground),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1009,8 +1060,11 @@ impl TicketsSidebar {
                     h = h.child(
                         div()
                             .id("done-show-all")
-                            .px_1()
-                            .rounded_sm()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .px(space::SM)
+                            .rounded(radius::SM)
                             .hover(|s| s.bg(theme.list_hover))
                             .text_color(theme.primary)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1040,10 +1094,18 @@ impl TicketsSidebar {
                     None => (" ", theme.muted_foreground),
                 };
                 let (shown, more) = chips(&r.labels);
+                let pulse_key = format!("row:{}", r.id);
                 let mut row = base
                     .id(("row", ix))
-                    .pl(px(6.0 + f32::from(r.depth) * 14.0))
-                    .pr_2()
+                    .relative()
+                    .children(pulse(
+                        "row-pulse",
+                        self.pulses.count(&pulse_key),
+                        theme.primary,
+                    ))
+                    .pl(space::SM + space::MD * f32::from(r.depth))
+                    .pr(space::SM)
+                    .rounded(radius::SM)
                     .cursor_pointer()
                     .when(selected, |d| d.bg(theme.list_active))
                     .hover(|s| s.bg(theme.list_hover))
@@ -1052,16 +1114,17 @@ impl TicketsSidebar {
                     }))
                     .child(
                         div()
-                            .w(px(14.0))
+                            .w(space::MD)
                             .flex_none()
-                            .text_xs()
+                            .text_size(text::SMALL)
                             .text_color(mark_color)
                             .child(mark),
                     )
                     .child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(text::CAPTION)
+                            .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
                             .child(r.id.clone()),
                     )
@@ -1070,14 +1133,14 @@ impl TicketsSidebar {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_sm()
+                            .text_size(text::BODY)
                             .child(r.title.clone()),
                     );
                 if !r.blocked_by.is_empty() {
                     row = row.child(
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground)
                             .child(format!("by {}", r.blocked_by.join(", "))),
                     );
@@ -1092,7 +1155,7 @@ impl TicketsSidebar {
                     row = row.child(
                         div()
                             .flex_none()
-                            .size(px(7.0))
+                            .size(space::SM)
                             .rounded_full()
                             .bg(theme.success),
                     );
@@ -1102,7 +1165,7 @@ impl TicketsSidebar {
         }
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(d) = &self.detail else {
             return div().into_any_element();
@@ -1113,17 +1176,16 @@ impl TicketsSidebar {
             .id("ticket-detail")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_2();
+            .gap(space::SM)
+            .p(space::SM);
 
         // Title.
-        let mut title = div()
+        let mut title = pulsing(&self.pulses, "title", &theme, div())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(space::XS)
             .child(Input::new(&self.title));
         if d.disk_note {
             title = title.child(
@@ -1136,7 +1198,11 @@ impl TicketsSidebar {
         col = col.child(title);
 
         // State.
-        let mut states = div().flex().flex_wrap().items_center().gap_1();
+        let mut states = pulsing(&self.pulses, "state", &theme, div())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS);
         for (state, label) in [
             (State::NotStarted, "Not Started"),
             (State::InProgress, "In Progress"),
@@ -1144,7 +1210,8 @@ impl TicketsSidebar {
         ] {
             states = states.child(
                 Button::new(label)
-                    .xsmall()
+                    .small()
+                    .ghost()
                     .label(label)
                     .selected(t.state == state)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1157,54 +1224,63 @@ impl TicketsSidebar {
             );
         }
         col = col.child(states);
-        if d.closing {
-            col = col.child(
+        let reason = div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(Input::new(&self.reason))
+            .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(Input::new(&self.reason))
+                    .gap(space::SM)
                     .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                Button::new("close-confirm")
-                                    .xsmall()
-                                    .primary()
-                                    .label("Close ticket")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        let r = this.reason.read(cx).value().trim().to_owned();
-                                        this.set_state(State::Done, Some(r), cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("close-cancel")
-                                    .xsmall()
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                        if let Some(d) = &mut this.detail {
-                                            d.closing = false;
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
+                        Button::new("close-confirm")
+                            .small()
+                            .primary()
+                            .label("Close ticket")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                let r = this.reason.read(cx).value().trim().to_owned();
+                                this.set_state(State::Done, Some(r), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("close-cancel")
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(d) = &mut this.detail {
+                                    d.closing = false;
+                                }
+                                cx.notify();
+                            })),
                     ),
             );
-        } else if let Some(r) = &t.close_reason {
-            col = col.child(
+        // No gap of its own while collapsed.
+        let mut close = div().flex().flex_col();
+        close = close.child(expand("close-reason", d.closing, reason, window, cx));
+        if !d.closing
+            && let Some(r) = &t.close_reason
+        {
+            close = close.child(
                 div()
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(format!("Closed: {r}")),
             );
         }
+        col = col.child(close);
 
         // Priority.
-        let mut prio = div().flex().flex_wrap().items_center().gap_1().child(
+        let mut prio = pulsing(&self.pulses, "priority", &theme, div())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS);
+        prio = prio.child(
             div()
                 .w(px(60.0))
-                .text_xs()
+                .text_size(text::SMALL)
                 .text_color(theme.muted_foreground)
                 .child("Priority"),
         );
@@ -1218,6 +1294,7 @@ impl TicketsSidebar {
             prio = prio.child(
                 Button::new(SharedString::from(format!("prio-{label}")))
                     .xsmall()
+                    .ghost()
                     .label(label)
                     .selected(t.priority == p)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1229,25 +1306,34 @@ impl TicketsSidebar {
 
         // Result cards: an Info card with the agent's final message when a Session ends.
         col = col.child(
-            Checkbox::new("result-cards")
-                .label("Result cards")
-                .checked(d.result_cards)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.set_result_cards(*checked, cx);
-                })),
+            pulsing(&self.pulses, "result-cards", &theme, div()).child(
+                Checkbox::new("result-cards")
+                    .label("Result cards")
+                    .checked(d.result_cards)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.set_result_cards(*checked, cx);
+                    })),
+            ),
         );
 
         // Labels.
-        let mut labels = div().flex().flex_wrap().items_center().gap_1();
+        let mut labels = pulsing(&self.pulses, "labels", &theme, div())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS);
         for l in &t.labels {
             let name = l.clone();
             labels = labels.child(
                 div()
                     .id(SharedString::from(format!("label-{l}")))
-                    .px_1()
-                    .rounded_sm()
+                    .h(HIT_TARGET)
+                    .flex()
+                    .items_center()
+                    .px(space::SM)
+                    .rounded(radius::SM)
                     .bg(theme.secondary)
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1275,14 +1361,19 @@ impl TicketsSidebar {
             if ids.is_empty() {
                 continue;
             }
-            let mut r = div().flex().flex_wrap().items_center().gap_1().child(
-                div()
-                    .w(px(70.0))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(label),
-            );
+            let mut r = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::XS)
+                .child(
+                    div()
+                        .w(px(70.0))
+                        .flex_none()
+                        .text_size(text::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                );
             for id in ids {
                 r = r.child(self.relation_link(label, &id, cx));
             }
@@ -1293,10 +1384,13 @@ impl TicketsSidebar {
         col = col.child(
             div()
                 .flex()
-                .gap_1()
+                .flex_wrap()
+                .items_center()
+                .gap(space::XS)
                 .child(
                     Button::new("start-session")
-                        .xsmall()
+                        .small()
+                        .h(HIT_TARGET)
                         .primary()
                         .label("Start Session")
                         .on_click(
@@ -1314,7 +1408,8 @@ impl TicketsSidebar {
                 )
                 .child(
                     Button::new("working-doc")
-                        .xsmall()
+                        .small()
+                        .ghost()
                         .label(if d.doc.is_some() {
                             "Working Doc"
                         } else {
@@ -1327,7 +1422,8 @@ impl TicketsSidebar {
                 )
                 .child(
                     Button::new("open-editor")
-                        .xsmall()
+                        .small()
+                        .ghost()
                         .label("Open in editor")
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_editor(cx)),
@@ -1335,7 +1431,12 @@ impl TicketsSidebar {
                 ),
         );
         if let Some(e) = &d.error {
-            col = col.child(div().text_xs().text_color(theme.danger).child(e.clone()));
+            col = col.child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(theme.danger)
+                    .child(e.clone()),
+            );
         }
 
         // Sessions bound to this Ticket.
@@ -1344,7 +1445,7 @@ impl TicketsSidebar {
             let mut s = div()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(space::XS)
                 .child(heading("Sessions", &theme));
             for rec in sessions.iter().take(5) {
                 let state = match rec.state {
@@ -1352,10 +1453,14 @@ impl TicketsSidebar {
                     SessionState::Running => "running",
                     SessionState::Ended => "ended",
                 };
+                // Running Sessions lead; ended ones stay quiet.
                 s = s.child(
                     div()
-                        .text_xs()
+                        .text_size(text::SMALL)
                         .text_color(theme.muted_foreground)
+                        .when(rec.state == SessionState::Ended, |d| {
+                            d.opacity(QUIET_OPACITY)
+                        })
                         .child(format!(
                             "{state}, started {}",
                             format_unix(rec.started_at.unix_timestamp())
@@ -1385,19 +1490,19 @@ impl TicketsSidebar {
         }
 
         // Comments.
-        let mut comments = div()
+        let mut comments = pulsing(&self.pulses, "comments", &theme, div())
             .flex()
             .flex_col()
-            .gap_1()
+            .gap(space::SM)
             .child(heading("Comments", &theme));
         let skip = t.comments.len().saturating_sub(COMMENTS_SHOWN);
         for c in t.comments.iter().skip(skip) {
             comments = comments.child(
                 div()
-                    .text_sm()
+                    .text_size(text::BODY)
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(text::CAPTION)
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "{}, {}",
@@ -1410,7 +1515,7 @@ impl TicketsSidebar {
         }
         col = col.child(comments).child(Input::new(&self.comment));
 
-        div()
+        let detail = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1419,20 +1524,30 @@ impl TicketsSidebar {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
-                        Button::new("detail-back").xsmall().label("Back").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_detail(cx)),
-                        ),
+                        Button::new("detail-back")
+                            .small()
+                            .h(HIT_TARGET)
+                            .ghost()
+                            .label("Back")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.close_detail(cx)),
+                            ),
                     )
-                    .child(div().text_sm().child(d.id.to_string())),
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .font_family(theme.mono_font_family.clone())
+                            .child(d.id.to_string()),
+                    ),
             )
-            .child(col)
-            .into_any_element()
+            .child(col.overflow_y_scrollbar().scroll_bounce(true));
+        wipe_in(SharedString::from(format!("detail-{}", d.id)), detail).into_any_element()
     }
 
     /// A Ticket ID in the detail: clickable when the index knows it.
@@ -1445,19 +1560,19 @@ impl TicketsSidebar {
             .any(|k| k.id.to_string().eq_ignore_ascii_case(id));
         if !known {
             return div()
-                .px_1()
-                .text_sm()
+                .px(space::XS)
+                .text_size(text::BODY)
                 .text_color(theme.muted_foreground)
                 .child(id.to_owned())
                 .into_any_element();
         }
         let name = id.to_owned();
-        div()
+        hit_box()
             .id(SharedString::from(format!("rel-{kind}-{id}")))
-            .px_1()
-            .rounded_sm()
+            .px(space::XS)
+            .rounded(radius::SM)
             .cursor_pointer()
-            .text_sm()
+            .text_size(text::BODY)
             .text_color(theme.primary)
             .hover(|s| s.bg(theme.list_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

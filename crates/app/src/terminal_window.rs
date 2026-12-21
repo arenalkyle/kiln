@@ -14,10 +14,10 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme, Selectable, Sizable};
+use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId, WindowRect};
-use kiln_core::session::Binding;
+use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
@@ -25,12 +25,15 @@ use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::motion::{IconSwap, expand, pulse, wipe_in};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
     PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
 };
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
+use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::ui::{Pulses, hit_box};
 
 struct Drag {
     path: Vec<bool>,
@@ -68,6 +71,9 @@ pub struct TerminalWindow {
     cards_panel: Entity<CardsPanel>,
     ticker: Entity<Ticker>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
+    /// The chip whose details were open last: they stay drawn while they collapse.
+    last_expanded: Option<String>,
+    pulses: Pulses,
     _subs: Vec<Subscription>,
 }
 
@@ -99,6 +105,8 @@ impl TerminalWindow {
             focus: cx.focus_handle(),
             drag: None,
             split_bounds: Rc::default(),
+            last_expanded: None,
+            pulses: Pulses::default(),
             _subs: subs,
         };
         this.record_bounds(window, cx);
@@ -243,49 +251,55 @@ impl TerminalWindow {
             // Narrow windows get a second row instead of clipping controls.
             .flex_wrap()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .gap(space::XS)
+            .px(space::SM)
+            .py(space::XS)
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
                 Button::new("term-new-tab")
                     .small()
+                    .ghost()
                     .label("New tab")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.new_tab(w, acx))),
             )
             .child(
                 Button::new("term-new-session")
                     .small()
+                    .primary()
                     .label("New Session...")
                     .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_session_prompt(acx))),
             )
             .child(
                 Button::new("term-split-right")
                     .small()
+                    .ghost()
                     .label("Split right")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.split(w, Axis::Row, acx))),
             )
             .child(
                 Button::new("term-split-down")
                     .small()
+                    .ghost()
                     .label("Split down")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.split(w, Axis::Column, acx))),
             )
             .child(
                 Button::new("term-detach")
                     .small()
+                    .ghost()
                     .label("Detach")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
             );
         if snap.session_prompt {
             bar = bar
-                .child(
+                .child(wipe_in(
+                    "term-session-wipe",
                     div()
                         .w(px(220.0))
                         .flex_none()
                         .child(Input::new(&snap.session_input)),
-                )
+                ))
                 .child(
                     Checkbox::new("term-use-worktree")
                         .label("Use worktree")
@@ -347,13 +361,26 @@ impl TerminalWindow {
                         .child(Input::new(&snap.name)),
                 )
                 .child(
-                    Button::new("term-save-layout")
-                        .small()
-                        .label("Save layout")
-                        .on_click(self.on::<ClickEvent>(move |a, _, acx| {
-                            let name = name_input.read(acx).value().to_string();
-                            a.save_layout(&name, acx);
-                        })),
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("term-save-layout")
+                                .small()
+                                .ghost()
+                                .label("Save layout")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let name = name_input.read(cx).value().to_string();
+                                    if this.area.update(cx, |a, acx| a.save_layout(&name, acx)) {
+                                        this.pulses.fire("save-layout");
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .children(pulse(
+                            "save-layout-pulse",
+                            self.pulses.count("save-layout"),
+                            cx.theme().success,
+                        )),
                 );
         }
         let open: Vec<&Card> = snap.cards.iter().filter(|c| c.is_open()).collect();
@@ -376,12 +403,17 @@ impl TerminalWindow {
     }
 
     /// The header bar: one chip per running Session, and the expanded chip's details.
-    fn render_chips(&self, snap: &Snap, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_chips(
+        &mut self,
+        snap: &Snap,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if snap.chips.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        let mut row = div().flex().flex_wrap().items_center().gap(space::XS);
         for chip in &snap.chips {
             row = row.child(self.render_chip(chip, snap.expanded.as_deref(), &theme));
         }
@@ -390,19 +422,25 @@ impl TerminalWindow {
             .flex()
             .flex_none()
             .flex_col()
-            .gap_1()
-            .px_2()
-            .py_1()
+            .px(space::SM)
+            .py(space::XS)
             .border_b_1()
             .border_color(theme.border)
             .child(row);
-        if let Some(chip) = snap
+        if snap.expanded.is_some() {
+            self.last_expanded.clone_from(&snap.expanded);
+        }
+        let shown = snap
             .chips
             .iter()
-            .find(|c| Some(c.session.as_str()) == snap.expanded.as_deref())
-        {
-            bar = bar.child(self.render_chip_details(chip, snap.expanded_has_doc, cx));
-        }
+            .find(|c| Some(c.session.as_str()) == self.last_expanded.as_deref());
+        // Rendered even while nothing is open, so that the first expansion animates too.
+        let details = match shown {
+            Some(chip) => self.render_chip_details(chip, snap.expanded_has_doc, cx),
+            None => div().into_any_element(),
+        };
+        let open = snap.expanded.is_some() && shown.is_some();
+        bar = bar.child(expand("chip-details", open, details, window, cx));
         Some(bar.into_any_element())
     }
 
@@ -420,15 +458,14 @@ impl TerminalWindow {
             .id(SharedString::from(format!("chip-{}", chip.session)))
             .flex()
             .items_center()
-            .gap_1()
-            .pl_2()
-            .pr_1()
-            .h(px(24.0))
-            .rounded_md()
+            .gap(space::XS)
+            .pl(space::SM)
+            .h(HIT_TARGET)
+            .rounded(radius::MD)
             .border_1()
             .border_color(if open { theme.primary } else { theme.border })
             .bg(theme.secondary)
-            .text_sm()
+            .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
@@ -444,6 +481,17 @@ impl TerminalWindow {
             })
             .child(
                 div()
+                    .flex_none()
+                    .size(space::SM)
+                    .rounded_full()
+                    .bg(match chip.state {
+                        SessionState::Running => theme.success,
+                        SessionState::Starting => theme.warning,
+                        SessionState::Ended => theme.muted_foreground,
+                    }),
+            )
+            .child(
+                div()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(chip.label.clone()),
             )
@@ -455,14 +503,21 @@ impl TerminalWindow {
                 )
             })
             .child(
-                div()
+                hit_box()
                     .id(SharedString::from(format!("chip-more-{}", chip.session)))
-                    .px_1()
-                    .rounded_sm()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
+                    .rounded(radius::SM)
                     .hover(move |d| d.bg(hover))
-                    .child(if open { "less" } else { "more" })
+                    .child(
+                        IconSwap::new(
+                            SharedString::from(format!("chip-icon-{}", chip.session)),
+                            if open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                        )
+                        .color(theme.muted_foreground),
+                    )
                     .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                         toggle.update(cx, |a, acx| a.toggle_chip(&session, acx));
                         cx.stop_propagation();
@@ -485,7 +540,7 @@ impl TerminalWindow {
         facts.extend(chip.repo.as_ref().map(|r| format!("repo: {r}")));
         facts.extend(chip.worktree.as_ref().map(|w| format!("worktree: {w}")));
         facts.extend(chip.branch.as_ref().map(|b| format!("branch: {b}")));
-        let mut buttons = div().flex().flex_wrap().items_center().gap_1();
+        let mut buttons = div().flex().flex_wrap().items_center().gap(space::XS);
         if let Some(target) = doc_target(&chip.binding) {
             let label = if has_doc {
                 "Working Doc"
@@ -494,7 +549,7 @@ impl TerminalWindow {
             };
             buttons = buttons.child(
                 Button::new("chip-working-doc")
-                    .xsmall()
+                    .small()
                     .label(label)
                     .on_click(self.on::<ClickEvent>(move |a, w, acx| {
                         if let Err(e) = a.open_working_doc(w, &target, true, acx) {
@@ -510,7 +565,7 @@ impl TerminalWindow {
                 let id = id.clone();
                 buttons = buttons.child(
                     Button::new("chip-open-ticket")
-                        .xsmall()
+                        .small()
                         .label("Open ticket")
                         .on_click(self.on::<ClickEvent>(move |a, _, acx| a.open_ticket(&id, acx))),
                 );
@@ -519,7 +574,7 @@ impl TerminalWindow {
                 let (stub_id, stub_url, link) = (id.clone(), url.clone(), url.clone());
                 buttons = buttons.child(
                     Button::new("chip-open-stub")
-                        .xsmall()
+                        .small()
                         .label("Open stub")
                         .on_click(self.on::<ClickEvent>(move |a, _, acx| {
                             if let Err(e) = a.open_external_stub(&stub_id, &stub_url) {
@@ -530,7 +585,7 @@ impl TerminalWindow {
                 if crate::markdown::safe_url(&link) {
                     buttons = buttons.child(
                         Button::new("chip-open-link")
-                            .xsmall()
+                            .small()
                             .label("Open link")
                             .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
                     );
@@ -542,10 +597,11 @@ impl TerminalWindow {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap_3()
+            .gap(space::MD)
+            .pt(space::XS)
             .child(
                 div()
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(facts.join("  |  ")),
             )
@@ -633,7 +689,7 @@ impl TerminalWindow {
             .flex()
             .flex_none()
             .items_center()
-            .h(px(28.0))
+            .h(HIT_TARGET)
             .overflow_hidden()
             .bg(theme.secondary)
             .border_b_1()
@@ -658,6 +714,7 @@ impl TerminalWindow {
                 .flex()
                 .items_center()
                 .justify_center()
+                .text_size(text::BODY)
                 .text_color(theme.muted_foreground)
                 .child("No terminals in this pane"),
         };
@@ -698,11 +755,10 @@ impl TerminalWindow {
             .id(SharedString::from(format!("tab-{}", terminal.0)))
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
+            .pl(space::SM)
             .h_full()
             .max_w(px(260.0))
-            .text_sm()
+            .text_size(text::SMALL)
             .cursor_pointer()
             .border_r_1()
             .border_color(theme.border)
@@ -711,13 +767,13 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 select.update(cx, |a, acx| a.activate(terminal, acx));
             })
-            .child(div().truncate().child(label))
+            .child(div().min_w_0().truncate().pr(space::SM).child(label))
             .child(
-                div()
+                hit_box()
                     .id(SharedString::from(format!("tab-detach-{}", terminal.0)))
-                    .px_1()
-                    .rounded_sm()
-                    .text_xs()
+                    .px(space::XS)
+                    .rounded(radius::SM)
+                    .text_size(text::CAPTION)
                     .cursor_pointer()
                     .hover(|d| d.bg(hover))
                     .child("detach")
@@ -729,10 +785,11 @@ impl TerminalWindow {
                     }),
             )
             .child(
-                div()
+                // Closing ends the program: kept away from detach.
+                hit_box()
                     .id(SharedString::from(format!("tab-close-{}", terminal.0)))
-                    .px_1()
-                    .rounded_sm()
+                    .ml(space::DESTRUCTIVE)
+                    .rounded(radius::SM)
                     .cursor_pointer()
                     .hover(|d| d.bg(hover))
                     .child("x")
@@ -752,7 +809,7 @@ impl Focusable for TerminalWindow {
 }
 
 impl Render for TerminalWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.snapshot(cx);
         let toolbar = self.render_toolbar(&snap, cx);
         let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), cx);
@@ -811,16 +868,16 @@ impl Render for TerminalWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(toolbar)
-            .children(self.render_chips(&snap, cx))
+            .children(self.render_chips(&snap, window, cx))
             .child(div().flex_1().min_h_0().child(tree))
             .child(self.ticker.clone());
         if let Some(n) = &snap.notice {
             col = col.child(
                 div()
                     .flex_none()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(text::SMALL)
                     .text_color(cx.theme().muted_foreground)
                     .border_t_1()
                     .border_color(cx.theme().border)
@@ -833,8 +890,8 @@ impl Render for TerminalWindow {
                 div()
                     .absolute()
                     .top(px(38.0))
-                    .right(px(8.0))
-                    .child(self.cards_panel.clone()),
+                    .right(space::SM)
+                    .child(wipe_in("cards-wipe", self.cards_panel.clone())),
             ));
         }
         col

@@ -14,12 +14,16 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Textarea, TextareaState};
+use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::md::Doc;
 use kiln_core::workdoc::{DocFile, stamp_of};
 
 use crate::markdown::{DocAction, DocRender, OnAction, Target, render_doc};
+use crate::motion::{pulse, wipe_in};
 use crate::sidebar::open_in_default_app;
+use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::ui::Pulses;
 use crate::ui::paint_probe;
 
 const POLL: Duration = Duration::from_millis(500);
@@ -34,6 +38,7 @@ pub struct DocView {
     /// Text for the editor, set at the next render (it needs the window).
     pending: Option<String>,
     focus_input: bool,
+    pulses: Pulses,
     link_clicked: Rc<Cell<bool>>,
     focus: FocusHandle,
 }
@@ -52,6 +57,7 @@ impl DocView {
             input: None,
             pending: None,
             focus_input: false,
+            pulses: Pulses::default(),
             link_clicked: Rc::default(),
             focus: cx.focus_handle(),
         };
@@ -120,6 +126,7 @@ impl DocView {
         self.error = result.err();
         if ok {
             self.editing = None;
+            self.pulses.fire("saved");
         }
         cx.notify();
         ok
@@ -209,20 +216,21 @@ impl DocView {
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .p_1()
+            .gap(space::XS)
+            .p(space::XS)
             .border_1()
             .border_color(theme.primary)
-            .rounded_sm()
+            .rounded(radius::SM)
             .child(Textarea::new(input))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(space::XS)
                     .child(
                         Button::new("doc-save")
-                            .xsmall()
+                            .small()
+                            .h(HIT_TARGET)
                             .primary()
                             .label("Save")
                             .on_click(
@@ -230,9 +238,13 @@ impl DocView {
                             ),
                     )
                     .child(
-                        Button::new("doc-cancel").xsmall().label("Cancel").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_edit(cx)),
-                        ),
+                        Button::new("doc-cancel")
+                            .small()
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_edit(cx)),
+                            ),
                     )
                     .child(
                         div()
@@ -274,7 +286,11 @@ impl Render for DocView {
             this.update(cx, |v, cx| v.act(a, cx));
         });
         let editing = match (self.editing, self.input.clone()) {
-            (Some(t), Some(input)) => Some((t, self.editor(&input, cx))),
+            // The editor is uncovered where the block was.
+            (Some(t), Some(input)) => {
+                let editor = self.editor(&input, cx);
+                Some((t, wipe_in("doc-editor", editor).into_any_element()))
+            }
             _ => None,
         };
         let id = format!("doc-{}", self.path.display());
@@ -295,8 +311,7 @@ impl Render for DocView {
             .id("doc-body")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .p_3()
+            .p(space::MD)
             .child(body);
         if self
             .file
@@ -338,15 +353,29 @@ impl Render for DocView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                    .relative()
+                    .children(pulse(
+                        "doc-saved",
+                        self.pulses.count("saved"),
+                        theme.success,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(text::SMALL)
+                            .child(name),
+                    )
                     .child(
                         Button::new("doc-open-editor")
-                            .xsmall()
+                            .small()
+                            .ghost()
                             .label("Open in editor")
                             .on_click(
                                 cx.listener(|this, _: &ClickEvent, _, cx| this.open_in_editor(cx)),
@@ -361,7 +390,7 @@ impl Render for DocView {
                     .text_color(theme.danger)
                     .child(e)
             }))
-            .child(col)
+            .child(col.overflow_y_scrollbar().scroll_bounce(true))
             .child(paint_probe("doc"))
     }
 }

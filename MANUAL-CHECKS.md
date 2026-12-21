@@ -437,3 +437,10 @@ Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_com
 1. Start a Claude Session. In it, `/mcp` lists `playwright` as connected. Ask it to open a page and report the title. Pass: it works, no browser window appears, and `claude mcp list` outside Kiln is unchanged.
 2. Start a second Session: each has its own `browser/<session id>` folder and port.
 3. Close a Session's tab; then quit Kiln with one running; then end Kiln from Task Manager with one running. Pass each time: no browser process mentions `Kiln` in its `--user-data-dir`, and `<local app data>/browser/` is empty a few seconds later.
+
+## 9B.2 Motion
+
+1. Open a Ticket, a header chip's chevron, the Cards popover and a first-run step: each is uncovered in place, and the chip details and the close reason collapse back.
+2. Quick-create a Ticket, change its priority, save a layout, attach a result: the element pulses once.
+3. Drag the sidebar divider, the diff divider and the Ticker past their limits: they stretch and spring back. Trackpad-scroll the Ticket detail, a document and Settings past the end: they bounce.
+4. Turn on the OS "reduce motion" setting: everything jumps to its end state.

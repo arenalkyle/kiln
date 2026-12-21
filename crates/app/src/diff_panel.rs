@@ -15,7 +15,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Entity, IntoElement, Render, SharedString, Subscription,
     UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
 };
-use gpui_component::button::Button;
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable};
 use kiln_core::activity::{
     ActivityCache, ActivityEntry, ActivityKind, FileActivity, apply_diff, by_file, context_for,
@@ -31,14 +31,16 @@ use kiln_core::session::{Binding, SessionRecord, SessionState, short_id};
 use kiln_core::terminal::TerminalId;
 use kiln_core::{Dirs, Workspace};
 
+use crate::motion::{busy_after, pulse};
 use crate::sidebar::TicketsSidebar;
 use crate::terminal_area::TerminalArea;
 use crate::tickets_model::format_unix;
-use crate::ui::paint_probe;
+use crate::tokens::{HIT_TARGET, space, text};
+use crate::ui::{Pulses, paint_probe};
 
 actions!(kiln_diff_panel, [ToggleDiffPanel]);
 
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 28.0;
 /// A running Session's diff is refreshed at most this often.
 pub const LIVE_REFRESH: Duration = Duration::from_secs(5);
 /// A refresh asked for by an event waits at least this long after the last one.
@@ -381,6 +383,7 @@ pub struct DiffPanel {
     reviews: Vec<ReviewRun>,
     reviewing: bool,
     loading: bool,
+    pulses: Pulses,
     again: bool,
     dirty: bool,
     loaded_at: Option<Instant>,
@@ -430,6 +433,7 @@ impl DiffPanel {
             reviews: Vec::new(),
             reviewing: false,
             loading: false,
+            pulses: Pulses::default(),
             again: false,
             dirty: false,
             loaded_at: None,
@@ -784,6 +788,7 @@ impl DiffPanel {
                     format!("Result attached to {name}.")
                 });
                 self.error = None;
+                self.pulses.fire("attach");
             }
             Err(e) => self.error = Some(format!("Could not attach the result: {e}")),
         }
@@ -897,7 +902,7 @@ impl DiffPanel {
             .gap_2()
             .h(px(ROW_HEIGHT))
             .px_2()
-            .text_xs()
+            .text_size(text::SMALL)
             .child(div().flex_none().child(line.status.clone()))
             .child(
                 div()
@@ -932,7 +937,7 @@ impl DiffPanel {
             .h(px(ROW_HEIGHT))
             .px_2()
             .cursor_pointer()
-            .text_xs()
+            .text_size(text::SMALL)
             .when(selected, |d| d.bg(theme.list_active))
             .hover(|s| s.bg(theme.list_hover))
             .on_click({
@@ -993,7 +998,7 @@ impl DiffPanel {
             .gap_2()
             .h(px(ROW_HEIGHT))
             .px_2()
-            .text_xs()
+            .text_size(text::SMALL)
             .hover(|s| s.bg(theme.list_hover));
         let time = |t: kiln_core::time::OffsetDateTime| {
             format!("{:02}:{:02}:{:02}", t.hour(), t.minute(), t.second())
@@ -1131,7 +1136,7 @@ impl Render for DiffPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(self.subject_label()),
             );
@@ -1139,6 +1144,7 @@ impl Render for DiffPanel {
             .child(
                 Button::new("panel-tab-diff")
                     .xsmall()
+                    .ghost()
                     .label("Diff")
                     .selected(self.tab == PanelTab::Diff)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1148,6 +1154,7 @@ impl Render for DiffPanel {
             .child(
                 Button::new("panel-tab-files")
                     .xsmall()
+                    .ghost()
                     .label("Files")
                     .selected(self.tab == PanelTab::Files)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1174,7 +1181,7 @@ impl Render for DiffPanel {
             sessions = sessions.child(
                 div()
                     .p_2()
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(if self.subject == Subject::None {
                         "Focus a Session tab or open a Ticket to see its changes."
@@ -1186,11 +1193,13 @@ impl Render for DiffPanel {
         let mut bar = div()
             .flex()
             .flex_none()
+            // A narrow panel gets a second row instead of clipping controls.
+            .flex_wrap()
             .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(ROW_HEIGHT))
-            .text_xs()
+            .gap(space::SM)
+            .px(space::SM)
+            .min_h(px(ROW_HEIGHT))
+            .text_size(text::SMALL)
             .text_color(theme.muted_foreground);
         bar = match self.tab {
             PanelTab::Diff => {
@@ -1212,6 +1221,7 @@ impl Render for DiffPanel {
                 .child(
                     Button::new("panel-by-file")
                         .xsmall()
+                        .ghost()
                         .label("By file")
                         .selected(!self.chronological)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1221,6 +1231,7 @@ impl Render for DiffPanel {
                 .child(
                     Button::new("panel-chrono")
                         .xsmall()
+                        .ghost()
                         .label("In order")
                         .selected(self.chronological)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1230,16 +1241,30 @@ impl Render for DiffPanel {
         };
         if self.can_attach() {
             bar = bar.child(
-                Button::new("panel-attach")
-                    .xsmall()
-                    .label("Attach result")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.attach_result(cx))),
+                div()
+                    .relative()
+                    .child(
+                        Button::new("panel-attach")
+                            .xsmall()
+                            .ghost()
+                            .label("Attach result")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.attach_result(cx)),
+                            ),
+                    )
+                    .children(pulse(
+                        "attach-pulse",
+                        self.pulses.count("attach"),
+                        theme.success,
+                    )),
             );
         }
         let blocked = self.review_blocked(cx);
         bar = bar.child(
             Button::new("panel-review")
-                .xsmall()
+                .small()
+                .h(HIT_TARGET)
+                .primary()
                 .label(if self.reviewing {
                     "Reviewing\u{2026}"
                 } else {
@@ -1254,11 +1279,22 @@ impl Render for DiffPanel {
         bar = bar.child(
             Button::new("panel-refresh")
                 .xsmall()
+                .ghost()
                 .label("Refresh")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.refresh(cx))),
         );
         let count = self.rows.len();
-        let list = if count == 0 {
+        let list = if count == 0 && self.loading {
+            busy_after(
+                div()
+                    .p(space::SM)
+                    .text_size(text::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child("Loading changes\u{2026}"),
+                "panel-busy",
+            )
+            .into_any_element()
+        } else if count == 0 {
             div().into_any_element()
         } else {
             uniform_list(
@@ -1274,7 +1310,12 @@ impl Render for DiffPanel {
             .size_full()
             .into_any_element()
         };
-        let message = self.error.clone().or_else(|| self.notice.clone());
+        // A failure is red; a plain note is not.
+        let message = self
+            .error
+            .clone()
+            .map(|m| (m, theme.danger))
+            .or_else(|| self.notice.clone().map(|m| (m, theme.muted_foreground)));
         let review_lines = self.review_lines(cx);
         let review_hint = self
             .area
@@ -1293,12 +1334,12 @@ impl Render for DiffPanel {
             .border_l_1()
             .border_color(theme.border)
             .child(head)
-            .children(message.map(|m| {
+            .children(message.map(|(m, color)| {
                 div()
-                    .px_2()
-                    .py_1()
-                    .text_xs()
-                    .text_color(theme.danger)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(text::SMALL)
+                    .text_color(color)
                     .child(m)
             }))
             .child(sessions)
@@ -1320,7 +1361,7 @@ impl Render for DiffPanel {
             .children(review_hint.map(|h| {
                 div()
                     .px_2()
-                    .text_xs()
+                    .text_size(text::SMALL)
                     .text_color(theme.muted_foreground)
                     .child(h)
             }))

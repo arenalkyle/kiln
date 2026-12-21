@@ -11,9 +11,11 @@ use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
+use gpui_component::scroll::ScrollableElement;
 use kiln_core::validate::{check_external_prefixes, parse_retention_days, validate_settings};
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
 
+use crate::tokens::{space, text};
 use crate::ui::{error_text, field, paint_probe, screen, value_box};
 
 pub enum SettingsEvent {
@@ -290,6 +292,8 @@ impl Render for SettingsView {
                     .child(div().flex_1().child(Input::new(&row.template)))
                     .child(
                         Button::new(SharedString::from(format!("remove-{i}")))
+                            .ghost()
+                            .ml(space::DESTRUCTIVE)
                             .label("Remove")
                             .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
                     ),
@@ -307,9 +311,9 @@ impl Render for SettingsView {
                 .w(px(640.0))
                 .flex()
                 .flex_col()
-                .gap_4()
-                .p_6()
-                .child(div().text_xl().child("Settings"))
+                .gap(space::LG)
+                .p(space::XL)
+                .child(div().text_size(text::HEADING).child("Settings"))
                 .child(field(
                     "Workspace",
                     div()
@@ -412,9 +416,14 @@ impl Render for SettingsView {
                                 .label("Save")
                                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
-                        .child(Button::new("cancel").label("Cancel").on_click(
-                            cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled)),
-                        )),
+                        .child(
+                            Button::new("cancel")
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsEvent::Cancelled)
+                                })),
+                        ),
                 );
 
         screen(cx)
@@ -423,11 +432,12 @@ impl Render for SettingsView {
                 div()
                     .id("settings-scroll")
                     .size_full()
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .child(form),
+                    .child(form)
+                    .overflow_y_scrollbar()
+                    .scroll_bounce(true),
             )
             .child(paint_probe("settings"))
     }

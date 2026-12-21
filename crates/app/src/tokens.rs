@@ -1,9 +1,6 @@
 //! Kiln design tokens. Colour, type and radius live in `theme.json`, which replaces the stock
 //! gpui-component themes; spacing, targets and motion timings are here.
 
-// Screens take these up in 9B.2.
-#![allow(dead_code)]
-
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -16,7 +13,6 @@ const THEMES: &str = include_str!("theme.json");
 pub mod space {
     use super::{Pixels, px};
 
-    pub const XXS: Pixels = px(2.0);
     pub const XS: Pixels = px(4.0);
     pub const SM: Pixels = px(8.0);
     pub const MD: Pixels = px(12.0);
@@ -62,6 +58,7 @@ pub mod motion {
     /// Work that takes longer than this shows a busy indicator (well inside [`DOHERTY`]).
     pub const BUSY_AFTER: Duration = Duration::from_millis(150);
     /// Every input gets a response within this (Doherty threshold).
+    #[cfg(test)]
     pub const DOHERTY: Duration = Duration::from_millis(400);
 }
 

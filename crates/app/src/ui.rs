@@ -1,9 +1,58 @@
 //! Small UI helpers shared by the screens.
 
+use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Div, IntoElement, SharedString, div, prelude::*, px};
 use gpui_component::ActiveTheme;
+
+use crate::tokens::{HIT_TARGET, radius, space, text};
+
+/// How long after a success its element still counts as pulsing. An element drawn later (scrolled
+/// back to, reopened) must not flash again.
+const PULSE_FRESH: Duration = Duration::from_secs(1);
+
+/// Which elements a view should pulse: one entry per element that just succeeded.
+#[derive(Default)]
+pub struct Pulses {
+    next: u64,
+    fired: HashMap<SharedString, (u64, Instant)>,
+}
+
+impl Pulses {
+    pub fn fire(&mut self, key: impl Into<SharedString>) {
+        self.fire_at(key.into(), Instant::now());
+    }
+
+    fn fire_at(&mut self, key: SharedString, now: Instant) {
+        self.next += 1;
+        self.fired.insert(key, (self.next, now));
+    }
+
+    /// The count to hand to [`crate::motion::pulse`]; 0 when there is nothing to show.
+    pub fn count(&self, key: &str) -> u64 {
+        self.count_at(key, Instant::now())
+    }
+
+    fn count_at(&self, key: &str, now: Instant) -> u64 {
+        match self.fired.get(key) {
+            Some((n, at)) if now.duration_since(*at) < PULSE_FRESH => *n,
+            _ => 0,
+        }
+    }
+}
+
+/// A centred box of at least [`HIT_TARGET`] in both directions, for small controls.
+pub fn hit_box() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .min_w(HIT_TARGET)
+        .h(HIT_TARGET)
+}
 
 /// Names of screens that have painted at least once (read by `--smoke`).
 static PAINTED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -49,13 +98,13 @@ pub fn field(
     let mut col = div()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(div().text_sm().child(label.into()))
+        .gap(space::XS)
+        .child(div().text_size(text::BODY).child(label.into()))
         .child(body);
     if let Some(h) = hint {
         col = col.child(
             div()
-                .text_xs()
+                .text_size(text::SMALL)
                 .text_color(cx.theme().muted_foreground)
                 .child(h.to_string()),
         );
@@ -68,7 +117,7 @@ pub fn field(
 
 pub fn error_text(message: &str, cx: &App) -> Div {
     div()
-        .text_xs()
+        .text_size(text::SMALL)
         .text_color(cx.theme().danger)
         .child(message.to_string())
 }
@@ -76,12 +125,31 @@ pub fn error_text(message: &str, cx: &App) -> Div {
 /// A bordered read-only value box (paths and similar).
 pub fn value_box(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .px_3()
-        .py_1()
+        .px(space::MD)
+        .py(space::XS)
         .min_h(px(32.0))
         .border_1()
         .border_color(cx.theme().border)
-        .rounded_md()
-        .text_sm()
+        .rounded(radius::MD)
+        .text_size(text::BODY)
         .child(text.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pulse_is_new_each_time_and_expires() {
+        let mut p = Pulses::default();
+        let t = Instant::now();
+        assert_eq!(p.count_at("row", t), 0);
+        p.fire_at("row".into(), t);
+        let first = p.count_at("row", t);
+        assert!(first > 0);
+        assert_eq!(p.count_at("other", t), 0);
+        p.fire_at("row".into(), t);
+        assert!(p.count_at("row", t) > first);
+        assert_eq!(p.count_at("row", t + PULSE_FRESH), 0);
+    }
 }

@@ -1751,9 +1751,12 @@ impl TerminalArea {
         }
     }
 
-    pub fn save_layout(&mut self, name: &str, cx: &mut Context<Self>) {
+    /// Returns whether the layout was saved.
+    pub fn save_layout(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
         let name = name.trim();
-        match self.store.save(name, &self.windows.to_saved()) {
+        let saved = self.store.save(name, &self.windows.to_saved());
+        let ok = saved.is_ok();
+        match saved {
             Ok(()) => {
                 self.notice = Some(format!("Saved layout \"{name}\""));
                 self.saved_names = self.store.list();
@@ -1761,6 +1764,7 @@ impl TerminalArea {
             Err(e) => self.notice = Some(format!("Could not save the layout: {e}")),
         }
         cx.notify();
+        ok
     }
 
     /// Closes all terminals and detached windows and spawns the named layout's tabs fresh.

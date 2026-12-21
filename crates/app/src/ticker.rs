@@ -14,8 +14,10 @@ use gpui::{
 use gpui_component::ActiveTheme;
 
 use crate::cards_panel::CardsPanel;
+use crate::motion::{rubber_band, settle};
 use crate::terminal_area::TerminalArea;
 use crate::ticker_model::{Dot, TickerAction, TickerItem};
+use crate::tokens::{radius, space, text};
 use crate::ui::paint_probe;
 
 /// Height of the strip: one line of small text and a little padding.
@@ -35,6 +37,8 @@ pub struct Ticker {
     drag: Option<Drag>,
     /// The last drag moved the strip: the click that ends it is not a click on an item.
     moved: bool,
+    /// How far a drag is stretched past an end; springs back to 0 on release.
+    over: f32,
     /// The strip has items (the clock only re-renders then).
     visible: bool,
 }
@@ -66,6 +70,7 @@ impl Ticker {
             scroll: ScrollHandle::new(),
             drag: None,
             moved: false,
+            over: 0.0,
             visible: false,
         }
     }
@@ -97,9 +102,20 @@ impl Ticker {
             self.moved = true;
         }
         let max = self.scroll.max_offset().x.as_f32().abs();
-        let target = (d.start_offset + dx).clamp(-max, 0.0);
+        let wanted = d.start_offset + dx;
+        let target = wanted.clamp(-max, 0.0);
+        let width = self.scroll.bounds().size.width.as_f32();
+        self.over = rubber_band(wanted - target, width.min(96.0));
         self.scroll.set_offset(point(px(target), px(0.0)));
         cx.notify();
+    }
+
+    fn drag_end(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        if self.over != 0.0 {
+            self.over = 0.0;
+            cx.notify();
+        }
     }
 
     fn render_item(&self, item: &TickerItem, cx: &mut Context<Self>) -> AnyElement {
@@ -111,11 +127,11 @@ impl Ticker {
             .flex_none()
             .flex()
             .items_center()
-            .gap_1()
-            .px_1()
-            .rounded_sm()
+            .gap(space::XS)
+            .px(space::XS)
+            .rounded(radius::SM)
             .whitespace_nowrap()
-            .text_xs()
+            .text_size(text::CAPTION)
             .when(item.emphasis, |d| d.bg(theme.warning.opacity(0.3)))
             .when(clickable, |d| {
                 let hover = theme.border;
@@ -133,7 +149,7 @@ impl Ticker {
                 Dot::Waiting => theme.warning,
                 Dot::Idle => theme.muted_foreground,
             };
-            el = el.child(div().flex_none().size(px(7.0)).rounded_full().bg(color));
+            el = el.child(div().flex_none().size(space::SM).rounded_full().bg(color));
         }
         let text_color = match item.kind {
             crate::ticker_model::TickerKind::NeedsYou => theme.warning,
@@ -146,13 +162,14 @@ impl Ticker {
 }
 
 impl Render for Ticker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.items(cx);
         self.visible = !items.is_empty();
         if items.is_empty() {
             return div().into_any_element();
         }
         let theme = cx.theme().clone();
+        let over = settle("ticker-stretch", self.over, window, cx);
         let mut row = div()
             .id("ticker-scroll")
             .flex_1()
@@ -160,8 +177,10 @@ impl Render for Ticker {
             .h_full()
             .flex()
             .items_center()
-            .gap_3()
-            .px_2()
+            .gap(space::MD)
+            .px(space::SM)
+            .relative()
+            .left(px(over))
             .overflow_x_scroll()
             .track_scroll(&self.scroll)
             .on_mouse_down(
@@ -178,16 +197,16 @@ impl Render for Ticker {
                 if ev.pressed_button == Some(MouseButton::Left) {
                     this.drag_to(ev.position.x.as_f32(), cx);
                 } else {
-                    this.drag = None;
+                    this.drag_end(cx);
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag = None),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag = None),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
             );
         for item in &items {
             row = row.child(self.render_item(item, cx));

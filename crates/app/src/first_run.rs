@@ -12,6 +12,8 @@ use gpui_component::input::{Input, InputState};
 use kiln_core::validate::check_workspace_name;
 use kiln_core::{Workspace, validate_prefix};
 
+use crate::motion::{staged, wipe_in};
+use crate::tokens::{radius, space, text};
 use crate::ui::{error_text, field, paint_probe, screen, value_box};
 
 /// Emitted once a Workspace was opened or initialised.
@@ -172,12 +174,12 @@ impl Render for FirstRunView {
             .w(px(520.0))
             .flex()
             .flex_col()
-            .gap_3()
-            .p_6()
+            .gap(space::MD)
+            .p(space::XL)
             .border_1()
             .border_color(cx.theme().border)
-            .rounded_lg()
-            .child(div().text_xl().child("Welcome to Kiln"));
+            .rounded(radius::LG)
+            .child(div().text_size(text::HEADING).child("Welcome to Kiln"));
 
         match &self.step {
             Step::Choose => {
@@ -199,15 +201,21 @@ impl Render for FirstRunView {
                                 this.open_existing(window, cx);
                             })),
                     )
-                    .child(
-                        Button::new("create-new")
-                            .label("Create new Workspace\u{2026}")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.step = Step::Create(None);
-                                this.error = None;
-                                cx.notify();
-                            })),
-                    );
+                    // The primary action leads; the other follows.
+                    .child(staged(
+                        div().flex().flex_col().child(
+                            Button::new("create-new")
+                                .ghost()
+                                .label("Create new Workspace\u{2026}")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.step = Step::Create(None);
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        ),
+                        "first-run-secondary",
+                        2,
+                    ));
             }
             Step::Convert(folder) => {
                 let folder = folder.clone();
@@ -238,6 +246,7 @@ impl Render for FirstRunView {
                             )
                             .child(
                                 Button::new("back")
+                                    .ghost()
                                     .label("Back")
                                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                             ),
@@ -290,6 +299,7 @@ impl Render for FirstRunView {
                             )
                             .child(
                                 Button::new("back")
+                                    .ghost()
                                     .label("Back")
                                     .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
                             ),
@@ -302,7 +312,15 @@ impl Render for FirstRunView {
         screen(cx)
             .items_center()
             .justify_center()
-            .child(card)
+            // Each step is uncovered in place.
+            .child(wipe_in(
+                match self.step {
+                    Step::Choose => "first-run-choose",
+                    Step::Convert(_) => "first-run-convert",
+                    Step::Create(_) => "first-run-create",
+                },
+                card,
+            ))
             .child(paint_probe("first-run"))
     }
 }
