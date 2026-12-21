@@ -376,12 +376,12 @@ fn fifty_thousand_events_group_quickly() {
         files.len()
     );
     assert!(!files.is_empty());
-    // Generous: the grouped list is built well under 100 ms even on a slow CI machine.
-    assert!(group.as_millis() < 100, "grouping took {group:?}");
+    // Generous: it takes a few ms locally; 1 s still catches quadratic blow-ups but not a busy CI machine (parallel tests).
+    assert!(group.as_millis() < 1000, "grouping took {group:?}");
     // A refresh with nothing new is free.
     let started = Instant::now();
     t.refresh(&log).unwrap();
-    assert!(started.elapsed().as_millis() < 100);
+    assert!(started.elapsed().as_millis() < 1000);
 }
 
 #[test]
