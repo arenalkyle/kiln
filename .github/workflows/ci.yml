@@ -53,6 +53,11 @@ jobs:
       - name: build
         run: cargo build --workspace
 
+      # The headless e2e tests (crates/app/src/e2e.rs) render with Mesa lavapipe on Linux.
+      - name: lavapipe for headless tests
+        if: runner.os == 'Linux'
+        run: echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
+
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
@@ -60,6 +65,15 @@ jobs:
       # Settings, hung-test kill and no retries: .config/nextest.toml.
       - name: test
         run: cargo nextest run --workspace
+
+      # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.
+      - name: e2e screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ runner.os }}
+          path: target/e2e/out
+          if-no-files-found: ignore
 
       # nextest does not run doctests.
       - name: doctests
