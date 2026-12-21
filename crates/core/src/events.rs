@@ -87,6 +87,30 @@ pub struct HookEvent {
     pub raw: Value,
 }
 
+/// Which end of a Session a snapshot belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SnapKind {
+    Start,
+    End,
+}
+
+impl SnapKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::End => "end",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "start" => Some(Self::Start),
+            "end" => Some(Self::End),
+            _ => None,
+        }
+    }
+}
+
 /// Events Kiln writes itself, so a Session's record never depends on the agent's hooks alone.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KilnEvent {
@@ -99,6 +123,8 @@ pub enum KilnEvent {
         branch: Option<String>,
         /// Process ID of the Kiln process that started the Session (stale detection).
         pid: Option<u32>,
+        /// The Ticket worktree the Session runs in (its folder name), when it uses one.
+        worktree: Option<String>,
     },
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
@@ -117,6 +143,23 @@ pub enum KilnEvent {
     StartFailed {
         error: String,
     },
+    /// A git snapshot of the Session's working tree (docs/FORMATS.md, "Git snapshots").
+    SnapshotTaken {
+        kind: SnapKind,
+        /// Root of the working tree the snapshot was taken in.
+        repo: String,
+        /// The repository's shared git dir, where the objects and refs live.
+        common: String,
+        /// `HEAD` at that moment; `None` in a repository without commits.
+        head: Option<String>,
+        tree: String,
+        commit: String,
+    },
+    /// A snapshot could not be taken; the Session simply has no diff for that end.
+    SnapshotFailed {
+        kind: SnapKind,
+        error: String,
+    },
 }
 
 impl KilnEvent {
@@ -129,6 +172,8 @@ impl KilnEvent {
             Self::TerminalAttached { .. } => "terminal_attached",
             Self::TerminalExited { .. } => "terminal_exited",
             Self::StartFailed { .. } => "start_failed",
+            Self::SnapshotTaken { .. } => "snapshot_taken",
+            Self::SnapshotFailed { .. } => "snapshot_failed",
         }
     }
 
@@ -149,6 +194,16 @@ impl KilnEvent {
                 None => "terminal exited".into(),
             },
             Self::StartFailed { error } => format!("start failed: {error}"),
+            Self::SnapshotTaken {
+                kind, commit, repo, ..
+            } => format!(
+                "{} snapshot {} of {repo}",
+                kind.as_str(),
+                commit.get(..12).unwrap_or(commit)
+            ),
+            Self::SnapshotFailed { kind, error } => {
+                format!("{} snapshot failed: {error}", kind.as_str())
+            }
         }
     }
 }
@@ -258,6 +313,7 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .get("pid")
                 .and_then(Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok()),
+            worktree: str_of(v, "worktree"),
         }),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
@@ -279,6 +335,18 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .and_then(|c| u32::try_from(c).ok()),
         }),
         "start_failed" => Ok(KilnEvent::StartFailed {
+            error: text("error")?,
+        }),
+        "snapshot_taken" => Ok(KilnEvent::SnapshotTaken {
+            kind: SnapKind::parse(&text("kind")?).ok_or("bad snapshot kind")?,
+            repo: text("repo")?,
+            common: text("common")?,
+            head: str_of(v, "head"),
+            tree: text("tree")?,
+            commit: text("commit")?,
+        }),
+        "snapshot_failed" => Ok(KilnEvent::SnapshotFailed {
+            kind: SnapKind::parse(&text("kind")?).ok_or("bad snapshot kind")?,
             error: text("error")?,
         }),
         other => Err(format!("unknown kiln event {other:?}")),
@@ -337,9 +405,11 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             agent,
             branch,
             pid,
+            worktree,
         } => json!({
             "type": "session_started", "binding": binding.to_json(),
             "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
+            "worktree": worktree,
         }),
         KilnEvent::SessionRebound { binding } => {
             json!({"type": "session_rebound", "binding": binding.to_json()})
@@ -352,6 +422,20 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
         }
         KilnEvent::TerminalExited { code } => json!({"type": "terminal_exited", "code": code}),
         KilnEvent::StartFailed { error } => json!({"type": "start_failed", "error": error}),
+        KilnEvent::SnapshotTaken {
+            kind,
+            repo,
+            common,
+            head,
+            tree,
+            commit,
+        } => json!({
+            "type": "snapshot_taken", "kind": kind.as_str(), "repo": repo, "common": common,
+            "head": head, "tree": tree, "commit": commit,
+        }),
+        KilnEvent::SnapshotFailed { kind, error } => {
+            json!({"type": "snapshot_failed", "kind": kind.as_str(), "error": error})
+        }
     };
     let line = json!({"v": SPOOL_VERSION, "ts": format_ts(ts), "session": session, "kiln": kiln});
     format!("{line}\n")

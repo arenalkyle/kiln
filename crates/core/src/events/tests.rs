@@ -182,6 +182,7 @@ fn kiln_lines_round_trip() {
             agent: "claude".into(),
             branch: Some("main".into()),
             pid: Some(42),
+            worktree: Some("kiln-12".into()),
         },
         KilnEvent::SessionStarted {
             binding: Binding::Scratch,
@@ -190,6 +191,7 @@ fn kiln_lines_round_trip() {
             agent: "a b".into(),
             branch: None,
             pid: None,
+            worktree: None,
         },
         KilnEvent::SessionRebound {
             binding: Binding::Ticket("kiln-3".into()),
@@ -199,6 +201,26 @@ fn kiln_lines_round_trip() {
         KilnEvent::TerminalExited { code: None },
         KilnEvent::StartFailed {
             error: "no such file".into(),
+        },
+        KilnEvent::SnapshotTaken {
+            kind: SnapKind::Start,
+            repo: "/w/r".into(),
+            common: "/w/r/.git".into(),
+            head: Some("abc".into()),
+            tree: "def".into(),
+            commit: "123".into(),
+        },
+        KilnEvent::SnapshotTaken {
+            kind: SnapKind::End,
+            repo: "/w/r".into(),
+            common: "/w/r/.git".into(),
+            head: None,
+            tree: "def".into(),
+            commit: "456".into(),
+        },
+        KilnEvent::SnapshotFailed {
+            kind: SnapKind::End,
+            error: "timed out".into(),
         },
     ] {
         let line = kiln_line("s9", ts, &event);

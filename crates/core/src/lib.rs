@@ -5,6 +5,7 @@ pub mod dirs;
 pub mod drift;
 pub mod error;
 pub mod events;
+pub mod git;
 pub mod gitinfo;
 pub mod index;
 pub mod layout;

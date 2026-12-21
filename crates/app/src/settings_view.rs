@@ -35,6 +35,7 @@ pub struct SettingsView {
     workspace_prefix: String,
     agent: Entity<InputState>,
     retention: Entity<InputState>,
+    worktrees: Entity<InputState>,
     reviewer: ReviewerCli,
     rows: Vec<Row>,
     errors: HashMap<String, String>,
@@ -51,12 +52,18 @@ impl SettingsView {
     ) -> Self {
         let agent_value = settings.agent_command.clone();
         let days = settings.done_retention_days.to_string();
+        let worktrees_value = settings.worktrees_dir.clone();
         let mut view = Self {
             dirs,
             workspace_path: settings.workspace_path.clone(),
             workspace_prefix,
             agent: cx.new(|cx| InputState::new(window, cx).default_value(agent_value)),
             retention: cx.new(|cx| InputState::new(window, cx).default_value(days)),
+            worktrees: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(worktrees_value)
+                    .placeholder("Default: <repo>.worktrees beside the repository")
+            }),
             reviewer: settings.reviewer_cli,
             rows: Vec::new(),
             errors: HashMap::new(),
@@ -157,6 +164,7 @@ impl SettingsView {
         s.workspace_path = self.workspace_path.clone();
         s.agent_command = self.agent.read(cx).value().trim().to_string();
         s.reviewer_cli = self.reviewer;
+        s.worktrees_dir = self.worktrees.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
             Err(e) => {
@@ -312,6 +320,13 @@ impl Render for SettingsView {
                     div().w(px(120.0)).child(Input::new(&self.retention)),
                     None,
                     self.err("done_retention_days"),
+                    cx,
+                ))
+                .child(field(
+                    "Worktrees folder",
+                    Input::new(&self.worktrees),
+                    Some("Where \"Use worktree\" puts a Ticket's worktree. Empty: next to the repository."),
+                    None,
                     cx,
                 ))
                 .child(field(

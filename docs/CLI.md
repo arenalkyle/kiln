@@ -27,6 +27,11 @@
 | `session events <session> [--json]` | Every event of a Session, in log order. |
 | `cards list [--open\|--all] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all. Reads new Session events first, so drift cards are up to date. |
 | `cards show <card> [--json]` | One card (ID or unique prefix). |
+| `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
+| `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
+| `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
+| `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
+| `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
 | `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; see `docs/FORMATS.md`, "Cards"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 ## JSON schema
@@ -96,6 +101,28 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 ```
 
 `type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+
+## Git
+
+`diff <session> --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "status": "ok | not_a_repo | no_snapshot",
+  "reason": "null, or why there is no diff (\"not a git repo\")",
+  "diff": {
+    "repo": "/work/repo", "from": "<start commit>", "to": "<end commit or live snapshot>",
+    "live": false, "sessions": ["01a297f1437c943970f2"],
+    "files": [{"path": "src/a.rs", "old_path": null, "status": "M", "added": 3, "removed": 1, "binary": false}],
+    "added": 3, "removed": 1
+  }
+}
+```
+
+`diff` is `null` unless `status` is `ok`. `status` is `A` (added), `M`, `D` or `R` (renamed; `old_path` is the previous name); binary files have `null` counts. An empty `files` list is normal. `diff --ticket <ID> --json` prints `{"ticket": "kiln-12", "repos": [<diff>, ...]}` with one `<diff>` (as above, `sessions` listing every contributing Session) per repository. `--patch <file> --json` prints `{"session": "...", "file": "src/a.rs", "patch": "unified diff text"}`.
+
+`git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`. `worktree list --json` prints `{"worktrees": [{"ticket": "kiln-12", "path": "/work/repo.worktrees/kiln-12", "branch": "kiln/kiln-12", "head": "<sha>", "dirty": false}]}`; `worktree remove --json` prints `{"ticket": "kiln-12", "path": "...", "branch": "kiln/kiln-12"}`.
 
 ## Cards
 

@@ -12,6 +12,7 @@ use gpui::{
     Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::cards::Card;
@@ -49,6 +50,7 @@ struct Snap {
     name: Entity<InputState>,
     session_input: Entity<InputState>,
     session_prompt: bool,
+    use_worktree: bool,
     cards: Vec<Card>,
     cards_open: bool,
     notice: Option<String>,
@@ -163,6 +165,7 @@ impl TerminalWindow {
             name: a.name_input().clone(),
             session_input: a.session_input().clone(),
             session_prompt: a.session_prompt_open(),
+            use_worktree: a.use_worktree(),
             cards: a.cards().to_vec(),
             cards_open: a.cards_open(),
             chips: a.chips(),
@@ -263,6 +266,15 @@ impl TerminalWindow {
         if snap.session_prompt {
             bar = bar
                 .child(div().w(px(220.0)).child(Input::new(&snap.session_input)))
+                .child(
+                    Checkbox::new("term-use-worktree")
+                        .label("Use worktree")
+                        .checked(snap.use_worktree)
+                        .on_click(self.on::<bool>(|a, _, acx| {
+                            let on = !a.use_worktree();
+                            a.set_use_worktree(on, acx);
+                        })),
+                )
                 .child(
                     Button::new("term-start-session")
                         .small()
@@ -380,6 +392,14 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 focus.update(cx, |a, acx| a.focus_chip(&c, acx));
             })
+            .when(chip.shared, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("chip-warn-{}", chip.session)))
+                        .text_color(theme.warning)
+                        .child("\u{26A0}"),
+                )
+            })
             .child(
                 div()
                     .font_weight(gpui::FontWeight::BOLD)
@@ -417,6 +437,9 @@ impl TerminalWindow {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let mut facts = vec![format!("state: {}", chip.state.as_str())];
+        if chip.shared {
+            facts.push("shares its checkout with another Session".to_owned());
+        }
         facts.extend(chip.repo.as_ref().map(|r| format!("repo: {r}")));
         facts.extend(chip.worktree.as_ref().map(|w| format!("worktree: {w}")));
         facts.extend(chip.branch.as_ref().map(|b| format!("branch: {b}")));

@@ -12,6 +12,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | |
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
+| `worktrees_dir` | string path | `""` | Folder for Ticket worktrees (`<dir>/<ticket id>`). Empty means `<repo parent>/<repo name>.worktrees` beside the main checkout. |
 
 ## Workspace layout
 
@@ -195,7 +196,7 @@ After a git sync two files can claim the same Ticket ID (the `id` key, or the fi
 
 The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR` overrides the data folder; `<hash>` is a 64-bit FNV-1a hash of the canonical Workspace path, one file per Workspace). It is derived data: deleting it loses nothing.
 
-- Schema version 4 (3 added `sessions.pid`, 4 added `externals`; version 2 and 3 indexes are migrated in place, keeping their read offsets). Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `externals` (one row per External ticket stub: file name, ID, URL, title, created as Unix seconds, file mtime and size; filled by `sync` like `tickets`; a stub that does not parse is left out), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
+- Schema version 5 (3 added `sessions.pid`, 4 added `externals`, 5 added `snapshots`; version 2, 3 and 4 indexes are migrated in place, keeping their read offsets). Tables: `meta` (`schema_version`), `sessions` and `session_files` (see Sessions below), `snapshots` (see Git snapshots below), `externals` (one row per External ticket stub: file name, ID, URL, title, created as Unix seconds, file mtime and size; filled by `sync` like `tickets`; a stub that does not parse is left out), `tickets` (one row per file: ID, title, state, priority, parent, created/updated/closed as Unix seconds, file mtime and size), `labels`, and `edges` (`from_id`, `to_id`, `kind` = `blocks` | `parent` | `discovered_from`). `A.blocks: [B]` is the edge `A -> B` (`blocks`); legacy `blockedBy: [X]` on Y is `X -> Y` (`blocks`); `parent` is `child -> parent`; `discovered_from` is `ticket -> source`.
 - Schema version mismatch, a failed integrity check, or a file that is not a database: the file is deleted and recreated, and the next `sync` re-reads every Ticket file.
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
@@ -222,11 +223,13 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 {"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix","pid":4242}}
 ```
 
-- `session_started`: written before the terminal is spawned. `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2).
+- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). `worktree` is the folder name of the Ticket worktree the Session runs in (`null` or absent when it runs in the main checkout; absent before 7.1).
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `start_failed`: `{"type":"start_failed","error":"..."}`.
 - `session_rebound`: `{"type":"session_rebound","binding":{"kind":"ticket","id":"kiln-3"}}`. The Session's binding becomes `binding` (same shapes as in `session_started`). Written when a drift card is resolved with `rebind` or `discovered`; folding the log in order gives the same binding after an index rebuild.
+- `snapshot_taken`: `{"type":"snapshot_taken","kind":"start","repo":"/work/repo","common":"/work/repo/.git","head":"<sha>","tree":"<sha>","commit":"<sha>"}`. `kind` is `start` or `end`; `repo` is the root of the working tree, `common` its shared git dir (where the objects and refs live), `head` the `HEAD` commit at that moment (`null` in a repository without commits), `commit` the snapshot commit. Written by Kiln before the agent is spawned (start) and when the Session is found ended (end). The first line for a (Session, kind) wins.
+- `snapshot_failed`: `{"type":"snapshot_failed","kind":"end","error":"..."}`. Git failed; the Session has no diff for that end, and Kiln does not retry. A Session outside a git repository logs neither line.
 - `session_ended`: `{"type":"session_ended","reason":"stale"}`. Written by Kiln when it ends a Session on its own (see Sessions, "stale"); the Session is `ended` with that reason.
 
 ### Agent settings file
@@ -269,6 +272,14 @@ Drift: for a Session bound to Ticket A or an External ticket (never Scratch) cor
 
 Index tables (derived, rebuilt from the logs): `sessions` (one row per Session of any Workspace, with its `workspace` key and the counters shown by `kiln session show`) and `session_files` (per log: byte offset read so far, and whether the log belongs to another Workspace). `sync_sessions` reads only the bytes after the stored offset, and drops rows whose log is gone. Detection depends on the Settings prefixes at the time a prompt is read; rebuilding applies the current ones.
 
+## Git snapshots
+
+A snapshot is a commit whose tree is a Session's working tree at start or end (docs: ADR-0005). It is built without touching the user's repository state: a temporary index file next to the real one (`<git dir>/kiln-snapshot-<pid>-<n>.index`, deleted afterwards) starts as a copy of the real index (`git read-tree HEAD` when there is none), then `git add -A` (`.gitignore` respected, untracked files included), `git write-tree`, and `git commit-tree <tree> [-p HEAD] -m "kiln snapshot <session> start|end"` with author and committer `Kiln <kiln@localhost>`. Git runs with `core.fsmonitor=false`, `commit.gpgsign=false` and no prompts.
+
+- **Refs**: `refs/kiln/sessions/<session id>/start` and `.../end` in the repository's shared git dir keep the commits alive. They are not branches or tags. `kiln git prune` (and the app, for Sessions that ended more than twice `done_retention_days` ago, at least 7 days) deletes them.
+- **Index table** `snapshots`: `session`, `kind`, `repo`, `common`, `head`, `tree`, `commit_id` (empty for a failed attempt), `error`, `ts`; primary key (`session`, `kind`). Derived from the log lines above; a rebuild restores it.
+- **Diffs** are `git diff -M <from> <to>` on those commits (`--name-status -z` and `--numstat -z` for the file list: status `A`, `M`, `D` or `R`, added and removed lines, binary files without counts). A running Session is diffed against a live snapshot that no ref keeps.
+
 ## Cards
 
 Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN_DATA_DIR` overrides the data folder), shared by all Workspaces (each card names its own). Append-only JSON lines, UTF-8, `\n`-terminated; every record has `"v":1`, `"ts"` (RFC 3339 UTC, milliseconds) and `"type"`. Readers skip and count lines that are not valid records or carry another `v`, ignore an unfinished last line, and ignore a resolution of an unknown card; the first resolution of a card wins.
@@ -280,6 +291,10 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 
 - `kind`: `decision` (needs a call) or `info`. `session` and `ticket` may be `null`. `meta` is opaque to the store (`null` when unused).
 - Drift cards (`meta.type` `drift`) offer `rebind` (append `session_rebound` to the Session's log with the other ticket), `keep` (no log line; no further drift cards for that ticket in that Session) and `discovered` (create a Ticket whose title is the first line of the prompt, at most 80 characters, with `discovered_from` the bound Ticket when it is a Workspace Ticket, then `session_rebound` to it). `meta.source` is `prompt`, `branch` or `command`; `hint` is the prompt's first line, the branch or the command. The side effect runs first and the `card_resolved` line is written after it, so a crash in between leaves the card open.
+
+### Shared-checkout cards
+
+When two running Sessions of a Workspace have the same working tree root in their start snapshots, one Decision card is raised for the pair (never again for that pair, whatever the resolution), titled `Sessions <id12> and <id12> share the checkout <path>`, with options `worktree` (start the newer one in a worktree next time; records the intent only) and `ignore`. `meta` is `{"type":"shared_checkout","repo":"/work/repo","sessions":["<older id>","<newer id>"]}`; `session` is the newer Session. Header chips of both Sessions show a warning while the card is open. Linked worktrees are different working trees, so they never raise it; Scratch Sessions count.
 
 ## Layout files
 

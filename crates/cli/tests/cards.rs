@@ -64,6 +64,7 @@ fn seed(e: &Env) {
         agent: "claude".into(),
         branch: None,
         pid: None,
+        worktree: None,
     };
     append_line(&log, &kiln_line(S, ts, &started)).unwrap();
     let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"now do kiln-2"}"#;

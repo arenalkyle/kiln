@@ -11,7 +11,7 @@ use time::OffsetDateTime;
 use super::{Binding, SessionId};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
-use crate::events::{KilnEvent, append_line, kiln_line};
+use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
 use crate::settings::{Settings, write_atomic};
 use crate::terminal::{GridSize, SpawnSpec, TerminalHandle, TerminalId, TerminalService};
 use crate::workspace::Workspace;
@@ -172,9 +172,29 @@ pub fn workspace_key_of(ws: &Workspace) -> String {
     workspace_key(ws)
 }
 
-/// Writes the agent settings and the `session_started` log line, and builds the terminal spec.
-/// Spawn the terminal next, then call [`PreparedSession::attached`] (or
-/// [`PreparedSession::failed`]). `hook` is the `kiln-hook` binary ([`default_hook_path`]).
+/// Options of [`prepare_session_opts`].
+#[derive(Debug, Clone)]
+pub struct StartOptions {
+    /// Use this ID instead of generating one (the app hands out the ID before the slow part runs).
+    pub id: Option<SessionId>,
+    /// Folder name of the Ticket worktree `cwd` is in; recorded in `session_started`.
+    pub worktree: Option<String>,
+    /// Take the start snapshot (default). It can take a while in a big repository, so call
+    /// [`prepare_session_opts`] off the UI thread.
+    pub snapshot: bool,
+}
+
+impl Default for StartOptions {
+    fn default() -> Self {
+        Self {
+            id: None,
+            worktree: None,
+            snapshot: true,
+        }
+    }
+}
+
+/// [`prepare_session_opts`] with the default options.
 pub fn prepare_session(
     ws: &Workspace,
     dirs: &Dirs,
@@ -183,6 +203,31 @@ pub fn prepare_session(
     binding: Binding,
     cwd: &Path,
 ) -> Result<PreparedSession> {
+    prepare_session_opts(
+        ws,
+        dirs,
+        settings,
+        hook,
+        binding,
+        cwd,
+        &StartOptions::default(),
+    )
+}
+
+/// Writes the agent settings and the `session_started` log line, takes the start snapshot when
+/// `cwd` is in a git repository (before the agent exists, so the snapshot is the state it
+/// started from), and builds the terminal spec. Spawn the terminal next, then call
+/// [`PreparedSession::attached`] (or [`PreparedSession::failed`]). `hook` is the `kiln-hook`
+/// binary ([`default_hook_path`]).
+pub fn prepare_session_opts(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    hook: &Path,
+    binding: Binding,
+    cwd: &Path,
+    opts: &StartOptions,
+) -> Result<PreparedSession> {
     let mut words = split_command(&settings.agent_command);
     if words.is_empty() {
         return Err(Error::Session(
@@ -190,7 +235,7 @@ pub fn prepare_session(
         ));
     }
     let program = words.remove(0);
-    let id = SessionId::generate();
+    let id = opts.id.clone().unwrap_or_else(SessionId::generate);
     if is_claude(&program) {
         let file = dirs.agent_dir().join("claude-settings.json");
         let text = agent_settings_json(hook);
@@ -208,6 +253,7 @@ pub fn prepare_session(
         agent: settings.agent_command.clone(),
         branch: current_branch(cwd),
         pid: Some(std::process::id()),
+        worktree: opts.worktree.clone(),
     };
     // Best effort: a Session still starts without a Primer.
     crate::primer::write_primer_for(ws, dirs, &id, &binding);
@@ -216,6 +262,9 @@ pub fn prepare_session(
         &log,
         &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
     )?;
+    if opts.snapshot {
+        crate::git::snapshot::record(&log, id.as_str(), SnapKind::Start, cwd);
+    }
     let mut env = vec![
         ("KILN_SESSION".to_owned(), id.to_string()),
         (

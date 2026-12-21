@@ -269,3 +269,27 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app` with a Workspace 
 | 6 URL Working Doc | | | |
 | 7 External stub | | | |
 | 8 Smoke | | | |
+
+## 7.1 Git snapshots, diffs, worktrees, shared-checkout warning
+
+Setup: `cargo build --workspace`, `cargo run -p kiln-app` with a Workspace whose folder is inside a git repository (or set the new tab folder so Sessions start in one), and the `claude` command (or any agent command). Put `target\debug` on PATH or use `cargo run -p kiln-cli --`.
+
+1. **Big-repo snapshot time.** In the largest repository you work in, run `KILN_SNAPSHOT_TIMING_REPO=<repo> cargo test -p kiln-core --test git -- --ignored --nocapture` and note the "cold" and "warm" times (this repository, about 130 files: roughly 0.15 to 0.2 s on Windows). Then start a Ticket Session there from the sidebar: the UI stays responsive while the snapshot runs and the tab opens when it is done. A second start within a minute should be noticeably faster. Check `git status` and `git stash list` before and after: both unchanged, and `git branch -a` shows no `kiln` entries (`git for-each-ref refs/kiln` shows the refs).
+2. **Diff after a Session.** Let the agent edit one file and create one. End the Session (exit the agent). Within a few seconds `kiln session list` shows it ended and `kiln diff <session>` lists one `M` and one `A` with line counts; `kiln diff <session> --patch <file>` prints the patch. `kiln diff <session>` while a Session is still running says "so far" (live). A Session whose answer changed nothing prints "0 file(s) changed". In a folder outside git it prints "not a git repo".
+3. **Whole-Ticket diff.** Run two Sessions on one Ticket in the same repository, one after the other; `kiln diff --ticket <id>` shows both Sessions' changes in one list. Run one in another repository: a second entry.
+4. **Worktree flow.** Open the Ticket detail, tick "Use worktree", Start Session: the chip's "more" shows the worktree name, branch `kiln/<ticket>`, and the repo; the agent's `pwd` is `<repo>.worktrees/<ticket>`. Start another Session on the same Ticket with the box ticked: it reuses that worktree. Set "Worktrees folder" in Settings and start for another Ticket: the worktree appears there. `kiln worktree list` (run inside the repo) lists them; `kiln worktree remove <ticket>` refuses when the worktree has changes and works with `--force` or when clean.
+5. **Warning chip.** Start two Sessions (any bindings, Scratch included) in the same checkout: after a few seconds a warning glyph appears on both header chips ("more" says they share the checkout) and one card "Sessions ... share the checkout ..." appears (the card count badge in the toolbar). Resolve it with `ignore` or `worktree`: the glyph goes away and no second card appears for that pair. A third Session in the same checkout raises two more cards (one per pair). A Session in a worktree raises none. Nothing blocks any Session.
+6. **Prune.** `kiln git prune --older-than 0` removes the refs of ended Sessions (`git for-each-ref refs/kiln` is empty for them); `kiln diff <session>` then says there is no snapshot.
+7. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the three lines `smoke: Session diff shows 1 M and 1 A`, `smoke: shared-checkout card raised once; both chips carry the warning` and `smoke: worktree Session ... runs in its own worktree`.
+
+### 7.1 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Big-repo snapshot time | | | |
+| 2 Diff after a Session | | | |
+| 3 Whole-Ticket diff | | | |
+| 4 Worktree flow | | | |
+| 5 Warning chip | | | |
+| 6 Prune | | | |
+| 7 Smoke | | | |

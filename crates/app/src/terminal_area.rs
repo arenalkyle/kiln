@@ -22,6 +22,7 @@ use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::drift::resolve_card;
+use kiln_core::git::{shared, worktree};
 use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
@@ -30,8 +31,8 @@ use kiln_core::layout::{
 };
 use kiln_core::session::SessionState;
 use kiln_core::session::{
-    Binding, PreparedSession, SessionId, SessionRecord, default_hook_path, prepare_session,
-    workspace_key_of,
+    Binding, PreparedSession, SessionId, SessionRecord, StartOptions, default_hook_path,
+    prepare_session_opts, workspace_key_of,
 };
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
 use kiln_core::ticket::{Ticket, ensure_external_stub};
@@ -254,6 +255,10 @@ pub struct TerminalArea {
     context: Option<(Workspace, Settings)>,
     session_input: Entity<InputState>,
     session_prompt: bool,
+    /// "Use worktree" in the New Session prompt.
+    use_worktree: bool,
+    /// Snapshot pruning ran once for this Workspace.
+    pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
     session_labels: HashMap<TerminalId, String>,
     /// Open cards of the Workspace, as of the last poll.
@@ -282,6 +287,8 @@ struct PollJob {
     settings: Settings,
     live: HashSet<u64>,
     git: HashMap<String, (GitInfo, Instant)>,
+    /// Prune snapshots of Sessions older than this many days first (once per start).
+    prune_days: Option<u32>,
 }
 
 struct PollResult {
@@ -298,6 +305,11 @@ impl PollJob {
     fn run(self) -> Option<PollResult> {
         let mut index = Index::open(&self.ws, &self.dirs).ok()?;
         let tickets_changed = index.sync().ok()?.changed();
+        if let Some(days) = self.prune_days {
+            let _ = index.sync_sessions(&self.dirs, &self.settings.external_prefixes);
+            let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
+            let _ = index.prune_snapshots(age);
+        }
         let opts = SyncOptions {
             live_terminals: Some(self.live),
             ..SyncOptions::default()
@@ -398,6 +410,8 @@ impl TerminalArea {
             context: None,
             session_input,
             session_prompt: false,
+            use_worktree: false,
+            pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
             sessions: Vec::new(),
@@ -444,9 +458,12 @@ impl TerminalArea {
         .detach();
     }
 
-    fn poll_job(&self) -> Option<PollJob> {
+    fn poll_job(&mut self) -> Option<PollJob> {
         let (ws, settings) = self.context.clone()?;
+        let prune_days = (!self.pruned).then(|| settings.snapshot_prune_days());
+        self.pruned = true;
         Some(PollJob {
+            prune_days,
             ws,
             dirs: self.dirs.clone(),
             settings,
@@ -514,6 +531,7 @@ impl TerminalArea {
             &self.windows,
             &self.titles,
             &git,
+            &shared::warned_sessions(&self.cards),
         )
     }
 
@@ -736,6 +754,15 @@ impl TerminalArea {
 
     pub fn session_prompt_open(&self) -> bool {
         self.session_prompt
+    }
+
+    pub fn use_worktree(&self) -> bool {
+        self.use_worktree
+    }
+
+    pub fn set_use_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.use_worktree = on;
+        cx.notify();
     }
 
     pub fn toggle_session_prompt(&mut self, cx: &mut Context<Self>) {
@@ -987,13 +1014,15 @@ impl TerminalArea {
         &mut self,
         window: WindowId,
         binding: Binding,
+        use_worktree: bool,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        self.start_session_with(window, &settings, binding, cx)
+        self.start_session_opts(window, &settings, binding, use_worktree, cx)
     }
 
-    /// Like [`TerminalArea::start_session`] with explicit Settings (`--smoke` swaps the agent).
+    /// Like [`TerminalArea::start_session`] with explicit Settings (`--smoke` swaps the agent),
+    /// in the main checkout.
     pub fn start_session_with(
         &mut self,
         window: WindowId,
@@ -1001,14 +1030,66 @@ impl TerminalArea {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
+        self.start_session_opts(window, settings, binding, false, cx)
+    }
+
+    /// Starts a Session. The ID is returned at once; the slow part (the Ticket's worktree and the
+    /// start snapshot, both `git`) runs off the UI thread and the tab opens when it is done,
+    /// before the agent exists. Failures show as a notice.
+    pub fn start_session_opts(
+        &mut self,
+        window: WindowId,
+        settings: &Settings,
+        binding: Binding,
+        use_worktree: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<SessionId, String> {
         let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
-        let cwd = self.cwd.clone();
-        let prepared = prepare_session(&ws, &self.dirs, settings, &hook, binding, &cwd)
-            .map_err(|e| e.to_string())?;
-        self.open_session_tab(window, &prepared, cx)
-            .inspect_err(|e| prepared.failed(e))?;
-        Ok(prepared.id)
+        let worktree_for = match (&binding, use_worktree) {
+            (Binding::Ticket(t), true) => Some(t.clone()),
+            (_, true) => return Err("a worktree needs a Ticket Session".into()),
+            _ => None,
+        };
+        let id = SessionId::generate();
+        let (dirs, cwd, settings) = (self.dirs.clone(), self.cwd.clone(), settings.clone());
+        let session_id = id.clone();
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut opts = StartOptions {
+                        id: Some(session_id),
+                        ..StartOptions::default()
+                    };
+                    let mut run_cwd = cwd;
+                    if let Some(ticket) = worktree_for {
+                        let made = worktree::ensure(&run_cwd, &settings.worktrees_dir, &ticket)
+                            .map_err(|e| format!("worktree: {e}"))?;
+                        opts.worktree = made
+                            .worktree
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned());
+                        run_cwd = made.cwd;
+                    }
+                    prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &run_cwd, &opts)
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                let result = prepared.and_then(|p| {
+                    a.open_session_tab(window, &p, acx)
+                        .inspect_err(|e| p.failed(e))
+                        .map(|_| ())
+                });
+                if let Err(e) = result {
+                    a.set_notice(format!("Could not start a Session: {e}"), acx);
+                }
+            });
+        })
+        .detach();
+        Ok(id)
     }
 
     fn open_session_tab(
@@ -1048,7 +1129,8 @@ impl TerminalArea {
         } else {
             self.resolve_ticket(&text).map(Binding::Ticket)
         };
-        match binding.and_then(|b| self.start_session(window, b, cx)) {
+        let use_worktree = self.use_worktree;
+        match binding.and_then(|b| self.start_session(window, b, use_worktree, cx)) {
             Ok(_) => {
                 self.session_prompt = false;
                 self.notice = None;

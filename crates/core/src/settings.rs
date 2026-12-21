@@ -50,6 +50,8 @@ pub struct Settings {
     pub reviewer_cli: ReviewerCli,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
+    /// Folder for Ticket worktrees; empty means `<repo parent>/<repo name>.worktrees`.
+    pub worktrees_dir: String,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -64,12 +66,19 @@ impl Default for Settings {
             reviewer_cli: ReviewerCli::None,
             done_retention_days: 30,
             external_prefixes: Vec::new(),
+            worktrees_dir: String::new(),
             extra: toml::Table::new(),
         }
     }
 }
 
 impl Settings {
+    /// Age in days after which a Session's git snapshots are pruned: twice the Done retention,
+    /// never under a week.
+    pub fn snapshot_prune_days(&self) -> u32 {
+        self.done_retention_days.saturating_mul(2).max(7)
+    }
+
     /// Load from `path`; a missing file yields defaults.
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {

@@ -5,6 +5,7 @@ mod externals;
 mod query;
 mod service;
 mod sessions;
+mod snapshots;
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -17,6 +18,7 @@ pub use externals::IndexedExternal;
 pub use query::{IndexedTicket, ListQuery};
 pub use service::IndexService;
 pub use sessions::{SessionSyncReport, SyncOptions};
+pub use snapshots::{PruneReport, SnapshotRow};
 
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
@@ -24,7 +26,7 @@ use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
 /// Bump when the schema changes; an index with another version is deleted and rebuilt.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
 /// timestamp granularity would otherwise go unnoticed.
@@ -95,6 +97,18 @@ CREATE TABLE externals (
     size INTEGER NOT NULL
 );
 CREATE INDEX externals_id ON externals (id);
+CREATE TABLE snapshots (
+    session TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    repo TEXT NOT NULL,
+    common TEXT NOT NULL,
+    head TEXT,
+    tree TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    error TEXT,
+    ts TEXT NOT NULL,
+    PRIMARY KEY (session, kind)
+);
 CREATE TABLE session_files (
     id TEXT PRIMARY KEY,
     offset INTEGER NOT NULL,
@@ -230,23 +244,41 @@ fn try_open_existing(path: &Path) -> Result<Connection> {
             |r| r.get(0),
         )
         .optional()?;
-    if matches!(version.as_deref(), Some("2" | "3")) {
+    if matches!(version.as_deref(), Some("2" | "3" | "4")) {
         // Older indexes are upgraded in place, keeping the stored session offsets so old logs
-        // are not re-read: 5.2 added `sessions.pid` (3), 6.2 added `externals` (4).
-        if version.as_deref() == Some("2") {
+        // are not re-read: 5.2 added `sessions.pid` (3), 6.2 added `externals` (4), 7.1 added
+        // `snapshots` (5).
+        let from = version.as_deref().unwrap_or("4");
+        if from == "2" {
             conn.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
         }
+        if matches!(from, "2" | "3") {
+            conn.execute_batch(
+                "CREATE TABLE externals (
+                    path TEXT PRIMARY KEY,
+                    id TEXT NOT NULL COLLATE NOCASE,
+                    url TEXT NOT NULL,
+                    title TEXT,
+                    created INTEGER NOT NULL,
+                    mtime_ns INTEGER NOT NULL,
+                    size INTEGER NOT NULL
+                );
+                CREATE INDEX externals_id ON externals (id);",
+            )?;
+        }
         conn.execute_batch(
-            "CREATE TABLE externals (
-                path TEXT PRIMARY KEY,
-                id TEXT NOT NULL COLLATE NOCASE,
-                url TEXT NOT NULL,
-                title TEXT,
-                created INTEGER NOT NULL,
-                mtime_ns INTEGER NOT NULL,
-                size INTEGER NOT NULL
-            );
-            CREATE INDEX externals_id ON externals (id);",
+            "CREATE TABLE snapshots (
+                session TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                common TEXT NOT NULL,
+                head TEXT,
+                tree TEXT NOT NULL,
+                commit_id TEXT NOT NULL,
+                error TEXT,
+                ts TEXT NOT NULL,
+                PRIMARY KEY (session, kind)
+            );",
         )?;
         conn.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",

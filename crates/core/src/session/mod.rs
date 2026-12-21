@@ -12,9 +12,9 @@ use crate::events::{Entry, HookKind, KilnEvent, Record};
 use crate::settings::ExternalPrefix;
 
 pub use launch::{
-    AGENT_HOOK_EVENTS, PreparedSession, StartedSession, agent_settings_json, current_branch,
-    default_hook_path, hook_command, prepare_session, split_command, start_session,
-    workspace_key_of,
+    AGENT_HOOK_EVENTS, PreparedSession, StartOptions, StartedSession, agent_settings_json,
+    current_branch, default_hook_path, hook_command, prepare_session, prepare_session_opts,
+    split_command, start_session, workspace_key_of,
 };
 
 /// Time-sortable unique ID: 12 hex digits of Unix milliseconds, then 8 random hex digits.
@@ -266,6 +266,7 @@ impl SessionRecord {
             agent,
             branch,
             pid,
+            ..
         }) = &rec.entry
         else {
             return None;
@@ -308,7 +309,11 @@ impl SessionRecord {
     /// to an External ticket found in its first prompt, else in the branch name.
     pub fn apply(&mut self, rec: &Record, detector: &Detector) {
         match &rec.entry {
-            Entry::Kiln(KilnEvent::SessionStarted { .. }) => {}
+            Entry::Kiln(
+                KilnEvent::SessionStarted { .. }
+                | KilnEvent::SnapshotTaken { .. }
+                | KilnEvent::SnapshotFailed { .. },
+            ) => {}
             Entry::Kiln(KilnEvent::SessionRebound { binding }) => self.binding = binding.clone(),
             Entry::Kiln(KilnEvent::SessionEnded { reason }) => self.end(rec.ts, reason.clone()),
             Entry::Kiln(KilnEvent::TerminalAttached { terminal }) => {

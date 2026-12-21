@@ -19,6 +19,7 @@ use gpui::{
     div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
 use kiln_core::index::{Index, IndexService, ListQuery};
@@ -123,6 +124,8 @@ pub struct TicketsSidebar {
     scroll: UniformListScrollHandle,
     notice: Option<String>,
     loading: bool,
+    /// "Use worktree" next to Start Session.
+    use_worktree: bool,
     reload: bool,
     loaded_once: bool,
     scroll_to_selected: bool,
@@ -196,6 +199,7 @@ impl TicketsSidebar {
             scroll: UniformListScrollHandle::new(),
             notice: None,
             loading: false,
+            use_worktree: false,
             reload: false,
             loaded_once: false,
             scroll_to_selected: false,
@@ -693,8 +697,9 @@ impl TicketsSidebar {
         let Some(id) = self.detail.as_ref().map(|d| d.id.to_string()) else {
             return;
         };
+        let use_worktree = self.use_worktree;
         let result = self.area.update(cx, |a, acx| {
-            a.start_session(MAIN_WINDOW, Binding::Ticket(id), acx)
+            a.start_session(MAIN_WINDOW, Binding::Ticket(id), use_worktree, acx)
         });
         if let Some(d) = &mut self.detail {
             d.error = result
@@ -1258,6 +1263,15 @@ impl TicketsSidebar {
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.start_session(cx)),
                         ),
+                )
+                .child(
+                    Checkbox::new("use-worktree")
+                        .label("Use worktree")
+                        .checked(self.use_worktree)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.use_worktree = *checked;
+                            cx.notify();
+                        })),
                 )
                 .child(
                     Button::new("working-doc")

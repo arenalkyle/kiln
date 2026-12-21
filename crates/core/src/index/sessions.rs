@@ -57,6 +57,8 @@ pub struct SyncOptions {
     pub alive: fn(u32) -> bool,
     /// Raise drift cards for the new events.
     pub drift: bool,
+    /// Take end snapshots of Sessions that ended, and raise shared-checkout cards.
+    pub git: bool,
 }
 
 impl Default for SyncOptions {
@@ -67,6 +69,7 @@ impl Default for SyncOptions {
             quiet: Duration::from_secs(600),
             alive: proc::is_alive,
             drift: true,
+            git: true,
         }
     }
 }
@@ -240,13 +243,20 @@ impl Index {
     ) -> Result<(SessionSyncReport, Vec<Card>)> {
         let detector = Detector::new(prefixes);
         let (mut report, pending, known) = self.read_logs(dirs, &detector, opts.drift)?;
-        let cards = match known {
+        let mut cards = match known {
             Some(known) => self.raise_cards(dirs, &detector, &known, pending)?,
             None => Vec::new(),
         };
         if self.end_stale(dirs, opts)? > 0 {
             let (again, _, _) = self.read_logs(dirs, &detector, false)?;
             report.updated += again.updated;
+        }
+        if opts.git {
+            if self.end_snapshots(dirs)? > 0 {
+                let (again, _, _) = self.read_logs(dirs, &detector, false)?;
+                report.updated += again.updated;
+            }
+            cards.extend(crate::git::shared::raise(self, dirs)?);
         }
         self.ensure_stubs(&report.externals);
         Ok((report, cards))
@@ -309,6 +319,7 @@ impl Index {
             report.removed +=
                 usize::from(tx.execute("DELETE FROM sessions WHERE id = ?1", [id])? > 0);
             tx.execute("DELETE FROM session_files WHERE id = ?1", [id])?;
+            tx.execute("DELETE FROM snapshots WHERE session = ?1", [id])?;
         }
         for (id, path) in &files {
             let (mut offset, foreign) = stored.get(id).copied().unwrap_or((0, false));
@@ -335,6 +346,7 @@ impl Index {
             let mut is_foreign = false;
             let mut drifts: Vec<Drift> = Vec::new();
             let mut check_branch = false;
+            let mut snapshots: Vec<(OffsetDateTime, &KilnEvent)> = Vec::new();
             for rec in &tail.records {
                 match &mut record {
                     None => match SessionRecord::from_started(rec) {
@@ -345,6 +357,13 @@ impl Index {
                         }
                     },
                     Some(s) => {
+                        if let Entry::Kiln(
+                            event @ (KilnEvent::SnapshotTaken { .. }
+                            | KilnEvent::SnapshotFailed { .. }),
+                        ) = &rec.entry
+                        {
+                            snapshots.push((rec.ts, event));
+                        }
                         if let (Some(known), Entry::Hook(h)) = (&known, &rec.entry)
                             && !h.subagent
                             && s.state != SessionState::Ended
@@ -376,6 +395,9 @@ impl Index {
             {
                 s.skipped_lines += tail.skipped as u64;
                 save(&tx, s)?;
+                for (at, event) in &snapshots {
+                    super::snapshots::save(&tx, &s.id, *at, event)?;
+                }
                 report.updated += 1;
                 if let Binding::External { id, url } = &s.binding {
                     let pair = (id.clone(), url.clone());
@@ -497,8 +519,9 @@ impl Index {
         dirs: &Dirs,
         prefixes: &[ExternalPrefix],
     ) -> Result<SessionSyncReport> {
-        self.conn
-            .execute_batch("DELETE FROM sessions; DELETE FROM session_files;")?;
+        self.conn.execute_batch(
+            "DELETE FROM sessions; DELETE FROM session_files; DELETE FROM snapshots;",
+        )?;
         Ok(self.read_logs(dirs, &Detector::new(prefixes), false)?.0)
     }
 

@@ -1,6 +1,7 @@
 //! `kiln`: CLI for agents and scripts. Every read command takes `--json`.
 
 mod cards;
+mod git;
 mod sessions;
 mod tickets;
 
@@ -65,6 +66,18 @@ enum Command {
     Cards {
         #[command(subcommand)]
         command: cards::CardsCmd,
+    },
+    /// What a Session (or a whole Ticket) changed, from its git snapshots.
+    Diff(git::DiffArgs),
+    /// Git housekeeping.
+    Git {
+        #[command(subcommand)]
+        command: git::GitCmd,
+    },
+    /// Ticket worktrees of the current repository.
+    Worktree {
+        #[command(subcommand)]
+        command: git::WorktreeCmd,
     },
 }
 
@@ -171,6 +184,15 @@ fn run(cli: Cli) -> Result<()> {
             let session = tickets::Session::open(cli.workspace, &dirs)?;
             cards::run(session, &dirs, command)?;
         }
+        Command::Diff(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            git::diff(&mut session, &dirs, args)?;
+        }
+        Command::Git { command } => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            git::git(&mut session, &dirs, command)?;
+        }
+        Command::Worktree { command } => git::worktree_cmd(command)?,
         Command::Settings { command } => match command {
             SettingsCmd::Show { json } => {
                 let s = Settings::load_from(&dirs)?;

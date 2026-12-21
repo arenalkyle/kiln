@@ -61,6 +61,10 @@ pub enum Error {
     AmbiguousCardId { text: String, matches: Vec<String> },
     #[error("card error: {0}")]
     Card(String),
+    #[error("git: {0}")]
+    Git(String),
+    #[error("not a git repository: {}", .0.display())]
+    NotAGitRepo(PathBuf),
     #[error("cannot determine the OS config/data directory; set KILN_CONFIG_DIR and KILN_DATA_DIR")]
     NoHomeDir,
 }

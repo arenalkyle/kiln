@@ -63,6 +63,7 @@ fn start(env: &Env, id: &str, binding: Binding, cwd: &std::path::Path, branch: O
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
+            worktree: None,
         },
     );
 }
@@ -324,6 +325,7 @@ fn pid_start(env: &Env, id: &str, pid: Option<u32>, terminal: Option<u64>) {
             agent: "claude".into(),
             branch: None,
             pid,
+            worktree: None,
         },
     );
     if let Some(t) = terminal {
@@ -338,6 +340,7 @@ fn opts(live: Option<HashSet<u64>>, alive: fn(u32) -> bool, minutes: u64) -> Syn
         quiet: Duration::from_secs(600),
         alive,
         drift: true,
+        git: false,
     }
 }
 
