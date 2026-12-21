@@ -42,6 +42,29 @@
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
 | `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
+| `catchup [--since <RFC 3339>] [--mark-viewed] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
+
+## Catch-up
+
+No agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.
+
+| `category` | `kind` |
+| --- | --- |
+| `decision` | `decision_open` |
+| `failure` | `session_failed` (non-zero exit, `stale`, or failed to start), `review_failed` |
+| `done` | `session_finished`, `ticket_closed` |
+| `info` | `decision_resolved`, `session_running`, `ticket_created`, `ticket_comments`, `info_card` (not yet dismissed) |
+
+Every fact of one Ticket goes under one theme (`themes[].kind`): `label` (the Ticket's label carried by the most Tickets in the brief), else `area` (the first two folders of the files its facts touch most), else `family` (a parent Ticket and its children, named by the parent's title), else `other`. Themes with the most urgent, then newest, fact come first; facts inside a theme are ordered the same way.
+
+`--json`:
+
+```json
+{"since":"2026-12-21T10:00:00Z","first_view":false,"counts":{"decision":1,"failure":0,"done":0,"info":0},"themes":[{"kind":"label","name":"core","tickets":["kiln-1"],"facts":[{"category":"decision","kind":"decision_open","at":"2026-12-21T11:00:00Z","new":true,"title":"...","detail":null,"ticket":"kiln-1","session":null,"card":"01a2...","files":[],"files_total":0,"added":0,"removed":0}]}]}
+```
+
+`detail` is at most 2,000 characters (a card's body, a result card's message, a close reason, the newest 5 comments); `files` lists at most 50 paths. Changed files come from a Session's start and end snapshots.
+
 ## JSON schema
 
 Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null`.

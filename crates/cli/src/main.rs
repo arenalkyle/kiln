@@ -2,6 +2,7 @@
 
 mod activity;
 mod cards;
+mod catchup;
 mod git;
 mod review;
 mod sessions;
@@ -81,6 +82,8 @@ enum Command {
     Activity(activity::ActivityArgs),
     /// Token usage of agent Sessions: today, the current 5-hour window and the last 7 days.
     Usage(usage::UsageArgs),
+    /// Facts of everything since you last looked, grouped by theme, decisions and failures first.
+    Catchup(catchup::CatchupArgs),
     /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
     Review(review::ReviewArgs),
     /// Git housekeeping.
@@ -213,6 +216,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Usage(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             usage::run(&mut session, &dirs, args)?;
+        }
+        Command::Catchup(args) => {
+            let now = time::OffsetDateTime::now_utc();
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            catchup::run(&mut session, &dirs, args, now)?;
         }
         Command::Review(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;

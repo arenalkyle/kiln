@@ -460,6 +460,16 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 - `workspaces` is keyed by the 16-hex-digit hash of the canonical Workspace path (the name of its index file, `index/<hash>.sqlite`), then by the lower-cased Ticket or External ticket ID.
 - `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
 
+## Catch-up file
+
+Local app data: `<local app data>/catchup.json`. Records when each Workspace's Catch-up brief was last viewed; `<hash>` is the Workspace hash that also names its index file.
+
+```json
+{"v":1,"workspaces":{"<hash>":{"last_viewed":"2026-12-21T10:00:00Z"}}}
+```
+
+Written atomically, only when the brief is marked viewed (`kiln catchup --mark-viewed`). The time is UTC in whole seconds and never moves back; facts at exactly that second show again. Unknown keys and other Workspaces are kept. A missing or unreadable file, or one of another version, reads as never viewed; a file of a newer version is not overwritten. The brief itself is derived on each read and never stored.
+
 ## UI state file
 
 `<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.
