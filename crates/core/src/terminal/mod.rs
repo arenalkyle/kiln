@@ -29,6 +29,26 @@ pub use model::{DEFAULT_SCROLLBACK, GridSize, Listener, TermModel};
 
 use crate::error::{Error, Result};
 
+/// Text the user typed or pasted into a terminal at one moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextInput {
+    pub at: time::OffsetDateTime,
+    pub chars: u32,
+}
+
+/// How many [`TextInput`]s a terminal remembers.
+pub const MAX_TEXT_INPUTS: usize = 256;
+
+/// The characters in the bytes of one key press when it is plain text (no escape sequence, no
+/// control character), else `None`.
+pub fn typed_chars(bytes: &[u8]) -> Option<u32> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.is_empty() || text.chars().any(char::is_control) {
+        return None;
+    }
+    u32::try_from(text.chars().count()).ok()
+}
+
 /// Stable handle for a terminal within one process.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct TerminalId(pub u64);
@@ -96,7 +116,7 @@ struct Inner {
     pending_wake: AtomicBool,
     generation: AtomicU64,
     /// When the user last typed or pasted into this terminal (see [`TerminalHandle::write_user`]).
-    last_user_input: Mutex<Option<time::OffsetDateTime>>,
+    text_inputs: Mutex<Vec<TextInput>>,
 }
 
 impl Inner {
@@ -186,7 +206,7 @@ impl TerminalHandle {
             subscribers: Mutex::new(Vec::new()),
             pending_wake: AtomicBool::new(false),
             generation: AtomicU64::new(0),
-            last_user_input: Mutex::new(None),
+            text_inputs: Mutex::new(Vec::new()),
         });
 
         let weak = Arc::downgrade(&inner);
@@ -271,27 +291,38 @@ impl TerminalHandle {
         }
     }
 
-    /// Writes what the user typed (keyboard, IME) and notes the time. Everything else (mouse and
-    /// focus reports, wheel keys, programmatic writes such as a delivered review finding) goes
-    /// through [`write`](Self::write) and does not count as the user typing.
+    /// Writes what the user typed (keyboard, IME). A key that can put text in an input box (a
+    /// printable character, not Enter, Tab, Esc, arrows, Backspace or a Ctrl/Alt combination) is
+    /// noted with its time. Everything else (mouse and focus reports, wheel keys, programmatic
+    /// writes such as a delivered review finding) goes through [`write`](Self::write) and does not
+    /// count as the user typing.
     pub fn write_user(&self, bytes: &[u8]) {
-        self.note_user_input();
+        if let Some(chars) = typed_chars(bytes) {
+            self.note_text_input(chars);
+        }
         self.write(bytes);
     }
 
-    /// Records that the user just typed or pasted.
-    pub fn note_user_input(&self) {
-        *self.0.last_user_input.lock() = Some(time::OffsetDateTime::now_utc());
+    /// Records that the user just typed or pasted `chars` characters of text.
+    pub fn note_text_input(&self, chars: u32) {
+        let mut v = self.0.text_inputs.lock();
+        v.push(TextInput {
+            at: time::OffsetDateTime::now_utc(),
+            chars: chars.max(1),
+        });
+        if v.len() > MAX_TEXT_INPUTS {
+            v.remove(0);
+        }
     }
 
-    /// When the user last typed or pasted here, if ever.
-    pub fn last_user_input(&self) -> Option<time::OffsetDateTime> {
-        *self.0.last_user_input.lock()
+    /// The user's recent text input, oldest first (at most [`MAX_TEXT_INPUTS`] entries).
+    pub fn text_inputs(&self) -> Vec<TextInput> {
+        self.0.text_inputs.lock().clone()
     }
 
     /// Writes pasted text by the user, bracketed when the program asked for it.
     pub fn paste(&self, text: &str) {
-        self.note_user_input();
+        self.note_text_input(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
         let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
         if bracketed {
             self.write(b"\x1b[200~");

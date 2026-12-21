@@ -142,19 +142,32 @@ fn delivery_facts_tell_a_session_agent_from_a_plain_shell() {
 }
 
 #[test]
-fn only_typed_and_pasted_input_counts_as_the_user_typing() {
+fn only_text_keys_and_pastes_count_as_the_user_typing() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::with_scrollback(100);
     let t = svc.get(svc.spawn(spec(tmp.path())).unwrap()).unwrap();
-    assert!(t.last_user_input().is_none());
-    // Mouse and focus reports, query replies and Kiln's own writes use `write`.
-    t.write(b"\x1b[I");
-    t.write(b"\x1b[<0;1;1M");
-    assert!(t.last_user_input().is_none());
-    t.write_user(b"x");
-    let first = t.last_user_input().unwrap();
-    std::thread::sleep(Duration::from_millis(5));
-    t.paste("y");
-    assert!(t.last_user_input().unwrap() > first);
+    assert!(t.text_inputs().is_empty());
+    // Mouse and focus reports, Kiln's own writes, and keys that cannot make text.
+    for bytes in [
+        &b"\x1b[I"[..],
+        b"\x1b[<0;1;1M",
+        b"\r",
+        b"\t",
+        b"\x1b",
+        b"\x1b[A",
+        b"\x7f",
+        b"\x03",
+        b"\x1bx",
+    ] {
+        t.write(bytes);
+        t.write_user(bytes);
+    }
+    t.write(b"x");
+    assert!(t.text_inputs().is_empty());
+    t.write_user(b"y");
+    t.write_user("\u{e9}".as_bytes());
+    t.paste("hello");
+    let got: Vec<u32> = t.text_inputs().iter().map(|i| i.chars).collect();
+    assert_eq!(got, [1, 1, 5]);
     t.kill();
 }

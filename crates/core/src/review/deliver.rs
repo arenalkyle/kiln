@@ -13,7 +13,7 @@
 //!   paste plus Enter could answer it). Pending deliveries stay visible with the reason.
 //! - A tool call that has not reported back may be waiting at a permission prompt whose
 //!   notification is late, so it is never written to either (not even by "Send now"). Text the
-//!   user typed into the terminal since the agent's last prompt may be a draft or an open menu:
+//!   user typed into the terminal since the agent's last prompt (see [`has_draft`]) may be a draft or an open menu:
 //!   delivery waits, and "Send after my text" overrides.
 //! - All pending findings of one Session go out as one paste, so text never interleaves, and a
 //!   delivery is sent once (recorded by card ID).
@@ -33,7 +33,7 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
 use crate::session::{Binding, SessionRecord, SessionState};
-use crate::terminal::{TermMode, TerminalId, TerminalService};
+use crate::terminal::{TermMode, TerminalId, TerminalService, TextInput};
 
 pub const DELIVERIES_VERSION: u64 = 1;
 
@@ -416,13 +416,13 @@ pub struct TermFacts {
     pub agent: bool,
     /// The program enabled bracketed paste.
     pub bracketed: bool,
-    /// When the user last typed or pasted into it (never Kiln's own writes).
-    pub last_user_input: Option<OffsetDateTime>,
 }
 
 /// The terminals Kiln owns, as far as delivery needs them (a fake in tests).
 pub trait Terminals {
     fn facts(&self, terminal: u64, session: &str) -> Option<TermFacts>;
+    /// What the user typed or pasted recently, oldest first (never Kiln's own writes).
+    fn text_inputs(&self, terminal: u64) -> Vec<TextInput>;
     /// Writes `bytes` in one go. False when the terminal is gone.
     fn send(&self, terminal: u64, bytes: &[u8]) -> bool;
 }
@@ -439,8 +439,13 @@ impl Terminals for TerminalService {
                     .iter()
                     .any(|(k, v)| k == "KILN_SESSION" && v == session),
             bracketed: h.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE)),
-            last_user_input: h.last_user_input(),
         })
+    }
+
+    fn text_inputs(&self, terminal: u64) -> Vec<TextInput> {
+        self.get(TerminalId(terminal))
+            .map(|h| h.text_inputs())
+            .unwrap_or_default()
     }
 
     fn send(&self, terminal: u64, bytes: &[u8]) -> bool {
@@ -547,6 +552,8 @@ pub struct Facts<'a> {
     pub attention: Option<&'a SessionAttention>,
     /// `None` when the Session has no terminal or the service does not know it.
     pub term: Option<TermFacts>,
+    /// The user's recent text input in that terminal.
+    pub inputs: &'a [TextInput],
     pub own_pid: u32,
     pub now: OffsetDateTime,
     /// When text was last written to the Session's terminal by this process.
@@ -600,8 +607,7 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
         if !a.idle {
             return Verdict::Wait(Wait::MidTurn);
         }
-        let typed = f.term.and_then(|t| t.last_user_input);
-        if typed.is_some_and(|t| a.last_prompt.is_none_or(|p| t > p)) {
+        if has_draft(f.inputs, a) {
             return Verdict::Wait(Wait::Draft);
         }
         if a.last_event.is_some_and(|e| f.now - e < SETTLE) {
@@ -609,6 +615,36 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
         }
     }
     Verdict::Send
+}
+
+/// Most characters one answer to a prompt or question can be (`1`, `y`, `n`).
+pub const ANSWER_CHARS: u32 = 1;
+
+/// True when the user has text sitting in the agent's input that was not sent yet. The rule:
+/// text the user typed or pasted after the last `UserPromptSubmit` is a draft, except text typed
+/// during a tool call that showed a permission prompt or question when it is at most
+/// [`ANSWER_CHARS`] characters in total (that is an answer such as `1` or `y`, not a draft). Keys
+/// that cannot make text (Enter, Esc, arrows, Backspace, Ctrl/Alt combinations) never count. When
+/// in doubt it holds: a longer text in the window, or any text outside it, is a draft.
+///
+/// Known misjudgements: a one-character draft typed while a prompt is open is taken for an
+/// answer (text is sent over it); a typed answer longer than a character (for example feedback
+/// for a rejected call) is taken for a draft, which holds delivery until the next prompt (Send
+/// after my text overrides); an open menu or a draft the user erased with Backspace still counts;
+/// slash commands that fire no prompt event keep counting until the next prompt.
+pub fn has_draft(inputs: &[TextInput], a: &SessionAttention) -> bool {
+    let mut left: Vec<&TextInput> = inputs
+        .iter()
+        .filter(|i| a.last_prompt.is_none_or(|p| i.at > p))
+        .collect();
+    for &(from, to) in &a.answer_windows {
+        let inside = |i: &&TextInput| i.at >= from && i.at <= to;
+        let total: u32 = left.iter().filter(|i| inside(i)).map(|i| i.chars).sum();
+        if total <= ANSWER_CHARS {
+            left.retain(|i| !inside(i));
+        }
+    }
+    !left.is_empty()
 }
 
 /// The Session a delivery goes to: the one named, else the Ticket's newest Session that has not
@@ -689,11 +725,13 @@ impl Pump {
         }
         for (s, list) in groups {
             let term = s.terminal.and_then(|t| terms.facts(t, &s.id));
+            let inputs = s.terminal.map(|t| terms.text_inputs(t)).unwrap_or_default();
             let forced = force.is_some_and(|f| list.iter().any(|d| d.id == f));
             let verdict = decide(&Facts {
                 session: Some(s),
                 attention: env.attention.get(&s.id),
                 term,
+                inputs: &inputs,
                 own_pid: env.own_pid,
                 now: env.now,
                 last_sent: self.last_sent.get(&s.id).copied(),

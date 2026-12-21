@@ -74,7 +74,6 @@ fn agent() -> Option<TermFacts> {
         alive: true,
         agent: true,
         bracketed: true,
-        last_user_input: None,
     })
 }
 
@@ -88,6 +87,7 @@ fn verdict(
         session: s,
         attention: a,
         term: t,
+        inputs: &[],
         own_pid: OWN,
         now: ts(110),
         last_sent: None,
@@ -198,7 +198,6 @@ fn decide_covers_every_session_state() {
         alive: false,
         agent: true,
         bracketed: true,
-        last_user_input: None,
     });
     assert_eq!(
         v(Some(&run), Some(&i), dead, false),
@@ -208,7 +207,6 @@ fn decide_covers_every_session_state() {
         alive: true,
         agent: false,
         bracketed: true,
-        last_user_input: None,
     });
     assert_eq!(
         v(Some(&run), Some(&i), shell, true),
@@ -290,6 +288,7 @@ fn a_very_recent_event_and_a_recent_paste_hold_delivery_back() {
             session: Some(&run),
             attention: Some(att),
             term: agent(),
+            inputs: &[],
             own_pid: OWN,
             now: ts(110),
             last_sent: Some(sent_at),
@@ -429,6 +428,7 @@ fn loading_skips_bad_lines_other_versions_and_an_unfinished_last_line() {
 
 #[derive(Default)]
 struct Fake {
+    inputs: RefCell<Vec<TextInput>>,
     facts: RefCell<HashMap<u64, TermFacts>>,
     written: RefCell<Vec<(u64, Vec<u8>)>>,
 }
@@ -436,6 +436,9 @@ struct Fake {
 impl Terminals for Fake {
     fn facts(&self, terminal: u64, _session: &str) -> Option<TermFacts> {
         self.facts.borrow().get(&terminal).copied()
+    }
+    fn text_inputs(&self, _terminal: u64) -> Vec<TextInput> {
+        self.inputs.borrow().clone()
     }
     fn send(&self, terminal: u64, bytes: &[u8]) -> bool {
         self.written.borrow_mut().push((terminal, bytes.to_vec()));
@@ -580,7 +583,6 @@ fn nothing_is_typed_at_a_permission_prompt_a_shell_an_ended_or_closed_session() 
                 alive: true,
                 agent: false,
                 bracketed: true,
-                last_user_input: None,
             }),
             Verdict::Blocked(Block::NotAgent),
         ),
@@ -675,7 +677,6 @@ fn text_without_bracketed_paste_is_one_line() {
             alive: true,
             agent: true,
             bracketed: false,
-            last_user_input: None,
         },
     );
     pass(
@@ -726,10 +727,77 @@ fn with_open(n: usize) -> SessionAttention {
     }
 }
 
-fn typed_at(sec: i64) -> Option<TermFacts> {
-    Some(TermFacts {
-        last_user_input: Some(ts(sec)),
-        ..agent().unwrap()
+use crate::events::{Record, parse_line};
+use crate::terminal::TextInput;
+
+fn ms(sec: i64, millis: i64) -> OffsetDateTime {
+    ts(sec) + Duration::milliseconds(millis)
+}
+
+fn typed(sec: i64, millis: i64, chars: u32) -> TextInput {
+    TextInput {
+        at: ms(sec, millis),
+        chars,
+    }
+}
+
+fn hook(sec: i64, name: &str, extra: Value) -> Record {
+    let mut p = json!({"session_id": "a", "transcript_path": "/t.jsonl", "cwd": "/w", "hook_event_name": name});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    let line = json!({"v": 1, "ts": format_ts(ts(sec)), "session": "s1", "payload": p});
+    parse_line(&line.to_string()).unwrap()
+}
+
+fn tracked(events: &[Record]) -> SessionAttention {
+    let mut t = crate::attention::AttentionTracker::default();
+    for e in events {
+        t.push(e);
+    }
+    t.state().clone()
+}
+
+fn bash() -> Value {
+    json!({"tool_name": "Bash", "tool_input": {"command": "ls"}})
+}
+
+fn permission_at(sec: i64) -> Record {
+    hook(
+        sec,
+        "Notification",
+        json!({"message": "Claude needs your permission to use Bash", "notification_type": "permission_prompt"}),
+    )
+}
+
+/// A turn that ended with one permission-gated call: prompt at 10, call 11, prompt shown 13,
+/// result 14, stop 15.
+fn gated_turn() -> Vec<Record> {
+    vec![
+        hook(10, "UserPromptSubmit", json!({"prompt": "go"})),
+        hook(11, "PreToolUse", bash()),
+        permission_at(13),
+        hook(
+            14,
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {}}),
+        ),
+        hook(15, "Stop", json!({})),
+    ]
+}
+
+fn after(events: &[Record], inputs: &[TextInput]) -> Verdict {
+    let run = session(S1, SessionState::Running, Some(1));
+    let att = tracked(events);
+    decide(&Facts {
+        session: Some(&run),
+        attention: Some(&att),
+        term: agent(),
+        inputs,
+        own_pid: OWN,
+        now: ts(120),
+        last_sent: None,
+        force: false,
     })
 }
 
@@ -753,126 +821,108 @@ fn an_open_tool_call_may_be_a_permission_prompt_not_yet_announced() {
 }
 
 #[test]
-fn typed_text_since_the_last_prompt_is_a_draft_that_send_now_may_follow() {
-    let run = session(S1, SessionState::Running, Some(1));
-    let idle_att = idle();
-    // Typed, agent never prompted.
-    assert_eq!(
-        verdict(Some(&run), Some(&idle_att), typed_at(105), false),
-        Verdict::Wait(Wait::Draft)
-    );
-    assert_eq!(
-        verdict(Some(&run), Some(&idle_att), typed_at(105), true),
-        Verdict::Send
-    );
-    // The prompt came after the typing: the draft was sent.
-    let after = SessionAttention {
-        last_prompt: Some(ts(106)),
-        ..idle()
-    };
-    assert_eq!(
-        verdict(Some(&run), Some(&after), typed_at(105), false),
-        Verdict::Send
-    );
-    // Typed after the prompt.
-    let before = SessionAttention {
-        last_prompt: Some(ts(104)),
-        ..idle()
-    };
-    assert_eq!(
-        verdict(Some(&run), Some(&before), typed_at(105), false),
-        Verdict::Wait(Wait::Draft)
-    );
-    // Never typed: sends.
-    assert_eq!(
-        verdict(Some(&run), Some(&idle_att), agent(), false),
-        Verdict::Send
-    );
-    assert!(Verdict::Wait(Wait::Draft).forceable());
-    assert_eq!(
-        Verdict::Wait(Wait::Draft).send_now_label(),
-        "Send after my text"
-    );
-    assert_eq!(Verdict::Wait(Wait::MidTurn).send_now_label(), "Send now");
-    assert!(Verdict::Wait(Wait::Draft).label().contains("unsent text"));
+fn answering_a_permission_prompt_is_not_a_draft() {
+    // Prompt, tool call, permission notification, the user's key, result, stop, settled: Send.
+    assert_eq!(after(&gated_turn(), &[typed(13, 500, 1)]), Verdict::Send);
+    // Nothing typed at all.
+    assert_eq!(after(&gated_turn(), &[]), Verdict::Send);
 }
 
 #[test]
-fn precedence_runs_from_what_is_wrong_to_what_is_only_early() {
-    let run = session(S1, SessionState::Running, Some(1));
-    let at = |att: SessionAttention, t, force| verdict(Some(&run), Some(&att), t, force);
-    let typed = typed_at(105);
-    // Permission beats an open call, a draft and mid-turn.
-    let perm = SessionAttention {
-        waiting: Some(Waiting {
-            kind: WaitKind::Permission,
-            message: String::new(),
-            since: ts(100),
-        }),
-        ..with_open(2)
-    };
-    assert_eq!(at(perm, typed, true), Verdict::Wait(Wait::Permission));
-    // A question beats an open call.
-    let question = SessionAttention {
-        waiting: Some(Waiting {
-            kind: WaitKind::Input,
-            message: String::new(),
-            since: ts(100),
-        }),
-        ..with_open(1)
-    };
-    assert_eq!(at(question, typed, true), Verdict::Wait(Wait::Question));
-    // An open call beats mid-turn, a draft and a recent paste.
+fn a_fast_answer_before_the_notification_arrives_is_not_a_draft() {
+    // The key is stamped at 12 s, before the notification (13 s) reached the log.
+    assert_eq!(after(&gated_turn(), &[typed(12, 0, 1)]), Verdict::Send);
+}
+
+#[test]
+fn answering_a_question_is_not_a_draft() {
+    let events = vec![
+        hook(10, "UserPromptSubmit", json!({"prompt": "go"})),
+        hook(
+            11,
+            "PreToolUse",
+            json!({"tool_name": "AskUserQuestion", "tool_input": {}}),
+        ),
+        hook(
+            13,
+            "Notification",
+            json!({"message": "Claude Code needs your input", "notification_type": "elicitation_dialog"}),
+        ),
+        hook(
+            14,
+            "PostToolUse",
+            json!({"tool_name": "AskUserQuestion", "tool_input": {}, "tool_response": {}}),
+        ),
+        hook(15, "Stop", json!({})),
+    ];
+    assert_eq!(after(&events, &[typed(12, 0, 1)]), Verdict::Send);
+}
+
+#[test]
+fn a_denied_call_with_an_answer_is_not_a_draft_either() {
+    // No PostToolUse for a denied call: the stop ends the window.
+    let mut events = gated_turn();
+    events.remove(3);
+    assert_eq!(after(&events, &[typed(13, 500, 1)]), Verdict::Send);
+}
+
+#[test]
+fn real_drafts_hold_delivery() {
+    // Typed at idle, after the last prompt.
     assert_eq!(
-        at(with_open(3), typed, false),
-        Verdict::Wait(Wait::ToolOpen)
+        after(&gated_turn(), &[typed(16, 0, 5)]),
+        Verdict::Wait(Wait::Draft)
     );
-    // Mid-turn beats a draft; a draft beats settling.
-    assert_eq!(at(busy(), typed, false), Verdict::Wait(Wait::MidTurn));
-    let fresh = SessionAttention {
-        last_event: Some(ts(110)),
-        ..idle()
-    };
-    assert_eq!(at(fresh.clone(), typed, false), Verdict::Wait(Wait::Draft));
-    assert_eq!(at(fresh, agent(), false), Verdict::Wait(Wait::Settling));
-    // A shell, an ended Session and a closed terminal beat all of it.
-    let shell = Some(TermFacts {
-        agent: false,
-        ..typed.unwrap()
-    });
+    // Typed mid-turn, between two calls (outside any answer window).
     assert_eq!(
-        at(with_open(1), shell, true),
-        Verdict::Blocked(Block::NotAgent)
+        after(&gated_turn(), &[typed(10, 500, 3)]),
+        Verdict::Wait(Wait::Draft)
     );
-    let ended = session(S1, SessionState::Ended, Some(1));
+    // Typed before the prompt opened and still in the input box afterwards, even one character.
     assert_eq!(
-        verdict(Some(&ended), Some(&with_open(1)), typed, true),
-        Verdict::Blocked(Block::Ended)
+        after(&gated_turn(), &[typed(10, 900, 1)]),
+        Verdict::Wait(Wait::Draft)
+    );
+    assert_eq!(
+        after(&gated_turn(), &[typed(10, 200, 8), typed(13, 500, 1)]),
+        Verdict::Wait(Wait::Draft)
+    );
+    // More than an answer typed during the prompt (feedback, a longer draft): held.
+    assert_eq!(
+        after(&gated_turn(), &[typed(13, 100, 1), typed(13, 200, 1)]),
+        Verdict::Wait(Wait::Draft)
+    );
+    assert_eq!(
+        after(&gated_turn(), &[typed(13, 100, 40)]),
+        Verdict::Wait(Wait::Draft)
+    );
+    // A draft typed at idle with no prompt ever sent.
+    let idle_att = SessionAttention {
+        last_event: Some(ts(100)),
+        ..SessionAttention::default()
+    };
+    assert!(has_draft(&[typed(50, 0, 2)], &idle_att));
+}
+
+#[test]
+fn text_typed_before_the_last_prompt_was_sent_with_it() {
+    // The user typed 20 characters and pressed Enter: the prompt event came after.
+    assert_eq!(after(&gated_turn(), &[typed(9, 0, 20)]), Verdict::Send);
+    // Typed, sent, then typed again after the stop.
+    assert_eq!(
+        after(&gated_turn(), &[typed(9, 0, 20), typed(16, 0, 2)]),
+        Verdict::Wait(Wait::Draft)
     );
 }
 
 #[test]
-fn the_pump_holds_a_draft_and_sends_it_after_the_users_text_on_request() {
-    let (_t, dirs) = dirs();
-    let card = finding("f1", "Bug");
-    DeliveryStore::for_dirs(&dirs).queue(&card).unwrap();
-    let sessions = [session(S1, SessionState::Running, Some(1))];
-    let fake = fake_with_agent();
-    fake.facts.borrow_mut().get_mut(&1).unwrap().last_user_input = Some(ts(105));
-    let mut pump = Pump::default();
-    let r = pass(&mut pump, &dirs, &sessions, &idle(), &fake, 110, None);
-    assert!(r.sent.is_empty() && fake.written.borrow().is_empty());
-    assert_eq!(r.pending[&card.id], Verdict::Wait(Wait::Draft));
-    let r = pass(
-        &mut pump,
-        &dirs,
-        &sessions,
-        &idle(),
-        &fake,
-        111,
-        Some(&card.id),
+fn a_draft_still_loses_to_a_permission_prompt_open_now() {
+    let mut events = gated_turn();
+    events.truncate(3); // call open, prompt shown
+    assert_eq!(
+        after(&events, &[typed(16, 0, 5)]),
+        Verdict::Wait(Wait::Permission)
     );
-    assert_eq!(r.sent.len(), 1);
 }
 
 #[test]

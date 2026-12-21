@@ -68,6 +68,10 @@ pub struct SessionAttention {
     /// Main-agent tool calls with a `PreToolUse` and no `PostToolUse` or clearing event yet. While
     /// there are any, a permission prompt may be on screen before its `Notification` arrives.
     pub open_tools: usize,
+    /// Spans (call start, call end) of tool calls during which a permission prompt or question was
+    /// shown, newest last (at most 16). Short keys typed in one answer it (see
+    /// `review::deliver::has_draft`).
+    pub answer_windows: Vec<(OffsetDateTime, OffsetDateTime)>,
     /// When the last `UserPromptSubmit` arrived: what the user last sent to the agent.
     pub last_prompt: Option<OffsetDateTime>,
     /// The agent's transcript file, as the hook payloads name it.
@@ -84,6 +88,7 @@ impl Default for SessionAttention {
             idle: true,
             open_tools: 0,
             last_prompt: None,
+            answer_windows: Vec::new(),
             transcript: None,
             last_event: None,
         }
@@ -149,13 +154,27 @@ fn call_key(tool: &str, input: &Value) -> String {
     format!("{tool}\u{0}{input}")
 }
 
+/// A main-agent tool call without a result yet.
+#[derive(Debug, Clone)]
+struct Pending {
+    key: String,
+    /// Counted as blocked by a permission prompt.
+    counted: bool,
+    /// A permission prompt or question came up while it was open.
+    gated: bool,
+    pre: OffsetDateTime,
+}
+
+/// Longest list of answer windows kept.
+const MAX_WINDOWS: usize = 16;
+
 /// Folds a Session's events into a [`SessionAttention`].
 #[derive(Debug, Clone, Default)]
 pub struct AttentionTracker {
     offset: u64,
     state: SessionAttention,
     /// Tool calls without a `PostToolUse` yet, oldest first, with whether they were counted.
-    pending: Vec<(String, bool)>,
+    pending: Vec<Pending>,
 }
 
 impl AttentionTracker {
@@ -186,6 +205,23 @@ impl AttentionTracker {
         Ok(tail.records.len())
     }
 
+    fn close_window(&mut self, from: OffsetDateTime, to: OffsetDateTime) {
+        let w = &mut self.state.answer_windows;
+        w.push((from, to));
+        if w.len() > MAX_WINDOWS {
+            w.remove(0);
+        }
+    }
+
+    /// Forgets the open calls at `at`; the ones that had a prompt or question end their window.
+    fn forget_pending(&mut self, at: OffsetDateTime) {
+        for p in std::mem::take(&mut self.pending) {
+            if p.gated {
+                self.close_window(p.pre, at);
+            }
+        }
+    }
+
     /// Takes one event of the log.
     pub fn push(&mut self, rec: &Record) {
         let Entry::Hook(h) = &rec.entry else { return };
@@ -203,7 +239,12 @@ impl AttentionTracker {
                 self.state.waiting = None;
                 self.state.idle = false;
                 self.state.last_tool = Some(tool_label(tool, input));
-                self.pending.push((call_key(tool, input), false));
+                self.pending.push(Pending {
+                    key: call_key(tool, input),
+                    counted: false,
+                    gated: false,
+                    pre: rec.ts,
+                });
                 if self.pending.len() > MAX_PENDING {
                     self.pending.remove(0);
                 }
@@ -216,11 +257,15 @@ impl AttentionTracker {
                 self.state.waiting = None;
                 self.state.idle = false;
                 let key = call_key(tool, input);
-                let counted = self
+                let done = self
                     .pending
                     .iter()
-                    .rposition(|(k, _)| *k == key)
-                    .map(|i| self.pending.remove(i).1);
+                    .rposition(|p| p.key == key)
+                    .map(|i| self.pending.remove(i));
+                if let Some(p) = done.as_ref().filter(|p| p.gated) {
+                    self.close_window(p.pre, rec.ts);
+                }
+                let counted = done.map(|p| p.counted);
                 if counted != Some(true) && was_rejected(response.as_deref()) {
                     self.state.blocked_calls += 1;
                 }
@@ -229,18 +274,18 @@ impl AttentionTracker {
                 self.state.last_prompt = Some(rec.ts);
                 self.state.waiting = None;
                 self.state.idle = false;
-                self.pending.clear();
+                self.forget_pending(rec.ts);
             }
             HookKind::Stop | HookKind::SessionStart { .. } | HookKind::SessionEnd { .. } => {
                 self.state.waiting = None;
                 self.state.idle = true;
-                self.pending.clear();
+                self.forget_pending(rec.ts);
             }
             HookKind::Notification { message } => {
                 let ty = h.raw.get("notification_type").and_then(Value::as_str);
                 if ty == Some("idle_prompt") {
                     // The turn is over, whatever tool calls never reported back.
-                    self.pending.clear();
+                    self.forget_pending(rec.ts);
                     self.state.open_tools = 0;
                 }
                 let Some(kind) = wait_kind(message.as_deref(), ty) else {
@@ -252,10 +297,15 @@ impl AttentionTracker {
                     since: rec.ts,
                 });
                 if kind == WaitKind::Permission
-                    && let Some(call) = self.pending.iter_mut().rev().find(|(_, c)| !*c)
+                    && let Some(call) = self.pending.iter_mut().rev().find(|p| !p.counted)
                 {
-                    call.1 = true;
+                    call.counted = true;
                     self.state.blocked_calls += 1;
+                }
+                if ty != Some("idle_prompt")
+                    && let Some(call) = self.pending.iter_mut().rev().find(|p| !p.gated)
+                {
+                    call.gated = true;
                 }
             }
             HookKind::SubagentStop | HookKind::Unknown { .. } => {}

@@ -1488,7 +1488,7 @@ async fn accept_step(
     area.read_with(cx, |a, _| {
         a.service()
             .get(kiln_core::terminal::TerminalId(terminal))
-            .map(|h| h.note_user_input())
+            .map(|h| h.note_text_input(5))
     })
     .unwrap_or_else(|| fail("the echo terminal is gone"));
     for id in [&cb, &cc, &cb] {
