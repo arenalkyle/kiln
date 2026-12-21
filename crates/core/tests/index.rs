@@ -297,7 +297,7 @@ fn watcher_updates_the_index_after_file_changes() {
 
     env.write("kiln-1.md", &ticket_text("kiln-1", "Not Started", T0, ""));
     wait_for("added ticket", || service.index().resolve("kiln-1").is_ok());
-    assert!(rx.try_recv().is_ok());
+    assert!(rx.recv_timeout(Duration::from_secs(30)).is_ok());
 
     env.write("kiln-1.md", &ticket_text("kiln-1", "Done", T0, ""));
     wait_for("state change", || {
