@@ -3,7 +3,9 @@
 //! function of what [`gather`] read. Rules: `docs/CLI.md`, "Catch-up". The last-viewed mark is in
 //! `state`.
 
+mod cards;
 mod state;
+pub mod summary;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +16,7 @@ use std::path::Path;
 use serde_json::Value;
 use time::{Duration, OffsetDateTime};
 
+pub use cards::{BriefCard, MAX_CARDS, end_of_day_since};
 pub use state::{VIEWED_VERSION, last_viewed, mark_viewed};
 
 use crate::cards::{Card, CardKind, CardStore};

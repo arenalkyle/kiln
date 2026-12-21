@@ -171,6 +171,16 @@ fn echo_err(bytes: &[u8]) {
 
 /// Runs the reviewer to the end or to the time limit.
 pub fn run_job(job: &Job) -> JobResult {
+    run(job, echo_out, echo_err, false)
+}
+
+/// [`run_job`] for a helper that nobody watches: output goes only to the files, no console window
+/// opens on Windows, and the child does not look like it runs inside a Session.
+pub(crate) fn run_job_hidden(job: &Job) -> JobResult {
+    run(job, |_| {}, |_| {}, true)
+}
+
+fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> JobResult {
     let mut cmd = Command::new(resolve_program(&job.program));
     cmd.args(&job.args)
         .current_dir(&job.cwd)
@@ -179,11 +189,18 @@ pub fn run_job(job: &Job) -> JobResult {
         .stderr(Stdio::piped());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    if hidden {
+        for var in ["KILN_SESSION", "KILN_TICKET", "KILN_WORKSPACE"] {
+            cmd.env_remove(var);
+        }
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("cannot start {}: {e}", job.program);
-            echo_err(format!("{msg}\n").as_bytes());
+            err_echo(format!("{msg}\n").as_bytes());
             return JobResult {
                 exit: None,
                 timed_out: false,
@@ -204,11 +221,11 @@ pub fn run_job(job: &Job) -> JobResult {
     let out = child
         .stdout
         .take()
-        .map(|p| tee(p, job.stdout_file.clone(), echo_out));
+        .map(|p| tee(p, job.stdout_file.clone(), out_echo));
     let err = child
         .stderr
         .take()
-        .map(|p| tee(p, job.stderr_file.clone(), echo_err));
+        .map(|p| tee(p, job.stderr_file.clone(), err_echo));
     let limit = Duration::from_secs(job.timeout_secs.max(1));
     let start = Instant::now();
     let (status, timed_out) = loop {

@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Window, actions, div, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Render, Subscription, Window, actions, deferred, div, prelude::*,
+    px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::Selectable;
@@ -14,9 +15,10 @@ use kiln_core::ui_state::{
 };
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::brief_panel::BriefPanel;
 use crate::diff_panel::{DiffPanel, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
-use crate::motion::{rubber_clamp, settle};
+use crate::motion::{rubber_clamp, settle, wipe_in};
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -57,6 +59,8 @@ pub struct AppView {
     diff_root: Option<PathBuf>,
     diff_state: DiffPanelState,
     diff_drag: bool,
+    brief: Option<Entity<BriefPanel>>,
+    brief_sub: Option<Subscription>,
     area_sub: Option<Subscription>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -113,6 +117,8 @@ impl AppView {
             diff_root: None,
             diff_state,
             diff_drag: false,
+            brief: None,
+            brief_sub: None,
             area_sub: None,
             focus: cx.focus_handle(),
             _subs: vec![sub],
@@ -149,6 +155,9 @@ impl AppView {
                         this.set_sidebar_collapsed(false, cx);
                     }
                 }));
+                let brief = cx.new(|cx| BriefPanel::new(area.clone(), cx));
+                self.brief_sub = Some(cx.observe(&brief, |_, _, cx| cx.notify()));
+                self.brief = Some(brief);
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
             }
@@ -428,6 +437,17 @@ impl Render for AppView {
                                 .child(path),
                         )
                         .child(
+                            Button::new("toggle-brief")
+                                .ghost()
+                                .label("Catch up")
+                                .selected(self.brief.as_ref().is_some_and(|b| b.read(cx).is_open()))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(b) = &this.brief {
+                                        b.update(cx, |b, cx| b.toggle(window, cx));
+                                    }
+                                })),
+                        )
+                        .child(
                             Button::new("toggle-diff-panel")
                                 .ghost()
                                 .label("Diff")
@@ -507,6 +527,16 @@ impl Render for AppView {
                         );
                 }
                 body = body.child(main);
+                if let Some(brief) = self.brief.as_ref().filter(|b| b.read(cx).is_open()) {
+                    // The brief hangs under its header button.
+                    body = body.relative().child(deferred(
+                        div()
+                            .absolute()
+                            .top(px(40.0))
+                            .right(space::SM)
+                            .child(wipe_in("brief-wipe", brief.clone())),
+                    ));
+                }
                 body.child(paint_probe("main"))
             }
         };

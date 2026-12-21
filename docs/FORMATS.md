@@ -246,6 +246,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 - `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). `worktree` is the folder name of the Ticket worktree the Session runs in (`null` or absent when it runs in the main checkout; absent before 7.1).
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
+- `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
 - `start_failed`: `{"type":"start_failed","error":"..."}`.
 - `session_rebound`: `{"type":"session_rebound","binding":{"kind":"ticket","id":"kiln-3"}}`. The Session's binding becomes `binding` (same shapes as in `session_started`). Written when a drift card is resolved with `rebind` or `discovered`; folding the log in order gives the same binding after an index rebuild.
 - `snapshot_taken`: `{"type":"snapshot_taken","kind":"start","repo":"/work/repo","common":"/work/repo/.git","head":"<sha>","tree":"<sha>","commit":"<sha>"}`. `kind` is `start` or `end`; `repo` is the root of the working tree, `common` its shared git dir (where the objects and refs live), `head` the `HEAD` commit at that moment (`null` in a repository without commits), `commit` the snapshot commit. Written by Kiln before the agent is spawned (start) and when the Session is found ended (end). The first line for a (Session, kind) wins.
@@ -282,7 +283,7 @@ A Session is one agent run in one terminal, bound to exactly one of a Ticket, an
 | --- | --- |
 | `starting` | `session_started` is logged. |
 | `running` | the first hook event arrives. |
-| `ended` | the main agent's `SessionEnd` event, `start_failed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
+| `ended` | the main agent's `SessionEnd` event, `start_failed`, `terminal_closed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
 
 Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. A `session_rebound` line changes the binding at that point in the log. Later prompts never rebind a Scratch Session that already has one; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
 
@@ -486,6 +487,10 @@ Local app data: `<local app data>/catchup.json`. Records when each Workspace's C
 ```
 
 Written atomically, only when the brief is marked viewed (`kiln catchup --mark-viewed`). The time is UTC in whole seconds and never moves back; facts at exactly that second show again. Unknown keys and other Workspaces are kept. A missing or unreadable file, or one of another version, reads as never viewed; a file of a newer version is not overwritten. The brief itself is derived on each read and never stored.
+
+## Catch-up summaries
+
+Settings key `summary_command` (`settings.toml`, optional): the command that writes the Catch-up brief's card summaries. It gets the prompt on stdin and must print `{"cards":[{"n":1,"summary":"..."}]}` (other text around the object is ignored). Blank or absent means the agent command's program when it is Claude, else `claude`, with `-p --tools "" --strict-mcp-config --no-session-persistence --output-format=text` (no tools, no MCP servers, nothing saved). `off` turns summaries off. It runs in an empty folder under the local app data, removed afterwards, without the `KILN_SESSION` variables, and is killed after 90 seconds. Summaries are never stored on disk.
 
 ## UI state file
 

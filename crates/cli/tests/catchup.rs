@@ -87,3 +87,30 @@ fn catchup_reads_and_marks_viewed_only_when_asked() {
     let bad = kiln(&e, &["catchup", "--since", "yesterday"]);
     assert!(!bad.status.success());
 }
+
+#[test]
+fn summarize_adds_cards_and_a_failed_summary_keeps_the_facts() {
+    let e = env();
+    assert!(kiln(&e, &["create", "Fix the thing"]).status.success());
+    // No agent is run in tests: the command does not exist.
+    let settings = kiln_core::Settings {
+        summary_command: Some("definitely-not-a-program-kiln".into()),
+        ..kiln_core::Settings::default()
+    };
+    settings.save_to(&e.dirs).unwrap();
+
+    let out = json(&kiln(
+        &e,
+        &["catchup", "--end-of-day", "--summarize", "--json"],
+    ));
+    assert_eq!(out["cards"][0]["title"], "Other");
+    assert_eq!(out["cards"][0]["summary"], serde_json::Value::Null);
+    assert!(
+        out["summary_error"]
+            .as_str()
+            .unwrap()
+            .contains("cannot start")
+    );
+    let both = kiln(&e, &["catchup", "--end-of-day", "--mark-viewed"]);
+    assert!(!both.status.success());
+}

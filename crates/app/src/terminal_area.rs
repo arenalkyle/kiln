@@ -1138,6 +1138,12 @@ impl TerminalArea {
     }
 
     /// The open Workspace and Settings, used to start Sessions.
+    /// What the Catch-up brief reads from.
+    pub fn brief_context(&self) -> Option<(Workspace, Settings, Dirs)> {
+        let (ws, settings) = self.context.clone()?;
+        Some((ws, settings, self.dirs.clone()))
+    }
+
     pub fn set_context(&mut self, ws: Workspace, settings: Settings) {
         self.context = Some((ws, settings));
     }

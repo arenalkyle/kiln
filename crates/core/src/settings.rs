@@ -60,6 +60,10 @@ pub struct Settings {
     pub reviewer_command: Option<String>,
     /// A review that runs longer than this is killed and recorded as failed.
     pub review_timeout_secs: u64,
+    /// Command that writes the Catch-up brief's summaries: the prompt on stdin, the answer on
+    /// stdout. Blank means `claude -p` without tools; `off` turns summaries off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_command: Option<String>,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
     /// Folder for Ticket worktrees; empty means `<repo parent>/<repo name>.worktrees`.
@@ -81,6 +85,7 @@ impl Default for Settings {
             reviewer_cli: ReviewerCli::None,
             reviewer_command: None,
             review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
+            summary_command: None,
             done_retention_days: 30,
             external_prefixes: Vec::new(),
             worktrees_dir: String::new(),

@@ -18,6 +18,7 @@ Plan: [docs/PLAN.md](docs/PLAN.md) Â· Phases: [docs/PHASES.md](docs/PHASES.md) Â
 - **In progress**:
   - CI speed-up `ci/faster-windows`: smoke as its own job, best-effort Windows Defender exclusion. Run 50906486240 pending; land on `main` when green on 3 OSes.
   - 9B.1 design tokens (`wt/9b.1`, approved) and 9B.2 first slice (`wt/9b.2`: quiet focus outline, terminal colours from theme), rebased on `main` as `ci/9b.2`. e2e baselines for macOS/Linux must be refreshed from the CI artifacts (`e2e-Linux`, `e2e-macOS`) into `crates/app/e2e/<os>/`. **Stop and show the user screenshots after 9B.2** before going on. Rest of 9B.2 (sidebar, cards, session header, screen check) not started.
+  - 10.2 Catch-up brief (`claude -p` summaries, 7-card cap, "Catch up" popover, end-of-day variant; a hand-closed terminal is not a failed Session) on `wt/10.2`: not yet CI-run; the new header button makes e2e baselines stale.
 - **Next**: land faster-windows, then 9B.1/9B.2 (baselines, user screenshot review), then 10.2, 11.2, 12.2, 13.2.
 - **Watch**: known rare `windows` smoke failure (`detach moved the scrolled-up viewport`, 1 in ~40, cause unknown, no retry); installed Windows app opens a console that kills Kiln when closed; GUI apps on macOS/Linux may not find `claude` on PATH; the WSL runner is offline when WSL is stopped. Repo is still public.
 - **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).

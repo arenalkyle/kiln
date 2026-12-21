@@ -444,3 +444,12 @@ Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_com
 2. Quick-create a Ticket, change its priority, save a layout, attach a result: the element pulses once.
 3. Drag the sidebar divider, the diff divider and the Ticker past their limits: they stretch and spring back. Trackpad-scroll the Ticket detail, a document and Settings past the end: they bounce.
 4. Turn on the OS "reduce motion" setting: everything jumps to its end state.
+
+## 10.2 Catch-up brief
+
+Needs real `claude` on PATH and some Sessions. Press "Catch up" in the header.
+
+1. **Facts first.** Pass: the cards appear at once (at most 7), decisions and failures first; "Summarising…" is replaced by one or two sentences per card without the UI stalling.
+2. **Hand-close.** Start a Session, close its tab, open the brief. Pass: it is listed as finished, not failed.
+3. **Mark as seen.** Press it, close and reopen. Pass: only new facts and still-open decisions remain. "End of day" still shows the last 24 hours.
+4. **Esc** closes the brief and the terminal has focus again. Summaries turned off (`summary_command = "off"`): no "Summarising…", facts unchanged.

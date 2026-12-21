@@ -43,11 +43,11 @@
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
 | `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
-| `catchup [--since <RFC 3339>] [--mark-viewed] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
+| `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
 ## Catch-up
 
-No agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.
+Without `--summarize` no agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.
 
 | `category` | `kind` |
 | --- | --- |
@@ -57,6 +57,12 @@ No agent is involved: the same data gives the same output. The window starts at 
 | `info` | `decision_resolved`, `session_running`, `ticket_created`, `ticket_comments`, `info_card` (not yet dismissed) |
 
 Every fact of one Ticket goes under one theme (`themes[].kind`): `label` (the Ticket's label carried by the most Tickets in the brief), else `area` (the first two folders of the files its facts touch most), else `family` (a parent Ticket and its children, named by the parent's title), else `other`. Themes with the most urgent, then newest, fact come first; facts inside a theme are ordered the same way.
+
+`--end-of-day` is the wrap-up of the day: the last 24 hours, not tied to the last view, and it never moves the view mark (it cannot be combined with `--since` or `--mark-viewed`).
+
+`--summarize` groups the facts into at most 7 cards, one per theme; with more than 7 themes the least urgent ones share a last card, "Everything else". One call of the summary command writes a short text per card (Settings `summary_command`, see `docs/FORMATS.md`, "Catch-up summaries"). With `--json` it adds `"cards":[{"title","tickets","facts": <count>,"summary": <string or null>}]` and `"summary_error": <string or null>`; a failed summary never hides the facts and does not change the exit code. Without `--summarize` no agent is run.
+
+A Session whose terminal Kiln closed (by hand, or by quitting) is `session_finished`, not `session_failed`.
 
 `--json`:
 

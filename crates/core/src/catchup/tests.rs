@@ -237,3 +237,93 @@ fn the_viewed_mark_is_per_workspace_and_never_moves_back() {
     fs::write(dirs.catchup_file(), "garbage").unwrap();
     assert_eq!(mark_viewed(&dirs, &ws, at(200)).unwrap(), at(200));
 }
+
+fn labelled_brief(labels: usize) -> Brief {
+    let tickets: Vec<Ticket> = (1..=labels)
+        .map(|n| {
+            let mut t = ticket(&format!("kiln-{n}"), &[&format!("l{n:02}")]);
+            t.created = at(n as i64);
+            t
+        })
+        .collect();
+    let inputs = Inputs {
+        tickets,
+        ..Inputs::default()
+    };
+    compose(&inputs, at(0), false)
+}
+
+#[test]
+fn cards_are_capped_and_still_cover_every_fact() {
+    assert_eq!(labelled_brief(MAX_CARDS).cards().len(), MAX_CARDS);
+    let brief = labelled_brief(MAX_CARDS + 3);
+    let cards = brief.cards();
+    assert_eq!(cards.len(), MAX_CARDS);
+    assert_eq!(cards[MAX_CARDS - 1].title, "Everything else");
+    assert_eq!(cards[MAX_CARDS - 1].facts.len(), 4);
+    assert_eq!(cards.iter().map(|c| c.facts.len()).sum::<usize>(), 10);
+}
+
+#[test]
+fn a_summary_reply_is_read_by_card_number() {
+    let reply = "Sure:\n```json\n{\"cards\":[{\"n\":2,\"summary\":\" Two. \"},{\"n\":9,\"summary\":\"x\"}]}\n```";
+    assert_eq!(
+        summary::parse_reply(reply, 2),
+        Some(vec![None, Some("Two.".to_owned())])
+    );
+    assert_eq!(summary::parse_reply("no json", 2), None);
+    assert_eq!(summary::parse_reply("{\"cards\":[]}", 2), None);
+}
+
+#[test]
+fn the_summary_command_gets_no_tools_and_can_be_turned_off() {
+    let mut s = crate::Settings::default();
+    let (program, args) = summary::command(&s).unwrap();
+    assert_eq!(program, "claude");
+    let tools = args.iter().position(|a| a == "--tools").unwrap();
+    assert_eq!(args[tools + 1], "");
+    s.agent_command = "my-agent --x".into();
+    assert_eq!(summary::command(&s).unwrap().0, "claude");
+    s.summary_command = Some("llm -m \"a b\"".into());
+    assert_eq!(
+        summary::command(&s),
+        Some(("llm".into(), vec!["-m".into(), "a b".into()]))
+    );
+    s.summary_command = Some("off".into());
+    assert_eq!(summary::command(&s), None);
+}
+
+#[test]
+fn a_summary_runs_the_command_and_a_failing_one_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = crate::Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let cards = labelled_brief(1).cards();
+    let reply = r#"{"cards":[{"n":1,"summary":"ok"}]}"#;
+    let file = tmp.path().join("reply.json");
+    fs::write(&file, reply).unwrap();
+    let mut s = crate::Settings {
+        summary_command: Some(if cfg!(windows) {
+            format!("cmd.exe /c type \"{}\"", file.display())
+        } else {
+            format!("cat \"{}\"", file.display())
+        }),
+        ..crate::Settings::default()
+    };
+    let got = summary::summarize(&s, &dirs, &cards, summary::Variant::SinceViewed).unwrap();
+    assert_eq!(got, vec![Some("ok".to_owned())]);
+    s.summary_command = Some("definitely-not-a-program-kiln".into());
+    assert!(summary::summarize(&s, &dirs, &cards, summary::Variant::EndOfDay).is_err());
+}
+
+#[test]
+fn a_session_closed_by_hand_is_not_a_failure() {
+    let mut r = record("s1", None, Some(5), None);
+    r.end_reason = Some("terminal closed".into());
+    let inputs = Inputs {
+        sessions: vec![session(r, &[])],
+        ..Inputs::default()
+    };
+    let brief = compose(&inputs, at(0), false);
+    assert_eq!(brief.count(Category::Failure), 0);
+    assert_eq!(brief.count(Category::Done), 1);
+}

@@ -3,7 +3,10 @@
 use anyhow::{Context, Result};
 use clap::Args;
 use kiln_core::Dirs;
-use kiln_core::catchup::{Brief, Category, Fact, gather, last_viewed, mark_viewed};
+use kiln_core::catchup::summary::{Variant, summarize};
+use kiln_core::catchup::{
+    Brief, BriefCard, Category, Fact, end_of_day_since, gather, last_viewed, mark_viewed,
+};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -18,6 +21,13 @@ pub struct CatchupArgs {
     /// Afterwards, remember that everything shown was seen.
     #[arg(long)]
     mark_viewed: bool,
+    /// The last 24 hours, as a wrap-up of the day.
+    #[arg(long, conflicts_with_all = ["since", "mark_viewed"])]
+    end_of_day: bool,
+    /// Group into at most 7 cards and ask `claude -p` (Settings `summary_command`) for a short
+    /// summary of each.
+    #[arg(long)]
+    summarize: bool,
     #[arg(long)]
     json: bool,
 }
@@ -66,10 +76,26 @@ fn brief_json(b: &Brief) -> Result<Value> {
     }))
 }
 
+fn cards_json(cards: &[BriefCard], summaries: &[Option<String>]) -> Value {
+    cards
+        .iter()
+        .zip(summaries)
+        .map(|(c, summary)| {
+            json!({
+                "title": c.title,
+                "tickets": c.tickets,
+                "facts": c.facts.len(),
+                "summary": summary,
+            })
+        })
+        .collect()
+}
+
 /// `now` must be from before the Workspace was opened, so that nothing arriving while the facts
 /// are read is marked as seen.
 pub fn run(s: &mut Session, dirs: &Dirs, args: CatchupArgs, now: OffsetDateTime) -> Result<()> {
     let since = match &args.since {
+        None if args.end_of_day => Some(end_of_day_since(now)),
         Some(text) => Some(
             OffsetDateTime::parse(text, &Rfc3339)
                 .with_context(|| format!("bad --since {text:?}: use RFC 3339"))?,
@@ -78,8 +104,46 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: CatchupArgs, now: OffsetDateTime)
     };
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let brief = gather(&s.index, dirs, since, now)?;
+    // A failed summary never hides the facts.
+    let cards = args.summarize.then(|| brief.cards());
+    let (summaries, summary_error) = match &cards {
+        Some(cards) => {
+            let variant = if args.end_of_day {
+                Variant::EndOfDay
+            } else {
+                Variant::SinceViewed
+            };
+            match summarize(&s.settings, dirs, cards, variant) {
+                Ok(done) => (done, None),
+                Err(e) => (vec![None; cards.len()], Some(e.to_string())),
+            }
+        }
+        None => (Vec::new(), None),
+    };
     if args.json {
-        print_json(&brief_json(&brief)?)?;
+        let mut out = brief_json(&brief)?;
+        if let Some(cards) = &cards {
+            out["cards"] = cards_json(cards, &summaries);
+            out["summary_error"] = json!(summary_error);
+        }
+        print_json(&out)?;
+    } else if let Some(cards) = &cards {
+        println!("since {}", stamp(brief.since)?);
+        if cards.is_empty() {
+            println!("nothing new");
+        }
+        for (c, summary) in cards.iter().zip(&summaries) {
+            println!("\n{}", c.title);
+            if let Some(text) = summary {
+                println!("  {text}");
+            }
+            for f in &c.facts {
+                println!("  {:<8} {}", f.kind.category().as_str(), f.title);
+            }
+        }
+        if let Some(e) = &summary_error {
+            eprintln!("{e}");
+        }
     } else {
         println!("since {}", stamp(brief.since)?);
         if brief.themes.is_empty() {
