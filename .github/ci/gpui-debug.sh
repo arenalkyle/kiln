@@ -39,6 +39,14 @@ s = ins_after(s, "                if has_frame_demand && frame_pacer.should_defe
     '\n                    eprintln!("DBG deferred interval={:?}", min_frame_interval);')
 open(f, 'w').write(s)
 EOP
+cat >> /tmp/patch.py <<'EOP'
+f = '/tmp/gpl/src/linux/display_connection.rs'
+s = open(f).read()
+a = "    let is_set ="
+assert a in s
+s = s.replace(a, '    eprintln!("DBG select_backend wayland={:?} x11={:?}", environment.wayland_display, environment.x11_display);\n    ' + a.lstrip(), 1)
+open(f, 'w').write(s)
+EOP
 python3 /tmp/patch.py || exit 1
 grep -c DBG /tmp/gpl/src/linux/x11/client.rs /tmp/gpui/src/window.rs
 {
