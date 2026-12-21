@@ -240,8 +240,10 @@ impl TerminalWindow {
         let mut bar = div()
             .flex()
             .flex_none()
+            // Narrow windows get a second row instead of clipping controls.
+            .flex_wrap()
             .items_center()
-            .gap_2()
+            .gap_1()
             .px_2()
             .py_1()
             .border_b_1()
@@ -323,7 +325,7 @@ impl TerminalWindow {
             );
         }
         if main {
-            let mut saved = div().flex().items_center().gap_1();
+            let mut saved = div().flex().flex_wrap().items_center().gap_1();
             for name in snap.saved_names.iter().take(8) {
                 let n = name.clone();
                 saved = saved.child(
@@ -336,8 +338,14 @@ impl TerminalWindow {
             }
             let name_input = snap.name.clone();
             bar = bar
-                .child(div().flex_1().min_w_0().child(saved))
-                .child(div().w(px(150.0)).flex_none().child(Input::new(&snap.name)))
+                .child(div().flex_1().child(saved))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(112.0))
+                        .max_w(px(150.0))
+                        .child(Input::new(&snap.name)),
+                )
                 .child(
                     Button::new("term-save-layout")
                         .small()
