@@ -41,6 +41,22 @@ pub(super) async fn detached_windows(
     }
     println!("smoke: stream program running, scrolled up to {top:?}");
 
+    // The viewport, for the failure message: it tells a resize (size) from scrolled input
+    // (offset alone) from a cleared scrollback (history).
+    let view = || {
+        t.with_model(|m| {
+            format!(
+                "top {:?}, offset {}, history {}, size {}x{}",
+                m.visible_top_line(),
+                m.display_offset(),
+                m.history_size(),
+                m.size().cols,
+                m.size().lines
+            )
+        })
+    };
+    let before = view();
+
     // Detach: a second OS window appears, the pty is untouched.
     let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
     let wid = area
@@ -59,7 +75,10 @@ pub(super) async fn detached_windows(
         fail("detach changed the terminal set");
     }
     if t.with_model(|m| m.visible_top_line()) != top {
-        fail("detach moved the scrolled-up viewport");
+        fail(&format!(
+            "detach moved the scrolled-up viewport (before: {before}; after: {})",
+            view()
+        ));
     }
     println!("smoke: detached to a second window (2 OS windows)");
 
