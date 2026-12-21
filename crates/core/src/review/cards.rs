@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::schema::{Finding, Findings};
+use super::schema::{Finding, Findings, Severity};
 use super::store::Started;
 use crate::cards::{Card, CardKind, CardOption};
 use crate::session::SessionId;
@@ -72,21 +72,34 @@ pub fn finding_card(run: &Started, f: &Finding) -> Card {
     card
 }
 
-/// True when an open finding card with the same (ticket, file, title) exists already.
-fn duplicate(open: &[Card], run: &Started, f: &Finding) -> bool {
-    open.iter()
-        .filter(|c| c.is_open() && is_finding(c))
-        .any(|c| {
-            let text = |k: &str| c.meta.get(k).and_then(Value::as_str).unwrap_or("");
-            c.ticket.as_deref().map(str::to_lowercase)
-                == run.ticket.as_deref().map(str::to_lowercase)
-                && text("file") == f.file
-                && text("title").eq_ignore_ascii_case(&f.title)
-        })
+/// True when `cards` already hold this finding: an open finding card with the same (Ticket, file,
+/// title), or one the user dismissed, unless the new finding is more severe than the dismissed one
+/// (then it counts as new). Without a Ticket the Session stands in for it. An accepted finding does
+/// not count: it was handed to the agent, and a later review that still finds it should say so.
+/// Titles compare case-insensitively.
+fn duplicate(cards: &[Card], run: &Started, f: &Finding) -> bool {
+    cards.iter().filter(|c| is_finding(c)).any(|c| {
+        let text = |k: &str| c.meta.get(k).and_then(Value::as_str).unwrap_or("");
+        let same_scope = match (&c.ticket, &run.ticket) {
+            (None, None) => c.session.as_ref().map(SessionId::as_str) == run.session.as_deref(),
+            (a, b) => a.as_deref().map(str::to_lowercase) == b.as_deref().map(str::to_lowercase),
+        };
+        if !(same_scope && text("file") == f.file && text("title").eq_ignore_ascii_case(&f.title)) {
+            return false;
+        }
+        match &c.resolved {
+            None => true,
+            Some(r) if r.option_key == "dismiss" => {
+                let before = Severity::parse(text("severity")).map_or(0, Severity::rank);
+                f.severity.rank() <= before
+            }
+            Some(_) => false,
+        }
+    })
 }
 
-/// The cards for a review's findings, skipping those that duplicate an open card (`open` is the
-/// card log's cards) or each other. Zero findings give one Info card with the summary.
+/// The cards for a review's findings, skipping those that duplicate a card (`open` is the whole
+/// card log, see [`duplicate`] for what counts) or each other. Zero findings give one Info card with the summary.
 pub fn cards_for(run: &Started, findings: &Findings, open: &[Card]) -> Vec<Card> {
     if findings.findings.is_empty() {
         let mut card = base(CardKind::Info, "Review: no findings".into(), run);
@@ -224,15 +237,70 @@ mod tests {
         );
         let titles: Vec<&str> = again.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["[high] Other", "[high] Bug"]);
-        // A resolved card does not block a new one; another Ticket does not either.
-        let mut resolved = first.clone();
-        resolved[0].resolved = Some(crate::cards::Resolution {
-            option_key: "dismiss".into(),
-            at: OffsetDateTime::now_utc(),
-        });
+        // Another Ticket is another finding.
         let f = findings(vec![finding("h", "a.rs", "Bug")]);
-        assert_eq!(cards_for(&r, &f, &resolved).len(), 1);
         assert_eq!(cards_for(&run(Some("kiln-4")), &f, &first).len(), 1);
+    }
+
+    fn resolve(cards: &[Card], option: &str) -> Vec<Card> {
+        let mut out = cards.to_vec();
+        for c in &mut out {
+            c.resolved = Some(crate::cards::Resolution {
+                option_key: option.into(),
+                at: OffsetDateTime::now_utc(),
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn a_dismissed_finding_stays_gone_unless_it_is_more_severe() {
+        let r = run(Some("kiln-3"));
+        let mut low = finding("f1", "a.rs", "Bug");
+        low.severity = Severity::Medium;
+        let first = cards_for(&r, &findings(vec![low]), &[]);
+        let dismissed = resolve(&first, "dismiss");
+        // Same finding again (title case differs, severity same or lower): not raised.
+        let mut same = finding("g1", "a.rs", "BUG");
+        same.severity = Severity::Medium;
+        let mut lower = finding("g2", "a.rs", "Bug");
+        lower.severity = Severity::Low;
+        assert!(cards_for(&r, &findings(vec![same, lower]), &dismissed).is_empty());
+        // It got worse: new. Another file or Ticket: new.
+        let worse = finding("g3", "a.rs", "Bug"); // high
+        assert_eq!(cards_for(&r, &findings(vec![worse]), &dismissed).len(), 1);
+        let other_file = finding("g4", "b.rs", "Bug");
+        assert_eq!(
+            cards_for(&r, &findings(vec![other_file]), &dismissed).len(),
+            1
+        );
+        let mut again = finding("g5", "a.rs", "Bug");
+        again.severity = Severity::Medium;
+        assert_eq!(
+            cards_for(&run(Some("kiln-4")), &findings(vec![again]), &dismissed).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_accepted_finding_is_reported_again_when_it_is_still_there() {
+        let r = run(Some("kiln-3"));
+        let first = cards_for(&r, &findings(vec![finding("f1", "a.rs", "Bug")]), &[]);
+        let accepted = resolve(&first, "accept");
+        let again = cards_for(&r, &findings(vec![finding("g1", "a.rs", "Bug")]), &accepted);
+        assert_eq!(again.len(), 1);
+    }
+
+    #[test]
+    fn without_a_ticket_the_session_scopes_the_duplicate_check() {
+        let mut a = run(None);
+        a.session = Some("0000aaaaaaaa00000001".into());
+        let mut b = run(None);
+        b.session = Some("0000aaaaaaaa00000002".into());
+        let f = findings(vec![finding("f1", "a.rs", "Bug")]);
+        let first = cards_for(&a, &f, &[]);
+        assert!(cards_for(&a, &f, &first).is_empty());
+        assert_eq!(cards_for(&b, &f, &first).len(), 1);
     }
 
     #[test]

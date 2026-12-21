@@ -31,6 +31,8 @@
 | `review <session> [--json]` / `review --ticket <ID> [--repo path] [--json]` | Runs the configured reviewer (Settings `reviewer_cli`) over the Session's or Ticket's diff, blocking until it ends or `review_timeout_secs` passes, and raises Decision cards for the findings (see `docs/FORMATS.md`, "Reviews"). One review per Ticket at a time. `--json`: `{review, status, exit, findings, cards:[{id,kind,title}], error, dir}`. Exit 1 when no reviewer is set, the diff is empty, or the review fails. |
 | `cards list [--open\|--all] [--kind decision\|info] [--ticket <ID>] [--json]` | This Workspace's cards, oldest first: open ones (the default, `--open`) or all, optionally of one kind or about one Ticket or External ID (case-insensitive). Reads new Session events first, so drift and result cards are up to date. |
 | `cards show <card> [--json]` | One card (ID or unique prefix). |
+| `cards deliveries [--all] [--json]` | Accepted review findings still waiting to reach the agent (`--all`: delivered and cancelled too). The running Kiln app sends them when the Session's agent is idle (see `docs/FORMATS.md`, "Deliveries"). |
+| `cards cancel-delivery <card> [--json]` | Gives up on a pending delivery; the card stays resolved. Fails when it is not pending. |
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
@@ -38,7 +40,7 @@
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
-| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; see `docs/FORMATS.md`, "Cards"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 ## JSON schema
 
@@ -164,7 +166,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 }
 ```
 
-`resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`.
+`resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`. `cards list`, `show` and `resolve` also print `"delivery"`: `null`, or for an accepted review finding `{"card": "<id>", "status": "pending | delivered | cancelled", "queued": "<time>", "at": "<time> | null", "terminal": 3 | null, "session": "<id> | null", "ticket": "kiln-3 | null", "title": "...", "text": "what is sent"}`. `cards deliveries --json` prints `{"deliveries": [<delivery>, ...]}` and `cards cancel-delivery --json` one `<delivery>`.
 
 ## Usage
 

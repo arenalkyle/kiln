@@ -445,6 +445,13 @@ pub fn agent_child() -> ! {
     {
         ticker_agent(&hook, Path::new(dir));
     }
+    if let Some(dir) = args
+        .iter()
+        .position(|a| a == "--smoke-echo")
+        .and_then(|i| args.get(i + 1))
+    {
+        echo_agent(&hook, Path::new(dir));
+    }
     if args.iter().any(|a| a == "--smoke-edit") {
         // Like an agent working in its checkout: change a tracked file and create a new one.
         let edit = || -> std::io::Result<()> {
@@ -630,6 +637,77 @@ fn ticker_agent(hook: &Path, dir: &Path) -> ! {
         ),
     );
     std::thread::sleep(Duration::from_secs(25));
+    std::process::exit(0);
+}
+
+/// The fake agent of the accept step (`--smoke-echo <dir>`): idle after `SessionStart` and `Stop`,
+/// bracketed paste enabled, everything typed into it appended to `<dir>/received.txt` (and answered
+/// with `UserPromptSubmit` + `Stop`, like an agent that took a prompt). `<dir>/prompt` makes it ask
+/// for permission, `<dir>/proceed` completes the call, `<dir>/quit` ends the Session.
+fn echo_agent(hook: &Path, dir: &Path) -> ! {
+    use std::io::{Read, Write};
+    let fire = |hook: &Path, name: &str, extra: &str| {
+        let base = r#""session_id":"smoke-echo","transcript_path":"/t.jsonl","cwd":"/w""#;
+        run_hook(
+            hook,
+            &format!(r#"{{{base},"hook_event_name":"{name}"{extra}}}"#),
+        );
+    };
+    let tool = r#","tool_name":"Bash","tool_input":{"command":"ls"}"#;
+    fire(hook, "SessionStart", r#","source":"startup""#);
+    fire(hook, "Stop", "");
+    print!("\x1b[?2004h");
+    let _ = std::io::stdout().flush();
+    let (reader_hook, received) = (hook.to_path_buf(), dir.join("received.txt"));
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut stdin = std::io::stdin();
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut f) = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&received)
+            {
+                let _ = f.write_all(&buf[..n]);
+            }
+            let base = r#""session_id":"smoke-echo","transcript_path":"/t.jsonl","cwd":"/w""#;
+            for payload in [
+                format!(r#"{{{base},"hook_event_name":"UserPromptSubmit","prompt":"input"}}"#),
+                format!(r#"{{{base},"hook_event_name":"Stop"}}"#),
+            ] {
+                run_hook(&reader_hook, &payload);
+            }
+        }
+    });
+    let (mut asked, mut proceeded) = (false, false);
+    for _ in 0..1200 {
+        if dir.join("quit").exists() {
+            fire(hook, "SessionEnd", r#","reason":"other""#);
+            std::process::exit(0);
+        }
+        if !asked && dir.join("prompt").exists() {
+            asked = true;
+            fire(hook, "PreToolUse", tool);
+            fire(
+                hook,
+                "Notification",
+                r#","message":"Claude needs your permission to use Bash","notification_type":"permission_prompt""#,
+            );
+        }
+        if asked && !proceeded && dir.join("proceed").exists() {
+            proceeded = true;
+            fire(
+                hook,
+                "PostToolUse",
+                &format!(r#"{tool},"tool_response":{{"stdout":"a.txt"}}"#),
+            );
+            fire(hook, "Stop", "");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     std::process::exit(0);
 }
 
@@ -976,6 +1054,16 @@ async fn diff_panel_step(
     wait_for(cx, "the reloaded diff tab", |cx| ready(cx)).await;
     println!("smoke: a saved layout reloads the diff tab");
     review_step(cx, area, &panel, env, index, &settings, &id).await;
+    accept_step(
+        cx,
+        area,
+        &panel,
+        env,
+        index.workspace().root(),
+        &settings,
+        &id,
+    )
+    .await;
     view.update(cx, |v, vcx| v.set_diff_panel_collapsed(true, vcx));
     area.update(cx, |a, acx| a.close_all(acx));
 }
@@ -1135,6 +1223,306 @@ async fn review_step(
     })
     .await;
     println!("smoke: invalid reviewer output raised an Info card");
+    area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
+}
+
+/// Step 11c, accept and dismiss (9.2). First on the review's real finding cards for the ended tools
+/// Session: dismissing sends nothing and a repeated review does not bring the finding back;
+/// accepting queues a delivery that stays pending ("the Session has ended") until it is cancelled.
+/// Then on a live fake agent in a real terminal: accepting at a permission prompt writes nothing
+/// and shows why, the answer lets it through once, two accepts go out as one paste, a double
+/// accept queues once, and an ended Session is never written to.
+async fn accept_step(
+    cx: &mut AsyncWindowContext,
+    area: &Entity<TerminalArea>,
+    panel: &Entity<crate::diff_panel::DiffPanel>,
+    env: &SmokeEnv,
+    ws_root: &Path,
+    settings: &Settings,
+    tools_session: &str,
+) {
+    use kiln_core::cards::Card;
+    use kiln_core::review::cards::is_finding;
+    use kiln_core::review::deliver::DeliveryStore;
+
+    let store = CardStore::new(env.dirs.cards_file());
+    let deliveries = || {
+        DeliveryStore::for_dirs(&env.dirs)
+            .load()
+            .unwrap_or_else(|e| fail(&e.to_string()))
+    };
+    let open_findings = || -> Vec<Card> {
+        store
+            .load()
+            .unwrap_or_else(|e| fail(&e.to_string()))
+            .cards
+            .into_iter()
+            .filter(|c| c.is_open() && is_finding(c))
+            .collect()
+    };
+    let label = |cx: &mut AsyncWindowContext, id: &str| {
+        area.read_with(cx, |a, _| a.delivery_view(id).map(|d| d.label))
+    };
+
+    // Dismiss one real finding, accept the other (its Session ended).
+    let found = open_findings();
+    let find = |part: &str| {
+        found
+            .iter()
+            .find(|c| c.title.contains(part))
+            .cloned()
+            .unwrap_or_else(|| fail(&format!("no finding card with {part:?}")))
+    };
+    let (accepted, dismissed) = (find("Unchecked index"), find("Result of write"));
+    if found
+        .iter()
+        .any(|c| c.session.as_ref().map(|s| s.as_str()) != Some(tools_session))
+    {
+        fail("a finding card is not about the tools Session");
+    }
+    area.update(cx, |a, acx| {
+        a.resolve_card_option(&dismissed.id, "dismiss", acx)
+    });
+    if !deliveries().is_empty() {
+        fail("dismissing queued a delivery");
+    }
+    area.update(cx, |a, acx| {
+        a.resolve_card_option(&accepted.id, "accept", acx)
+    });
+    area.update(cx, |a, acx| {
+        a.resolve_card_option(&accepted.id, "accept", acx)
+    });
+    if deliveries().len() != 1 {
+        fail("a double accept queued twice");
+    }
+    wait_for(
+        cx,
+        "the ended Session's delivery to show why it waits",
+        |cx| label(cx, &accepted.id).is_some_and(|l| l.contains("Session has ended")),
+    )
+    .await;
+    println!(
+        "smoke: accepted finding for an ended Session stays pending (\"the Session has ended\"); dismiss sent nothing"
+    );
+
+    // Cancelling gives up the delivery.
+    area.update(cx, |a, acx| a.cancel_delivery(&accepted.id, acx));
+    if label(cx, &accepted.id).as_deref() != Some("Not sent (cancelled)") {
+        fail("cancelling did not show");
+    }
+
+    // A repeated review brings back the accepted finding (still there) but not the dismissed one.
+    let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
+    let finished = || {
+        kiln_core::review::ReviewStore::new(env.dirs.reviews_file())
+            .load()
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.finished.is_some())
+            .count()
+    };
+    let before = finished();
+    let mut rs = settings.clone();
+    rs.reviewer_cli = kiln_core::ReviewerCli::Codex;
+    rs.review_timeout_secs = 60;
+    rs.reviewer_command = Some(format!(
+        "\"{}\" --smoke-reviewer codex canned=two",
+        exe.display()
+    ));
+    let ws0 = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, _| a.set_context(ws0.clone(), rs));
+    let sel = tools_session.to_owned();
+    panel.update(cx, |p, pcx| {
+        p.select(crate::diff_panel::Sel::Session(sel), pcx);
+        p.start_review(pcx);
+    });
+    wait_for(cx, "the repeated review", |cx| {
+        finished() > before && !panel.read_with(cx, |p, _| p.reviewing())
+    })
+    .await;
+    let again: Vec<String> = open_findings().into_iter().map(|c| c.title).collect();
+    if again != ["[high] Unchecked index can panic"] {
+        fail(&format!("repeated review raised {again:?}"));
+    }
+    for c in open_findings() {
+        area.update(cx, |a, acx| a.resolve_card_option(&c.id, "dismiss", acx));
+    }
+    println!("smoke: a repeated review did not bring back the dismissed finding");
+
+    // A live agent.
+    let dir = env.root.join("smoke-echo");
+    fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&e.to_string()));
+    let received = || fs::read_to_string(dir.join("received.txt")).unwrap_or_default();
+    let mut fake = settings.clone();
+    fake.agent_command = format!(
+        "\"{}\" --smoke-agent --smoke-echo \"{}\"",
+        exe.display(),
+        dir.display()
+    );
+    let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
+    area.update(cx, |a, _| a.set_context(ws.clone(), fake.clone()));
+    let session = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &fake, Binding::Scratch, acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the echo Session: {e}")));
+    let key = workspace_key_of(&ws);
+    let run = kiln_core::review::Started {
+        id: "smoke-echo-review".into(),
+        reviewer: "codex".into(),
+        prompt_version: "v1".into(),
+        scope: kiln_core::review::Scope::Session,
+        ticket: None,
+        session: Some(session.to_string()),
+        workspace: key.clone(),
+        repo: ws_root.to_string_lossy().into_owned(),
+        from: "a".into(),
+        to: "b".into(),
+        files: 1,
+        omitted: 0,
+        pid: std::process::id(),
+        terminal: None,
+        dir: String::new(),
+        at: kiln_core::time::OffsetDateTime::now_utc(),
+    };
+    let finding = |title: &str| -> String {
+        let f = kiln_core::review::schema::Finding {
+            id: title.into(),
+            severity: kiln_core::review::schema::Severity::High,
+            file: "a.rs".into(),
+            line: Some(1),
+            title: title.into(),
+            // An escape sequence in the model's text must not reach the terminal.
+            detail: format!("{title} detail\u{1b}[31m"),
+            suggestion: None,
+        };
+        let c = kiln_core::review::cards::finding_card(&run, &f);
+        store
+            .append_created(&c)
+            .unwrap_or_else(|e| fail(&e.to_string()));
+        c.id
+    };
+    let (ca, cb, cc, cd) = (
+        finding("Echo A"),
+        finding("Echo B"),
+        finding("Echo C"),
+        finding("Echo D"),
+    );
+    let sid = session.to_string();
+    wait_for(cx, "the echo agent to be running and idle", |cx| {
+        area.read_with(cx, |a, _| {
+            a.sessions()
+                .iter()
+                .any(|s| s.id == sid && s.state == SessionState::Running)
+        })
+    })
+    .await;
+
+    // At a permission prompt nothing is typed.
+    fs::write(dir.join("prompt"), "").unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "the agent's permission prompt", |cx| {
+        area.read_with(cx, |a, _| {
+            a.ticker_items()
+                .first()
+                .is_some_and(|i| i.text.contains("needs your permission"))
+        })
+    })
+    .await;
+    area.update(cx, |a, acx| a.resolve_card_option(&ca, "accept", acx));
+    wait_for(cx, "the permission-prompt reason", |cx| {
+        label(cx, &ca).is_some_and(|l| l.contains("permission prompt"))
+    })
+    .await;
+    // Two more polls with the prompt open: still nothing typed.
+    cx.background_executor()
+        .timer(Duration::from_millis(4500))
+        .await;
+    if !received().is_empty() {
+        fail(&format!(
+            "text was typed at a permission prompt: {:?}",
+            received()
+        ));
+    }
+    if area.read_with(cx, |a, _| {
+        a.delivery_view(&ca).is_some_and(|v| v.can_send_now)
+    }) {
+        fail("Send now is offered at a permission prompt");
+    }
+    println!("smoke: an accepted finding is not typed at a permission prompt and says why");
+
+    // The prompt is answered: delivered once, as the agent's input.
+    fs::write(dir.join("proceed"), "").unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "the delivery after the prompt", |cx| {
+        label(cx, &ca).as_deref() == Some("Sent to the agent")
+    })
+    .await;
+    wait_for(cx, "the agent to receive the finding", |_| {
+        received().contains("Echo A")
+    })
+    .await;
+    cx.background_executor()
+        .timer(Duration::from_millis(4500))
+        .await;
+    let got = received();
+    if got.matches("- Echo A").count() != 1 || got.contains("[31m") {
+        fail(&format!("unexpected input: {got:?}"));
+    }
+    println!("smoke: the finding reached the agent's terminal once, after the prompt");
+
+    // Two accepts together are one paste; a double click queues once.
+    wait_for(cx, "the agent to be idle again", |cx| {
+        area.read_with(cx, |a, _| {
+            a.ticker_items().iter().all(|i| !i.text.contains("needs"))
+        })
+    })
+    .await;
+    for id in [&cb, &cc, &cb] {
+        area.update(cx, |a, acx| a.resolve_card_option(id, "accept", acx));
+    }
+    if deliveries().iter().filter(|x| x.id == cb).count() != 1 {
+        fail("double accept queued twice");
+    }
+    wait_for(cx, "both findings to be sent", |cx| {
+        label(cx, &cb).as_deref() == Some("Sent to the agent")
+            && label(cx, &cc).as_deref() == Some("Sent to the agent")
+    })
+    .await;
+    wait_for(cx, "the agent to receive both", |_| {
+        let r = received();
+        r.contains("Echo B") && r.contains("Echo C")
+    })
+    .await;
+    let got = received();
+    let (ib, ic) = (got.find("- Echo B"), got.find("- Echo C"));
+    if got.matches("- Echo B").count() != 1 || got.matches("- Echo C").count() != 1 || ib >= ic {
+        fail(&format!("findings interleaved or repeated: {got:?}"));
+    }
+    println!("smoke: two accepted findings arrived together, in order, once each");
+
+    // The Session ends: a later accept is never written.
+    fs::write(dir.join("quit"), "").unwrap_or_else(|e| fail(&e.to_string()));
+    wait_for(cx, "the echo Session to end", |cx| {
+        area.read_with(cx, |a, _| {
+            a.sessions()
+                .iter()
+                .any(|s| s.id == sid && s.state == SessionState::Ended)
+        })
+    })
+    .await;
+    let before = received();
+    area.update(cx, |a, acx| a.resolve_card_option(&cd, "accept", acx));
+    wait_for(cx, "the ended-Session reason", |cx| {
+        label(cx, &cd).is_some_and(|l| l.contains("ended") || l.contains("closed"))
+    })
+    .await;
+    cx.background_executor()
+        .timer(Duration::from_millis(2500))
+        .await;
+    if received() != before {
+        fail("text was written to an ended Session");
+    }
+    area.update(cx, |a, acx| a.cancel_delivery(&cd, acx));
+    println!("smoke: accept after the Session ended wrote nothing");
     area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
 }
 

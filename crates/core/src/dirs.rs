@@ -78,6 +78,12 @@ impl Dirs {
         self.data.join("reviews.jsonl")
     }
 
+    /// Accepted findings waiting for or done with delivery (append-only): see
+    /// `docs/FORMATS.md`, "Deliveries".
+    pub fn deliveries_file(&self) -> PathBuf {
+        self.data.join("deliveries.jsonl")
+    }
+
     /// One folder per review run (prompt, schema, raw output): `<review id>/`.
     pub fn reviews_dir(&self) -> PathBuf {
         self.data.join("reviews")

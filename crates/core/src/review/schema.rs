@@ -59,6 +59,15 @@ impl Severity {
         }
     }
 
+    /// Higher is worse.
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::High => 3,
+            Self::Medium => 2,
+            Self::Low => 1,
+        }
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text.trim().to_ascii_lowercase().as_str() {
             "high" => Some(Self::High),

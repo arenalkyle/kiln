@@ -319,7 +319,9 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// (title: first line of the prompt, at most [`TITLE_CHARS`] characters; `discovered_from` the
 /// bound Ticket) and binds the Session to it. Rebinding writes a `session_rebound` log line.
 /// Result cards (8.1): `attach` appends the result to the Working Doc (see [`crate::attach`]),
-/// `dismiss` only records the call.
+/// `dismiss` only records the call. Review finding cards (9.2): `accept` queues the finding for
+/// delivery to the Session's terminal (see [`crate::review::deliver`]), `dismiss` only records the
+/// call and keeps the finding from coming back (see [`crate::review::cards::cards_for`]).
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
@@ -337,6 +339,10 @@ pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Resu
     }
     if crate::result::is_result(&card) && option == "attach" {
         crate::attach::attach_card(ws, dirs, &card)?;
+    }
+    if crate::review::cards::is_finding(&card) && option == "accept" {
+        // Queued before the card is resolved: a failure leaves the card open, a retry queues once.
+        crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&card)?;
     }
     if is_drift(&card) {
         let session = card.session.as_ref().map(|s| s.as_str().to_owned());

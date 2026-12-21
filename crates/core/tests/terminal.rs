@@ -121,3 +121,22 @@ fn spawning_a_missing_program_is_an_error() {
     assert!(r.is_err());
     assert!(svc.is_empty());
 }
+
+#[test]
+fn delivery_facts_tell_a_session_agent_from_a_plain_shell() {
+    use kiln_core::review::deliver::Terminals;
+    let tmp = tempfile::tempdir().unwrap();
+    let svc = TerminalService::with_scrollback(100);
+    let shell = svc.spawn(spec(tmp.path())).unwrap();
+    // A shell run with the Session's env but no program is still a shell.
+    let mut with_env = spec(tmp.path());
+    with_env.env = vec![("KILN_SESSION".into(), "s1".into())];
+    let shell_env = svc.spawn(with_env).unwrap();
+    let f = svc.facts(shell.0, "s1").unwrap();
+    assert!(f.alive && !f.agent && !f.bracketed);
+    assert!(!svc.facts(shell_env.0, "s1").unwrap().agent);
+    assert!(svc.facts(9999, "s1").is_none());
+    assert!(!svc.send(9999, b"x"));
+    svc.close_all();
+    assert!(svc.facts(shell.0, "s1").is_none());
+}

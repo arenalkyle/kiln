@@ -362,7 +362,34 @@ The reviewer returns one JSON object: `{"version":1,"summary":"...","findings":[
 
 `<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir`; `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Closing a review's terminal cancels it: the run ends `failed` with error "cancelled: ...", and the reviewer's whole process tree is killed (the runner records the reviewer's PID in `reviewer.pid`; the reviewing process kills that tree, process group on Unix, `taskkill /T` on Windows). Each run's prompt, schema, `job.json`, `reviewer.pid`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
 
-Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, finding, severity, file, line, title, detail, suggestion, reviewer`). A finding is skipped when an open finding card with the same Ticket, file and title exists, so re-running a review does not duplicate cards. Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
+Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, finding, severity, file, line, title, detail, suggestion, reviewer`). Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
+
+**When a finding counts as new.** A review skips a finding that matches a card already in the card log by Ticket (for a review with no Ticket: by Session), file and title (case-insensitive). A match is an open finding card, or one the user dismissed, unless the new finding is more severe (`high` > `medium` > `low`) than the dismissed one. That keeps dismissed findings gone while a worse reading of the same problem still shows. An accepted finding is not suppressed: it went to the agent, and a later review that still finds it should say so. The same finding in another Ticket, file or (with a changed title) wording is new; there is no expiry.
+
+### Deliveries
+
+`<local app data>/deliveries.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log (bad lines, other versions and an unfinished last line are skipped; the first record of a kind for an ID wins). The ID is the finding card's ID, so a card is delivered at most once. The file is not pruned.
+
+```json
+{"v":1,"ts":"2026-12-21T10:00:00.000Z","type":"queued","id":"<card id>","workspace":"/canonical/workspace","session":"<id>|null","ticket":"kiln-3|null","title":"[high] ...","text":"[high] src/a.rs:7 - Title\ndetail\nSuggestion: ..."}
+{"v":1,"ts":"...","type":"delivered","id":"<card id>","terminal":3}
+{"v":1,"ts":"...","type":"cancelled","id":"<card id>"}
+```
+
+Accepting a finding card (`cards resolve <card> accept`, or Accept in the popover) writes `queued` first and then resolves the card; queuing a card twice is a no-op. `text` is the finding made safe for a terminal: escape sequences (CSI, OSC and other strings, two-character escapes), control characters, invisible and bidi characters removed (tab becomes a space), blank-line runs collapsed, each of title, detail and suggestion and the whole finding capped (1,500 characters). Dismissing queues nothing.
+
+The running Kiln app delivers pending items (it is the only process that owns terminals; the CLI only queues and lists). Target: the card's Session, else (a Ticket-wide review) the Ticket's newest Session that has not ended. All pending items for a Session go out as one paste (at most about 6,000 characters; the rest follows), as `Code review finding(s) for your changes. ...` with numbered findings, written in one write as a bracketed paste (`ESC[200~ ... ESC[201~`) when the terminal enabled that mode, else flattened to one line, followed by Enter. `delivered` is written right after the write (at most once; a crash in between can lose, never repeat, a delivery). Whether to write is decided from the Session record and its hook events (`attention`), checked on every poll (2 s):
+
+| State | Result |
+| --- | --- |
+| Session ended, terminal closed or gone, terminal not the Session's agent (no `KILN_SESSION` match, or a shell), Session started by another Kiln process, no such Session | never written; stays pending with the reason |
+| `starting` (no hook event yet) | waits |
+| permission prompt open (`Notification` of that type, not cleared by a later tool/stop event), or the agent asked a question (input wait while a turn is running) | never written, not even by Send now; pending until it clears |
+| mid-turn (a turn started and no `Stop`) | waits for idle; Send now writes anyway |
+| last event younger than 1 s, or text written within 10 s and no event since | waits |
+| idle (also an idle prompt) | written |
+
+Pending items show on their card ("Not sent yet: <reason>", with Send now when only a busy agent is in the way, and Cancel send); `kiln cards deliveries` lists them. Detection is best effort: it relies on the agent's hook events, which can lag by a moment, and cannot see text the user is typing.
 
 ## Layout files
 

@@ -5,6 +5,7 @@ use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::drift::resolve_card;
+use kiln_core::review::deliver::{Delivery, DeliveryStatus, DeliveryStore};
 use kiln_core::session::workspace_key_of;
 use serde_json::{Value, json};
 
@@ -35,6 +36,21 @@ pub enum CardsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Accepted review findings and whether they reached the agent.
+    Deliveries {
+        /// Include delivered and cancelled ones (default: pending only).
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Give up on a pending delivery of an accepted finding (the card stays resolved).
+    CancelDelivery {
+        /// The finding card's ID or unique prefix.
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Pick one of an open card's options; this carries the decision out.
     Resolve {
         id: String,
@@ -43,6 +59,42 @@ pub enum CardsCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// `{status, queued, at, terminal, session, text}` of a delivery.
+pub fn delivery_json(d: &Delivery) -> Result<Value> {
+    let (status, at, terminal) = match &d.status {
+        DeliveryStatus::Pending => ("pending", None, None),
+        DeliveryStatus::Delivered { at, terminal } => ("delivered", Some(*at), *terminal),
+        DeliveryStatus::Cancelled { at } => ("cancelled", Some(*at), None),
+    };
+    Ok(json!({
+        "card": d.id,
+        "status": status,
+        "queued": stamp(d.queued)?,
+        "at": at.map(stamp).transpose()?,
+        "terminal": terminal,
+        "session": d.session,
+        "ticket": d.ticket,
+        "title": d.title,
+        "text": d.text,
+    }))
+}
+
+fn with_delivery(mut v: Value, c: &Card, deliveries: &[Delivery]) -> Result<Value> {
+    let d = deliveries.iter().find(|d| d.id == c.id);
+    v["delivery"] = d.map(delivery_json).transpose()?.unwrap_or(Value::Null);
+    Ok(v)
+}
+
+fn delivery_label(d: &Delivery) -> String {
+    match &d.status {
+        DeliveryStatus::Pending => {
+            "pending (sent by the running Kiln app when the agent is idle)".into()
+        }
+        DeliveryStatus::Delivered { .. } => "delivered".into(),
+        DeliveryStatus::Cancelled { .. } => "cancelled".into(),
+    }
 }
 
 pub fn card_json(c: &Card) -> Result<Value> {
@@ -69,6 +121,7 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let key = workspace_key_of(&s.ws);
     let store = CardStore::new(dirs.cards_file());
+    let deliveries = DeliveryStore::for_dirs(dirs);
     match cmd {
         CardsCmd::List {
             all,
@@ -92,9 +145,10 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 })
                 .collect();
             if json {
+                let ds = deliveries.load()?;
                 let items = cards
                     .iter()
-                    .map(|c| card_json(c))
+                    .map(|c| with_delivery(card_json(c)?, c, &ds))
                     .collect::<Result<Vec<_>>>()?;
                 return print_json(&json!({ "cards": items }));
             }
@@ -116,8 +170,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
         CardsCmd::Show { id, json } => {
             let log = store.load()?;
             let c = log.find(&id)?;
+            let ds = deliveries.load()?;
             if json {
-                return print_json(&card_json(c)?);
+                return print_json(&with_delivery(card_json(c)?, c, &ds)?);
             }
             println!("{}  {}", c.id, c.title);
             println!("kind:     {}", c.kind.as_str());
@@ -132,6 +187,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 Some(r) => println!("resolved: {} ({})", r.option_key, stamp(r.at)?),
                 None => println!("resolved: no"),
             }
+            if let Some(d) = ds.iter().find(|d| d.id == c.id) {
+                println!("delivery: {}", delivery_label(d));
+            }
             if !c.body_md.is_empty() {
                 println!("\n{}", c.body_md);
             }
@@ -142,10 +200,43 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
         }
         CardsCmd::Resolve { id, option, json } => {
             let c = resolve_card(&s.ws, dirs, &id, &option)?;
+            let ds = deliveries.load()?;
             if json {
-                return print_json(&card_json(&c)?);
+                return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
             }
             println!("resolved {}: {option}", c.id);
+            if let Some(d) = ds.iter().find(|d| d.id == c.id) {
+                println!("delivery: {}", delivery_label(d));
+            }
+            Ok(())
+        }
+        CardsCmd::Deliveries { all, json } => {
+            let key = workspace_key_of(&s.ws);
+            let ds: Vec<Delivery> = deliveries
+                .load()?
+                .into_iter()
+                .filter(|d| d.workspace == key && (all || d.is_pending()))
+                .collect();
+            if json {
+                let items = ds.iter().map(delivery_json).collect::<Result<Vec<_>>>()?;
+                return print_json(&json!({ "deliveries": items }));
+            }
+            for d in &ds {
+                println!(
+                    "{:<20} {:<10} {}",
+                    d.id,
+                    delivery_label(d).split(' ').next().unwrap_or(""),
+                    d.title
+                );
+            }
+            Ok(())
+        }
+        CardsCmd::CancelDelivery { id, json } => {
+            let d = deliveries.cancel(&id)?;
+            if json {
+                return print_json(&delivery_json(&d)?);
+            }
+            println!("cancelled the delivery of {}", d.id);
             Ok(())
         }
     }

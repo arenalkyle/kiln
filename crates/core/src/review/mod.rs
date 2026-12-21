@@ -4,6 +4,7 @@
 
 pub mod cards;
 pub mod command;
+pub mod deliver;
 pub mod exec;
 pub mod extract;
 pub mod fake;

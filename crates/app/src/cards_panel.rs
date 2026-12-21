@@ -44,6 +44,10 @@ pub enum CardCmd {
     Escape(String),
     /// Jump to the card's Session tab or Ticket.
     Open(String),
+    /// Send an accepted finding now, without waiting for an idle agent.
+    SendNow(String),
+    /// Give up on sending an accepted finding.
+    CancelDelivery(String),
 }
 
 /// Handler type of [`render_card`]: one entry point for everything a card can ask for.
@@ -164,6 +168,16 @@ pub fn render_card<V: 'static>(
         );
     }
 
+    if let Some(d) = &v.delivery {
+        card = card.child(
+            div()
+                .id(SharedString::from(format!("card-delivery-{}", v.id)))
+                .text_xs()
+                .text_color(if d.sent { theme.success } else { theme.warning })
+                .child(d.label.clone()),
+        );
+    }
+
     // Buttons.
     let mut row = div().flex().flex_wrap().items_center().gap_1();
     if v.expandable {
@@ -211,6 +225,35 @@ pub fn render_card<V: 'static>(
                     move |this, _: &ClickEvent, w, cx| on(this, CardCmd::Open(id.clone()), w, cx)
                 })),
         );
+    }
+    if let Some(d) = &v.delivery {
+        if d.can_send_now {
+            row = row.child(
+                Button::new(SharedString::from(format!("card-send-{}", v.id)))
+                    .xsmall()
+                    .label("Send now")
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _: &ClickEvent, w, cx| {
+                            on(this, CardCmd::SendNow(id.clone()), w, cx)
+                        }
+                    })),
+            );
+        }
+        if d.can_cancel {
+            row = row.child(
+                Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
+                    .xsmall()
+                    .ghost()
+                    .label("Cancel send")
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _: &ClickEvent, w, cx| {
+                            on(this, CardCmd::CancelDelivery(id.clone()), w, cx)
+                        }
+                    })),
+            );
+        }
     }
     if let Some(done) = &v.resolved {
         row = row.child(
@@ -262,7 +305,11 @@ impl CardsPanel {
         let now = OffsetDateTime::now_utc();
         visible(a.cards(), &self.state, a.detail_ticket())
             .iter()
-            .map(|c| card_view(c, self.state.expanded.contains(&c.id), now))
+            .map(|c| {
+                let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
+                v.delivery = a.delivery_view(&c.id);
+                v
+            })
             .collect()
     }
 
@@ -287,6 +334,10 @@ impl CardsPanel {
             CardCmd::Option { id, key } => {
                 self.area
                     .update(cx, |a, acx| a.resolve_card_option(&id, &key, acx));
+            }
+            CardCmd::SendNow(id) => self.area.update(cx, |a, acx| a.send_delivery_now(&id, acx)),
+            CardCmd::CancelDelivery(id) => {
+                self.area.update(cx, |a, acx| a.cancel_delivery(&id, acx));
             }
             CardCmd::ToggleExpand(id) => self.state.toggle_expanded(&id),
             CardCmd::Escape(id) => {
@@ -384,7 +435,8 @@ impl Render for CardsPanel {
             ));
         }
         for c in &shown {
-            let view = card_view(c, self.state.expanded.contains(&c.id), now);
+            let mut view = card_view(c, self.state.expanded.contains(&c.id), now);
+            view.delivery = self.area.read(cx).delivery_view(&c.id);
             let focus = self
                 .card_focus
                 .get(&c.id)

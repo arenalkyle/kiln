@@ -401,3 +401,26 @@ Neither CLI was available when this was built; defaults come from their docs, te
 | 5 Re-run | | | |
 | 6 Timeout | | | |
 | 7 Spaces | | | |
+
+## 9.2 Accept and dismiss
+
+Needs a real Claude Code Session (Settings agent command `claude`) with a reviewed diff: run Review in the diff panel (or `kiln review <session>`), then open the cards popover. Tests use a fake agent; the real TUI is unchecked.
+
+1. **Idle.** The agent has finished its turn and sits at its prompt. Accept a finding: within about 3 s the finding appears in Claude Code's input as one pasted block (not typed key by key, no stray escape characters) and is submitted; the card says "Sent to the agent". Claude Code starts a turn on it.
+2. **Mid-turn.** Give the agent a long task, then Accept while it works: nothing is typed; the card says "the agent is working; sent when it is idle" with Send now. It is sent after the turn ends (or immediately with Send now, as a queued message; check that does not disturb the running turn).
+3. **Permission prompt.** Make the agent ask for a permission (for example a shell command), then Accept: nothing is typed, the prompt is not answered or dismissed, the card says "waits at a permission prompt; not sent" and has no Send now. After you answer the prompt, the finding is sent.
+4. **Several.** Accept three findings quickly (and double-click one): one paste with the three numbered, in order, each once.
+5. **Dismiss.** Dismiss a finding: nothing reaches the terminal; run Review again: it does not return (unless it is now more severe).
+6. **Ended / closed.** Close the Session's tab (or `/exit`), then Accept: nothing is written anywhere (check a plain shell tab too), the card says why and Cancel send removes it. `kiln cards deliveries --json` agrees.
+
+### 9.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Idle | | | |
+| 2 Mid-turn | | | |
+| 3 Permission prompt | | | |
+| 4 Several | | | |
+| 5 Dismiss | | | |
+| 6 Ended / closed | | | |
+

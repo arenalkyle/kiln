@@ -31,6 +31,7 @@ use kiln_core::layout::{
     Axis, DiffTarget, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab,
     TabSpec, WindowRect,
 };
+use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
     Binding, PreparedSession, SessionId, SessionRecord, StartOptions, default_hook_path,
@@ -300,6 +301,10 @@ pub struct TerminalArea {
     ticker: Arc<Mutex<TickerState>>,
     /// Open Decision cards seen by the last poll (`None` before the first one).
     decisions_seen: Option<HashSet<String>>,
+    /// Accepted findings and why the pending ones are not sent yet (9.2).
+    deliveries: Vec<Delivery>,
+    delivery_verdicts: HashMap<String, Verdict>,
+    delivery_pump: deliver::Pump,
     /// The Decision badge is highlighted until then.
     decision_flash_until: Option<Instant>,
     name: Entity<InputState>,
@@ -418,6 +423,7 @@ struct PollResult {
     git: HashMap<String, (GitInfo, Instant)>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    deliveries: Vec<Delivery>,
 }
 
 impl PollJob {
@@ -485,6 +491,9 @@ impl PollJob {
             git,
             attention,
             usage,
+            deliveries: DeliveryStore::for_dirs(&self.dirs)
+                .load()
+                .unwrap_or_default(),
         })
     }
 }
@@ -546,6 +555,9 @@ impl TerminalArea {
             usage: UsageReport::default(),
             ticker: Arc::default(),
             decisions_seen: None,
+            deliveries: Vec::new(),
+            delivery_verdicts: HashMap::new(),
+            delivery_pump: deliver::Pump::default(),
             decision_flash_until: None,
             name,
             notice: None,
@@ -652,9 +664,92 @@ impl TerminalArea {
                 changed = true;
             }
         }
+        self.deliveries = result.deliveries;
+        changed |= self.pump_deliveries(None);
         if changed {
             cx.notify();
         }
+    }
+
+    /// Sends accepted findings whose Session is ready for them (see [`deliver`]). `force` is a
+    /// delivery the user asked to send now. True when something changed on screen.
+    fn pump_deliveries(&mut self, force: Option<&str>) -> bool {
+        if !self.deliveries.iter().any(Delivery::is_pending) && self.delivery_verdicts.is_empty() {
+            return false;
+        }
+        let mut pump = std::mem::take(&mut self.delivery_pump);
+        let report = pump.run(
+            &deliver::Env {
+                dirs: &self.dirs,
+                sessions: &self.sessions,
+                attention: &self.attention,
+                own_pid: std::process::id(),
+                now: OffsetDateTime::now_utc(),
+            },
+            &self.service,
+            force,
+        );
+        self.delivery_pump = pump;
+        match report {
+            Ok(r) => {
+                if !r.sent.is_empty() {
+                    let n: usize = r.sent.iter().map(|s| s.ids.len()).sum();
+                    self.notice = Some(format!(
+                        "Sent {n} accepted finding{} to the agent.",
+                        if n == 1 { "" } else { "s" }
+                    ));
+                    self.deliveries = DeliveryStore::for_dirs(&self.dirs)
+                        .load()
+                        .unwrap_or_default();
+                }
+                let changed = !r.sent.is_empty() || r.pending != self.delivery_verdicts;
+                self.delivery_verdicts = r.pending;
+                changed
+            }
+            Err(e) => {
+                self.notice = Some(format!("Could not send accepted findings: {e}"));
+                true
+            }
+        }
+    }
+
+    /// What the card of an accepted finding shows about its delivery.
+    pub fn delivery_view(&self, card: &str) -> Option<crate::cards_model::DeliveryView> {
+        let d = self.deliveries.iter().find(|d| d.id == card)?;
+        Some(crate::cards_model::delivery_view(
+            d,
+            self.delivery_verdicts.get(card).copied(),
+        ))
+    }
+
+    /// "Send now": tries the delivery at once, skipping the wait for an idle agent (never a
+    /// permission prompt, a question, a shell or an ended Session).
+    pub fn send_delivery_now(&mut self, card: &str, cx: &mut Context<Self>) {
+        self.pump_deliveries(Some(card));
+        let still = self.delivery_verdicts.get(card).copied();
+        if let Some(v) = still
+            && !self
+                .deliveries
+                .iter()
+                .any(|d| d.id == card && !d.is_pending())
+        {
+            self.notice = Some(format!("Not sent: {}.", v.label()));
+        }
+        cx.notify();
+    }
+
+    /// Gives up on a pending delivery.
+    pub fn cancel_delivery(&mut self, card: &str, cx: &mut Context<Self>) {
+        match DeliveryStore::for_dirs(&self.dirs).cancel(card) {
+            Ok(_) => {
+                self.deliveries = DeliveryStore::for_dirs(&self.dirs)
+                    .load()
+                    .unwrap_or_default();
+                self.delivery_verdicts.remove(card);
+            }
+            Err(e) => self.notice = Some(format!("Could not cancel the delivery: {e}")),
+        }
+        cx.notify();
     }
 
     /// Every Session in the index as of the last poll (all Workspaces).
@@ -962,11 +1057,20 @@ impl TerminalArea {
         };
         match resolve_card(&ws, &self.dirs, id, option) {
             Ok(done) => {
+                let accepted = option == "accept" && kiln_core::review::cards::is_finding(&done);
                 if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
                     c.resolved = done.resolved;
                 }
-                self.notice =
-                    (option == "attach").then(|| "Result attached to the Working Doc.".to_owned());
+                self.notice = match option {
+                    "attach" => Some("Result attached to the Working Doc.".to_owned()),
+                    _ if accepted => {
+                        Some("Accepted: sent to the agent when it is idle.".to_owned())
+                    }
+                    _ => None,
+                };
+                self.deliveries = DeliveryStore::for_dirs(&self.dirs)
+                    .load()
+                    .unwrap_or_default();
             }
             Err(e) => self.notice = Some(format!("Could not resolve the card: {e}")),
         }

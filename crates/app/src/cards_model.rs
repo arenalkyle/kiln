@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use kiln_core::cards::{Card, CardKind, CardOption};
 use kiln_core::drift::short_id;
+use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::time::OffsetDateTime;
 
 /// Info cards show this much of the body until expanded.
@@ -225,6 +226,46 @@ pub struct CardView {
     pub resolved: Option<String>,
     /// "Open" has somewhere to go.
     pub can_open: bool,
+    /// Where an accepted review finding is on its way to the agent.
+    pub delivery: Option<DeliveryView>,
+}
+
+/// An accepted finding's delivery as the card shows it (9.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryView {
+    pub sent: bool,
+    pub label: String,
+    /// "Send now" is offered: pending, and the only thing in the way is that the agent is busy.
+    pub can_send_now: bool,
+    /// "Cancel send" is offered: pending.
+    pub can_cancel: bool,
+}
+
+/// The view of a delivery; `verdict` is the pump's latest answer for a pending one.
+pub fn delivery_view(d: &Delivery, verdict: Option<Verdict>) -> DeliveryView {
+    match &d.status {
+        DeliveryStatus::Delivered { .. } => DeliveryView {
+            sent: true,
+            label: "Sent to the agent".into(),
+            can_send_now: false,
+            can_cancel: false,
+        },
+        DeliveryStatus::Cancelled { .. } => DeliveryView {
+            sent: false,
+            label: "Not sent (cancelled)".into(),
+            can_send_now: false,
+            can_cancel: false,
+        },
+        DeliveryStatus::Pending => DeliveryView {
+            sent: false,
+            label: match verdict {
+                Some(v) => format!("Not sent yet: {}", v.label()),
+                None => "Not sent yet: queued".into(),
+            },
+            can_send_now: verdict.is_some_and(Verdict::forceable),
+            can_cancel: true,
+        },
+    }
 }
 
 /// The view of `card`. Info cards condense to [`INFO_LINES`] lines, Decision cards to
@@ -268,6 +309,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             .map(|o| o.key.clone()),
         resolved: card.resolved.as_ref().map(|r| r.option_key.clone()),
         can_open: card.session.is_some() || card.ticket.is_some(),
+        delivery: None,
     }
 }
 
@@ -276,6 +318,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
 mod tests {
     use super::*;
     use kiln_core::cards::Resolution;
+    use kiln_core::review::deliver::{Block, Wait};
     use kiln_core::session::SessionId;
 
     fn at(secs: i64) -> OffsetDateTime {
@@ -468,5 +511,42 @@ mod tests {
         assert!(v.options.is_empty());
         assert_eq!(v.primary, None);
         assert_eq!(v.resolved.as_deref(), Some("keep"));
+    }
+
+    #[test]
+    fn a_delivery_view_says_what_is_in_the_way_and_what_the_user_may_do() {
+        let at = at(0);
+        let mut d = Delivery {
+            id: "c1".into(),
+            queued: at,
+            workspace: "/w".into(),
+            session: None,
+            ticket: None,
+            title: String::new(),
+            text: String::new(),
+            status: DeliveryStatus::Pending,
+        };
+        let v = delivery_view(&d, None);
+        assert_eq!(v.label, "Not sent yet: queued");
+        assert!(v.can_cancel && !v.can_send_now);
+        let busy = delivery_view(&d, Some(Verdict::Wait(Wait::MidTurn)));
+        assert!(busy.label.contains("working") && busy.can_send_now && busy.can_cancel);
+        for v in [
+            Verdict::Wait(Wait::Permission),
+            Verdict::Wait(Wait::Question),
+            Verdict::Blocked(Block::Ended),
+            Verdict::Blocked(Block::NotAgent),
+        ] {
+            let view = delivery_view(&d, Some(v));
+            assert!(!view.can_send_now && view.can_cancel && !view.sent, "{v:?}");
+        }
+        d.status = DeliveryStatus::Delivered {
+            at,
+            terminal: Some(1),
+        };
+        let done = delivery_view(&d, None);
+        assert!(done.sent && !done.can_cancel && done.label == "Sent to the agent");
+        d.status = DeliveryStatus::Cancelled { at };
+        assert!(!delivery_view(&d, None).sent);
     }
 }

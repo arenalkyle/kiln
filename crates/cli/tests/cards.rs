@@ -248,3 +248,59 @@ fn result_cards_toggle_list_filters_result_and_attach() {
     assert_eq!(again["already"], true);
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
 }
+
+/// An open review finding card on `S` (written to the cards file like the reviewer does).
+fn finding_card(e: &Env, title: &str) -> String {
+    use kiln_core::cards::{Card, CardKind, CardOption, CardStore};
+    let mut c = Card::new(CardKind::Decision, title, workspace_key_of(&e.ws));
+    c.session = kiln_core::session::SessionId::parse(S).ok();
+    c.options = ["accept", "dismiss"]
+        .iter()
+        .map(|k| CardOption {
+            key: (*k).into(),
+            label: (*k).into(),
+        })
+        .collect();
+    c.meta = serde_json::json!({"type":"review_finding","severity":"high","file":"a.rs",
+        "line":2,"title":title,"detail":"d\u{1b}[31m","suggestion":null});
+    CardStore::new(e.dirs.cards_file())
+        .append_created(&c)
+        .unwrap();
+    c.id
+}
+
+#[test]
+fn accepting_a_finding_queues_a_delivery_and_dismissing_does_not() {
+    let e = env();
+    let a = finding_card(&e, "Bug A");
+    let b = finding_card(&e, "Bug B");
+    let v = json(&kiln(
+        &e,
+        &["cards", "resolve", &a[..12], "accept", "--json"],
+    ));
+    assert_eq!(v["resolved"]["option"], "accept");
+    assert_eq!(v["delivery"]["status"], "pending");
+    assert_eq!(v["delivery"]["session"], S);
+    assert!(!v["delivery"]["text"].as_str().unwrap().contains('\u{1b}'));
+    // A second accept fails and queues nothing more.
+    assert!(
+        !kiln(&e, &["cards", "resolve", &a, "accept"])
+            .status
+            .success()
+    );
+    let v = json(&kiln(&e, &["cards", "resolve", &b, "dismiss", "--json"]));
+    assert!(v["delivery"].is_null());
+    let list = json(&kiln(&e, &["cards", "deliveries", "--json"]));
+    assert_eq!(list["deliveries"].as_array().unwrap().len(), 1);
+    assert_eq!(list["deliveries"][0]["card"], a);
+    let shown = json(&kiln(&e, &["cards", "show", &a, "--json"]));
+    assert_eq!(shown["delivery"]["status"], "pending");
+    // Cancel it.
+    let c = json(&kiln(&e, &["cards", "cancel-delivery", &a, "--json"]));
+    assert_eq!(c["status"], "cancelled");
+    let pending = json(&kiln(&e, &["cards", "deliveries", "--json"]));
+    assert!(pending["deliveries"].as_array().unwrap().is_empty());
+    let all = json(&kiln(&e, &["cards", "deliveries", "--all", "--json"]));
+    assert_eq!(all["deliveries"].as_array().unwrap().len(), 1);
+    assert!(!kiln(&e, &["cards", "cancel-delivery", &a]).status.success());
+}
