@@ -315,3 +315,50 @@ fn watcher_updates_the_index_after_file_changes() {
         service.index().resolve(&created.id.to_string()).is_ok()
     });
 }
+
+/// The app opens the index from several threads at once, and the CLI beside it. Creating it must
+/// not delete or recreate files another connection has open: on macOS and Linux that truncates the
+/// mapped `-shm` file and kills the process with SIGBUS.
+#[test]
+fn many_threads_can_create_and_use_a_new_index_at_once() {
+    for _ in 0..40 {
+        let env = Env::new();
+        env.write("kiln-1.md", &ticket_text("kiln-1", "Not Started", T0, ""));
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    let mut index = Index::open(&env.ws, &env.dirs).unwrap();
+                    index.sync().unwrap();
+                    assert_eq!(index.resolve("kiln-1").unwrap().title, "Ticket kiln-1");
+                });
+            }
+        });
+    }
+}
+
+/// A rebuild (here: another schema version, as from an older or newer Kiln) happens in place, so
+/// connections that are already open keep working on the same database.
+#[test]
+fn a_rebuild_under_an_open_connection_keeps_the_same_database() {
+    let env = Env::new();
+    env.write("kiln-1.md", &ticket_text("kiln-1", "Not Started", T0, ""));
+    let mut first = Index::open(&env.ws, &env.dirs).unwrap();
+    first.sync().unwrap();
+    rusqlite::Connection::open(index_path(&env.ws, &env.dirs))
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
+            [(SCHEMA_VERSION + 1).to_string()],
+        )
+        .unwrap();
+
+    let mut second = Index::open(&env.ws, &env.dirs).unwrap();
+    assert!(second.list(&ListQuery::default()).unwrap().is_empty());
+    assert_eq!(second.sync().unwrap().added, 1);
+    // The first connection sees what the second one wrote.
+    env.write("kiln-2.md", &ticket_text("kiln-2", "Not Started", T0, ""));
+    assert_eq!(second.sync().unwrap().added, 1);
+    assert_eq!(first.resolve("kiln-2").unwrap().title, "Ticket kiln-2");
+}
