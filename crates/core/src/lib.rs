@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod attach;
+pub mod attention;
 pub mod cards;
 pub mod dirs;
 pub mod drift;
@@ -21,6 +22,7 @@ pub mod terminal;
 pub mod ticket;
 pub mod ticket_prefs;
 pub mod ui_state;
+pub mod usage;
 pub mod validate;
 pub mod windows;
 pub mod workdoc;

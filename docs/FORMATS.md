@@ -228,7 +228,7 @@ Hook line, written by `kiln-hook` (one `write` of one whole line):
 - `ts`: RFC 3339 UTC with milliseconds. `session`: the `KILN_SESSION` ID.
 - `payload`: the Claude Code hook JSON, verbatim apart from whitespace outside strings (so the line stays one line). If stdin is not a JSON object (it must start with `{`, end with `}`, balance brackets and close its strings) it is stored as a JSON string. A payload of 4 MiB or more is replaced by `{"kiln_truncated":true,"bytes":N}`. Empty stdin writes nothing.
 - Without `KILN_SESSION` or `KILN_DATA_DIR`, or with an unsafe session ID, the hook does nothing. Failures to write are swallowed (best effort: one line in `<data>/hook-errors.log`).
-- Event type comes from `hook_event_name`: `SessionStart`, `UserPromptSubmit` (`prompt`), `PreToolUse` (`tool_name`, `tool_input`), `PostToolUse` (also `tool_response`, summarised to 200 characters), `Notification` (`message`), `Stop`, `SubagentStop`, `SessionEnd` (`reason`); anything else is an unknown event, kept raw. An event is tagged sub-agent when the type is `SubagentStop` or the payload has a non-null `agent_id`, `subagent_id` or `parent_tool_use_id`, or `is_sidechain: true`.
+- Event type comes from `hook_event_name`: `SessionStart`, `UserPromptSubmit` (`prompt`), `PreToolUse` (`tool_name`, `tool_input`), `PostToolUse` (also `tool_response`, summarised to 200 characters), `Notification` (`message`, and `notification_type` when present, e.g. `permission_prompt`, `idle_prompt`), `Stop`, `SubagentStop`, `SessionEnd` (`reason`); anything else is an unknown event, kept raw. An event is tagged sub-agent when the type is `SubagentStop` or the payload has a non-null `agent_id`, `subagent_id` or `parent_tool_use_id`, or `is_sidechain: true`.
 
 Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload`:
 
@@ -421,3 +421,25 @@ Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
 - `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.
+
+## Usage file
+
+`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads), so startup does not read them again. It is derived: deleting it only costs a re-read of the transcripts of Sessions from the last 7 days. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
+
+```json
+{
+  "v": 1,
+  "transcripts": {
+    "/home/u/.claude/projects/p/abc.jsonl": {
+      "session": "01a297f1437c943970f2",
+      "offset": 48213,
+      "samples": [[1797847200, 100, 20, 0, 1000, "msg_01|req_01"]]
+    }
+  }
+}
+```
+
+- `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty and is replaced by the next write.
+- Key: the transcript path as the hook payload gave it. `session`: the Kiln Session ID it was seen in. `offset`: the byte offset after the last whole line read; the next read resumes there, and a transcript that got shorter is read again from the start.
+- `samples`: one per assistant message of the last 7 days, `[unix seconds, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, key]`. `key` is `message.id`, `|`, `requestId` (either part may be empty) or `null` when the line had neither. A message written more than once (streaming) is one sample holding the largest value of each count. Lines that are not assistant messages with `usage` and a `timestamp` are skipped.
+- Periods: today (since 00:00 UTC), the current 5-hour window (it starts at the first message after the previous window ended and is empty once five hours have passed with no message) and the last 7 days. All four counts are added, so `total` includes cache reads. Kiln shows no cost and no plan limit.

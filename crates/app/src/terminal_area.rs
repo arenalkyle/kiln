@@ -12,6 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use gpui::{
@@ -20,6 +21,7 @@ use gpui::{
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
+use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::drift::resolve_card;
 use kiln_core::git::{shared, worktree};
@@ -36,6 +38,8 @@ use kiln_core::session::{
 };
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
 use kiln_core::ticket::{Ticket, ensure_external_stub};
+use kiln_core::time::OffsetDateTime;
+use kiln_core::usage::{UsageReport, UsageStore};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
@@ -45,6 +49,7 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::terminal_view::{TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
+use crate::ticker_model::{self, TickerInput, TickerItem};
 
 actions!(
     kiln_terminal,
@@ -288,6 +293,15 @@ pub struct TerminalArea {
     /// Every Session in the index, as of the last poll.
     sessions: Vec<SessionRecord>,
     cards_open: bool,
+    /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
+    attention: HashMap<String, SessionAttention>,
+    usage: UsageReport,
+    /// Shared with the poll thread, which reads the logs and transcripts.
+    ticker: Arc<Mutex<TickerState>>,
+    /// Open Decision cards seen by the last poll (`None` before the first one).
+    decisions_seen: Option<HashSet<String>>,
+    /// The Decision badge is highlighted until then.
+    decision_flash_until: Option<Instant>,
     name: Entity<InputState>,
     saved_names: Vec<String>,
     notice: Option<String>,
@@ -323,6 +337,62 @@ fn recent_cards(store: &CardStore, key: &str) -> kiln_core::Result<Vec<Card>> {
     Ok(mine)
 }
 
+/// Session logs and transcripts as read so far (see [`kiln_core::attention`], [`kiln_core::usage`]).
+#[derive(Default)]
+struct TickerState {
+    attention: AttentionCache,
+    /// Loaded from `usage.json` by the first poll.
+    usage: Option<UsageStore>,
+    unsaved: bool,
+    saved_at: Option<Instant>,
+}
+
+/// `usage.json` is written at most this often (and when Kiln quits).
+const USAGE_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn lock(state: &Mutex<TickerState>) -> MutexGuard<'_, TickerState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl TickerState {
+    /// Reads the new log lines and transcript lines of the recent Sessions and returns what the
+    /// Ticker needs: each Session's state and the usage totals.
+    fn update(
+        &mut self,
+        dirs: &Dirs,
+        sessions: &[SessionRecord],
+        now: OffsetDateTime,
+    ) -> (HashMap<String, SessionAttention>, UsageReport) {
+        self.attention.refresh(dirs, sessions, now);
+        let states = self.attention.states();
+        let store = self
+            .usage
+            .get_or_insert_with(|| UsageStore::load(&dirs.usage_file()));
+        self.unsaved |= store.refresh_all(&states);
+        store.prune(now);
+        let due = self
+            .saved_at
+            .is_none_or(|at| at.elapsed() >= USAGE_SAVE_EVERY);
+        if self.unsaved && due {
+            // A cache: failing to write it only costs a re-read at the next start.
+            let _ = store.save(&dirs.usage_file());
+            self.unsaved = false;
+            self.saved_at = Some(Instant::now());
+        }
+        (states, store.report(now))
+    }
+
+    fn save(&mut self, dirs: &Dirs) {
+        if let (true, Some(store)) = (self.unsaved, &self.usage) {
+            let _ = store.save(&dirs.usage_file());
+            self.unsaved = false;
+        }
+    }
+}
+
+/// How long the Decision badge stays highlighted after a new Decision card arrived.
+const DECISION_FLASH: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// How often Session events are read.
 const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -335,6 +405,7 @@ struct PollJob {
     git: HashMap<String, (GitInfo, Instant)>,
     /// Prune snapshots of Sessions older than this many days first (once per start).
     prune_days: Option<u32>,
+    ticker: Arc<Mutex<TickerState>>,
 }
 
 struct PollResult {
@@ -345,6 +416,8 @@ struct PollResult {
     labels: HashMap<u64, String>,
     titles: HashMap<String, String>,
     git: HashMap<String, (GitInfo, Instant)>,
+    attention: HashMap<String, SessionAttention>,
+    usage: UsageReport,
 }
 
 impl PollJob {
@@ -365,6 +438,8 @@ impl PollJob {
             .ok()?;
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
+        let (attention, usage) =
+            lock(&self.ticker).update(&self.dirs, &sessions, OffsetDateTime::now_utc());
         let labels = sessions
             .iter()
             .filter(|s| s.pid.is_none_or(|p| p == own))
@@ -408,6 +483,8 @@ impl PollJob {
             labels,
             titles,
             git,
+            attention,
+            usage,
         })
     }
 }
@@ -423,6 +500,7 @@ impl TerminalArea {
         let service = TerminalService::new();
         let quit = cx.on_app_quit(|this: &mut Self, _| {
             this.save_last();
+            this.save_usage();
             this.service.close_all();
             std::future::ready(())
         });
@@ -464,6 +542,11 @@ impl TerminalArea {
             detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
+            attention: HashMap::new(),
+            usage: UsageReport::default(),
+            ticker: Arc::default(),
+            decisions_seen: None,
+            decision_flash_until: None,
             name,
             notice: None,
             handles: HashMap::new(),
@@ -517,6 +600,7 @@ impl TerminalArea {
             settings,
             live: self.service.ids().iter().map(|t| t.0).collect(),
             git: self.git.clone(),
+            ticker: Arc::clone(&self.ticker),
         })
     }
 
@@ -531,6 +615,26 @@ impl TerminalArea {
         if result.tickets_changed {
             cx.emit(AreaEvent::TicketsChanged);
         }
+        let open: HashSet<String> = ticker_model::open_decision_ids(&self.cards)
+            .into_iter()
+            .collect();
+        if self
+            .decisions_seen
+            .as_ref()
+            .is_some_and(|seen| open.iter().any(|id| !seen.contains(id)))
+        {
+            self.decision_flash_until = Some(Instant::now() + DECISION_FLASH);
+        }
+        self.decisions_seen = Some(open);
+        // `now` moves on every poll; the rest is what changed.
+        changed |= result.attention != self.attention
+            || (
+                result.usage.total,
+                result.usage.window,
+                &result.usage.sessions,
+            ) != (self.usage.total, self.usage.window, &self.usage.sessions);
+        self.attention = result.attention;
+        self.usage = result.usage;
         changed |= result.titles != self.titles
             || result.git.len() != self.git.len()
             || result
@@ -581,6 +685,27 @@ impl TerminalArea {
             &git,
             &shared::warned_sessions(&self.cards),
         )
+    }
+
+    /// The Ticker's items now (see [`ticker_model::build`]).
+    pub fn ticker_items(&self) -> Vec<TickerItem> {
+        let chips = self.chips();
+        ticker_model::build(&TickerInput {
+            chips: &chips,
+            sessions: &self.sessions,
+            attention: &self.attention,
+            cards: &self.cards,
+            usage: &self.usage,
+            now: OffsetDateTime::now_utc(),
+            flash_decisions: self
+                .decision_flash_until
+                .is_some_and(|until| Instant::now() < until),
+        })
+    }
+
+    /// Writes `usage.json` when it has unsaved changes.
+    fn save_usage(&self) {
+        lock(&self.ticker).save(&self.dirs);
     }
 
     pub fn expanded_chip(&self) -> Option<&str> {

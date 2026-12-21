@@ -5,6 +5,7 @@ mod cards;
 mod git;
 mod sessions;
 mod tickets;
+mod usage;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -77,6 +78,8 @@ enum Command {
     Diff(git::DiffArgs),
     /// What a Session read, edited, created, searched and ran.
     Activity(activity::ActivityArgs),
+    /// Token usage of agent Sessions: today, the current 5-hour window and the last 7 days.
+    Usage(usage::UsageArgs),
     /// Git housekeeping.
     Git {
         #[command(subcommand)]
@@ -203,6 +206,10 @@ fn run(cli: Cli) -> Result<()> {
         Command::Activity(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             activity::run(&mut session, &dirs, args)?;
+        }
+        Command::Usage(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            usage::run(&mut session, &dirs, args)?;
         }
         Command::Git { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;

@@ -1,0 +1,431 @@
+//! Token usage of agent Sessions (8.2 Ticker), read from Claude Code transcripts (the
+//! `transcript_path` of the hook payloads). Every assistant line carries `message.usage`; its four
+//! token counts are summed, deduplicated by message (a streamed message is written several times).
+//! Transcripts are read incrementally by byte offset and kept as small samples in
+//! `<data>/usage.json` (docs/FORMATS.md, "Usage file"), so startup does not re-read them.
+//!
+//! Totals are for today (UTC), the current 5-hour window (it starts at the first message after
+//! the previous window ended) and the last 7 days. No cost and no plan limits: Kiln does not know
+//! the user's plan.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
+use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
+
+use crate::attention::SessionAttention;
+use crate::error::{Error, Result};
+use crate::settings::write_atomic;
+
+/// Current `usage.json` format version.
+pub const USAGE_VERSION: u64 = 1;
+/// Length of the rolling usage window.
+pub const WINDOW_HOURS: i64 = 5;
+/// How far back samples are kept.
+pub const WEEK_DAYS: i64 = 7;
+
+/// The four counts of a message's `usage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_creation: u64,
+    pub cache_read: u64,
+}
+
+impl Tokens {
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_creation + self.cache_read
+    }
+
+    fn add(&mut self, o: &Self) {
+        self.input += o.input;
+        self.output += o.output;
+        self.cache_creation += o.cache_creation;
+        self.cache_read += o.cache_read;
+    }
+
+    /// Field-wise maximum: a streamed message's later lines only ever grow.
+    fn max(&mut self, o: &Self) {
+        self.input = self.input.max(o.input);
+        self.output = self.output.max(o.output);
+        self.cache_creation = self.cache_creation.max(o.cache_creation);
+        self.cache_read = self.cache_read.max(o.cache_read);
+    }
+}
+
+/// `999`, `1.5k`, `12k`, `1.3M`, `450M`: a token count in a few characters.
+pub fn format_tokens(n: u64) -> String {
+    fn trim(x: f64, decimals: bool) -> String {
+        let text = if decimals {
+            format!("{x:.1}")
+        } else {
+            format!("{x:.0}")
+        };
+        text.strip_suffix(".0").map_or(text.clone(), str::to_owned)
+    }
+    // Lossless for any realistic count; this is display only.
+    #[allow(clippy::cast_precision_loss)]
+    let f = n as f64;
+    if n < 1000 {
+        n.to_string()
+    } else if f < 999_500.0 {
+        format!("{}k", trim(f / 1000.0, f < 9_950.0))
+    } else if f < 999_500_000.0 {
+        format!("{}M", trim(f / 1_000_000.0, f < 9_950_000.0))
+    } else {
+        format!("{}G", trim(f / 1_000_000_000.0, f < 9_950_000_000.0))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sample {
+    /// Unix seconds.
+    ts: i64,
+    tokens: Tokens,
+    /// `message.id` and `requestId` joined; samples without one are never merged.
+    key: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Transcript {
+    session: String,
+    offset: u64,
+    samples: Vec<Sample>,
+}
+
+/// One usage line of a transcript: when, how many tokens, and the dedupe key.
+pub fn parse_transcript_line(line: &str) -> Option<(i64, Tokens, Option<String>)> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let message = v.get("message")?;
+    let role = message
+        .get("role")
+        .and_then(Value::as_str)
+        .or_else(|| v.get("type").and_then(Value::as_str));
+    if role != Some("assistant") {
+        return None;
+    }
+    let usage = message.get("usage")?.as_object()?;
+    let count = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let tokens = Tokens {
+        input: count("input_tokens"),
+        output: count("output_tokens"),
+        cache_creation: count("cache_creation_input_tokens"),
+        cache_read: count("cache_read_input_tokens"),
+    };
+    let ts = v
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())?
+        .unix_timestamp();
+    let part = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).map(str::to_owned);
+    let key = match (part(message, "id"), part(&v, "requestId")) {
+        (None, None) => None,
+        (a, b) => Some(format!(
+            "{}|{}",
+            a.unwrap_or_default(),
+            b.unwrap_or_default()
+        )),
+    };
+    Some((ts, tokens, key))
+}
+
+impl Transcript {
+    /// Folds complete `lines` in. Returns whether any sample changed.
+    fn ingest(&mut self, text: &str) -> bool {
+        let mut by_key: HashMap<String, usize> = self
+            .samples
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((s.key.clone()?, i)))
+            .collect();
+        let mut changed = false;
+        for line in text.lines() {
+            let Some((ts, tokens, key)) = parse_transcript_line(line) else {
+                continue;
+            };
+            match key.as_ref().and_then(|k| by_key.get(k)).copied() {
+                Some(i) => {
+                    let mut merged = self.samples[i].tokens;
+                    merged.max(&tokens);
+                    if merged != self.samples[i].tokens {
+                        self.samples[i].tokens = merged;
+                        changed = true;
+                    }
+                }
+                None => {
+                    if let Some(k) = &key {
+                        by_key.insert(k.clone(), self.samples.len());
+                    }
+                    self.samples.push(Sample { ts, tokens, key });
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+}
+
+/// Today, the current window and the last 7 days.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Periods {
+    pub today: Tokens,
+    pub window: Tokens,
+    pub week: Tokens,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionUsage {
+    pub session: String,
+    pub periods: Periods,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageReport {
+    pub now: OffsetDateTime,
+    /// Start and end of the current 5-hour window; `None` when the last message is older.
+    pub window: Option<(OffsetDateTime, OffsetDateTime)>,
+    pub total: Periods,
+    /// Sessions with usage in the last 7 days, by Session ID.
+    pub sessions: Vec<SessionUsage>,
+}
+
+impl UsageReport {
+    /// "5h: 1.2M · 7d: 30M".
+    pub fn compact(&self) -> String {
+        format!(
+            "5h: {} \u{b7} 7d: {}",
+            format_tokens(self.total.window.total()),
+            format_tokens(self.total.week.total())
+        )
+    }
+}
+
+impl Default for UsageReport {
+    fn default() -> Self {
+        Self {
+            now: OffsetDateTime::UNIX_EPOCH,
+            window: None,
+            total: Periods::default(),
+            sessions: Vec::new(),
+        }
+    }
+}
+
+/// Start of the window that `now` falls in (or the last one that began), from sample times.
+fn window_of(mut times: Vec<i64>, now: i64) -> Option<(i64, i64)> {
+    times.sort_unstable();
+    let len = WINDOW_HOURS * 3600;
+    let mut start: Option<i64> = None;
+    for t in times.into_iter().filter(|t| *t <= now) {
+        if start.is_none_or(|s| t >= s + len) {
+            start = Some(t);
+        }
+    }
+    start.filter(|s| now < s + len).map(|s| (s, s + len))
+}
+
+/// Every transcript read so far.
+#[derive(Debug, Clone, Default)]
+pub struct UsageStore {
+    transcripts: BTreeMap<String, Transcript>,
+}
+
+impl UsageStore {
+    /// Reads `usage.json`. A missing, unreadable or other-version file is empty (transcripts are
+    /// read again from the start when their Sessions are seen).
+    pub fn load(path: &Path) -> Self {
+        let parsed = fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(|v| v.get("v").and_then(Value::as_u64) == Some(USAGE_VERSION));
+        let mut store = Self::default();
+        let Some(map) = parsed
+            .as_ref()
+            .and_then(|v| v.get("transcripts"))
+            .and_then(Value::as_object)
+        else {
+            return store;
+        };
+        for (path, t) in map {
+            let n = |v: &Value| v.as_u64().unwrap_or(0);
+            let samples = t
+                .get("samples")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|r| {
+                            let r = r.as_array()?;
+                            Some(Sample {
+                                ts: r.first()?.as_i64()?,
+                                tokens: Tokens {
+                                    input: n(r.get(1)?),
+                                    output: n(r.get(2)?),
+                                    cache_creation: n(r.get(3)?),
+                                    cache_read: n(r.get(4)?),
+                                },
+                                key: r.get(5).and_then(Value::as_str).map(str::to_owned),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            store.transcripts.insert(
+                path.clone(),
+                Transcript {
+                    session: t
+                        .get("session")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    offset: t.get("offset").and_then(Value::as_u64).unwrap_or(0),
+                    samples,
+                },
+            );
+        }
+        store
+    }
+
+    /// Writes `usage.json` atomically.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let transcripts: serde_json::Map<String, Value> = self
+            .transcripts
+            .iter()
+            .map(|(p, t)| {
+                let rows: Vec<Value> = t
+                    .samples
+                    .iter()
+                    .map(|s| {
+                        json!([
+                            s.ts,
+                            s.tokens.input,
+                            s.tokens.output,
+                            s.tokens.cache_creation,
+                            s.tokens.cache_read,
+                            s.key
+                        ])
+                    })
+                    .collect();
+                (
+                    p.clone(),
+                    json!({"session": t.session, "offset": t.offset, "samples": rows}),
+                )
+            })
+            .collect();
+        let doc = json!({"v": USAGE_VERSION, "transcripts": transcripts});
+        let text = serde_json::to_string(&doc).map_err(|e| Error::Session(e.to_string()))?;
+        write_atomic(path, text.as_bytes())
+    }
+
+    /// Reads what was appended to `transcript` (Session `session`'s) since the last call.
+    /// A missing file is not an error. Returns whether any sample changed.
+    pub fn refresh(&mut self, session: &str, transcript: &Path) -> Result<bool> {
+        let Ok(meta) = fs::metadata(transcript) else {
+            return Ok(false);
+        };
+        let key = transcript.to_string_lossy().into_owned();
+        let t = self.transcripts.entry(key).or_default();
+        let mut changed = t.session != session;
+        t.session = session.to_owned();
+        if meta.len() < t.offset {
+            t.samples.clear();
+            t.offset = 0;
+            changed = true;
+        }
+        if meta.len() == t.offset {
+            return Ok(changed);
+        }
+        let mut file = fs::File::open(transcript).map_err(|e| Error::io("open", transcript, e))?;
+        file.seek(SeekFrom::Start(t.offset))
+            .map_err(|e| Error::io("seek", transcript, e))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)
+            .map_err(|e| Error::io("read", transcript, e))?;
+        // Only whole lines: an unfinished last line waits for the next read.
+        let Some(end) = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1) else {
+            return Ok(changed);
+        };
+        let text = String::from_utf8_lossy(&bytes[..end]);
+        changed |= t.ingest(&text);
+        t.offset += end as u64;
+        Ok(changed)
+    }
+
+    /// Reads the transcript of every Session in `states` that names one.
+    pub fn refresh_all(&mut self, states: &HashMap<String, SessionAttention>) -> bool {
+        let mut changed = false;
+        for (session, s) in states {
+            if let Some(t) = &s.transcript {
+                changed |= self.refresh(session, Path::new(t)).unwrap_or(false);
+            }
+        }
+        changed
+    }
+
+    /// Drops samples older than [`WEEK_DAYS`] and transcripts that are gone and empty.
+    pub fn prune(&mut self, now: OffsetDateTime) {
+        let cut = (now - Duration::days(WEEK_DAYS)).unix_timestamp();
+        for t in self.transcripts.values_mut() {
+            t.samples.retain(|s| s.ts >= cut);
+        }
+        self.transcripts
+            .retain(|p, t| !t.samples.is_empty() || Path::new(p).exists());
+    }
+
+    /// Totals and per-Session totals as of `now`.
+    pub fn report(&self, now: OffsetDateTime) -> UsageReport {
+        let now_ts = now.unix_timestamp();
+        let week_from = now_ts - WEEK_DAYS * 86_400;
+        let today_from = now_ts - now_ts.rem_euclid(86_400);
+        let times: Vec<i64> = self
+            .transcripts
+            .values()
+            .flat_map(|t| t.samples.iter().map(|s| s.ts))
+            .filter(|t| *t >= week_from)
+            .collect();
+        let window = window_of(times, now_ts);
+        let place = |p: &mut Periods, s: &Sample| {
+            if s.ts < week_from || s.ts > now_ts {
+                return;
+            }
+            p.week.add(&s.tokens);
+            if s.ts >= today_from {
+                p.today.add(&s.tokens);
+            }
+            if window.is_some_and(|(a, b)| s.ts >= a && s.ts < b) {
+                p.window.add(&s.tokens);
+            }
+        };
+        let mut total = Periods::default();
+        let mut per: BTreeMap<&str, Periods> = BTreeMap::new();
+        for t in self.transcripts.values() {
+            let mine = per.entry(&t.session).or_default();
+            for s in &t.samples {
+                place(&mut total, s);
+                place(mine, s);
+            }
+        }
+        let ts =
+            |x: i64| OffsetDateTime::from_unix_timestamp(x).unwrap_or(OffsetDateTime::UNIX_EPOCH);
+        UsageReport {
+            now,
+            window: window.map(|(a, b)| (ts(a), ts(b))),
+            total,
+            sessions: per
+                .into_iter()
+                .filter(|(s, p)| !s.is_empty() && p.week.total() > 0)
+                .map(|(s, p)| SessionUsage {
+                    session: s.to_owned(),
+                    periods: p,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

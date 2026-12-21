@@ -1,0 +1,82 @@
+#![allow(clippy::unwrap_used)]
+
+use std::process::Command;
+
+use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
+use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::{Dirs, Workspace};
+use time::{Duration, OffsetDateTime};
+
+fn assistant(ts: OffsetDateTime, id: &str, out: u64) -> String {
+    format!(
+        r#"{{"type":"assistant","timestamp":"{}","requestId":"r-{id}","message":{{"id":"{id}","role":"assistant","usage":{{"input_tokens":100,"cache_read_input_tokens":1000,"output_tokens":{out}}}}}}}"#,
+        format_ts(ts)
+    )
+}
+
+#[test]
+fn usage_sums_a_sessions_transcript_once_and_caches_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    let now = OffsetDateTime::now_utc();
+
+    // A transcript with one message streamed twice and one more.
+    let transcript = root.join("t.jsonl");
+    let lines = [
+        assistant(now - Duration::minutes(10), "m1", 5),
+        assistant(now - Duration::minutes(10), "m1", 5),
+        assistant(now - Duration::minutes(5), "m2", 7),
+    ];
+    std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+
+    let id = "0000aaaaaaaa00000001";
+    let log = dirs.events_dir().join(format!("{id}.jsonl"));
+    let started = KilnEvent::SessionStarted {
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(&ws),
+        cwd: "/w".into(),
+        agent: "claude".into(),
+        branch: None,
+        pid: None,
+        worktree: None,
+    };
+    append_line(&log, &kiln_line(id, now - Duration::minutes(20), &started)).unwrap();
+    let payload = serde_json::json!({
+        "hook_event_name": "UserPromptSubmit", "prompt": "hi",
+        "transcript_path": transcript.to_string_lossy(),
+    });
+    let line = format!(
+        "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{id}\",\"payload\":{payload}}}\n",
+        format_ts(now - Duration::minutes(19))
+    );
+    append_line(&log, &line).unwrap();
+
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["usage", "--json", "--workspace"])
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let v = run();
+    // m1 once (100 + 5 + 1000) and m2 once (100 + 7 + 1000).
+    assert_eq!(v["total"]["week"]["total"], 2212);
+    assert_eq!(v["total"]["window"]["output"], 12);
+    assert_eq!(v["total"]["window"]["cache_read"], 2000);
+    assert_eq!(v["sessions"][0]["session"], id);
+    assert_eq!(v["sessions"][0]["week"]["input"], 200);
+    assert!(v["window"]["start"].is_string());
+    assert!(dirs.usage_file().is_file());
+    // A second run reads the cache and does not count again.
+    assert_eq!(run()["total"]["week"]["total"], 2212);
+}

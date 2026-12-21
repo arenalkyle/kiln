@@ -33,6 +33,7 @@
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
+| `usage [--json]` | Token usage of this Workspace's Sessions from their agents' transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. Reads new transcript lines first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). No cost or plan limit is estimated. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
@@ -163,3 +164,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 ```
 
 `resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`.
+
+## Usage
+
+`usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0}` (`total` adds all four). `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. Without `--json` it prints one line per row with compact counts (`1.5k`, `1.2M`).

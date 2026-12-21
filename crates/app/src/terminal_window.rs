@@ -30,6 +30,7 @@ use crate::terminal_area::{
     PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
 };
 use crate::terminal_view::TerminalView;
+use crate::ticker::Ticker;
 
 struct Drag {
     path: Vec<bool>,
@@ -65,6 +66,7 @@ pub struct TerminalWindow {
     focus: FocusHandle,
     drag: Option<Drag>,
     cards_panel: Entity<CardsPanel>,
+    ticker: Entity<Ticker>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     _subs: Vec<Subscription>,
 }
@@ -88,10 +90,12 @@ impl TerminalWindow {
             this.record_bounds(window, cx);
         }));
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), cx));
+        let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
         let mut this = Self {
             area,
             id,
             cards_panel,
+            ticker,
             focus: cx.focus_handle(),
             drag: None,
             split_bounds: Rc::default(),
@@ -99,6 +103,11 @@ impl TerminalWindow {
         };
         this.record_bounds(window, cx);
         this
+    }
+
+    /// The Ticker strip of this window.
+    pub fn ticker(&self) -> &Entity<Ticker> {
+        &self.ticker
     }
 
     /// The cards popover of this window.
@@ -785,7 +794,8 @@ impl Render for TerminalWindow {
             .text_color(cx.theme().foreground)
             .child(toolbar)
             .children(self.render_chips(&snap, cx))
-            .child(div().flex_1().min_h_0().child(tree));
+            .child(div().flex_1().min_h_0().child(tree))
+            .child(self.ticker.clone());
         if let Some(n) = &snap.notice {
             col = col.child(
                 div()

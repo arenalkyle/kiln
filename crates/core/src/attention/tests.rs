@@ -1,0 +1,272 @@
+use super::*;
+use crate::events::parse_line;
+use serde_json::json;
+
+fn rec(sec: u32, payload: Value) -> Record {
+    let line = json!({
+        "v": 1,
+        "ts": format!("2026-12-21T10:00:{sec:02}.000Z"),
+        "session": "s1",
+        "payload": payload,
+    });
+    parse_line(&line.to_string()).unwrap()
+}
+
+fn base(event: &str) -> Value {
+    json!({
+        "session_id": "abc", "transcript_path": "/home/u/.claude/projects/p/abc.jsonl",
+        "cwd": "/w", "hook_event_name": event,
+    })
+}
+
+fn with(event: &str, extra: Value) -> Value {
+    let mut v = base(event);
+    for (k, x) in extra.as_object().unwrap() {
+        v[k] = x.clone();
+    }
+    v
+}
+
+fn pre(sec: u32, tool: &str, input: Value) -> Record {
+    rec(
+        sec,
+        with(
+            "PreToolUse",
+            json!({"tool_name": tool, "tool_input": input}),
+        ),
+    )
+}
+
+fn post(sec: u32, tool: &str, input: Value, response: Value) -> Record {
+    rec(
+        sec,
+        with(
+            "PostToolUse",
+            json!({"tool_name": tool, "tool_input": input, "tool_response": response}),
+        ),
+    )
+}
+
+fn permission(sec: u32) -> Record {
+    rec(
+        sec,
+        with(
+            "Notification",
+            json!({"message": "Claude needs your permission to use Bash",
+                   "notification_type": "permission_prompt"}),
+        ),
+    )
+}
+
+fn track(records: &[Record]) -> AttentionTracker {
+    let mut t = AttentionTracker::default();
+    for r in records {
+        t.push(r);
+    }
+    t
+}
+
+#[test]
+fn a_permission_prompt_after_a_tool_call_is_waiting_and_blocked() {
+    let cmd = json!({"command": "rm -rf build"});
+    let t = track(&[pre(1, "Bash", cmd), permission(2)]);
+    let s = t.state();
+    let w = s.waiting.as_ref().unwrap();
+    assert_eq!(w.kind, WaitKind::Permission);
+    assert_eq!(w.message, "Claude needs your permission to use Bash");
+    assert_eq!(s.blocked_calls, 1);
+    assert_eq!(s.last_tool.as_deref(), Some("Bash rm -rf build"));
+    assert!(!s.idle);
+    assert_eq!(
+        s.transcript.as_deref(),
+        Some("/home/u/.claude/projects/p/abc.jsonl")
+    );
+}
+
+#[test]
+fn later_main_agent_events_clear_the_wait() {
+    let cmd = json!({"command": "ls"});
+    let waiting = [pre(1, "Bash", cmd.clone()), permission(2)];
+    for next in [
+        post(3, "Bash", cmd.clone(), json!({"stdout": "ok"})),
+        pre(3, "Read", json!({"file_path": "/w/a.txt"})),
+        rec(3, with("UserPromptSubmit", json!({"prompt": "go on"}))),
+        rec(3, base("Stop")),
+    ] {
+        let mut t = track(&waiting);
+        assert!(t.state().waiting.is_some());
+        t.push(&next);
+        assert!(t.state().waiting.is_none(), "{next:?}");
+        // The blocked call stays counted.
+        assert_eq!(t.state().blocked_calls, 1);
+    }
+}
+
+#[test]
+fn sub_agent_events_neither_wait_nor_clear() {
+    let cmd = json!({"command": "ls"});
+    let mut t = track(&[pre(1, "Bash", cmd), permission(2)]);
+    let sub = |event: &str, extra: Value| {
+        let mut p = with(event, extra);
+        p["agent_id"] = json!("agent-7");
+        p
+    };
+    t.push(&rec(
+        3,
+        sub(
+            "PostToolUse",
+            json!({"tool_name": "Grep", "tool_input": {"pattern": "x"}}),
+        ),
+    ));
+    t.push(&rec(4, sub("Stop", json!({}))));
+    assert!(
+        t.state().waiting.is_some(),
+        "a sub-agent event cleared the wait"
+    );
+    // And a sub-agent's permission prompt makes no item.
+    let mut t = AttentionTracker::default();
+    t.push(&rec(
+        1,
+        sub(
+            "Notification",
+            json!({"message": "needs permission", "notification_type": "permission_prompt"}),
+        ),
+    ));
+    assert!(t.state().waiting.is_none());
+    assert_eq!(t.state().blocked_calls, 0);
+}
+
+#[test]
+fn idle_and_unrelated_notifications() {
+    let idle = rec(
+        1,
+        with(
+            "Notification",
+            json!({"message": "Claude is waiting for your input", "notification_type": "idle_prompt"}),
+        ),
+    );
+    let t = track(&[rec(0, base("Stop")), idle]);
+    assert_eq!(t.state().waiting.as_ref().unwrap().kind, WaitKind::Input);
+    assert_eq!(t.state().blocked_calls, 0);
+
+    // Older Claude Code: no notification_type, the message tells.
+    let old = rec(
+        1,
+        with(
+            "Notification",
+            json!({"message": "Claude needs your permission to use Edit"}),
+        ),
+    );
+    assert_eq!(
+        track(&[old]).state().waiting.as_ref().map(|w| w.kind),
+        Some(WaitKind::Permission)
+    );
+    // Neither: ignored, and it clears nothing.
+    let other = rec(
+        2,
+        with(
+            "Notification",
+            json!({"message": "Signed in", "notification_type": "auth_success"}),
+        ),
+    );
+    let t = track(&[permission(1), other]);
+    assert!(t.state().waiting.is_some());
+    assert_eq!(wait_kind(Some("Build finished"), None), None);
+}
+
+#[test]
+fn blocked_calls_count_once_per_call() {
+    let a = json!({"command": "a"});
+    let b = json!({"command": "b"});
+    let mut t = track(&[pre(1, "Bash", a.clone()), permission(2), permission(3)]);
+    assert_eq!(t.state().blocked_calls, 1, "two prompts for one call");
+    t.push(&post(4, "Bash", a, json!({"stdout": ""})));
+    t.push(&pre(5, "Bash", b.clone()));
+    t.push(&permission(6));
+    assert_eq!(t.state().blocked_calls, 2);
+    // A permission prompt with no tool call pending counts nothing.
+    let t = track(&[permission(1)]);
+    assert_eq!(t.state().blocked_calls, 0);
+    assert!(t.state().waiting.is_some());
+}
+
+#[test]
+fn a_rejected_call_counts_when_it_was_not_counted() {
+    let c = json!({"file_path": "/w/b.txt"});
+    let denied =
+        json!("The user doesn't want to proceed with this tool use. The tool use was rejected");
+    let t = track(&[
+        pre(1, "Edit", c.clone()),
+        post(2, "Edit", c.clone(), denied.clone()),
+    ]);
+    assert_eq!(t.state().blocked_calls, 1);
+    // Already counted through its prompt: not twice.
+    let t = track(&[
+        pre(1, "Edit", c.clone()),
+        permission(2),
+        post(3, "Edit", c, denied),
+    ]);
+    assert_eq!(t.state().blocked_calls, 1);
+}
+
+#[test]
+fn working_idle_and_last_tool_labels() {
+    let mut t = AttentionTracker::default();
+    assert!(t.state().idle);
+    t.push(&rec(1, with("SessionStart", json!({"source": "startup"}))));
+    assert!(t.state().idle);
+    t.push(&pre(2, "Edit", json!({"file_path": "C:\\w\\src\\b.txt"})));
+    assert!(!t.state().idle);
+    assert_eq!(t.state().last_tool.as_deref(), Some("Edit b.txt"));
+    t.push(&pre(3, "Grep", json!({"pattern": "needle"})));
+    assert_eq!(t.state().last_tool.as_deref(), Some("Grep needle"));
+    t.push(&pre(4, "TodoWrite", json!({"todos": []})));
+    assert_eq!(t.state().last_tool.as_deref(), Some("TodoWrite"));
+    t.push(&rec(5, base("Stop")));
+    assert!(t.state().idle);
+    assert_eq!(t.state().last_tool.as_deref(), Some("TodoWrite"));
+    let long = json!({"command": "cargo test --workspace --all-targets -- --nocapture please"});
+    let label = tool_label("Bash", &long);
+    assert!(
+        label.chars().count() <= "Bash ".len() + TARGET_CHARS,
+        "{label}"
+    );
+    assert!(label.ends_with('\u{2026}'));
+}
+
+#[test]
+fn refresh_reads_incrementally_and_restarts_on_a_shorter_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("s1.jsonl");
+    let line = |r: &Value| format!("{r}\n");
+    let wrap = |sec: u32, p: Value| {
+        line(
+            &json!({"v":1,"ts":format!("2026-12-21T10:00:{sec:02}.000Z"),"session":"s1","payload":p}),
+        )
+    };
+    let first = wrap(
+        1,
+        with(
+            "PreToolUse",
+            json!({"tool_name":"Bash","tool_input":{"command":"ls"}}),
+        ),
+    );
+    std::fs::write(&log, &first).unwrap();
+    let mut t = AttentionTracker::default();
+    assert_eq!(t.refresh(&log).unwrap(), 1);
+    assert_eq!(t.refresh(&log).unwrap(), 0);
+    let second = wrap(
+        2,
+        with(
+            "Notification",
+            json!({"message":"x","notification_type":"permission_prompt"}),
+        ),
+    );
+    std::fs::write(&log, format!("{first}{second}")).unwrap();
+    assert_eq!(t.refresh(&log).unwrap(), 1);
+    assert!(t.state().waiting.is_some());
+    std::fs::write(&log, wrap(3, base("Stop"))).unwrap();
+    assert_eq!(t.refresh(&log).unwrap(), 1);
+    assert!(t.state().waiting.is_none());
+    assert_eq!(t.state().blocked_calls, 0, "restarted from the new log");
+}

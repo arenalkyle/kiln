@@ -1,0 +1,297 @@
+use super::*;
+use std::io::Write;
+
+fn t(text: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(text, &Rfc3339).unwrap()
+}
+
+/// A Claude Code transcript line of an assistant message.
+fn assistant(ts: &str, id: &str, req: &str, usage: &str) -> String {
+    format!(
+        r#"{{"parentUuid":"u1","isSidechain":false,"type":"assistant","timestamp":"{ts}","requestId":"{req}","message":{{"id":"{id}","type":"message","role":"assistant","model":"claude-sonnet-5-5","content":[{{"type":"text","text":"hi"}}],"usage":{{{usage}}}}}}}"#
+    )
+}
+
+const FULL: &str = r#""input_tokens":10,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":40,"service_tier":"standard""#;
+
+fn write(path: &Path, lines: &[String]) {
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn a_line_is_parsed_with_missing_fields_as_zero() {
+    let line = assistant("2026-12-21T10:00:00.000Z", "msg_1", "req_1", FULL);
+    let (ts, tokens, key) = parse_transcript_line(&line).unwrap();
+    assert_eq!(ts, t("2026-12-21T10:00:00Z").unix_timestamp());
+    assert_eq!(
+        tokens,
+        Tokens {
+            input: 10,
+            output: 40,
+            cache_creation: 200,
+            cache_read: 3000
+        }
+    );
+    assert_eq!(tokens.total(), 3250);
+    assert_eq!(key.as_deref(), Some("msg_1|req_1"));
+
+    let sparse = assistant("2026-12-21T10:00:00Z", "msg_2", "r", r#""output_tokens":7"#);
+    let (_, tokens, _) = parse_transcript_line(&sparse).unwrap();
+    assert_eq!(tokens.total(), 7);
+}
+
+#[test]
+fn other_lines_are_not_usage() {
+    for line in [
+        "not json",
+        r#"{"type":"user","timestamp":"2026-12-21T10:00:00Z","message":{"role":"user","content":"hi"}}"#,
+        r#"{"type":"summary","summary":"x"}"#,
+        // An assistant line without usage or without a time cannot be placed.
+        r#"{"type":"assistant","timestamp":"2026-12-21T10:00:00Z","message":{"id":"m","role":"assistant"}}"#,
+        r#"{"type":"assistant","message":{"id":"m","role":"assistant","usage":{"output_tokens":5}}}"#,
+        r#"{"type":"assistant","timestamp":"yesterday","message":{"role":"assistant","usage":{"output_tokens":5}}}"#,
+        "",
+    ] {
+        assert!(parse_transcript_line(line).is_none(), "{line}");
+    }
+    // The key is optional.
+    let bare = r#"{"type":"assistant","timestamp":"2026-12-21T10:00:00Z","message":{"role":"assistant","usage":{"output_tokens":5}}}"#;
+    assert_eq!(parse_transcript_line(bare).unwrap().2, None);
+}
+
+#[test]
+fn streamed_duplicates_count_once_and_malformed_lines_are_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    let a = assistant("2026-12-21T10:00:00Z", "msg_1", "req_1", FULL);
+    // The same message streamed again, with a larger output count.
+    let a2 = assistant(
+        "2026-12-21T10:00:01Z",
+        "msg_1",
+        "req_1",
+        r#""input_tokens":10,"cache_creation_input_tokens":200,"cache_read_input_tokens":3000,"output_tokens":55"#,
+    );
+    let b = assistant(
+        "2026-12-21T10:01:00Z",
+        "msg_2",
+        "req_2",
+        r#""input_tokens":1,"output_tokens":2"#,
+    );
+    write(&file, &[a.clone(), "{broken".into(), a, a2, b]);
+    let mut store = UsageStore::default();
+    assert!(store.refresh("s1", &file).unwrap());
+    let report = store.report(t("2026-12-21T12:00:00Z"));
+    // msg_1 once with its largest counts (10 + 55 + 200 + 3000), msg_2 once (3).
+    assert_eq!(report.total.week.total(), 3265 + 3);
+    assert_eq!(report.total.week.output, 57);
+}
+
+#[test]
+fn reading_resumes_at_the_byte_offset_and_waits_for_whole_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    let a = assistant(
+        "2026-12-21T10:00:00Z",
+        "msg_1",
+        "r1",
+        r#""output_tokens":10"#,
+    );
+    let b = assistant(
+        "2026-12-21T10:05:00Z",
+        "msg_2",
+        "r2",
+        r#""output_tokens":20"#,
+    );
+    write(&file, std::slice::from_ref(&a));
+    let mut store = UsageStore::default();
+    assert!(store.refresh("s1", &file).unwrap());
+    assert!(!store.refresh("s1", &file).unwrap(), "nothing new");
+    // Half a line is left for later.
+    let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    f.write_all(&b.as_bytes()[..30]).unwrap();
+    assert!(!store.refresh("s1", &file).unwrap());
+    f.write_all(&b.as_bytes()[30..]).unwrap();
+    f.write_all(b"\n").unwrap();
+    assert!(store.refresh("s1", &file).unwrap());
+    let now = t("2026-12-21T11:00:00Z");
+    assert_eq!(store.report(now).total.week.total(), 30);
+    // A re-read of the same bytes (offset lost) does not double count.
+    let mut again = UsageStore::default();
+    again.refresh("s1", &file).unwrap();
+    assert_eq!(again.report(now).total.week.total(), 30);
+    // A shorter file starts over.
+    write(&file, &[a]);
+    assert!(store.refresh("s1", &file).unwrap());
+    assert_eq!(store.report(now).total.week.total(), 10);
+    // A missing transcript is not an error.
+    assert!(!store.refresh("s1", &dir.path().join("none.jsonl")).unwrap());
+}
+
+fn store_with(samples: &[(&str, u64)]) -> UsageStore {
+    let mut tr = Transcript {
+        session: "s1".into(),
+        ..Transcript::default()
+    };
+    for (ts, out) in samples {
+        tr.samples.push(Sample {
+            ts: t(ts).unix_timestamp(),
+            tokens: Tokens {
+                output: *out,
+                ..Tokens::default()
+            },
+            key: None,
+        });
+    }
+    let mut store = UsageStore::default();
+    store.transcripts.insert("/t.jsonl".into(), tr);
+    store
+}
+
+#[test]
+fn the_five_hour_window_starts_at_its_first_message() {
+    let store = store_with(&[
+        ("2026-12-21T01:00:00Z", 1), // window A: 01:00 to 06:00
+        ("2026-12-21T05:59:00Z", 2),
+        ("2026-12-21T06:30:00Z", 4), // window B: 06:30 to 11:30
+        ("2026-12-21T09:00:00Z", 8),
+    ]);
+    let r = store.report(t("2026-12-21T10:00:00Z"));
+    assert_eq!(
+        r.window,
+        Some((t("2026-12-21T06:30:00Z"), t("2026-12-21T11:30:00Z")))
+    );
+    assert_eq!(r.total.window.total(), 12);
+    assert_eq!(r.total.today.total(), 15);
+    // Before window B began, window A was current.
+    let r = store.report(t("2026-12-21T05:00:00Z"));
+    assert_eq!(
+        r.window,
+        Some((t("2026-12-21T01:00:00Z"), t("2026-12-21T06:00:00Z")))
+    );
+    assert_eq!(r.total.window.total(), 1);
+    // After the window ended and nothing came: no window.
+    let r = store.report(t("2026-12-21T12:00:00Z"));
+    assert_eq!(r.window, None);
+    assert_eq!(r.total.window.total(), 0);
+    assert_eq!(r.total.week.total(), 15);
+    // A message exactly five hours after the first opens a new window.
+    let edge = store_with(&[("2026-12-21T01:00:00Z", 1), ("2026-12-21T06:00:00Z", 2)]);
+    let r = edge.report(t("2026-12-21T06:30:00Z"));
+    assert_eq!(r.window.map(|w| w.0), Some(t("2026-12-21T06:00:00Z")));
+    assert_eq!(r.total.window.total(), 2);
+}
+
+#[test]
+fn today_and_seven_days() {
+    let store = store_with(&[
+        ("2026-12-13T23:59:00Z", 1), // 8 days before the 21st at 00:30: out
+        ("2026-12-14T01:00:00Z", 2), // within 7 days
+        ("2026-12-20T23:00:00Z", 4), // yesterday
+        ("2026-12-21T00:10:00Z", 8), // today
+    ]);
+    let r = store.report(t("2026-12-21T00:30:00Z"));
+    assert_eq!(r.total.week.total(), 2 + 4 + 8);
+    assert_eq!(r.total.today.total(), 8);
+    assert_eq!(r.window.map(|w| w.0), Some(t("2026-12-20T23:00:00Z")));
+    assert_eq!(r.total.window.total(), 12);
+    // Pruning drops what the week no longer covers.
+    let mut store = store;
+    store.prune(t("2026-12-21T00:30:00Z"));
+    assert_eq!(store.transcripts["/t.jsonl"].samples.len(), 3);
+}
+
+#[test]
+fn sessions_are_summed_separately_in_the_shared_window() {
+    let mut store = store_with(&[("2026-12-21T09:00:00Z", 5)]);
+    store.transcripts.insert(
+        "/u.jsonl".into(),
+        Transcript {
+            session: "s2".into(),
+            offset: 0,
+            samples: vec![Sample {
+                ts: t("2026-12-21T09:30:00Z").unix_timestamp(),
+                tokens: Tokens {
+                    input: 7,
+                    ..Tokens::default()
+                },
+                key: None,
+            }],
+        },
+    );
+    let r = store.report(t("2026-12-21T10:00:00Z"));
+    assert_eq!(r.total.window.total(), 12);
+    let got: Vec<(&str, u64)> = r
+        .sessions
+        .iter()
+        .map(|s| (s.session.as_str(), s.periods.window.total()))
+        .collect();
+    assert_eq!(got, [("s1", 5), ("s2", 7)]);
+    assert_eq!(r.compact(), "5h: 12 \u{b7} 7d: 12");
+}
+
+#[test]
+fn token_counts_format_compactly() {
+    for (n, want) in [
+        (0, "0"),
+        (999, "999"),
+        (1000, "1k"),
+        (1500, "1.5k"),
+        (9_949, "9.9k"),
+        (12_300, "12k"),
+        (999_400, "999k"),
+        (999_600, "1M"),
+        (1_260_000, "1.3M"),
+        (12_000_000, "12M"),
+        (450_000_000, "450M"),
+        (2_500_000_000, "2.5G"),
+    ] {
+        assert_eq!(format_tokens(n), want, "{n}");
+    }
+}
+
+#[test]
+fn the_cache_round_trips_and_ignores_other_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("usage.json");
+    let transcript = dir.path().join("a.jsonl");
+    write(
+        &transcript,
+        &[assistant("2026-12-21T10:00:00Z", "msg_1", "r1", FULL)],
+    );
+    let mut store = UsageStore::default();
+    store.refresh("s1", &transcript).unwrap();
+    store.save(&file).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(r#""v":1"#));
+    let mut loaded = UsageStore::load(&file);
+    let now = t("2026-12-21T11:00:00Z");
+    assert_eq!(loaded.report(now), store.report(now));
+    // The offset survived: nothing is read twice, and the dedupe key too.
+    assert!(!loaded.refresh("s1", &transcript).unwrap());
+    let mut f = fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap();
+    writeln!(
+        f,
+        "{}",
+        assistant("2026-12-21T10:00:02Z", "msg_1", "r1", FULL)
+    )
+    .unwrap();
+    loaded.refresh("s1", &transcript).unwrap();
+    assert_eq!(loaded.report(now).total.week.total(), 3250);
+
+    // Other version, garbage, missing: empty.
+    fs::write(&file, r#"{"v":2,"transcripts":{}}"#).unwrap();
+    assert_eq!(UsageStore::load(&file).report(now).total.week.total(), 0);
+    fs::write(&file, "nope").unwrap();
+    assert_eq!(UsageStore::load(&file).report(now).total.week.total(), 0);
+    assert_eq!(
+        UsageStore::load(&dir.path().join("gone.json"))
+            .report(now)
+            .total
+            .week
+            .total(),
+        0
+    );
+}

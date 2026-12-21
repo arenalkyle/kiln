@@ -351,3 +351,30 @@ Setup: a Workspace with a Ticket whose Working Doc (`tickets/<id>/doc.md`) has a
 | 8 Open | | | |
 | 9 CLI | | | |
 | 10 Smoke | | | |
+
+## 8.2 Ticker
+
+Setup: a Workspace with a Ticket and a real Claude Code Session on it (Settings agent command `claude`), a second Kiln window (detach a tab), and a trackpad.
+
+1. **Strip height and readability.** The Ticker is one thin strip (about 24 px) along the bottom of each window, beside the terminals, never over them. Text is readable in light and dark themes; the strip is absent while there is nothing to show (no Session, no open card, no usage). Pass: no clipping, terminals keep their size when it appears.
+2. **Running Session.** Start a Session: an item `<ID> <elapsed> - <last tool>` appears with a dot (green working, grey idle). Elapsed time counts up every second; the last tool follows the agent (`Edit b.txt`). Click it: the Session's tab is selected, also from another window.
+3. **Needs you.** Make Claude Code ask for permission (e.g. a `Bash` command not on the allow list). Within about five seconds the strip leads with `! <ID> needs you: Claude needs your permission to use Bash` and a warning-coloured dot. Approve in the terminal: the item turns back into the running item (with `1 blocked`). Leave the Session idle at the prompt for a minute: `... needs you: Claude is waiting for your input`. Pass: the item never stays after the agent moved on, and a sub-agent's activity does not clear it or create one.
+4. **Badges.** An open Decision card shows `N decisions`, open Info cards `N info`. A new Decision highlights its badge for about five seconds (no sound). Click a badge: the cards popover opens with the Decisions (or Info) filter on.
+5. **Usage.** `5h: <tokens> - 7d: <tokens>` is last and grows after the agent answers (within a poll or two). Compare with `kiln usage` (same numbers; cache reads included). Restart Kiln: the numbers are there at once (`usage.json`).
+6. **Horizontal scroll.** Start enough Sessions (or narrow the window) that the items overflow. Two-finger swipe left and right scrolls the strip; a vertical wheel or vertical swipe scrolls it sideways too; dragging with the mouse scrolls it. The strip never scrolls by itself. A drag that ends over an item does not click it. Pass: smooth, no jumps, no effect on terminals.
+7. **Click-through.** Items with an action (Sessions, badges) show a hand cursor and highlight on hover; the usage item does not.
+8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: Ticker shows the Session first as needing you`, `smoke: Ticker cleared the wait after PostToolUse` and `smoke: the decisions badge opened the cards popover with the Decisions filter`.
+
+### 8.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Strip height and readability | | | |
+| 2 Running Session | | | |
+| 3 Needs you | | | |
+| 4 Badges | | | |
+| 5 Usage | | | |
+| 6 Horizontal scroll | | | |
+| 7 Click-through | | | |
+| 8 Smoke | | | |
+

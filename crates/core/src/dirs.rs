@@ -78,6 +78,11 @@ impl Dirs {
         self.data.join("ticket_prefs.json")
     }
 
+    /// Token usage cache: see `docs/FORMATS.md`, "Usage file".
+    pub fn usage_file(&self) -> PathBuf {
+        self.data.join("usage.json")
+    }
+
     /// Small UI state (sidebar width and collapsed flag): see `docs/FORMATS.md`, "UI state file".
     pub fn ui_state_file(&self) -> PathBuf {
         self.data.join("ui.json")

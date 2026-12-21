@@ -16,6 +16,8 @@ mod smoke;
 mod terminal_area;
 mod terminal_view;
 mod terminal_window;
+mod ticker;
+mod ticker_model;
 mod tickets_model;
 mod ui;
 mod webview;
