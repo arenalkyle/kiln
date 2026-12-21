@@ -104,6 +104,21 @@ pub fn default_hook_path() -> Result<PathBuf> {
         })
 }
 
+/// `path` with the folder of `hook` in front, when the `kiln` CLI is installed there. `None`
+/// (leave PATH alone) otherwise, or when the result cannot be expressed.
+fn path_with_cli(hook: &Path, path: Option<std::ffi::OsString>) -> Option<String> {
+    let dir = hook.parent()?;
+    if !dir
+        .join(format!("kiln{}", std::env::consts::EXE_SUFFIX))
+        .is_file()
+    {
+        return None;
+    }
+    let rest = path.iter().flat_map(std::env::split_paths);
+    let dirs = std::iter::once(dir.to_path_buf()).chain(rest.filter(|d| d != dir));
+    std::env::join_paths(dirs).ok()?.into_string().ok()
+}
+
 /// Current branch of the repository containing `cwd`; `None` outside a repository, on a
 /// detached HEAD, when git is missing, or when it takes longer than two seconds.
 pub fn current_branch(cwd: &Path) -> Option<String> {
@@ -283,6 +298,10 @@ pub fn prepare_session_opts(
     if let Binding::Ticket(ticket) = &binding {
         env.push(("KILN_TICKET".to_owned(), ticket.clone()));
     }
+    // Agents run `kiln` by name (see the Primer), and an installed Kiln is not on PATH everywhere.
+    if let Some(path) = path_with_cli(hook, std::env::var_os("PATH")) {
+        env.push(("PATH".to_owned(), path));
+    }
     Ok(PreparedSession {
         title: binding.label(),
         id,
@@ -371,6 +390,20 @@ pub fn start_session(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn path_gets_the_cli_folder_first_only_when_the_cli_is_there() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let hook = tmp.path().join("kiln-hook");
+        let old = std::env::join_paths([Path::new("other"), tmp.path()]).expect("join");
+        assert_eq!(super::path_with_cli(&hook, Some(old.clone())), None);
+
+        let cli = format!("kiln{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(tmp.path().join(cli), "").expect("write");
+        let new = super::path_with_cli(&hook, Some(old)).expect("path");
+        let dirs: Vec<_> = std::env::split_paths(&new).collect();
+        assert_eq!(dirs, [tmp.path(), Path::new("other")]);
+    }
+
     use super::*;
 
     #[test]
