@@ -1,11 +1,14 @@
 //! Card commands: list, show, resolve (schema: docs/CLI.md).
 
-use anyhow::Result;
+use std::io::{BufRead, IsTerminal, Write};
+
+use anyhow::{Result, bail};
 use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::drift::resolve_card;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, DeliveryStore};
+use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::session::workspace_key_of;
 use serde_json::{Value, json};
 
@@ -116,6 +119,61 @@ pub fn card_json(c: &Card) -> Result<Value> {
     }))
 }
 
+/// Every line of every step, each marked so nothing in a command can pass for Kiln's own text.
+fn script_lines(steps: &[Step]) -> String {
+    let mut out = String::new();
+    for (n, step) in steps.iter().enumerate() {
+        out.push_str(&format!(
+            "step {} of {} ({}):\n",
+            n + 1,
+            steps.len(),
+            step.tool
+        ));
+        for line in step.text.split('\n') {
+            out.push_str(&format!("  | {line}\n"));
+        }
+    }
+    out
+}
+
+fn is_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
+/// Saving a Script needs a person who has seen the whole text: print it to stderr and ask on an
+/// interactive terminal. An agent's shell has none, so an agent cannot approve its own Script.
+fn confirm_script(dirs: &Dirs, card: &Card) -> Result<()> {
+    let steps = script::steps_of(dirs, card)?;
+    eprint!("{}", script_lines(&steps));
+    if !std::io::stdin().is_terminal() {
+        bail!(
+            "saving a Script needs your approval: run this in an interactive terminal, or \
+             approve the card in the Kiln app; nothing was saved"
+        );
+    }
+    eprint!("Save exactly this to scripts/? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    if !is_yes(&answer) {
+        bail!("nothing was saved");
+    }
+    Ok(())
+}
+
+/// `{"steps": [{tool, text}]}` of an open Script card, or `{"error": ...}`; null otherwise.
+fn script_json(dirs: &Dirs, c: &Card) -> Value {
+    if !script::is_script(c) || !c.is_open() {
+        return Value::Null;
+    }
+    match script::steps_of(dirs, c) {
+        Ok(steps) => json!({"steps": steps.iter()
+            .map(|s| json!({"tool": s.tool, "text": s.text}))
+            .collect::<Vec<_>>()}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
 pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
     // Bring Sessions (and so drift cards) up to date first.
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
@@ -172,7 +230,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             let c = log.find(&id)?;
             let ds = deliveries.load()?;
             if json {
-                return print_json(&with_delivery(card_json(c)?, c, &ds)?);
+                let mut v = with_delivery(card_json(c)?, c, &ds)?;
+                v["script"] = script_json(dirs, c);
+                return print_json(&v);
             }
             println!("{}  {}", c.id, c.title);
             println!("kind:     {}", c.kind.as_str());
@@ -193,13 +253,25 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if !c.body_md.is_empty() {
                 println!("\n{}", c.body_md);
             }
+            if script::is_script(c) && c.is_open() {
+                match script::steps_of(dirs, c) {
+                    Ok(steps) => print!("\n{}", script_lines(&steps)),
+                    Err(e) => println!("\n{e}"),
+                }
+            }
             for o in &c.options {
                 println!("  {:<12} {}", o.key, o.label);
             }
             Ok(())
         }
         CardsCmd::Resolve { id, option, json } => {
-            let c = resolve_card(&s.ws, dirs, &id, &option)?;
+            let log = store.load()?;
+            let card = log.find(&id)?;
+            if script::is_script(card) && card.is_open() && option == script::SAVE {
+                confirm_script(dirs, card)?;
+            }
+            // The full ID: what was confirmed is what is resolved.
+            let c = resolve_card(&s.ws, dirs, &card.id, &option)?;
             let ds = deliveries.load()?;
             if json {
                 return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
@@ -239,5 +311,25 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             println!("cancelled the delivery of {}", d.id);
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_text_is_printed_whole_and_only_yes_saves() {
+        let long = "a".repeat(5000);
+        let steps = [Step {
+            tool: "Bash".into(),
+            text: format!("{long}\nstep 2 of 2 (Bash):"),
+        }];
+        assert_eq!(
+            script_lines(&steps),
+            format!("step 1 of 1 (Bash):\n  | {long}\n  | step 2 of 2 (Bash):\n")
+        );
+        assert!(is_yes("y\n") && is_yes(" YES "));
+        assert!(!is_yes("") && !is_yes("n") && !is_yes("yep"));
     }
 }

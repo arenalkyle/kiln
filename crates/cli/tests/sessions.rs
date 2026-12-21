@@ -157,3 +157,57 @@ fn script_candidates_as_json() {
     assert_eq!(c["steps"][0]["preview"], "npm run build -- --prod");
     assert_eq!(c["occurrences"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
+    let e = env();
+    let command = format!("cargo nextest run --workspace {}", "-v ".repeat(600));
+    let command = command.trim();
+    let now = OffsetDateTime::now_utc();
+    for id in ["0000bbbbbbbb00000001", "0000bbbbbbbb00000002"] {
+        let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+        let started = KilnEvent::SessionStarted {
+            binding: Binding::Scratch,
+            workspace: workspace_key_of(&e.ws),
+            cwd: "/w".into(),
+            agent: "claude".into(),
+            branch: None,
+            pid: None,
+            worktree: None,
+        };
+        append_line(&log, &kiln_line(id, now, &started)).unwrap();
+        let line = serde_json::json!({"v": 1, "ts": kiln_core::events::format_ts(now),
+            "session": id, "payload": {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+            "tool_input": {"command": command}}});
+        append_line(&log, &format!("{line}\n")).unwrap();
+        let ended = KilnEvent::SessionEnded {
+            reason: "exit".into(),
+        };
+        append_line(&log, &kiln_line(id, now, &ended)).unwrap();
+    }
+    let v = json(&kiln(&e, &["cards", "list", "--json"]));
+    let card = v["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["meta"]["type"] == "script")
+        .unwrap();
+    let id = card["id"].as_str().unwrap();
+
+    let show = kiln(&e, &["cards", "show", id]);
+    assert!(String::from_utf8_lossy(&show.stdout).contains(&format!("  | {command}\n")));
+    let shown = json(&kiln(&e, &["cards", "show", id, "--json"]));
+    assert_eq!(shown["script"]["steps"][0]["text"], command);
+
+    // No terminal (an agent's shell): the command is printed and nothing is saved.
+    let out = kiln(&e, &["cards", "resolve", id, "save"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains(command), "{err}");
+    assert!(err.contains("nothing was saved"), "{err}");
+    let scripts = e.ws.root().join("scripts");
+    assert_eq!(std::fs::read_dir(&scripts).unwrap().count(), 0);
+
+    let done = json(&kiln(&e, &["cards", "resolve", id, "dismiss", "--json"]));
+    assert_eq!(done["resolved"]["option"], "dismiss");
+}

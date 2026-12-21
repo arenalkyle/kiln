@@ -226,4 +226,98 @@ pub(super) async fn result_cards(
     );
     area.update(cx, |a, acx| a.set_cards_open(false, acx));
     area.update(cx, |a, acx| a.close_all(acx));
+    script_card(cx, area, &panel, env, &ws).await;
+}
+
+/// Step 11.2: a long multi-line command in an ended Session's log raises a Script card; the
+/// panel draws the whole of it before offering to save, and saving writes that text.
+async fn script_card(
+    cx: &mut AsyncWindowContext,
+    area: &Entity<TerminalArea>,
+    panel: &Entity<crate::cards_panel::CardsPanel>,
+    env: &SmokeEnv,
+    ws: &Workspace,
+) {
+    use crate::cards_model::ScriptView;
+    use crate::cards_panel::CardCmd;
+    use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
+    use kiln_core::session::SessionId;
+    use kiln_core::time::OffsetDateTime;
+
+    let command = format!(
+        "cargo build --workspace &&\n  cargo nextest run {}\n# end",
+        "--no-capture ".repeat(30)
+    );
+    let id = SessionId::generate();
+    let log = env.dirs.events_dir().join(format!("{id}.jsonl"));
+    let now = OffsetDateTime::now_utc();
+    let started = KilnEvent::SessionStarted {
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(ws),
+        cwd: env.root.to_string_lossy().into_owned(),
+        agent: "claude".into(),
+        branch: None,
+        pid: None,
+        worktree: None,
+    };
+    let ran = serde_json::json!({"v": 1, "ts": format_ts(now), "session": id.as_str(),
+        "payload": {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+        "tool_input": {"command": command}}});
+    let ended = KilnEvent::SessionEnded {
+        reason: "exit".into(),
+    };
+    // One write, so no sync sees the Session half logged.
+    let lines = format!(
+        "{}{ran}\n{}",
+        kiln_line(id.as_str(), now, &started),
+        kiln_line(id.as_str(), now, &ended)
+    );
+    append_line(&log, &lines).unwrap_or_else(|e| fail(&e.to_string()));
+    let mine = |c: &&kiln_core::cards::Card| {
+        kiln_core::scripts::card::is_script(c)
+            && c.session
+                .as_ref()
+                .is_some_and(|s| s.as_str() == id.as_str())
+    };
+    wait_for(cx, "the Script card", |cx| {
+        area.read_with(cx, |a, _| a.cards().iter().any(|c| mine(&c)))
+    })
+    .await;
+    area.update(cx, |a, acx| a.set_cards_open(true, acx));
+    let view = |cx: &mut AsyncWindowContext| {
+        let card = area.read_with(cx, |a, _| a.cards().iter().find(mine).map(|c| c.id.clone()));
+        panel.read_with(cx, |p, cx| {
+            p.views(cx)
+                .into_iter()
+                .find(|v| Some(&v.id) == card.as_ref())
+        })
+    };
+    wait_for(cx, "the whole command on the Script card", |cx| {
+        view(cx).is_some_and(
+            |v| matches!(&v.script, Some(ScriptView::Ready(s)) if s[0].text == command),
+        )
+    })
+    .await;
+    let shown = view(cx).unwrap_or_else(|| fail("the Script card is gone"));
+    panel.update(cx, |p, cx| {
+        p.handle(
+            CardCmd::Option {
+                id: shown.id.clone(),
+                key: "save".into(),
+            },
+            cx,
+        );
+    });
+    let saved = fs::read_to_string(ws.root().join("scripts").join("cargo-build.md"))
+        .unwrap_or_else(|e| fail(&format!("the Script was not saved: {e}")));
+    if !saved.contains(&command) {
+        fail(&format!(
+            "the Script differs from what was shown: {saved:?}"
+        ));
+    }
+    if !kiln_core::scripts::skill::skill_path(ws).is_file() {
+        fail("the kiln-scripts skill was not written");
+    }
+    println!("smoke: Script card showed the whole command; saved to scripts/ and listed");
+    area.update(cx, |a, acx| a.set_cards_open(false, acx));
 }

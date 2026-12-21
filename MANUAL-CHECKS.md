@@ -453,3 +453,19 @@ Needs real `claude` on PATH and some Sessions. Press "Catch up" in the header.
 2. **Hand-close.** Start a Session, close its tab, open the brief. Pass: it is listed as finished, not failed.
 3. **Mark as seen.** Press it, close and reopen. Pass: only new facts and still-open decisions remain. "End of day" still shows the last 24 hours.
 4. **Esc** closes the brief and the terminal has focus again. Summaries turned off (`summary_command = "off"`): no "Summarising…", facts unchanged.
+
+## 11.2 Scripts
+
+The smoke run covers raising, showing and saving a Script card; these need a person and a real `claude`.
+
+1. **Card from real work.** In a Session, have the agent run one long multi-line command, then end the Session. Pass: a "Save as a Script" Decision card appears; the whole command is readable on it (wrapped, scrollable, no ellipsis), and there is no file in `scripts/` yet.
+2. **Save and reuse.** Click "Save Script", start a new Session and ask the agent what Scripts exist. Pass: the file in `scripts/` matches the card; the agent knows of it (Primer, `.claude/skills/kiln-scripts/SKILL.md`).
+3. **CLI confirmation.** With another open Script card, run `kiln cards resolve <card> save` in your own terminal. Pass: it prints the command and asks; `n` saves nothing, `y` saves.
+
+### 11.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Card from real work | | | |
+| 2 Save and reuse | | | |
+| 3 CLI confirmation | | | |

@@ -3,9 +3,10 @@
 //! draws the same [`CardView`]s): kind marker, title, source, body from the core markdown block
 //! model (condensed, "Show full" expands in place), one button per option and "Open". Keyboard:
 //! a card takes focus (Tab), Enter picks its primary option, Esc closes an expansion and then
-//! the popover.
+//! the popover. A Script card (11.2) draws the whole command, uncondensed and as plain text, and
+//! offers "Save Script" only once it does.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -16,11 +17,14 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
-use kiln_core::cards::CardKind;
+use kiln_core::cards::{Card, CardKind};
 use kiln_core::md::Doc;
+use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::time::OffsetDateTime;
 
-use crate::cards_model::{CardFilter, CardView, PanelState, card_view, open_counts, visible};
+use crate::cards_model::{
+    CardFilter, CardView, PanelState, ScriptView, card_view, open_counts, visible, with_script,
+};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
@@ -172,6 +176,9 @@ pub fn render_card<V: 'static>(
             card.child(body)
         };
     }
+    if let Some(s) = &v.script {
+        card = card.child(render_script(s, theme));
+    }
     if let Some(f) = &v.facts {
         card = card.child(
             div()
@@ -219,7 +226,7 @@ pub fn render_card<V: 'static>(
             .h(HIT_TARGET)
             .label(o.label.clone());
         // One primary action per card.
-        if v.kind == CardKind::Decision && n == 0 {
+        if v.kind == CardKind::Decision && n == 0 && o.key != script::DISMISS {
             b = b.primary();
         } else {
             b = b.ghost();
@@ -292,6 +299,44 @@ pub fn render_card<V: 'static>(
     card.child(row).into_any_element()
 }
 
+/// Every line of the command, as plain text that wraps: no markdown, no line limit, no
+/// ellipsis. What is drawn here is what "Save Script" writes.
+fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
+    let note = |text: String, color| {
+        div()
+            .text_size(text::CAPTION)
+            .text_color(color)
+            .child(text)
+            .into_any_element()
+    };
+    match script {
+        ScriptView::Loading => note("Reading the command\u{2026}".into(), theme.muted_foreground),
+        ScriptView::Unavailable(e) => note(format!("Cannot show it: {e}"), theme.warning),
+        ScriptView::Ready(steps) => {
+            let mut list = div().flex().flex_col().gap(space::XS).w_full().min_w_0();
+            for (n, step) in steps.iter().enumerate() {
+                list = list
+                    .child(note(
+                        format!("Step {} of {} \u{b7} {}", n + 1, steps.len(), step.tool),
+                        theme.muted_foreground,
+                    ))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .p(space::SM)
+                            .rounded(radius::SM)
+                            .bg(theme.muted)
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(text::SMALL)
+                            .child(step.text.replace('\t', "    ")),
+                    );
+            }
+            list.into_any_element()
+        }
+    }
+}
+
 /// The popover: filters, the "show resolved" and "this ticket only" switches, and the cards.
 pub struct CardsPanel {
     area: Entity<TerminalArea>,
@@ -301,6 +346,9 @@ pub struct CardsPanel {
     focus_first: bool,
     was_open: bool,
     pulses: Pulses,
+    /// The text of Script cards, read off the UI thread.
+    scripts: HashMap<String, Result<Vec<Step>, String>>,
+    reading: HashSet<String>,
     _sub: Subscription,
 }
 
@@ -321,6 +369,8 @@ impl CardsPanel {
             focus_first: false,
             was_open: false,
             pulses: Pulses::default(),
+            scripts: HashMap::new(),
+            reading: HashSet::new(),
             _sub: sub,
         }
     }
@@ -336,7 +386,7 @@ impl CardsPanel {
             .map(|c| {
                 let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
                 v.delivery = a.delivery_view(&c.id);
-                v
+                with_script(v, c, self.scripts.get(&c.id))
             })
             .collect()
     }
@@ -360,6 +410,13 @@ impl CardsPanel {
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
             CardCmd::Option { id, key } => {
+                if key == script::SAVE {
+                    // Read again next time, so a refused save shows what is there now.
+                    let shown = matches!(self.scripts.remove(&id), Some(Ok(_)));
+                    if !shown {
+                        return;
+                    }
+                }
                 let resolved = self.area.update(cx, |a, acx| {
                     a.resolve_card_option(&id, &key, acx);
                     a.cards().iter().any(|c| c.id == id && c.resolved.is_some())
@@ -387,6 +444,32 @@ impl CardsPanel {
             }
         }
         cx.notify();
+    }
+
+    /// Starts reading the text of an open Script card that is not here yet.
+    fn read_script(&mut self, card: &Card, cx: &mut Context<Self>) {
+        if !card.is_open()
+            || !script::is_script(card)
+            || self.scripts.contains_key(&card.id)
+            || !self.reading.insert(card.id.clone())
+        {
+            return;
+        }
+        let dirs = self.area.read(cx).dirs().clone();
+        let card = card.clone();
+        cx.spawn(async move |this, cx| {
+            let id = card.id.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { script::steps_of(&dirs, &card).map_err(|e| e.to_string()) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading.remove(&id);
+                this.scripts.insert(id, read);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn on_card(&mut self, cmd: CardCmd, _: &mut Window, cx: &mut Context<Self>) {
@@ -475,6 +558,8 @@ impl Render for CardsPanel {
         for (rank, c) in (0_u32..).zip(&shown) {
             let mut view = card_view(c, self.state.expanded.contains(&c.id), now);
             view.delivery = self.area.read(cx).delivery_view(&c.id);
+            self.read_script(c, cx);
+            let view = with_script(view, c, self.scripts.get(&c.id));
             let focus = self
                 .card_focus
                 .get(&c.id)

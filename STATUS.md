@@ -15,9 +15,10 @@ Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) �
   - Phase 8: card component + cards popover (filters, expand, options), Session result Info cards (opt-in per Ticket, in local `ticket_prefs.json`), attach result to Working Doc (`results.md` for HTML/URL docs). Ticker strip per window (needs-you first, decision/info badges, running Sessions, token usage 5h/7d; `kiln usage`).
   - Phase 9: reviewer runner (Codex/Copilot CLI, command overridable in Settings), fixed prompt, JSON findings → Decision cards; `kiln review`, diff panel Review (CLI flags unverified against real CLIs, see MANUAL-CHECKS). Accept queues the finding and the app pastes it into the Session's agent terminal only when safe (never at a permission prompt or a shell); dismiss keeps it from coming back; `kiln cards deliveries`.
 - **Landed on `main` (2026-12-21)**: 9A.1, 9A.2, 9B.1, 9B.2 (design tokens, restyle per docs/UI.md), 10.1, 10.2 (Catch-up brief), 11.1, 12.1 (Playwright MCP off by default), 13.1. CI: Linux runs on three self-hosted WSL runners (label `kiln-linux`, push only, fork PRs stay hosted).
-- **In progress**: nothing. Stopped after 10.2 for the user's review.
-- **Next**: 11.2, 12.2, 13.2.
-- **Waiting on the user**: screenshot review of 9B.2 and the Catch-up header button; whether `claude -p` summaries stay on by default (`summary_command = "off"` disables).
+- **Done locally, not yet through CI**: 11.2 (Script cards, `scripts/` files, generated `kiln-scripts` skill, [ADR-0009](docs/adr/0009-scripts-and-generated-skill.md)).
+- **Approved by the user**: the 9B.2 and Catch up screenshots; `claude -p` summaries stay on by default (`summary_command = "off"` disables).
+- **In progress**: 11.2 awaiting CI.
+- **Next**: 12.2, 13.2.
 - **UI gaps vs docs/UI.md**: some hit targets under 28 px; Ticket writes, attach result and Session start still on the UI thread; some motion effects missing (GPUI 0.3.0 limits or not done). Catch-up popover never rendered or tested; live `claude -p` call untested.
 - **Watch**: WSL clock steps backwards, which fails Linux tests at random (likely `systemd-timesyncd`); rare `windows` smoke failure (`detach moved the scrolled-up viewport`); installed Windows app opens a console that kills Kiln when closed; GUI apps on macOS/Linux may not find `claude` on PATH. Repo is still public.
 - **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).

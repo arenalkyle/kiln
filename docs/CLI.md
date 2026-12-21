@@ -41,7 +41,7 @@
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
 | `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
-| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
@@ -195,6 +195,8 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
   "resolved": null
 }
 ```
+
+For an open Script card, `cards show` prints every step in full (each line prefixed `  | `), and `cards show --json` adds `"script": {"steps": [{"tool": "Bash", "text": "..."}]}` (or `{"error": "..."}`; `null` for other cards).
 
 `resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`. `cards list`, `show` and `resolve` also print `"delivery"`: `null`, or for an accepted review finding `{"card": "<id>", "status": "pending | delivered | cancelled", "queued": "<time>", "at": "<time> | null", "terminal": 3 | null, "session": "<id> | null", "ticket": "kiln-3 | null", "title": "...", "text": "what is sent"}`. `cards deliveries --json` prints `{"deliveries": [<delivery>, ...]}` and `cards cancel-delivery --json` one `<delivery>`.
 

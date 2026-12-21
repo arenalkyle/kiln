@@ -44,6 +44,8 @@ pub struct PrimerTicket {
 pub struct PrimerScript {
     pub name: String,
     pub description: Option<String>,
+    /// The machine it was recorded on.
+    pub machine: Option<String>,
 }
 
 fn cut(text: &str, max: usize) -> (String, bool) {
@@ -130,10 +132,7 @@ fn render(
     if !scripts.is_empty() {
         out.push_str("\n## Scripts\n\n");
         for s in scripts.iter().take(max_scripts) {
-            match &s.description {
-                Some(d) => out.push_str(&format!("- {}: {d}\n", s.name)),
-                None => out.push_str(&format!("- {}\n", s.name)),
-            }
+            out.push_str(&script_line(s));
         }
         if scripts.len() > max_scripts {
             cut_any = true;
@@ -142,6 +141,11 @@ fn render(
                 scripts.len() - max_scripts
             ));
         }
+        out.push_str(
+            "\nRead `$KILN_WORKSPACE/scripts/<name>.md` and reuse it before searching again. \
+             The `kiln-scripts` skill (`$KILN_WORKSPACE/.claude/skills/kiln-scripts/SKILL.md`) \
+             lists them all.\n",
+        );
     }
     if *binding != Binding::Scratch {
         out.push_str("\n## How to use Kiln\n\n");
@@ -182,8 +186,21 @@ pub fn build_primer(
     format!("{}{note}", keep.trim_end())
 }
 
-/// Value of `description:` in a script's frontmatter.
-fn script_description(text: &str) -> Option<String> {
+/// One `- name: description (machine: x)` list line.
+pub(crate) fn script_line(s: &PrimerScript) -> String {
+    let mut line = format!("- {}", s.name);
+    if let Some(d) = &s.description {
+        line.push_str(&format!(": {d}"));
+    }
+    if let Some(m) = &s.machine {
+        line.push_str(&format!(" (machine: {m})"));
+    }
+    line.push('\n');
+    line
+}
+
+/// Value of `<key>:` in a script's frontmatter.
+pub(crate) fn frontmatter_value(text: &str, key: &str) -> Option<String> {
     let mut lines = text.strip_prefix('\u{feff}').unwrap_or(text).lines();
     if lines.next()?.trim_end() != "---" {
         return None;
@@ -192,12 +209,23 @@ fn script_description(text: &str) -> Option<String> {
         if line.trim_end() == "---" {
             break;
         }
-        if let Some(rest) = line.strip_prefix("description:") {
+        if let Some(rest) = line.strip_prefix(key).and_then(|r| r.strip_prefix(':')) {
             let value = rest.trim().trim_matches(['"', '\'']).trim();
-            return (!value.is_empty()).then(|| value.lines().next().unwrap_or("").to_owned());
+            return (!value.is_empty()).then(|| value.to_owned());
         }
     }
     None
+}
+
+/// Script names and descriptions go into agents' context: one line of plain visible text.
+fn one_line(text: &str, max: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| crate::scripts::card::visible(*c) && !matches!(c, '`' | '<' | '>'))
+        .take(max)
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// Scripts in `<workspace>/scripts/*.md`, by name; an empty folder (or none) gives none.
@@ -213,12 +241,16 @@ pub fn read_scripts(ws: &Workspace) -> Vec<PrimerScript> {
             if name.starts_with('.') || path.extension()?.to_str()? != "md" || !path.is_file() {
                 return None;
             }
-            let description = fs::read_to_string(&path)
-                .ok()
-                .and_then(|t| script_description(&t));
+            let text = fs::read_to_string(&path).unwrap_or_default();
+            let value = |key, max| {
+                frontmatter_value(&text, key)
+                    .map(|v| one_line(&v, max))
+                    .filter(|v| !v.is_empty())
+            };
             Some(PrimerScript {
-                name: path.file_stem()?.to_str()?.to_owned(),
-                description,
+                name: one_line(path.file_stem()?.to_str()?, 80),
+                description: value("description", 160),
+                machine: value("machine", 63),
             })
         })
         .collect();
@@ -302,6 +334,8 @@ pub fn write_primer_for(
     session: &SessionId,
     binding: &Binding,
 ) -> bool {
+    // The Primer points at the skill, so it is brought up to date first (best effort).
+    let _ = crate::scripts::skill::refresh(ws);
     primer_for(ws, dirs, binding)
         .and_then(|text| write_primer(dirs, session, &text))
         .is_ok()
@@ -349,10 +383,12 @@ mod tests {
             PrimerScript {
                 name: "deploy".into(),
                 description: Some("Deploy to staging".into()),
+                machine: None,
             },
             PrimerScript {
                 name: "bare".into(),
                 description: None,
+                machine: None,
             },
         ]
     }
@@ -422,6 +458,7 @@ mod tests {
             .map(|i| PrimerScript {
                 name: format!("script-{i}"),
                 description: Some("x".repeat(300)),
+                machine: None,
             })
             .collect();
         t.title = "é".repeat(2000);
@@ -433,13 +470,16 @@ mod tests {
     #[test]
     fn script_descriptions_come_from_frontmatter() {
         assert_eq!(
-            script_description("---\nname: x\ndescription: \"Run the tests\"\n---\nbody")
-                .as_deref(),
+            frontmatter_value(
+                "---\nname: x\ndescription: \"Run the tests\"\n---\nbody",
+                "description"
+            )
+            .as_deref(),
             Some("Run the tests")
         );
-        assert_eq!(script_description("no frontmatter"), None);
+        assert_eq!(frontmatter_value("no frontmatter", "description"), None);
         assert_eq!(
-            script_description("---\nname: x\n---\ndescription: late"),
+            frontmatter_value("---\nname: x\n---\ndescription: late", "description"),
             None
         );
     }

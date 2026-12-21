@@ -31,6 +31,8 @@ pub struct SessionSyncReport {
     pub removed: usize,
     /// `(ID, URL)` of the External tickets that Sessions advanced by this sync are bound to.
     pub externals: Vec<(String, String)>,
+    /// IDs of the Sessions this sync saw end.
+    pub ended: Vec<String>,
 }
 
 impl SessionSyncReport {
@@ -61,6 +63,9 @@ pub struct SyncOptions {
     pub git: bool,
     /// Raise result Info cards for Sessions that ended (see [`crate::result`]).
     pub results: bool,
+    /// Raise Script Decision cards for command paths of Sessions that ended (see
+    /// [`crate::scripts::card`]).
+    pub scripts: bool,
 }
 
 impl Default for SyncOptions {
@@ -73,6 +78,7 @@ impl Default for SyncOptions {
             drift: true,
             git: true,
             results: true,
+            scripts: true,
         }
     }
 }
@@ -253,16 +259,26 @@ impl Index {
         if self.end_stale(dirs, opts)? > 0 {
             let (again, _, _) = self.read_logs(dirs, &detector, false)?;
             report.updated += again.updated;
+            report.ended.extend(again.ended);
         }
         if opts.git {
             if self.end_snapshots(dirs)? > 0 {
                 let (again, _, _) = self.read_logs(dirs, &detector, false)?;
                 report.updated += again.updated;
+                report.ended.extend(again.ended);
             }
             cards.extend(crate::git::shared::raise(self, dirs)?);
         }
         if opts.results {
             cards.extend(crate::result::raise(self, dirs, opts.now)?);
+        }
+        if opts.scripts {
+            // Best effort: a suggestion must not fail a sync. A missed one comes up again the
+            // next time a Session that ran it ends.
+            cards.extend(
+                crate::scripts::card::raise(self, dirs, &report.ended, opts.now)
+                    .unwrap_or_default(),
+            );
         }
         self.ensure_stubs(&report.externals);
         Ok((report, cards))
@@ -349,6 +365,9 @@ impl Index {
                 continue;
             }
             let tail = read_from(path, u64::try_from(offset).unwrap_or(0))?;
+            let was_ended = record
+                .as_ref()
+                .is_some_and(|s| s.state == SessionState::Ended);
             let mut is_foreign = false;
             let mut drifts: Vec<Drift> = Vec::new();
             let mut check_branch = false;
@@ -405,6 +424,9 @@ impl Index {
                     super::snapshots::save(&tx, &s.id, *at, event)?;
                 }
                 report.updated += 1;
+                if !was_ended && s.state == SessionState::Ended {
+                    report.ended.push(s.id.clone());
+                }
                 if let Binding::External { id, url } = &s.binding {
                     let pair = (id.clone(), url.clone());
                     if !report.externals.contains(&pair) {

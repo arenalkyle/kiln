@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use kiln_core::cards::{Card, CardKind, CardOption};
 use kiln_core::drift::short_id;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
+use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::time::OffsetDateTime;
 
 /// Info cards show this much of the body until expanded.
@@ -228,6 +229,38 @@ pub struct CardView {
     pub can_open: bool,
     /// Where an accepted review finding is on its way to the agent.
     pub delivery: Option<DeliveryView>,
+    /// The command an open Script card asks to save, shown whole.
+    pub script: Option<ScriptView>,
+}
+
+/// An open Script card's text on its way to the screen (11.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScriptView {
+    Loading,
+    Ready(Vec<Step>),
+    /// It cannot be shown as it was, so it cannot be saved.
+    Unavailable(String),
+}
+
+/// Offers `save` on an open Script card once its whole text is there to draw. [`card_view`]
+/// leaves it out, so a place that does not show the text cannot approve it.
+pub fn with_script(
+    mut view: CardView,
+    card: &Card,
+    loaded: Option<&Result<Vec<Step>, String>>,
+) -> CardView {
+    if view.script.is_none() {
+        return view;
+    }
+    match loaded {
+        Some(Ok(steps)) => {
+            view.script = Some(ScriptView::Ready(steps.clone()));
+            view.options = card.options.clone();
+        }
+        Some(Err(e)) => view.script = Some(ScriptView::Unavailable(e.clone())),
+        None => {}
+    }
+    view
 }
 
 /// An accepted finding's delivery as the card shows it (9.2).
@@ -291,6 +324,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     } else {
         short
     };
+    let is_script = card.is_open() && script::is_script(card);
     CardView {
         id: card.id.clone(),
         kind: card.kind,
@@ -305,16 +339,22 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         expandable,
         expanded: show_full,
         options: if card.is_open() {
-            card.options.clone()
+            card.options
+                .iter()
+                .filter(|o| !(is_script && o.key == script::SAVE))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         },
+        // No Enter shortcut on a Script card: saving takes a deliberate click.
         primary: primary_option(card)
-            .filter(|_| card.is_open())
+            .filter(|_| card.is_open() && !is_script)
             .map(|o| o.key.clone()),
         resolved: card.resolved.as_ref().map(|r| r.option_key.clone()),
         can_open: card.session.is_some() || card.ticket.is_some(),
         delivery: None,
+        script: is_script.then_some(ScriptView::Loading),
     }
 }
 
@@ -336,6 +376,31 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn a_script_is_offered_for_saving_only_with_its_whole_text() {
+        let mut c = card(CardKind::Decision, "s", 0, None);
+        c.meta = serde_json::json!({"type": script::META_TYPE});
+        c.options = [script::SAVE, script::DISMISS]
+            .map(|k| CardOption {
+                key: k.into(),
+                label: k.into(),
+            })
+            .to_vec();
+        let keys = |v: &CardView| v.options.iter().map(|o| o.key.clone()).collect::<Vec<_>>();
+        let bare = card_view(&c, false, at(0));
+        assert_eq!(keys(&bare), ["dismiss"]);
+        assert_eq!(bare.primary, None);
+        let failed = with_script(bare.clone(), &c, Some(&Err("changed".into())));
+        assert_eq!(keys(&failed), ["dismiss"]);
+        let steps = vec![Step {
+            tool: "Bash".into(),
+            text: "x\n".repeat(500),
+        }];
+        let ready = with_script(bare, &c, Some(&Ok(steps.clone())));
+        assert_eq!(keys(&ready), ["save", "dismiss"]);
+        assert_eq!(ready.script, Some(ScriptView::Ready(steps)));
     }
 
     #[test]

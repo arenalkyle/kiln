@@ -17,6 +17,9 @@ use crate::activity::COMMAND_CHARS;
 use crate::error::Result;
 use crate::events::{Entry, HookKind, Record, read_from};
 
+pub mod card;
+pub mod skill;
+
 #[cfg(test)]
 mod tests;
 
@@ -177,6 +180,18 @@ pub fn command_at<'a>(records: &'a [Record], at: &StepRef) -> Option<&'a str> {
         },
         Entry::Kiln(_) => None,
     }
+}
+
+/// The tool and full text of the call a [`StepRef`] points at, with CRLF line ends as LF.
+/// `records` must be those of the whole log of `at.session`.
+fn call_at(records: &[Record], at: &StepRef) -> Option<(String, String)> {
+    let Entry::Hook(h) = &records.get(at.record)?.entry else {
+        return None;
+    };
+    let HookKind::PostTool { tool, input, .. } = &h.kind else {
+        return None;
+    };
+    Some((tool.clone(), call_text(tool, input)?.replace("\r\n", "\n")))
 }
 
 /// Splits at `&&`, `||`, `|`, `;`, `&` and newlines outside quotes.

@@ -784,6 +784,10 @@ impl TerminalArea {
         &self.cards
     }
 
+    pub fn dirs(&self) -> &Dirs {
+        &self.dirs
+    }
+
     /// One chip per running Session of this process (see [`chips::build`]).
     pub fn chips(&self) -> Vec<Chip> {
         let Some((ws, _)) = &self.context else {

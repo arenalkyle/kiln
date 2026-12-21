@@ -265,7 +265,7 @@ It is rewritten (atomically) only when its content changes. Other agent commands
 
 ### Primer file
 
-Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description>` per `scripts/*.md` (description from its frontmatter, omitted when the folder is empty); `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
+Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description> (machine: <tag>)` per `scripts/*.md` (from its frontmatter; the section is omitted when the folder is empty) and the paths of the Scripts and the `kiln-scripts` skill; `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
 
 At `SessionStart` (matched by `"hook_event_name":"SessionStart"` in the payload) `kiln-hook`, after spooling the event, prints one line to stdout, the Claude Code shape for added context, and exits 0 as always:
 
@@ -330,7 +330,7 @@ Derived from event logs and never stored (`kiln_core::scripts`). Only main-agent
 | `long` | One command of 4 or more chained or piped parts, or 200 or more characters, without a heredoc, that is not already `repeated`. |
 | `lookup` | A run of searches and reads with at least 5 distinct steps, 2 of them searches. The same set of steps is the same candidate. |
 
-A candidate's `key` is a hash of its kind and steps. A step is referred to by Session and by its index among the log's valid records. Previews are the command, pattern or path on one line cut to 80 characters, and are withheld for text that looks like it holds a credential (a heuristic).
+When a sync sees a Session end (within 24 hours), candidates it took part in become Script cards (see "Script cards"); those that look secret, hold control or invisible characters (other than newline and tab) or exceed 8 KiB do not. A candidate's `key` is a hash of its kind and steps. A step is referred to by Session and by its index among the log's valid records. Previews are the command, pattern or path on one line cut to 80 characters, and are withheld for text that looks like it holds a credential (a heuristic).
 
 ## Cards
 
@@ -356,6 +356,41 @@ An Info card with `meta.type` `session_result`, raised by a sync (app or CLI) fo
 The final message is the `last_assistant_message` of the last main-agent `Stop` payload in the Session's event log when it has one. Otherwise the transcript is read: `transcript_path` of the last main-agent `Stop` or `SessionEnd` payload, a Claude Code JSONL file of which only the last 1 MiB is read. The last `assistant` line (not `isSidechain`) with `text` parts gives the message (its text parts joined by a blank line; thinking and tool calls are ignored). Lines that do not parse, including a partly written first or last line, are skipped. `attach` reads the whole message again from the log (the card keeps at most 20,000 characters), falling back to the card's text.
 
 The facts line is `Duration <42s | 5m 03s | 1h 02m>`, then `N file(s) changed (+added -removed)` from the start and end snapshots, `no code changes` when that diff is empty (normal) or `changes unknown (no snapshots)` outside git, then `exit <code>` (the terminal's exit code) or `ended (<reason>)`.
+
+### Script cards
+
+A Decision card with `meta.type` `script`, at most 3 open per Workspace, with options `save` and `dismiss`. It holds no command text: `meta` is `{"type":"script","key":"repeated-<16 hex>","kind":"repeated|long|lookup","name":"cargo-test","session":"<id>","records":[12,14],"digest":"<SHA-256 of the steps' tools and text>","steps":["<16 hex per step>"]}`. The text is read from the Session's event log (CRLF as LF) and must match `digest`, both to show it and to save it. A candidate whose steps are all covered by one earlier Script card of the Workspace (open, saved or dismissed), or whose `key` a file in `scripts/` already has, raises no card.
+
+### Script file
+
+`<Workspace>/scripts/<name>.md` (ADR-0009), written only when a Script card is saved, never over an existing file. `<name>` uses `a-z`, `0-9`, `-`; a taken name gets `-2`, `-3`, ...
+
+````markdown
+---
+description: "cargo-test: repeated, 1 step"
+machine: "workstation"
+os: "windows"
+kind: repeated
+key: repeated-0123456789abcdef
+created: 2026-12-21T10:00:00.000Z
+---
+
+# cargo-test
+
+Saved by Kiln from a command path seen in Sessions, ...
+
+## Step 1 (Bash)
+
+```bash
+cargo test --workspace
+```
+````
+
+The block's fence is longer than any run of backticks in the step. The file is the user's to edit; Kiln reads `description` and `machine` (one line each) for the Primer and the skill, and `key` to avoid asking again.
+
+### Generated skill
+
+`<Workspace>/.claude/skills/kiln-scripts/SKILL.md`: frontmatter `name: kiln-scripts` and `description`, one `- <name>: <description> (machine: <tag>)` line per `scripts/*.md` (at most 200; no command text), and a last line `<!-- kiln:generated sha256=<hex of all before it> -->`. Kiln rewrites it after a save and at Session start, only while that hash still matches (line ends aside). With no Scripts it is not created.
 
 ### Shared-checkout cards
 
