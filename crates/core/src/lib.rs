@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod attach;
 pub mod attention;
+pub mod browser;
 pub mod cards;
 pub mod dirs;
 pub mod drift;

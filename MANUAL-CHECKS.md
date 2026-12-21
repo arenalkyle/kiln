@@ -429,3 +429,11 @@ Needs a real Claude Code Session (Settings agent command `claude`) with a review
 | 7 Late permission prompt | | | |
 | 8 Draft | | | |
 
+
+## 12.1 Session browser
+
+Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_command = "npx @playwright/mcp@latest"` to `settings.toml` (`npx` downloads the package on first use).
+
+1. Start a Claude Session. In it, `/mcp` lists `playwright` as connected. Ask it to open a page and report the title. Pass: it works, no browser window appears, and `claude mcp list` outside Kiln is unchanged.
+2. Start a second Session: each has its own `browser/<session id>` folder and port.
+3. Close a Session's tab; then quit Kiln with one running; then end Kiln from Task Manager with one running. Pass each time: no browser process mentions `Kiln` in its `--user-data-dir`, and `<local app data>/browser/` is empty a few seconds later.

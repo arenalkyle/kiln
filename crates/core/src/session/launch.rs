@@ -3,12 +3,14 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::{Binding, SessionId};
+use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
 use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
@@ -153,6 +155,10 @@ pub struct PreparedSession {
     pub spawn: SpawnSpec,
     /// Tab title: the Ticket ID or "Scratch".
     pub title: String,
+    /// The Session's browser (ADR-0008); killed when the terminal exits.
+    pub browser: Option<Arc<Browser>>,
+    /// Why there is no browser although Settings asks for one. The Session starts anyway.
+    pub browser_error: Option<String>,
     log: PathBuf,
 }
 
@@ -170,6 +176,17 @@ fn workspace_key(ws: &Workspace) -> String {
 /// Canonical Workspace key as written to the log (what the index matches Sessions on).
 pub fn workspace_key_of(ws: &Workspace) -> String {
     workspace_key(ws)
+}
+
+/// Launches the Session's browser and returns it with the MCP config file that points the
+/// agent's Playwright at it.
+fn start_browser(dirs: &Dirs, id: &SessionId, mcp: &[String]) -> Result<(Arc<Browser>, PathBuf)> {
+    let exe = browser::find_browser().ok_or_else(|| {
+        Error::Session("browser: no Chrome, Edge or Chromium found (set KILN_CHROME)".into())
+    })?;
+    let browser = Browser::launch(&exe, &dirs.data_dir().join("browser").join(id.as_str()))?;
+    let config = browser.write_mcp_config(mcp)?;
+    Ok((browser, config))
 }
 
 /// Options of [`prepare_session_opts`].
@@ -236,7 +253,20 @@ pub fn prepare_session_opts(
     }
     let program = words.remove(0);
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
+    let (mut browser, mut browser_error) = (None, None);
     if is_claude(&program) {
+        let mcp = split_command(&settings.playwright_mcp_command);
+        if !mcp.is_empty() {
+            match start_browser(dirs, &id, &mcp) {
+                Ok((b, config)) => {
+                    // Variadic flag: another flag has to follow it.
+                    words.push("--mcp-config".into());
+                    words.push(config.to_string_lossy().into_owned());
+                    browser = Some(b);
+                }
+                Err(e) => browser_error = Some(e.to_string()),
+            }
+        }
         let file = dirs.agent_dir().join("claude-settings.json");
         let text = agent_settings_json(hook);
         if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
@@ -287,6 +317,8 @@ pub fn prepare_session_opts(
         title: binding.label(),
         id,
         binding,
+        browser,
+        browser_error,
         spawn: SpawnSpec {
             program: Some(program),
             args: words,
@@ -323,6 +355,9 @@ impl PreparedSession {
                     }
                     std::thread::sleep(Duration::from_millis(200));
                 };
+                if let Some(browser) = &this.browser {
+                    browser.kill();
+                }
                 this.record(&KilnEvent::TerminalExited { code: Some(code) });
             });
     }

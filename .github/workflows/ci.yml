@@ -64,6 +64,9 @@ jobs:
 
       # Settings, hung-test kill and no retries: .config/nextest.toml.
       - name: test
+        env:
+          # The Linux runners restrict the user namespaces the browser sandbox needs.
+          KILN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
         run: cargo nextest run --workspace
 
       # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.

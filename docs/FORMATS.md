@@ -9,6 +9,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `workspace_path` | string path, optional | absent | The Workspace folder. |
 | `id_prefix` | string | `"kiln"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
 | `agent_command` | string | `"claude"` | Command run in a Session's terminal. |
+| `playwright_mcp_command` | string | `""` | Command of the Playwright MCP server, e.g. `"npx @playwright/mcp@latest"`. When set, a Claude Session gets its own browser (see "Session browser"); empty means off. |
 | `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | Which reviewer CLI "Review" runs. |
 | `reviewer_command` | string, optional | absent | Overrides the reviewer's built-in command; blank means the default. See "Reviewer commands". |
 | `review_timeout_secs` | integer | `600` | A review running longer is killed and recorded as `timeout`. |
@@ -216,6 +217,10 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 - `sync` re-reads files whose size or modification time changed (and any file modified in the last 2 seconds), and drops rows of removed files. Files that do not parse are reported and left out.
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
 - `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.
+
+## Session browser
+
+Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back. ADR-0008.
 
 ## Event log
 

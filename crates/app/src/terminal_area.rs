@@ -1531,7 +1531,11 @@ impl TerminalArea {
                 let result = prepared.and_then(|p| {
                     a.open_session_tab(window, &p, acx)
                         .inspect_err(|e| p.failed(e))
-                        .map(|_| ())
+                        .map(|_| {
+                            if let Some(e) = &p.browser_error {
+                                a.set_notice(format!("Session started without {e}"), acx);
+                            }
+                        })
                 });
                 if let Err(e) = result {
                     a.set_notice(format!("Could not start a Session: {e}"), acx);
