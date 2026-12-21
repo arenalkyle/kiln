@@ -178,6 +178,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # The scenarios call the kiln CLI and hook binaries, which `cargo run -p kiln-app` does not build.
+      - name: build
+        run: cargo build --workspace
+
       # The smoke run opens real GPUI windows, one process per scenario, several at a time. Windows and macOS runners have a desktop
       # session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
       - name: smoke (windows, macos)
