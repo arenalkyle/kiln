@@ -12,6 +12,7 @@ mod doc_view;
 mod e2e;
 mod first_run;
 mod markdown;
+mod motion;
 mod settings_view;
 mod sidebar;
 mod smoke;
@@ -21,6 +22,7 @@ mod terminal_window;
 mod ticker;
 mod ticker_model;
 mod tickets_model;
+mod tokens;
 mod ui;
 mod webview;
 
@@ -41,6 +43,7 @@ const SETTINGS_KEY: &str = "ctrl-,";
 /// App-wide setup shared by `main` and the headless tests (`e2e`).
 fn init_app(cx: &mut App) {
     gpui_component::init(cx);
+    tokens::init(cx);
     cx.bind_keys([KeyBinding::new(SETTINGS_KEY, OpenSettings, None)]);
     terminal_area::bind_keys(cx);
     sidebar::bind_keys(cx);
