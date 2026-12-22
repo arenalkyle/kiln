@@ -12,6 +12,11 @@ root="$stage/root"
 # The /usr/bin symlinks resolve back to it (current_exe follows them on Linux).
 mkdir -p "$root/usr/lib/kiln" "$root/usr/bin" "$root/usr/share/applications" "$root/DEBIAN" "$stage/debian"
 install -m 755 -s "$bin/kiln-desktop" "$bin/kiln" "$bin/kiln-hook" "$root/usr/lib/kiln/"
+assets="$(cd "$(dirname "$0")/../../assets" && pwd)"
+mkdir -p "$root/usr/share/icons" "$root/usr/share/doc/kiln"
+cp -r "$assets/icons/hicolor" "$root/usr/share/icons/"
+# Licences of the fonts built into kiln-desktop.
+cp "$assets"/fonts/*.txt "$root/usr/share/doc/kiln/"
 ln -s ../lib/kiln/kiln-desktop "$root/usr/bin/kiln-desktop"
 ln -s ../lib/kiln/kiln "$root/usr/bin/kiln"
 cat > "$root/usr/share/applications/kiln.desktop" <<DESKTOP
@@ -20,6 +25,8 @@ Type=Application
 Name=Kiln
 Comment=Desktop app for agentic work
 Exec=/usr/bin/kiln-desktop
+Icon=kiln
+StartupWMClass=kiln
 Terminal=false
 Categories=Development;
 DESKTOP
