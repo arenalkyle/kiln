@@ -52,6 +52,14 @@ fn follows_cd(program: &str, args: &[&str]) -> TerminalHandle {
     } else {
         b"cd 'moved here'\r"
     };
+    // Wait for PowerShell's first prompt report: pwsh on macOS can lose keys typed while it
+    // is still starting.
+    if kiln_core::folders::is_powershell(program) {
+        let start = Instant::now();
+        while term.reported_cwd().is_none() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
     term.write(cd);
     let want = canonical(&target);
     let start = Instant::now();
@@ -65,7 +73,11 @@ fn follows_cd(program: &str, args: &[&str]) -> TerminalHandle {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    panic!("{program}: current folder is {seen:?}, want {want:?}");
+    let screen: Vec<String> = term.with_model(|m| (0..24).map(|i| m.line_text(i)).collect());
+    panic!(
+        "{program}: current folder is {seen:?}, want {want:?}; reported {:?}; screen: {screen:#?}",
+        term.reported_cwd()
+    );
 }
 
 #[cfg(windows)]
