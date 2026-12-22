@@ -533,9 +533,9 @@ pub(super) async fn accept_step(
     fs::write(dir.join("prompt"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the agent's permission prompt", |cx| {
         area.read_with(cx, |a, _| {
-            a.ticker_items()
+            a.needs_you()
                 .first()
-                .is_some_and(|i| i.text.contains("needs your permission"))
+                .is_some_and(|r| r.message.contains("needs your permission"))
         })
     })
     .await;
@@ -578,9 +578,7 @@ pub(super) async fn accept_step(
 
     // Two accepts together are one paste; a double click queues once.
     wait_for(cx, "the agent to be idle again", |cx| {
-        area.read_with(cx, |a, _| {
-            a.ticker_items().iter().all(|i| !i.text.contains("needs"))
-        })
+        area.read_with(cx, |a, _| a.needs_you().is_empty())
     })
     .await;
     // The user has typed a draft in the terminal: accepted findings wait for it.

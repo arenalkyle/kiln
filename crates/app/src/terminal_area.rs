@@ -58,7 +58,7 @@ use crate::session_bar::{Launch, Numbers, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
-use crate::ticker_model::{self, TickerInput, TickerItem};
+use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::tokens::HIT_TARGET;
 
 /// Where a dragged tab would land: a zone of one pane of one window.
@@ -372,19 +372,18 @@ pub struct TerminalArea {
     /// Every Session in the index, as of the last poll.
     sessions: Vec<SessionRecord>,
     cards_open: bool,
+    cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
     /// Shared with the poll thread, which reads the logs and transcripts.
     ticker: Arc<Mutex<TickerState>>,
-    /// Open Decision cards seen by the last poll (`None` before the first one).
-    decisions_seen: Option<HashSet<String>>,
     /// Accepted findings and why the pending ones are not sent yet (9.2).
     deliveries: Vec<Delivery>,
     delivery_verdicts: HashMap<String, Verdict>,
     delivery_pump: deliver::Pump,
-    /// The Decision badge is highlighted until then.
-    decision_flash_until: Option<Instant>,
+    /// A poll has come in, so what the chips hold is real.
+    polled: bool,
     notice: Option<String>,
     /// OS windows of detached windows (the main one is owned by the app root).
     handles: HashMap<WindowId, AnyWindowHandle>,
@@ -476,9 +475,6 @@ impl TickerState {
         }
     }
 }
-
-/// How long the Decision badge stays highlighted after a new Decision card arrived.
-const DECISION_FLASH: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often Session events are read.
 const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -617,14 +613,14 @@ impl TerminalArea {
             detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
+            cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
             ticker: Arc::default(),
-            decisions_seen: None,
+            polled: false,
             deliveries: Vec::new(),
             delivery_verdicts: HashMap::new(),
             delivery_pump: deliver::Pump::default(),
-            decision_flash_until: None,
             notice: None,
             handles: HashMap::new(),
             opening: HashSet::new(),
@@ -757,17 +753,8 @@ impl TerminalArea {
         if result.tickets_changed {
             cx.emit(AreaEvent::TicketsChanged);
         }
-        let open: HashSet<String> = ticker_model::open_decision_ids(&self.cards)
-            .into_iter()
-            .collect();
-        if self
-            .decisions_seen
-            .as_ref()
-            .is_some_and(|seen| open.iter().any(|id| !seen.contains(id)))
-        {
-            self.decision_flash_until = Some(Instant::now() + DECISION_FLASH);
-        }
-        self.decisions_seen = Some(open);
+        // The first poll fills the chips; nothing in it is news.
+        changed |= !std::mem::replace(&mut self.polled, true);
         // `now` moves on every poll; the rest is what changed.
         changed |= result.attention != self.attention
             || (
@@ -937,20 +924,52 @@ impl TerminalArea {
             .is_some_and(|(_, s)| s.tickets_enabled)
     }
 
-    /// The Ticker's items now (see [`ticker_model::build`]).
+    /// The status bar's chips now (see [`ticker_model::build`]).
     pub fn ticker_items(&self) -> Vec<TickerItem> {
+        self.with_ticker_input(ticker_model::build)
+    }
+
+    /// Sessions at a permission prompt or a question, longest wait first.
+    pub fn needs_you(&self) -> Vec<NeedsRow> {
+        ticker_model::needs_you(&self.chips(), &self.attention)
+    }
+
+    /// Tickets that wait on you; none while Tickets are off.
+    pub fn tickets_awaiting(&self) -> Vec<TicketRow> {
+        self.with_ticker_input(ticker_model::tickets_awaiting)
+    }
+
+    /// What each chip holds, once a poll has come in.
+    pub fn chip_keys(&self) -> Option<ChipKeys> {
+        self.polled
+            .then(|| self.with_ticker_input(ticker_model::chip_keys))
+    }
+
+    fn with_ticker_input<T>(&self, f: impl FnOnce(&TickerInput<'_>) -> T) -> T {
         let chips = self.chips();
-        ticker_model::build(&TickerInput {
+        f(&TickerInput {
             chips: &chips,
-            sessions: &self.sessions,
             attention: &self.attention,
             cards: &self.cards,
             usage: &self.usage,
-            now: OffsetDateTime::now_utc(),
-            flash_decisions: self
-                .decision_flash_until
-                .is_some_and(|until| Instant::now() < until),
+            tickets: self.tickets_enabled(),
         })
+    }
+
+    /// The number and terminal of a Session of this process whose terminal is still open.
+    pub fn session_terminal(&self, session: &str) -> Option<(u32, TerminalId)> {
+        let s = self.sessions.iter().find(|s| s.id == session)?;
+        // An ended Session without a process could name another run's terminal.
+        let own = std::process::id();
+        if s.pid.is_some_and(|p| p != own) || (s.pid.is_none() && s.state == SessionState::Ended) {
+            return None;
+        }
+        let terminal = TerminalId(s.terminal?);
+        self.numbers
+            .list()
+            .into_iter()
+            .find(|(_, t)| *t == terminal)
+            .map(|(n, _)| (n, terminal))
     }
 
     /// Writes `usage.json` when it has unsaved changes.
@@ -1188,14 +1207,26 @@ impl TerminalArea {
         self.cards_open
     }
 
-    pub fn toggle_cards(&mut self, cx: &mut Context<Self>) {
-        self.cards_open = !self.cards_open;
-        cx.notify();
+    /// The window whose card panel is open.
+    pub fn cards_window(&self) -> WindowId {
+        self.cards_window
     }
 
+    /// Opens the card panel of `window`, closing any other window's.
+    pub fn open_cards_in(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        if !self.cards_open || self.cards_window != window {
+            self.cards_open = true;
+            self.cards_window = window;
+            cx.notify();
+        }
+    }
+
+    /// Opens (in the main window) or closes the card panel.
     pub fn set_cards_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        if self.cards_open != open {
-            self.cards_open = open;
+        if open {
+            self.open_cards_in(MAIN_WINDOW, cx);
+        } else if self.cards_open {
+            self.cards_open = false;
             cx.notify();
         }
     }

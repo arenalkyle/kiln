@@ -1,27 +1,31 @@
-//! The Ticker (8.2): a thin strip along the bottom of a window's terminal area with the running
-//! Sessions, the ones that need you, card badges and usage. Items are built by
-//! [`crate::ticker_model`]. The strip scrolls horizontally when its items overflow (wheel,
-//! trackpad, drag); it never scrolls on its own. A 1 second clock re-renders it for the elapsed
-//! times, only while it has items.
+//! The status bar (8.2, 19.1): a thin strip along the bottom of a window's terminal area with
+//! chips for the Sessions that need you, open cards, Tickets awaiting you and usage, built by
+//! [`crate::ticker_model`]. A chip grows the card panel out of itself; a chip with something new
+//! pulses. The strip is absent while there is nothing to show. It scrolls horizontally when its
+//! chips overflow (wheel, trackpad, drag); it never scrolls on its own.
 
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, ScrollHandle, SharedString, Window, div, point,
-    prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, canvas, div,
+    point, prelude::*, px,
 };
 use gpui_component::ActiveTheme;
 
-use crate::cards_panel::CardsPanel;
-use crate::motion::{rubber_band, settle};
+use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
+use crate::motion::{pulse, rubber_band, settle};
 use crate::terminal_area::TerminalArea;
-use crate::ticker_model::{Dot, TickerAction, TickerItem};
+use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
 use crate::tokens::{radius, space, text};
-use crate::ui::paint_probe;
+use crate::ui::{Pulses, paint_probe};
 
-/// Height of the strip: one line of small text and a little padding.
-pub const STRIP_HEIGHT: f32 = 24.0;
+/// Height of the strip: a row of chips as tall as the hit target, and its border.
+pub const STRIP_HEIGHT: f32 = 32.0;
+/// Least room between the card panel and the ends of the strip.
+const PANEL_MARGIN: f32 = 8.0;
 /// A drag that moves further than this is a scroll, not a click.
 const DRAG_SLOP: f32 = 4.0;
 
@@ -39,8 +43,38 @@ pub struct Ticker {
     moved: bool,
     /// How far a drag is stretched past an end; springs back to 0 on release.
     over: f32,
-    /// The strip has items (the clock only re-renders then).
-    visible: bool,
+    /// Where the strip and its chips were last painted, so the panel can grow out of one.
+    bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    arrivals: Arrivals,
+    pulses: Pulses,
+}
+
+/// The key of the strip itself in `bounds`.
+const STRIP: &str = "strip";
+
+/// Records where the parent, which must be `relative()`, was painted.
+fn measure(
+    bounds: &Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
+    key: SharedString,
+) -> impl IntoElement {
+    let bounds = bounds.clone();
+    canvas(
+        move |b, _, _| {
+            bounds.borrow_mut().insert(key, b);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// How far from the strip's left edge a panel opened from a chip at `chip` starts: under its
+/// left edge, pulled back so that it stays inside the strip.
+fn panel_left(chip: f32, strip_left: f32, strip_width: f32) -> f32 {
+    let most = (strip_width - PANEL_WIDTH - PANEL_MARGIN).max(PANEL_MARGIN);
+    (chip - strip_left).clamp(PANEL_MARGIN, most)
 }
 
 impl Ticker {
@@ -50,20 +84,6 @@ impl Ticker {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&area, |_, _, cx| cx.notify()).detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let alive = this.update(cx, |t, cx| {
-                    if t.visible {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             area,
             cards_panel,
@@ -71,8 +91,21 @@ impl Ticker {
             drag: None,
             moved: false,
             over: 0.0,
-            visible: false,
+            bounds: Rc::default(),
+            arrivals: Arrivals::default(),
+            pulses: Pulses::default(),
         }
+    }
+
+    /// Where the panel grown from chip `id` starts, from the strip's left edge.
+    pub fn anchor(&self, id: &str) -> Option<f32> {
+        let bounds = self.bounds.borrow();
+        let (chip, strip) = (bounds.get(id)?, bounds.get(STRIP)?);
+        Some(panel_left(
+            chip.left().as_f32(),
+            strip.left().as_f32(),
+            strip.size.width.as_f32(),
+        ))
     }
 
     /// The items the strip shows now.
@@ -80,18 +113,30 @@ impl Ticker {
         self.area.read(cx).ticker_items()
     }
 
-    /// What a click on an item does.
+    /// What a chip's action opens.
     pub fn perform(&mut self, action: TickerAction, cx: &mut Context<Self>) {
-        match action {
-            TickerAction::Focus(terminal) => {
-                self.area.update(cx, |a, acx| a.activate(terminal, acx));
-            }
-            TickerAction::OpenCards(filter) => {
-                self.cards_panel
-                    .update(cx, |p, pcx| p.set_filter(filter, pcx));
-                self.area.update(cx, |a, acx| a.set_cards_open(true, acx));
-            }
-            TickerAction::None => {}
+        if let TickerAction::Open(target) = action {
+            let origin = self
+                .items(cx)
+                .into_iter()
+                .find(|i| i.action == action)
+                .and_then(|i| chip_id(i.kind));
+            self.cards_panel
+                .update(cx, |p, pcx| p.show(target, origin, pcx));
+        }
+    }
+
+    /// A click on a chip: the panel grows out of it, or collapses back into it.
+    fn click(
+        &mut self,
+        kind: TickerKind,
+        action: TickerAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let TickerAction::Open(target) = action {
+            self.cards_panel
+                .update(cx, |p, pcx| p.toggle(target, chip_id(kind), window, pcx));
         }
     }
 
@@ -121,50 +166,88 @@ impl Ticker {
     fn render_item(&self, item: &TickerItem, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let clickable = item.action != TickerAction::None;
-        let action = item.action;
+        let (kind, action) = (item.kind, item.action);
+        let open = chip_id(kind).is_some_and(|id| {
+            let panel = self.cards_panel.read(cx);
+            panel.is_open(cx) && panel.origin() == Some(id)
+        });
+        let id = SharedString::from(item.id.clone());
         let mut el = div()
             .id(SharedString::from(format!("ticker-{}", item.id)))
+            .relative()
             .flex_none()
             .flex()
             .items_center()
             .gap(space::XS)
-            .px(space::XS)
-            .rounded(radius::SM)
+            .h(px(24.0))
+            .px(space::SM)
+            .rounded(radius::MD)
             .whitespace_nowrap()
-            .text_size(text::CAPTION)
-            .when(item.emphasis, |d| d.bg(theme.warning.opacity(0.3)))
+            .text_size(text::SMALL)
+            // Usage only reports: it is not a chip to click.
             .when(clickable, |d| {
-                let hover = theme.border;
-                d.cursor_pointer()
-                    .hover(move |d| d.bg(hover))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                d.border_1()
+                    .border_color(if open || item.emphasis {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if !this.moved {
-                            this.perform(action, cx);
+                            this.click(kind, action, window, cx);
                         }
                     }))
+            })
+            .when(item.emphasis, |d| {
+                d.bg(theme.primary).text_color(theme.primary_foreground)
+            })
+            .when(clickable && !item.emphasis, |d| {
+                let hover = theme.border;
+                d.bg(theme.popover).hover(move |d| d.bg(hover))
             });
-        if let Some(dot) = item.dot {
-            let color = match dot {
-                Dot::Working => theme.success,
-                Dot::Waiting => theme.warning,
-                Dot::Idle => theme.muted_foreground,
-            };
-            el = el.child(div().flex_none().size(space::SM).rounded_full().bg(color));
+        if item.dot.is_some() {
+            el = el.child(
+                div()
+                    .flex_none()
+                    .size(space::SM)
+                    .rounded_full()
+                    .bg(theme.primary_foreground),
+            );
         }
-        let text_color = match item.kind {
-            crate::ticker_model::TickerKind::NeedsYou => theme.warning,
-            crate::ticker_model::TickerKind::Usage => theme.muted_foreground,
-            _ => theme.foreground,
-        };
-        el.child(div().text_color(text_color).child(item.text.clone()))
+        if kind == TickerKind::Usage {
+            el = el.text_color(theme.muted_foreground).ml_auto();
+        }
+        el.child(item.text.clone())
+            .child(measure(&self.bounds, id))
+            .children(pulse(
+                "chip-pulse",
+                self.pulses.count(&item.id),
+                theme.primary,
+            ))
             .into_any_element()
+    }
+}
+
+/// The chip ID of the kinds that open the panel.
+fn chip_id(kind: TickerKind) -> Option<&'static str> {
+    match kind {
+        TickerKind::NeedsYou => Some(ticker_model::NEEDS),
+        TickerKind::Decisions => Some(ticker_model::DECISIONS),
+        TickerKind::Info => Some(ticker_model::INFO),
+        TickerKind::Tickets => Some(ticker_model::TICKETS),
+        TickerKind::Usage => None,
     }
 }
 
 impl Render for Ticker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(keys) = self.area.read(cx).chip_keys() {
+            for chip in self.arrivals.update(keys) {
+                self.pulses.fire(chip);
+            }
+        }
         let items = self.items(cx);
-        self.visible = !items.is_empty();
         if items.is_empty() {
             return div().into_any_element();
         }
@@ -177,7 +260,7 @@ impl Render for Ticker {
             .h_full()
             .flex()
             .items_center()
-            .gap(space::MD)
+            .gap(space::SM)
             .px(space::SM)
             .relative()
             .left(px(over))
@@ -223,7 +306,25 @@ impl Render for Ticker {
             .border_color(theme.border)
             .text_color(theme.foreground)
             .child(paint_probe("ticker"))
+            .child(measure(&self.bounds, STRIP.into()))
             .child(row)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_starts_under_its_chip_and_stays_inside_the_strip() {
+        assert_eq!(panel_left(300.0, 200.0, 1000.0), 100.0);
+        assert_eq!(panel_left(200.0, 200.0, 1000.0), PANEL_MARGIN);
+        assert_eq!(
+            panel_left(1100.0, 200.0, 1000.0),
+            1000.0 - PANEL_WIDTH - PANEL_MARGIN
+        );
+        // A strip narrower than the panel keeps the margin.
+        assert_eq!(panel_left(250.0, 200.0, 300.0), PANEL_MARGIN);
     }
 }
