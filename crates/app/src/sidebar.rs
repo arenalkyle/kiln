@@ -42,6 +42,7 @@ use crate::tickets_model::{
 };
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::{Pulses, hit_box, paint_probe};
+use crate::writes::Writes;
 
 actions!(
     kiln_sidebar,
@@ -130,6 +131,7 @@ pub struct TicketsSidebar {
     scroll: UniformListScrollHandle,
     notice: Option<String>,
     pulses: Pulses,
+    writes: Writes,
     loading: bool,
     reload: bool,
     loaded_once: bool,
@@ -204,6 +206,7 @@ impl TicketsSidebar {
             scroll: UniformListScrollHandle::new(),
             notice: None,
             pulses: Pulses::default(),
+            writes: Writes::default(),
             loading: false,
             reload: false,
             loaded_once: false,
@@ -450,6 +453,12 @@ impl TicketsSidebar {
             cx.notify();
             return;
         };
+        if as_child && self.detail.is_none() && self.writes.pending("create") {
+            // The selection still names the Ticket before the one being written.
+            self.notice = Some("Still saving the last ticket; try again.".into());
+            cx.notify();
+            return;
+        }
         let parent = if as_child {
             let id = self
                 .detail
@@ -467,28 +476,66 @@ impl TicketsSidebar {
         } else {
             None
         };
-        let created = create_ticket_with(&self.ws, parsed.title, parent.as_ref(), |t| {
-            t.labels = parsed.labels;
-            t.priority = parsed.priority;
-        });
-        match created {
-            Ok(t) => {
-                self.notice = None;
-                self.pulses.fire(format!("row:{}", t.id));
-                self.selected = Some(t.id.to_string());
-                self.scroll_to_selected = true;
-                let quick = self.quick.clone();
-                self.set_input(&quick, "");
-                if !self.filter.read(cx).value().is_empty() {
-                    let filter = self.filter.clone();
-                    self.set_input(&filter, "");
+        let op = format!("{parent:?} {}", text.trim());
+        let (ws, typed) = (self.ws.clone(), text.trim().to_owned());
+        self.write(
+            "create",
+            &op,
+            cx,
+            move || {
+                create_ticket_with(&ws, parsed.title, parent.as_ref(), |t| {
+                    t.labels = parsed.labels;
+                    t.priority = parsed.priority;
+                })
+            },
+            move |this, created, cx| match created {
+                Ok(t) => {
+                    this.notice = None;
+                    this.pulses.fire(format!("row:{}", t.id));
+                    this.selected = Some(t.id.to_string());
+                    this.scroll_to_selected = true;
+                    // Not when the next line is already being typed.
+                    if this.quick.read(cx).value().trim() == typed {
+                        let quick = this.quick.clone();
+                        this.set_input(&quick, "");
+                    }
+                    if !this.filter.read(cx).value().is_empty() {
+                        let filter = this.filter.clone();
+                        this.set_input(&filter, "");
+                    }
+                    // A collapsed group would hide the new row.
+                    this.collapsed.clear();
+                    this.refresh(cx);
                 }
-                // A collapsed group would hide the new row.
-                self.collapsed.clear();
-                self.refresh(cx);
-            }
-            Err(e) => self.notice = Some(format!("Could not create the ticket: {e}")),
-        }
+                Err(e) => this.notice = Some(format!("Could not create the ticket: {e}")),
+            },
+        );
+    }
+
+    /// Runs `work` off the UI thread after the writes asked before it, then `done` here. A
+    /// repeat of the latest write still waiting for `target` does nothing.
+    fn write<T: Send + 'static>(
+        &mut self,
+        target: &str,
+        op: &str,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let Some(turn) = self.writes.begin(target, op) else {
+            return;
+        };
+        let id = turn.id;
+        let job = cx.background_spawn(turn.run(work));
+        cx.spawn(async move |this, cx| {
+            let out = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.writes.finish(id);
+                done(this, out, cx);
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -587,26 +634,46 @@ impl TicketsSidebar {
         }
     }
 
-    /// Applies `change` to the open Ticket through core (round-trip safe), then syncs the index.
-    /// On success the detail element `done` pulses.
+    /// Applies `change` to the open Ticket through core (round-trip safe) off the UI thread,
+    /// then syncs the index. On success the detail element `done` pulses and `after` runs.
     fn edit(
         &mut self,
         done: &'static str,
+        op: &str,
         cx: &mut Context<Self>,
-        change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()>,
+        change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()> + Send + 'static,
+        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let Some(d) = &mut self.detail else { return };
-        match edit_ticket(&self.ws, &d.path, change) {
-            Ok(t) => {
-                d.loaded_title = t.title.clone();
-                d.ticket = t;
-                d.error = None;
-                self.pulses.fire(done);
-            }
-            Err(e) => d.error = Some(e.to_string()),
-        }
-        self.refresh(cx);
-        cx.notify();
+        let Some(d) = &self.detail else { return };
+        let (ws, path, id) = (self.ws.clone(), d.path.clone(), d.id.to_string());
+        let written = path.clone();
+        self.write(
+            &id.clone(),
+            &format!("{done} {op}"),
+            cx,
+            move || edit_ticket(&ws, &path, change),
+            move |this, result, cx| {
+                let open = this.detail.as_mut().filter(|d| d.path == written);
+                match (result, open) {
+                    (Ok(t), open) => {
+                        if let Some(d) = open {
+                            d.loaded_title = t.title.clone();
+                            d.ticket = t;
+                            d.error = None;
+                            this.pulses.fire(done);
+                            after(this, cx);
+                        }
+                        this.refresh(cx);
+                    }
+                    (Err(e), Some(d)) => {
+                        d.error = Some(e.to_string());
+                        this.refresh(cx);
+                    }
+                    // Another Ticket is open by now: say so where it can be seen.
+                    (Err(e), None) => this.notice = Some(format!("Could not save {id}: {e}")),
+                }
+            },
+        );
     }
 
     pub fn save_title(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -617,33 +684,40 @@ impl TicketsSidebar {
             cx.notify();
             return;
         }
-        let text = text.to_owned();
-        self.edit("title", cx, move |t| {
-            t.title = text;
-            Ok(())
-        });
-        if let Some(d) = &mut self.detail {
-            d.disk_note = false;
-        }
+        let title = text.to_owned();
+        self.edit(
+            "title",
+            text,
+            cx,
+            move |t| {
+                t.title = title;
+                Ok(())
+            },
+            |this, _| {
+                if let Some(d) = &mut this.detail {
+                    d.disk_note = false;
+                }
+            },
+        );
     }
 
     pub fn add_comment(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
         }
-        let text = text.to_owned();
-        let before = self.detail.as_ref().map_or(0, |d| d.ticket.comments.len());
-        self.edit("comments", cx, move |t| {
-            t.add_comment(now_utc(), "user", &text)
-        });
-        if self
-            .detail
-            .as_ref()
-            .is_some_and(|d| d.ticket.comments.len() > before)
-        {
-            let c = self.comment.clone();
-            self.set_input(&c, "");
-        }
+        let (comment, sent) = (text.to_owned(), text.to_owned());
+        self.edit(
+            "comments",
+            text,
+            cx,
+            move |t| t.add_comment(now_utc(), "user", &comment),
+            move |this, cx| {
+                if this.comment.read(cx).value().trim() == sent {
+                    let c = this.comment.clone();
+                    this.set_input(&c, "");
+                }
+            },
+        );
     }
 
     pub fn add_label(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -656,29 +730,47 @@ impl TicketsSidebar {
             return;
         }
         let label = label.to_owned();
-        self.edit("labels", cx, move |t| {
-            if !t.labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
-                t.labels.push(label);
-            }
-            Ok(())
-        });
+        self.edit(
+            "labels",
+            &format!("+{label}"),
+            cx,
+            move |t| {
+                if !t.labels.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+                    t.labels.push(label);
+                }
+                Ok(())
+            },
+            |_, _| {},
+        );
         let l = self.label.clone();
         self.set_input(&l, "");
     }
 
     pub fn remove_label(&mut self, label: &str, cx: &mut Context<Self>) {
         let label = label.to_owned();
-        self.edit("labels", cx, move |t| {
-            t.labels.retain(|l| *l != label);
-            Ok(())
-        });
+        self.edit(
+            "labels",
+            &format!("-{label}"),
+            cx,
+            move |t| {
+                t.labels.retain(|l| *l != label);
+                Ok(())
+            },
+            |_, _| {},
+        );
     }
 
     pub fn set_priority(&mut self, p: Option<Priority>, cx: &mut Context<Self>) {
-        self.edit("priority", cx, move |t| {
-            t.priority = p;
-            Ok(())
-        });
+        self.edit(
+            "priority",
+            &format!("{p:?}"),
+            cx,
+            move |t| {
+                t.priority = p;
+                Ok(())
+            },
+            |_, _| {},
+        );
     }
 
     /// Changes the state. Done takes an optional one-line `reason` and stamps `closed`; any
@@ -687,37 +779,66 @@ impl TicketsSidebar {
         if let Some(d) = &mut self.detail {
             d.closing = false;
         }
-        self.edit("state", cx, move |t| {
-            t.state = state;
-            if state == State::Done {
-                t.closed.get_or_insert_with(now_utc);
-                if let Some(r) = reason.filter(|r| !r.is_empty()) {
-                    t.close_reason = Some(r);
+        self.edit(
+            "state",
+            &format!("{state:?} {reason:?}"),
+            cx,
+            move |t| {
+                t.state = state;
+                if state == State::Done {
+                    t.closed.get_or_insert_with(now_utc);
+                    if let Some(r) = reason.filter(|r| !r.is_empty()) {
+                        t.close_reason = Some(r);
+                    }
+                } else {
+                    t.closed = None;
+                    t.close_reason = None;
                 }
-            } else {
-                t.closed = None;
-                t.close_reason = None;
-            }
-            Ok(())
-        });
-        let r = self.reason.clone();
-        self.set_input(&r, "");
+                Ok(())
+            },
+            |this, _| {
+                let r = this.reason.clone();
+                this.set_input(&r, "");
+            },
+        );
+        cx.notify();
     }
 
     /// The Done button: asks for a close reason first.
     /// Turns the "Result cards" toggle of the open Ticket on or off.
     pub fn set_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(d) = &mut self.detail else { return };
-        match kiln_core::ticket_prefs::set_result_cards(&self.dirs, &self.ws, &d.id.to_string(), on)
-        {
-            Ok(()) => {
-                d.result_cards = on;
-                d.error = None;
-                self.pulses.fire("result-cards");
-            }
-            Err(e) => d.error = Some(format!("Could not save the preference: {e}")),
-        }
+        // The checkbox follows the click; a failed save puts it back.
+        d.result_cards = on;
+        let (dirs, ws, id) = (self.dirs.clone(), self.ws.clone(), d.id.to_string());
+        let written = d.id.clone();
+        self.write(
+            &format!("prefs {id}"),
+            &on.to_string(),
+            cx,
+            move || kiln_core::ticket_prefs::set_result_cards(&dirs, &ws, &id, on),
+            move |this, result, _| {
+                let Some(d) = this.detail.as_mut().filter(|d| d.id == written) else {
+                    return;
+                };
+                match result {
+                    Ok(()) => {
+                        d.error = None;
+                        this.pulses.fire("result-cards");
+                    }
+                    Err(e) => {
+                        d.result_cards = !on;
+                        d.error = Some(format!("Could not save the preference: {e}"));
+                    }
+                }
+            },
+        );
         cx.notify();
+    }
+
+    /// Whether a Ticket write is unfinished.
+    pub fn saving(&self) -> bool {
+        self.writes.busy()
     }
 
     pub fn result_cards(&self) -> bool {
@@ -903,6 +1024,18 @@ impl Render for TicketsSidebar {
             }))
             .child(body)
             .child(paint_probe("sidebar"));
+        if self.writes.busy() {
+            root = root.child(busy_after(
+                div()
+                    .flex_none()
+                    .px(space::SM)
+                    .py(space::XS)
+                    .text_size(text::SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Saving\u{2026}"),
+                "sidebar-saving",
+            ));
+        }
         if let Some(n) = &self.notice {
             root = root.child(
                 div()

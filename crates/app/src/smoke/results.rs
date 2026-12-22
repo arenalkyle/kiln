@@ -44,6 +44,10 @@ pub(super) async fn result_cards(
         fail("result cards must be off by default");
     }
     sidebar.update(cx, |s, scx| s.set_result_cards(true, scx));
+    wait_for(cx, "the Result cards toggle to be saved", |cx| {
+        sidebar.read_with(cx, |s, _| !s.saving())
+    })
+    .await;
     if !kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) {
         fail("the Result cards toggle was not saved");
     }
@@ -179,6 +183,10 @@ pub(super) async fn result_cards(
             cx,
         );
     });
+    wait_for(cx, "the drift card to be resolved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     let store = CardStore::new(env.dirs.cards_file());
     let resolved = |cid: &str| {
         store
@@ -201,6 +209,10 @@ pub(super) async fn result_cards(
             cx,
         );
     });
+    wait_for(cx, "the result to be attached", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     if resolved(&info.id).as_deref() != Some("attach") {
         fail("the result card was not resolved with attach");
     }

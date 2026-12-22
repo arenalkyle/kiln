@@ -60,6 +60,7 @@ use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::tokens::TAB_BAR;
+use crate::writes::Writes;
 
 /// Where a dragged tab would land: a zone of one pane of one window.
 pub type DropTarget = (WindowId, PaneId, DropZone);
@@ -361,6 +362,12 @@ pub struct TerminalArea {
     numbers: Numbers,
     /// Sessions being started, for the bar's busy sign.
     starting: usize,
+    /// Sessions asked for by [`Self::start_session`] whose tab is not open yet.
+    starting_for: Vec<(Binding, SessionId)>,
+    /// The bar's Claude button is still starting one.
+    claude_starting: bool,
+    /// Card resolutions (results attached included), off the UI thread and in order.
+    card_writes: Writes,
     /// Snapshot pruning ran once for this Workspace.
     pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
@@ -608,6 +615,9 @@ impl TerminalArea {
             context: Some((ws, settings)),
             numbers: Numbers::default(),
             starting: 0,
+            starting_for: Vec::new(),
+            claude_starting: false,
+            card_writes: Writes::default(),
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
@@ -1243,31 +1253,63 @@ impl TerminalArea {
         }
     }
 
-    /// Carries out `option` of the open card `id` and marks it resolved in the list.
-    pub fn resolve_card_option(&mut self, id: &str, option: &str, cx: &mut Context<Self>) {
+    /// Carries out `option` of the open card `id` (off the UI thread: `attach` writes the
+    /// Working Doc) and marks it resolved in the list. The receiver gets whether it resolved.
+    pub fn resolve_card_option(
+        &mut self,
+        id: &str,
+        option: &str,
+        cx: &mut Context<Self>,
+    ) -> flume::Receiver<bool> {
+        let (tx, rx) = flume::bounded(1);
         let Some((ws, _)) = self.context.clone() else {
-            return;
+            return rx;
         };
-        match resolve_card(&ws, &self.dirs, id, option) {
-            Ok(done) => {
-                let accepted = option == "accept" && kiln_core::review::cards::is_finding(&done);
-                if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
-                    c.resolved = done.resolved;
-                }
-                self.notice = match option {
-                    "attach" => Some("Result attached to the Working Doc.".to_owned()),
-                    _ if accepted => {
-                        Some("Accepted: sent to the agent when it is idle.".to_owned())
+        let Some(turn) = self.card_writes.begin(id, option) else {
+            return rx;
+        };
+        let write = turn.id;
+        let (dirs, card, key) = (self.dirs.clone(), id.to_owned(), option.to_owned());
+        let job = cx.background_spawn(turn.run(move || {
+            let done = resolve_card(&ws, &dirs, &card, &key).map_err(|e| e.to_string())?;
+            let deliveries = DeliveryStore::for_dirs(&dirs).load().unwrap_or_default();
+            Ok::<_, String>((done, deliveries))
+        }));
+        let (id, option) = (id.to_owned(), option.to_owned());
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |a, cx| {
+                a.card_writes.finish(write);
+                let _ = tx.send(result.is_ok());
+                match result {
+                    Ok((done, deliveries)) => {
+                        let accepted =
+                            option == "accept" && kiln_core::review::cards::is_finding(&done);
+                        if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
+                            c.resolved = done.resolved;
+                        }
+                        a.notice = match option.as_str() {
+                            "attach" => Some("Result attached to the Working Doc.".to_owned()),
+                            _ if accepted => {
+                                Some("Accepted: sent to the agent when it is idle.".to_owned())
+                            }
+                            _ => None,
+                        };
+                        a.deliveries = deliveries;
                     }
-                    _ => None,
-                };
-                self.deliveries = DeliveryStore::for_dirs(&self.dirs)
-                    .load()
-                    .unwrap_or_default();
-            }
-            Err(e) => self.notice = Some(format!("Could not resolve the card: {e}")),
-        }
+                    Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
+        rx
+    }
+
+    /// Whether a card is still being resolved.
+    pub fn saving_cards(&self) -> bool {
+        self.card_writes.busy()
     }
 
     /// "Open" on a card: the Session's tab when it runs here, else the Ticket's detail.
@@ -1801,6 +1843,10 @@ impl TerminalArea {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
+        // A second click while the first is still starting is the same request.
+        if launch == Launch::Claude && std::mem::replace(&mut self.claude_starting, true) {
+            return;
+        }
         self.starting += 1;
         cx.notify();
         let run = move |a: &mut Self, folder: PathBuf, acx: &mut Context<Self>| {
@@ -1821,6 +1867,7 @@ impl TerminalArea {
                         a.launch_session(window, &settings, binding, folder, shell, acx)
                     });
                     if let Err(e) = result {
+                        a.claude_starting = false;
                         a.set_notice(format!("Could not start Claude: {e}"), acx);
                     }
                 }
@@ -1929,8 +1976,13 @@ impl TerminalArea {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
+        if let Some((_, id)) = self.starting_for.iter().find(|(b, _)| *b == binding) {
+            return Ok(id.clone());
+        }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        self.start_session_with(window, &settings, binding, cx)
+        let id = self.start_session_with(window, &settings, binding.clone(), cx)?;
+        self.starting_for.push((binding, id.clone()));
+        Ok(id)
     }
 
     /// Like [`TerminalArea::start_session`] with explicit Settings (`--smoke` swaps the agent).
@@ -1962,6 +2014,7 @@ impl TerminalArea {
         let id = SessionId::generate();
         let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
+        let (started, from_bar) = (id.clone(), shell.is_some());
         self.starting += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -1979,6 +2032,10 @@ impl TerminalArea {
                 .await;
             let _ = this.update(cx, |a, acx| {
                 a.starting -= 1;
+                a.starting_for.retain(|(_, id)| *id != started);
+                if from_bar {
+                    a.claude_starting = false;
+                }
                 acx.notify();
                 let result = prepared.and_then(|p| {
                     a.open_session_tab(window, &p, acx)

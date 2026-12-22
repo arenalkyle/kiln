@@ -90,9 +90,14 @@ pub(super) async fn tickets_sidebar(
     println!("smoke: sidebar groups Todo 2 (1 blocked by {ready}), Done 1");
 
     // Quick-create with tokens, then a child of the selected ticket.
+    let before = sb.read_with(cx, |s, _| s.selected().map(str::to_owned));
     sb.update(cx, |s, cx| {
         s.quick_create("Fix login #auth !high", false, cx)
     });
+    wait_for(cx, "the new ticket to be selected", |cx| {
+        sb.read_with(cx, |s, _| s.selected().map(str::to_owned) != before)
+    })
+    .await;
     let fixed = sb
         .read_with(cx, |s, _| s.selected().map(str::to_owned))
         .unwrap_or_else(|| fail("the new ticket was not selected"));
@@ -109,6 +114,10 @@ pub(super) async fn tickets_sidebar(
     })
     .await;
     sb.update(cx, |s, cx| s.quick_create("Child task", true, cx));
+    wait_for(cx, "the child to be selected", |cx| {
+        sb.read_with(cx, |s, _| s.selected() != Some(fixed.as_str()))
+    })
+    .await;
     let child = sb
         .read_with(cx, |s, _| s.selected().map(str::to_owned))
         .unwrap_or_else(|| fail("the child was not selected"));
@@ -136,6 +145,10 @@ pub(super) async fn tickets_sidebar(
     let original = fs::read_to_string(&path).unwrap_or_else(|e| fail(&e.to_string()));
     sb.update(cx, |s, cx| s.add_comment("smoke comment", cx));
     sb.update(cx, |s, cx| s.set_state(State::InProgress, None, cx));
+    wait_for(cx, "the comment and the state to be saved", |cx| {
+        sb.read_with(cx, |s, _| !s.saving())
+    })
+    .await;
     let after = fs::read_to_string(&path).unwrap_or_else(|e| fail(&e.to_string()));
     let removed = lines_only_in(&original, &after);
     let added = lines_only_in(&after, &original);
