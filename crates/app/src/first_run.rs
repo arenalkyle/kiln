@@ -28,8 +28,13 @@ enum Step {
     Create(Option<PathBuf>),
 }
 
+type Then = fn(&mut FirstRunView, PathBuf, &mut Window, &mut Context<FirstRunView>);
+
 pub struct FirstRunView {
     step: Step,
+    /// Set once the system folder picker failed: the path is typed instead.
+    typed: Option<Then>,
+    path: Entity<InputState>,
     error: Option<String>,
     prefix: Entity<InputState>,
     name: Entity<InputState>,
@@ -45,6 +50,8 @@ impl FirstRunView {
         let prefix = default_prefix.to_string();
         Self {
             step: Step::Choose,
+            typed: None,
+            path: cx.new(|cx| InputState::new(window, cx).placeholder("Folder path")),
             error: notice,
             prefix: cx.new(|cx| InputState::new(window, cx).default_value(prefix)),
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Workspace folder name")),
@@ -61,7 +68,7 @@ impl FirstRunView {
         prompt: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: fn(&mut Self, PathBuf, &mut Window, &mut Context<Self>),
+        then: Then,
     ) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -69,6 +76,7 @@ impl FirstRunView {
             multiple: false,
             prompt: Some(prompt.into()),
         });
+        self.typed = None;
         cx.spawn_in(window, async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
@@ -77,11 +85,31 @@ impl FirstRunView {
             }
             Ok(Ok(None)) => {}
             Ok(Err(e)) => {
-                let _ = this.update(cx, |this, cx| this.set_error(format!("{e:#}"), cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.typed = Some(then);
+                    let message = format!("No folder picker, type the path instead. ({e:#})");
+                    this.set_error(message, cx);
+                });
             }
             Err(_) => {}
         })
         .detach();
+    }
+
+    fn use_typed(&mut self, then: Then, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.path.read(cx).value().trim().to_string();
+        let path = match (typed.strip_prefix("~/"), std::env::home_dir()) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(&typed),
+        };
+        if path.is_dir() {
+            self.typed = None;
+            self.error = None;
+            then(self, path, window, cx);
+        } else {
+            self.error = Some(format!("\"{typed}\" is not a folder"));
+        }
+        cx.notify();
     }
 
     fn open_existing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -153,6 +181,7 @@ impl FirstRunView {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         self.step = Step::Choose;
+        self.typed = None;
         self.error = None;
         cx.notify();
     }
@@ -209,6 +238,7 @@ impl Render for FirstRunView {
                                 .label("Create new Workspace\u{2026}")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.step = Step::Create(None);
+                                    this.typed = None;
                                     this.error = None;
                                     cx.notify();
                                 })),
@@ -305,6 +335,17 @@ impl Render for FirstRunView {
                             ),
                     );
             }
+        }
+        if let Some(then) = self.typed {
+            card = card.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.path)))
+                    .child(Button::new("use-path").label("Use path").on_click(
+                        cx.listener(move |this, _, window, cx| this.use_typed(then, window, cx)),
+                    )),
+            );
         }
         if let Some(e) = &self.error {
             card = card.child(error_text(e, cx));

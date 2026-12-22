@@ -35,7 +35,7 @@ Maintainer: Kiln <noreply@github.com>
 Section: devel
 Priority: optional
 Depends: $deps, libvulkan1, libwayland-client0, libxkbcommon0, libxkbcommon-x11-0, libx11-xcb1
-Recommends: git, mesa-vulkan-drivers
+Recommends: git, mesa-vulkan-drivers, xdg-desktop-portal-gtk
 Description: Desktop app for agentic work
  Runs CLI agents in its terminals, one Session per Ticket.
 CONTROL

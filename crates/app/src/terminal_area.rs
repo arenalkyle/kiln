@@ -51,6 +51,7 @@ use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::frame::Frame;
 use crate::terminal_view::{TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
@@ -1935,7 +1936,7 @@ fn open_detached_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some(title.into()),
+                title: Some(title.clone().into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -1947,8 +1948,14 @@ fn open_detached_window(
                 hub2.update(cx, |a, cx| a.window_closed(id, cx));
                 true
             });
-            let view = cx.new(|cx| TerminalWindow::new(hub, id, window, cx));
-            cx.new(|cx| Root::new(view, window, cx))
+            let view = cx.new(|cx| TerminalWindow::new(hub.clone(), id, window, cx));
+            let frame = cx.new(|_| {
+                Frame::new(view, title, move |window, cx| {
+                    hub.update(cx, |a, cx| a.window_closed(id, cx));
+                    window.remove_window();
+                })
+            });
+            cx.new(|cx| Root::new(frame, window, cx))
         },
     );
     cx.spawn(async move |cx| {

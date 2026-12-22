@@ -16,6 +16,7 @@ mod doc_view;
 #[cfg(test)]
 mod e2e;
 mod first_run;
+mod frame;
 mod markdown;
 mod motion;
 mod settings_view;
@@ -154,7 +155,8 @@ fn main() {
                         })
                         .detach();
                 }
-                cx.new(|cx| Root::new(view, window, cx))
+                let frame = cx.new(|_| frame::Frame::new(view, "Kiln", |_, cx| cx.quit()));
+                cx.new(|cx| Root::new(frame, window, cx))
             },
         )
         .detach_and_log_err(cx);

@@ -140,12 +140,22 @@ impl SettingsView {
             multiple: false,
             prompt: Some("Choose Workspace".into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let _ = this.update(cx, |this, cx| this.set_workspace(path, cx));
+        cx.spawn_in(window, async move |this, cx| match rx.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |this, cx| this.set_workspace(path, cx));
+                }
             }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.errors.insert(
+                        "workspace_path".into(),
+                        format!("No folder picker; install xdg-desktop-portal-gtk. ({e:#})"),
+                    );
+                    cx.notify();
+                });
+            }
+            _ => {}
         })
         .detach();
     }
