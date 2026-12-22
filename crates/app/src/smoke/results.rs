@@ -319,6 +319,10 @@ async fn script_card(
             cx,
         );
     });
+    wait_for(cx, "the Script to be saved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     let saved = fs::read_to_string(ws.root().join("scripts").join("cargo-build.md"))
         .unwrap_or_else(|e| fail(&format!("the Script was not saved: {e}")));
     if !saved.contains(&command) {
