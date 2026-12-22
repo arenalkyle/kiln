@@ -305,6 +305,13 @@ impl AppView {
         cx.notify();
     }
 
+    /// Whether the app may quit now; unsaved File tabs ask first.
+    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.terminals
+            .clone()
+            .is_none_or(|area| area.update(cx, |a, cx| a.confirm_quit(cx)))
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
         if self.screen == ScreenKind::Settings {

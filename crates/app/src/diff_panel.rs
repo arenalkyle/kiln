@@ -2,8 +2,7 @@
 //! It lists the Ticket's Sessions (newest first) and a "Whole ticket" entry, the files the
 //! selected entry changed, and the file activity of its Session(s) (what the agent read, edited,
 //! created and searched). Clicking a changed file opens its diff beside the terminals; clicking a
-//! read file opens it in the system editor (the Working Doc viewer for markdown in the
-//! Workspace). Everything that runs git or reads logs happens off the UI thread; a running
+//! read file opens it in a File tab. Everything that runs git or reads logs happens off the UI thread; a running
 //! Session's "so far" diff refreshes at most every five seconds while the panel shows.
 
 use std::ops::Range;
@@ -180,6 +179,7 @@ pub fn subject_for(
                 return (Subject::Ticket(t.clone()), None);
             }
         } else if tab.spec.doc.is_none()
+            && tab.spec.file.is_none()
             && let Some(s) = sessions.iter().find(|s| {
                 s.terminal == Some(tab.terminal.0)
                     && s.state != SessionState::Ended

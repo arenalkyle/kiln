@@ -16,7 +16,7 @@ path = "src/main.rs"
 kiln-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component = "=1.1.0"
+gpui-component = { version = "=1.1.0", features = ["syntect"] }
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
 serde_json.workspace = true
@@ -33,6 +33,7 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 # Headless e2e tests (src/e2e.rs). Test builds only.
 [dev-dependencies]
 anyhow.workspace = true
+tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

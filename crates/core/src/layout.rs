@@ -51,6 +51,9 @@ pub struct TabSpec {
     /// no terminal either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffTarget>,
+    /// A File tab: the text file it edits. Such a tab has no terminal either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
 }
 
 /// What a diff tab shows: a file in one Session's diff or in a Ticket's whole diff.
@@ -114,6 +117,19 @@ impl TabSpec {
 }
 
 impl TabSpec {
+    /// A File tab for `path`, titled with the file's name.
+    pub fn file_tab(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let title = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        Self {
+            title,
+            file: Some(path),
+            ..Self::default()
+        }
+    }
+
     /// A document tab for `path`, titled with the file's name.
     pub fn document(path: impl Into<PathBuf>, title: impl Into<String>) -> Self {
         Self {

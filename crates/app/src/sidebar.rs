@@ -808,8 +808,17 @@ pub fn open_command(path: &Path) -> (&'static str, Vec<String>) {
 pub(crate) fn open_in_default_app(path: &Path) -> Result<(), String> {
     let (program, args) = open_command(path);
     let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
+    #[cfg(not(windows))]
+    cmd.args(args);
+    // `cmd` reads `&` and friends in an unquoted path as its own syntax; a Windows file name
+    // cannot hold a quote, so quoting it is enough.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let file = args.last().map(String::as_str).unwrap_or_default();
+        cmd.raw_arg(format!("/C start \"\" \"{file}\""));
+    }
+    cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]

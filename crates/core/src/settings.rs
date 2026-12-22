@@ -64,6 +64,10 @@ pub struct Settings {
     /// stdout. Blank means `claude -p` without tools; `off` turns summaries off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_command: Option<String>,
+    /// Command for "Open in external editor" (`{path}` is replaced, else the path is appended).
+    /// Blank means the system's default application.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub editor_command: String,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
     /// Raise a result Info card when a Scratch Session ends (off by default).
@@ -84,6 +88,7 @@ impl Default for Settings {
             reviewer_command: None,
             review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
             summary_command: None,
+            editor_command: String::new(),
             done_retention_days: 30,
             external_prefixes: Vec::new(),
             scratch_result_cards: false,
