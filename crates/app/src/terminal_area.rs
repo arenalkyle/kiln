@@ -21,7 +21,7 @@ use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Pixels, Point,
     Subscription, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore, visible_cards};
@@ -59,7 +59,7 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
-use crate::tokens::HIT_TARGET;
+use crate::tokens::TAB_BAR;
 
 /// Where a dragged tab would land: a zone of one pane of one window.
 pub type DropTarget = (WindowId, PaneId, DropZone);
@@ -1643,13 +1643,18 @@ impl TerminalArea {
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
             let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
-            let zone = DropZone::at(
-                (at.x - b.origin.x).as_f32(),
-                (at.y - b.origin.y).as_f32(),
-                b.size.width.as_f32(),
-                b.size.height.as_f32(),
-                HIT_TARGET.as_f32(),
-            );
+            // An empty pane has no tab bar and nothing to split off.
+            let zone = if p.tabs.is_empty() {
+                DropZone::Center
+            } else {
+                DropZone::at(
+                    (at.x - b.origin.x).as_f32(),
+                    (at.y - b.origin.y).as_f32(),
+                    b.size.width.as_f32(),
+                    b.size.height.as_f32(),
+                    TAB_BAR.as_f32(),
+                )
+            };
             Some((window, p.id, zone))
         })
     }
@@ -2232,8 +2237,11 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.clone().into()),
-                ..Default::default()
+                ..TitleBar::title_bar_options()
             }),
+            app_owns_titlebar_drag: true,
+            app_id: Some(crate::ui::APP_ID.to_owned()),
+            icon: crate::ui::window_icon(),
             ..Default::default()
         },
         move |window, cx| {

@@ -66,7 +66,8 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-const ROW_HEIGHT: Pixels = HIT_TARGET;
+/// Two lines: the ID, then the title.
+const ROW_HEIGHT: Pixels = px(44.0);
 const COMMENTS_SHOWN: usize = 12;
 /// How often the UI checks whether the watcher flagged a change (an atomic read, not file I/O).
 const WATCH_CHECK: Duration = Duration::from_millis(150);
@@ -966,6 +967,14 @@ impl TicketsSidebar {
                     .flex_col()
                     .gap(space::XS)
                     .p(space::SM)
+                    .child(
+                        div()
+                            .px(space::XS)
+                            .text_size(text::SMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child("Tickets"),
+                    )
                     .child(Input::new(&self.quick))
                     .child(Input::new(&self.filter)),
             )
@@ -1086,6 +1095,14 @@ impl TicketsSidebar {
                 h.into_any_element()
             }
             Item::Row(r) => {
+                let group_done = self.items[..ix]
+                    .iter()
+                    .rev()
+                    .find_map(|i| match i {
+                        Item::Header { group, .. } => Some(*group == Group::Done),
+                        Item::Row(_) => None,
+                    })
+                    .unwrap_or(false);
                 let selected = self
                     .selected
                     .as_deref()
@@ -1100,9 +1117,59 @@ impl TicketsSidebar {
                 };
                 let (shown, more) = chips(&r.labels);
                 let pulse_key = format!("row:{}", r.id);
-                let mut row = base
+                let dot = if r.running {
+                    theme.primary
+                } else if group_done {
+                    theme.success
+                } else {
+                    theme.muted_foreground.opacity(0.5)
+                };
+                let mut top = div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(text::CAPTION)
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_none().size(space::SM).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(r.id.clone()),
+                    )
+                    .children(
+                        (!mark.trim().is_empty())
+                            .then(|| div().flex_none().text_color(mark_color).child(mark)),
+                    );
+                if let Some(badge) = r.badge() {
+                    top = top.child(
+                        chip(badge.title(), &theme)
+                            .when(badge == Badge::Blocked, |d| d.text_color(theme.warning)),
+                    );
+                }
+                if !r.blocked_by.is_empty() {
+                    top = top.child(
+                        div()
+                            .flex_none()
+                            .child(format!("by {}", r.blocked_by.join(", "))),
+                    );
+                }
+                for l in shown {
+                    top = top.child(chip(l, &theme));
+                }
+                if more > 0 {
+                    top = top.child(chip(&format!("+{more}"), &theme));
+                }
+                let row = base
                     .id(("row", ix))
                     .relative()
+                    .flex_col()
+                    .items_stretch()
+                    .justify_center()
+                    .gap_0()
                     .children(pulse(
                         "row-pulse",
                         self.pulses.count(&pulse_key),
@@ -1110,67 +1177,23 @@ impl TicketsSidebar {
                     ))
                     .pl(space::SM + space::MD * f32::from(r.depth))
                     .pr(space::SM)
-                    .rounded(radius::SM)
+                    .rounded(radius::MD)
                     .cursor_pointer()
                     .when(selected, |d| d.bg(theme.list_active))
                     .hover(|s| s.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.open_detail(&id, cx);
                     }))
+                    .child(top)
                     .child(
                         div()
-                            .w(space::MD)
-                            .flex_none()
-                            .text_size(text::SMALL)
-                            .text_color(mark_color)
-                            .child(mark),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(text::CAPTION)
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(r.id.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(text::BODY)
+                            .pl(space::MD)
+                            .text_size(text::SMALL)
+                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                             .child(r.title.clone()),
                     );
-                if let Some(badge) = r.badge() {
-                    row = row.child(
-                        chip(badge.title(), &theme)
-                            .when(badge == Badge::Blocked, |d| d.text_color(theme.warning)),
-                    );
-                }
-                if !r.blocked_by.is_empty() {
-                    row = row.child(
-                        div()
-                            .flex_none()
-                            .text_size(text::CAPTION)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("by {}", r.blocked_by.join(", "))),
-                    );
-                }
-                for l in shown {
-                    row = row.child(chip(l, &theme));
-                }
-                if more > 0 {
-                    row = row.child(chip(&format!("+{more}"), &theme));
-                }
-                if r.running {
-                    row = row.child(
-                        div()
-                            .flex_none()
-                            .size(space::SM)
-                            .rounded_full()
-                            .bg(theme.success),
-                    );
-                }
                 row.into_any_element()
             }
         }

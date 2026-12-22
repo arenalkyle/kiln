@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, PathPromptOptions, Render, Window, div, prelude::*,
-    px,
+    Context, Entity, EventEmitter, FontWeight, IntoElement, PathPromptOptions, Render, Window, div,
+    img, prelude::*, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::button::{Button, ButtonVariants};
@@ -208,7 +208,14 @@ impl Render for FirstRunView {
             .border_1()
             .border_color(cx.theme().border)
             .rounded(radius::LG)
-            .child(div().text_size(text::HEADING).child("Welcome to Kiln"));
+            .bg(cx.theme().popover)
+            .child(img(crate::assets::LOGO).size(px(56.0)))
+            .child(
+                div()
+                    .text_size(text::HEADING)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Welcome to Kiln"),
+            );
 
         match &self.step {
             Step::Choose => {

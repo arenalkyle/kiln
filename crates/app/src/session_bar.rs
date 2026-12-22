@@ -198,7 +198,7 @@ impl SessionBar {
         // One primary action.
         let button = match launch {
             Launch::Claude => button.primary(),
-            Launch::Shell => button.ghost(),
+            Launch::Shell => button.outline(),
         };
         let mut slot = div()
             .relative()
@@ -296,7 +296,12 @@ impl SessionBar {
             .rounded(radius::MD)
             .border_1()
             .border_color(if focused { theme.primary } else { theme.border })
-            .when(focused, |d| d.bg(theme.secondary))
+            .bg(if focused {
+                theme.list_active
+            } else {
+                theme.popover
+            })
+            .font_family(theme.mono_font_family.clone())
             .when(exited, |d| d.text_color(theme.muted_foreground))
             .text_size(text::BODY)
             .cursor_pointer()
@@ -368,6 +373,7 @@ impl Render for SessionBar {
             .w(px(WIDTH))
             .h_full()
             .p(space::XS)
+            .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border)
             .child(self.render_button(Launch::Claude, cx))

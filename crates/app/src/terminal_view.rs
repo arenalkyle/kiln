@@ -15,7 +15,6 @@ use gpui::{
     Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun,
     UnderlineStyle, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
-use gpui_component::{ActiveTheme, Theme};
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{KeyMods, encode_key};
@@ -24,6 +23,8 @@ use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKi
 use kiln_core::terminal::scroll::{WheelOutcome, WheelRouter};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
+
+use crate::tokens::term;
 
 actions!(kiln_terminal, [Paste]);
 
@@ -55,13 +56,8 @@ struct Hover {
 pub static PAINTS: AtomicU64 = AtomicU64::new(0);
 
 const FONT_SIZE: f32 = 14.0;
-
-#[cfg(target_os = "windows")]
-pub const FONT_FAMILY: &str = "Consolas";
-#[cfg(target_os = "macos")]
-pub const FONT_FAMILY: &str = "Menlo";
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-pub const FONT_FAMILY: &str = "DejaVu Sans Mono";
+/// Bundled (see `tokens::fonts`).
+pub const FONT_FAMILY: &str = "JetBrains Mono";
 
 #[derive(Clone, Copy, Default)]
 struct Metrics {
@@ -97,50 +93,16 @@ pub fn rgb_to_hsla(c: Rgb) -> Hsla {
     gpui::rgb((c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32).into()
 }
 
-fn to_rgb(c: Hsla) -> Rgb {
-    let c = gpui::Rgba::from(c);
-    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Rgb {
-        r: b(c.r),
-        g: b(c.g),
-        b: b(c.b),
-    }
-}
-
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Rgb {
-        r: m(a.r, b.r),
-        g: m(a.g, b.g),
-        b: m(a.b, b.b),
-    }
-}
-
-/// The terminal palette of the active theme: its foreground, background and ANSI colours.
-pub fn theme_palette(theme: &Theme) -> Palette {
-    let (fg, bg) = (to_rgb(theme.foreground), to_rgb(theme.background));
-    let t = |c: Hsla| to_rgb(c);
+/// The terminal palette: the same dark one in both themes.
+pub fn terminal_palette() -> Palette {
+    let rgb = |v: u32| {
+        let [_, r, g, b] = v.to_be_bytes();
+        Rgb { r, g, b }
+    };
     Palette {
-        fg,
-        bg,
-        ansi: [
-            mix(bg, fg, 0.25),
-            t(theme.red),
-            t(theme.green),
-            t(theme.yellow),
-            t(theme.blue),
-            t(theme.magenta),
-            t(theme.cyan),
-            mix(bg, fg, 0.85),
-            mix(bg, fg, 0.5),
-            t(theme.red_light),
-            t(theme.green_light),
-            t(theme.yellow_light),
-            t(theme.blue_light),
-            t(theme.magenta_light),
-            t(theme.cyan_light),
-            fg,
-        ],
+        fg: rgb(term::FG),
+        bg: rgb(term::BG),
+        ansi: term::ANSI.map(rgb),
     }
 }
 
@@ -493,7 +455,7 @@ impl Render for TerminalView {
             window.focus(&self.focus, cx);
         }
         let focused = self.focus.is_focused(window);
-        let pal = theme_palette(cx.theme());
+        let pal = terminal_palette();
         let handle = self.handle.clone();
         let metrics = self.metrics.clone();
         let frac = self.router.pixel.frac;

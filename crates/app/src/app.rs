@@ -3,13 +3,12 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent,
+    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, deferred, div,
     prelude::*, px,
 };
-use gpui_component::ActiveTheme;
-use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Selectable, Sizable, TitleBar};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
     clamp_sidebar_width,
@@ -466,6 +465,15 @@ impl Render for AppView {
         };
         let diff_width =
             self.diff_state.width.max(widened) + settle("diff-stretch", self.diff_over, window, cx);
+        let mut heading = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(space::MD)
+            .text_size(text::SMALL)
+            .child(div().font_weight(FontWeight::BOLD).child("Kiln"));
+        let mut actions = None;
         let body = match self.screen {
             ScreenKind::FirstRun => div().size_full().child(self.first_run.clone()),
             ScreenKind::Settings => {
@@ -483,32 +491,33 @@ impl Render for AppView {
                 let tickets_button = self.settings.tickets_enabled.then(|| {
                     Button::new("toggle-sidebar")
                         .ghost()
+                        .small()
                         .label("Tickets")
                         .selected(!self.sidebar_state.collapsed)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
                 });
-                let mut body = screen(cx).child(
+                heading = heading.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(path),
+                );
+                actions = Some(
                     div()
                         .flex()
                         .flex_none()
                         .items_center()
-                        .justify_between()
-                        .gap(space::MD)
-                        .px(space::MD)
-                        .py(space::XS)
-                        .child(div().text_size(text::TITLE).child("Kiln"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(text::SMALL)
-                                .text_color(cx.theme().muted_foreground)
-                                .child(path),
-                        )
+                        .gap(space::XS)
+                        .pr(space::SM)
+                        // Keeps clicks here from moving the window.
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new("toggle-brief")
                                 .ghost()
+                                .small()
                                 .label("Catch up")
                                 .selected(self.brief.as_ref().is_some_and(|b| b.read(cx).is_open()))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -520,6 +529,7 @@ impl Render for AppView {
                         .child(
                             Button::new("toggle-diff-panel")
                                 .ghost()
+                                .small()
                                 .label("Diff")
                                 .selected(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
@@ -528,12 +538,14 @@ impl Render for AppView {
                         .child(
                             Button::new("open-settings")
                                 .ghost()
+                                .small()
                                 .label("Settings")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
                                 })),
                         ),
                 );
+                let mut body = screen(cx);
                 let mut main = div().flex().flex_1().min_h_0();
                 main = main.children(self.session_bar.clone());
                 if let (Some(sb), false) = (&self.sidebar, self.sidebar_state.collapsed) {
@@ -551,7 +563,9 @@ impl Render for AppView {
                                 .flex_none()
                                 .h_full()
                                 .w(space::XS)
-                                .bg(cx.theme().border)
+                                .bg(cx.theme().background)
+                                .border_l_1()
+                                .border_color(cx.theme().border)
                                 .cursor_col_resize()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -573,7 +587,7 @@ impl Render for AppView {
                                 .flex_none()
                                 .h_full()
                                 .w(space::XS)
-                                .bg(cx.theme().border)
+                                .bg(cx.theme().background)
                                 .cursor_col_resize()
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -593,11 +607,11 @@ impl Render for AppView {
                 }
                 body = body.child(main);
                 if let Some(brief) = self.brief.as_ref().filter(|b| b.read(cx).is_open()) {
-                    // The brief hangs under its header button.
+                    // The brief hangs under its title bar button.
                     body = body.relative().child(deferred(
                         div()
                             .absolute()
-                            .top(px(40.0))
+                            .top(space::XS)
                             .right(space::SM)
                             .child(wipe_in("brief-wipe", brief.clone())),
                     ));
@@ -628,7 +642,24 @@ impl Render for AppView {
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_sidebar_drag(cx)),
             )
             .size_full()
-            .child(body)
+            .flex()
+            .flex_col()
+            .child(
+                TitleBar::new()
+                    .bg(cx.theme().title_bar)
+                    // Linux draws this button itself and skips `on_window_should_close`.
+                    .on_close_window({
+                        let view = cx.entity();
+                        move |_, _, cx| {
+                            if view.update(cx, |v, cx| v.confirm_quit(cx)) {
+                                cx.quit();
+                            }
+                        }
+                    })
+                    .child(heading)
+                    .children(actions),
+            )
+            .child(div().flex_1().min_h_0().child(body))
     }
 }
 

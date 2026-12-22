@@ -8,9 +8,10 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    SharedString, Subscription, Window, canvas, deferred, div, point, prelude::*, px, relative,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle,
+    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, SharedString, Subscription, Window, canvas, deferred, div, img, point,
+    prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
@@ -36,7 +37,7 @@ use crate::terminal_area::{
 use crate::terminal_header::{Header, short_folder};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
-use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::tokens::{HIT_TARGET, TAB_BAR, radius, space, split_line, term, text};
 use crate::ui::hit_box;
 
 struct Drag {
@@ -430,15 +431,30 @@ impl TerminalWindow {
             .folder
             .as_deref()
             .map(|f| short_folder(f, std::env::home_dir().as_deref()));
+        // A row of chips, as above the panes in the visual target.
+        let pill = |theme: &gpui_component::Theme| {
+            div()
+                .flex()
+                .items_center()
+                .px(space::SM)
+                .h(px(22.0))
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.popover)
+                .text_color(theme.foreground)
+                .whitespace_nowrap()
+        };
         let mut row = div()
             .id(SharedString::from(format!("header-{}", id.0)))
             .flex()
             .flex_none()
             .items_center()
             .gap(space::SM)
-            .h(HIT_TARGET)
+            .h(TAB_BAR)
             .px(space::SM)
             .overflow_hidden()
+            .bg(theme.background)
             .border_b_1()
             .border_color(theme.border)
             .text_size(text::SMALL)
@@ -461,13 +477,12 @@ impl TerminalWindow {
                         SessionState::Ended => theme.muted_foreground,
                     })
             }))
-            .children(folder.map(|f| div().min_w_0().truncate().child(f)))
+            .children(folder.map(|f| pill(&theme).min_w_0().child(div().truncate().child(f))))
             .children(header.branch.map(|b| {
-                div()
+                pill(&theme)
                     .min_w_0()
                     .max_w(px(220.0))
-                    .truncate()
-                    .child(format!("\u{2387} {b}"))
+                    .child(div().truncate().child(format!("\u{2387} {b}")))
             }))
             .child(div().flex_1());
         // With Tickets off every chip reads as Scratch: nothing below shows.
@@ -480,8 +495,9 @@ impl TerminalWindow {
             format!("{}  {}", chip.label, chip.title)
         };
         let ticket = Button::new(SharedString::from(format!("header-ticket-{}", id.0)))
-            .ghost()
-            .small()
+            .outline()
+            .xsmall()
+            .border_color(theme.primary)
             .label(name);
         match &chip.binding {
             Binding::Ticket(ticket_id) => {
@@ -500,8 +516,8 @@ impl TerminalWindow {
                 if crate::markdown::safe_url(&link) {
                     row = row.child(
                         Button::new(SharedString::from(format!("header-link-{}", id.0)))
-                            .ghost()
-                            .small()
+                            .outline()
+                            .xsmall()
                             .label("Open link")
                             .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
                     );
@@ -516,8 +532,8 @@ impl TerminalWindow {
         };
         row.child(
             Button::new(SharedString::from(format!("header-doc-{}", id.0)))
-                .ghost()
-                .small()
+                .outline()
+                .xsmall()
                 .label(label)
                 .on_click(self.on::<ClickEvent>(move |a, w, acx| {
                     if let Err(e) = a.open_working_doc(w, &target, true, acx) {
@@ -559,7 +575,7 @@ impl TerminalWindow {
                 let divider = div()
                     .id(id)
                     .flex_none()
-                    .bg(cx.theme().border)
+                    .bg(split_line(cx.theme().is_dark()))
                     .when(row, |d| d.w(px(4.0)).h_full().cursor_col_resize())
                     .when(!row, |d| d.h(px(4.0)).w_full().cursor_row_resize())
                     .on_mouse_down(
@@ -608,18 +624,35 @@ impl TerminalWindow {
             .relative()
             .flex()
             .flex_none()
-            .items_center()
-            .h(HIT_TARGET)
+            .items_end()
+            .gap(px(2.0))
+            .px(px(6.0))
+            .h(TAB_BAR)
             .overflow_hidden()
-            .bg(theme.secondary)
-            .border_b_1()
-            .border_color(theme.border);
+            .bg(theme.tab_bar);
         for (i, tab) in pane.tabs.iter().enumerate() {
             let active = i == pane.active;
             let terminal = tab.terminal;
             let label = snap.labels.get(&terminal).cloned().unwrap_or_default();
             let number = snap.numbers.get(&terminal).copied();
-            bar = bar.child(self.render_tab(pane_id, terminal, number, label, active, &theme));
+            let in_terminal = snap.views.contains_key(&terminal)
+                && !snap.docs.contains_key(&terminal)
+                && !snap.files.contains_key(&terminal)
+                && !snap.diffs.contains_key(&terminal);
+            // The active tab takes the colours of what it shows.
+            let surface = if in_terminal {
+                (gpui::rgb(term::BG).into(), gpui::rgb(term::FG).into())
+            } else {
+                (theme.background, theme.foreground)
+            };
+            bar = bar.child(self.render_tab(
+                pane_id,
+                terminal,
+                number,
+                label,
+                (active, surface),
+                &theme,
+            ));
         }
         let active = pane.active_tab().map(|t| t.terminal);
         // Only the very first pane of an empty window says how to start.
@@ -640,7 +673,7 @@ impl TerminalWindow {
                     .flex()
                     .items_center()
                     .px(space::XS)
-                    .bg(theme.secondary)
+                    .bg(theme.tab_bar)
                     .child(
                         Button::new(SharedString::from(format!("browser-{}", t.0)))
                             .ghost()
@@ -672,21 +705,27 @@ impl TerminalWindow {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(snap.views[&t].clone()),
+                            .child(terminal_surface(snap.views[&t].clone())),
                     )
                     .child(div().flex_none().w(relative(0.5)).h_full().child(wipe_in(
                         SharedString::from(format!("browser-wipe-{}", t.0)),
                         panel.clone(),
                     ))),
-                None => div().size_full().child(snap.views[&t].clone()),
+                None => div()
+                    .size_full()
+                    .child(terminal_surface(snap.views[&t].clone())),
             },
             _ => div()
                 .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(space::MD)
+                .p(space::LG)
                 .text_size(text::BODY)
                 .text_color(theme.muted_foreground)
+                .child(img(crate::assets::LOGO).size(px(72.0)))
                 .child(empty),
         };
         let header = active
@@ -728,11 +767,11 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .border_1()
-            // A quiet cue: the accent at low strength, not the full ember.
-            .border_color(if focused {
-                theme.primary.opacity(0.4)
+            // A quiet cue: the accent at low strength, and only when there is a choice.
+            .border_color(if focused && snap.layout.panes().len() > 1 {
+                theme.primary.opacity(0.5)
             } else {
-                theme.border
+                gpui::transparent_black()
             })
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 area.update(cx, |a, acx| a.focus_pane(wid, pane_id, acx));
@@ -746,7 +785,7 @@ impl TerminalWindow {
                 });
             })
             .child(measure)
-            .child(bar)
+            .children((!pane.tabs.is_empty()).then_some(bar))
             .child(
                 div()
                     .relative()
@@ -767,7 +806,7 @@ impl TerminalWindow {
         terminal: TerminalId,
         number: Option<u32>,
         label: String,
-        active: bool,
+        (active, (surface, ink)): (bool, (Hsla, Hsla)),
         theme: &gpui_component::Theme,
     ) -> AnyElement {
         let select = self.area.clone();
@@ -786,14 +825,14 @@ impl TerminalWindow {
             .id(SharedString::from(format!("tab-{}", terminal.0)))
             .flex()
             .items_center()
-            .pl(space::SM)
-            .h_full()
+            .pl(space::MD)
+            .h(HIT_TARGET)
             .max_w(px(260.0))
+            .rounded_tl(radius::MD)
+            .rounded_tr(radius::MD)
             .text_size(text::SMALL)
             .cursor_pointer()
-            .border_r_1()
-            .border_color(theme.border)
-            .when(active, |d| d.bg(theme.background))
+            .when(active, |d| d.bg(surface).text_color(ink))
             .when(!active, |d| d.text_color(theme.muted_foreground))
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 select.update(cx, |a, acx| a.activate(terminal, acx));
@@ -838,6 +877,16 @@ impl TerminalWindow {
             )
             .into_any_element()
     }
+}
+
+/// The dark surface around a terminal's cells.
+fn terminal_surface(view: Entity<TerminalView>) -> Div {
+    div()
+        .size_full()
+        .px(space::MD)
+        .py(space::SM)
+        .bg(gpui::rgb(term::BG))
+        .child(view)
 }
 
 impl Focusable for TerminalWindow {

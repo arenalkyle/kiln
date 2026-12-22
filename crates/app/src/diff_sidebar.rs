@@ -154,10 +154,18 @@ fn selected_commit(repo: &RepoView, ix: usize) -> bool {
     }
 }
 
-fn counts(added: Option<u64>, removed: Option<u64>) -> String {
+/// Lines added and removed, in their colours.
+fn stat(added: Option<u64>, removed: Option<u64>, theme: &gpui_component::Theme) -> gpui::Div {
+    let row = div()
+        .flex()
+        .flex_none()
+        .gap(space::XS)
+        .font_weight(gpui::FontWeight::BOLD);
     match (added, removed) {
-        (Some(a), Some(r)) => format!("+{a} \u{2212}{r}"),
-        _ => "binary".to_owned(),
+        (Some(a), Some(r)) => row
+            .child(div().text_color(theme.success).child(format!("+{a}")))
+            .child(div().text_color(theme.danger).child(format!("\u{2212}{r}"))),
+        _ => row.text_color(theme.muted_foreground).child("binary"),
     }
 }
 
@@ -563,7 +571,7 @@ impl DiffSidebar {
                 if repo.shared {
                     line = line.child(div().flex_none().text_color(theme.warning).child("shared"));
                 }
-                line = line.child(fixed(counts(Some(a), Some(d))));
+                line = line.child(stat(Some(a), Some(d), &theme));
                 if self.reviewer_chosen(cx) {
                     let root = repo.root.clone();
                     let running = self.reviewing.as_deref() == Some(root.as_path());
@@ -575,7 +583,7 @@ impl DiffSidebar {
                             .child(
                                 Button::new(("review", r))
                                     .xsmall()
-                                    .primary()
+                                    .outline()
                                     .label(if running {
                                         "Reviewing\u{2026}"
                                     } else {
@@ -673,7 +681,7 @@ impl DiffSidebar {
                     }))
                     .child(fixed(commit.short.clone()).font_family(theme.mono_font_family.clone()))
                     .child(grow().child(commit.subject.clone()))
-                    .child(fixed(counts(Some(commit.added), Some(commit.removed))))
+                    .child(stat(Some(commit.added), Some(commit.removed), &theme))
                     .into_any_element()
             }
             Row::MoreCommits(r) => {
@@ -740,8 +748,13 @@ impl DiffSidebar {
                             .text_color(colour)
                             .child(change.status.to_string()),
                     )
-                    .child(grow().child(name))
-                    .child(fixed(counts(change.added, change.removed)))
+                    .child(
+                        grow()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_size(text::CAPTION)
+                            .child(name),
+                    )
+                    .child(stat(change.added, change.removed, &theme))
                     .child(
                         Button::new(("open-tab", ix))
                             .xsmall()
@@ -845,9 +858,16 @@ impl Render for DiffSidebar {
                     .flex_none()
                     .items_center()
                     .gap(space::SM)
-                    .px(space::SM)
-                    .py(space::XS)
-                    .child(div().flex_1().text_size(text::BODY).child("Diff"))
+                    .px(space::MD)
+                    .pt(space::MD)
+                    .pb(space::XS)
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(text::SMALL)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Session diff"),
+                    )
                     .child(
                         div()
                             .text_size(text::SMALL)

@@ -28,12 +28,43 @@ const ICONS: &[(&str, &str)] = &[
         "icons/chevron-down.svg",
         icon!(r#"<path d="m6 9 6 6 6-6"/>"#),
     ),
+    (
+        "icons/external-link.svg",
+        icon!(
+            r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#
+        ),
+    ),
+    (
+        "icons/window-close.svg",
+        icon!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
+    ),
+    (
+        "icons/window-maximize.svg",
+        icon!(r#"<rect x="4" y="4" width="16" height="16" rx="2"/>"#),
+    ),
+    (
+        "icons/window-minimize.svg",
+        icon!(r#"<path d="M5 12h14"/>"#),
+    ),
+    (
+        "icons/window-restore.svg",
+        icon!(
+            r#"<rect x="3" y="8" width="13" height="13" rx="2"/><path d="M8 4h11a2 2 0 0 1 2 2v11"/>"#
+        ),
+    ),
 ];
+
+/// The app icon, shown on the empty and first-run screens.
+pub const LOGO: &str = "logo/kiln.png";
 
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if path == LOGO {
+            let png = include_bytes!("../../../assets/icons/hicolor/256x256/apps/kiln.png");
+            return Ok(Some(Cow::Borrowed(png)));
+        }
         Ok(ICONS
             .iter()
             .find(|(name, _)| *name == path)
@@ -61,6 +92,11 @@ mod tests {
             IconName::Minus,
             IconName::ChevronRight,
             IconName::ChevronDown,
+            IconName::ExternalLink,
+            IconName::WindowClose,
+            IconName::WindowMaximize,
+            IconName::WindowMinimize,
+            IconName::WindowRestore,
         ] {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
