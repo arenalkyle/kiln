@@ -50,7 +50,7 @@ Visual target and motion rules: [UI.md](UI.md). Light and dark follow the OS.
 
 ## Logo
 
-Picked by the user on 2026-12-21: [assets/logo/kiln.svg](../assets/logo/kiln.svg), with [kiln-small.svg](../assets/logo/kiln-small.svg) for 16 to 32 px. 16.2 makes the Windows, macOS and Linux icons from these.
+[assets/logo/kiln.svg](../assets/logo/kiln.svg): a flat off-white kiln arch on a muted clay tile, used at every size. The user asked on 2026-12-22 for a more muted and simpler mark; it replaces the one picked on 2026-12-21. `assets/icons/generate.mjs` makes the Windows, macOS and Linux icons from it.
 
 ## To verify before building on it
 
