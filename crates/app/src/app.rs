@@ -19,6 +19,7 @@ use crate::brief_panel::BriefPanel;
 use crate::diff_panel::{DiffPanel, ToggleDiffPanel};
 use crate::first_run::{FirstRunView, Opened};
 use crate::motion::{rubber_clamp, settle, wipe_in};
+use crate::session_bar::SessionBar;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
@@ -48,6 +49,7 @@ pub struct AppView {
     settings_view: Option<Entity<SettingsView>>,
     terminals: Option<Entity<TerminalArea>>,
     main_terminals: Option<Entity<TerminalWindow>>,
+    session_bar: Option<Entity<SessionBar>>,
     sidebar: Option<Entity<TicketsSidebar>>,
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
@@ -107,6 +109,7 @@ impl AppView {
             settings_view: None,
             terminals: None,
             main_terminals: None,
+            session_bar: None,
             sidebar: None,
             sidebar_root: None,
             sidebar_state,
@@ -155,6 +158,9 @@ impl AppView {
                 self.brief = Some(brief);
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
+                let area = self.terminals.clone();
+                self.session_bar =
+                    area.map(|a| cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, window, cx)));
             }
         }
     }
@@ -466,6 +472,7 @@ impl Render for AppView {
                         ),
                 );
                 let mut main = div().flex().flex_1().min_h_0();
+                main = main.children(self.session_bar.clone());
                 if let (Some(sb), false) = (&self.sidebar, self.sidebar_state.collapsed) {
                     main = main
                         .child(

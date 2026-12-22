@@ -12,13 +12,12 @@ use gpui::{
     Subscription, Window, canvas, deferred, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::TerminalId;
-use kiln_core::windows::WindowId;
+use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use crate::browser_panel::BrowserPanel;
 use crate::cards_panel::CardsPanel;
@@ -26,6 +25,7 @@ use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::motion::{IconSwap, expand, wipe_in};
+use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
     PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
@@ -56,8 +56,7 @@ struct Snap {
     expanded_has_doc: bool,
     focused_window: bool,
     others: Vec<(WindowId, String)>,
-    session_input: Entity<InputState>,
-    session_prompt: bool,
+    numbers: HashMap<TerminalId, u32>,
     cards: Vec<Card>,
     cards_open: bool,
     notice: Option<String>,
@@ -70,6 +69,8 @@ pub struct TerminalWindow {
     drag: Option<Drag>,
     cards_panel: Entity<CardsPanel>,
     ticker: Entity<Ticker>,
+    /// The Session bar of a detached window; the main window's is at the app's far left.
+    bar: Option<Entity<SessionBar>>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The chip whose details were open last: they stay drawn while they collapse.
     last_expanded: Option<String>,
@@ -93,7 +94,10 @@ impl TerminalWindow {
         );
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
+        let bar =
+            (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
         Self {
+            bar,
             area,
             id,
             cards_panel,
@@ -179,8 +183,12 @@ impl TerminalWindow {
                 .filter(|w| *w != self.id)
                 .map(|w| (w, TerminalArea::window_label(w)))
                 .collect(),
-            session_input: a.session_input().clone(),
-            session_prompt: a.session_prompt_open(),
+            numbers: a
+                .numbers()
+                .list()
+                .into_iter()
+                .map(|(n, t)| (t, n))
+                .collect(),
             cards: a.cards().to_vec(),
             cards_open: a.cards_open(),
             chips: a.chips(),
@@ -241,20 +249,6 @@ impl TerminalWindow {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("term-new-tab")
-                    .small()
-                    .ghost()
-                    .label("New tab")
-                    .on_click(self.on::<ClickEvent>(|a, w, acx| a.new_tab(w, acx))),
-            )
-            .child(
-                Button::new("term-new-session")
-                    .small()
-                    .primary()
-                    .label("New Session...")
-                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_session_prompt(acx))),
-            )
-            .child(
                 Button::new("term-split-right")
                     .small()
                     .ghost()
@@ -275,24 +269,6 @@ impl TerminalWindow {
                     .label("Detach")
                     .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
             );
-        if snap.session_prompt {
-            bar = bar
-                .child(wipe_in(
-                    "term-session-wipe",
-                    div()
-                        .w(px(220.0))
-                        .flex_none()
-                        .child(Input::new(&snap.session_input)),
-                ))
-                .child(
-                    Button::new("term-start-session")
-                        .small()
-                        .label("Start")
-                        .on_click(
-                            self.on::<ClickEvent>(|a, w, acx| a.submit_session_prompt(w, acx)),
-                        ),
-                );
-        }
         // "Move to window": one button per other window ("Main" re-docks).
         for (target, label) in &snap.others {
             let target = *target;
@@ -618,7 +594,8 @@ impl TerminalWindow {
             let active = i == pane.active;
             let terminal = tab.terminal;
             let label = snap.labels.get(&terminal).cloned().unwrap_or_default();
-            bar = bar.child(self.render_tab(terminal, label, active, &theme));
+            let number = snap.numbers.get(&terminal).copied();
+            bar = bar.child(self.render_tab(terminal, number, label, active, &theme));
         }
         let active = pane.active_tab().map(|t| t.terminal);
         if let Some(t) = active.filter(|t| snap.browsers.contains(t)) {
@@ -704,6 +681,7 @@ impl TerminalWindow {
     fn render_tab(
         &self,
         terminal: TerminalId,
+        number: Option<u32>,
         label: String,
         active: bool,
         theme: &gpui_component::Theme,
@@ -728,6 +706,13 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 select.update(cx, |a, acx| a.activate(terminal, acx));
             })
+            .children(number.map(|n| {
+                div()
+                    .flex_none()
+                    .pr(space::XS)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(n.to_string())
+            }))
             .child(div().min_w_0().truncate().pr(space::SM).child(label))
             .child(
                 hit_box()
@@ -779,7 +764,7 @@ impl Render for TerminalWindow {
             .key_context("TerminalArea")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NewTab, _, cx| {
-                this.with_area(cx, |a, w, acx| a.new_tab(w, acx));
+                this.with_area(cx, |a, w, acx| a.start(w, Launch::Shell, None, acx));
             }))
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.close_active_tab(w, acx));
@@ -855,6 +840,16 @@ impl Render for TerminalWindow {
                     .child(wipe_in("cards-wipe", self.cards_panel.clone())),
             ));
         }
-        col
+        match &self.bar {
+            Some(bar) => div()
+                .size_full()
+                .flex()
+                .bg(cx.theme().background)
+                .text_color(cx.theme().foreground)
+                .child(bar.clone())
+                .child(div().flex_1().min_w_0().h_full().child(col))
+                .into_any_element(),
+            None => col.into_any_element(),
+        }
     }
 }

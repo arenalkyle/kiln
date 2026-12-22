@@ -10,9 +10,10 @@ The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one
 
 ## Sessions and terminals
 
+- The bar at the far left has **Claude** and **Shell**. Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
+- Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
+- Every terminal has a number, listed under the buttons. Click it to focus that terminal, or to bring it into the current pane when it is hidden. Numbers are not reused until Kiln restarts.
 - **Start Session** on a Ticket runs the agent in a new terminal.
-- **New Session...** above the terminals takes a Ticket ID, or nothing for a Scratch Session.
-- **New tab** opens a plain shell in the Workspace folder: PowerShell (else `cmd`) on Windows, your login shell elsewhere.
 - Panes split and tabs detach into windows. Closing the main window quits Kiln and ends every terminal; at the next start your open document and diff tabs return, terminals and splits do not.
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
@@ -66,7 +67,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, revi
 
 | Action | Windows, Linux | macOS |
 | --- | --- | --- |
-| New tab | `Ctrl+Shift+T` | `Cmd+T` |
+| New shell | `Ctrl+Shift+T` | `Cmd+T` |
 | Close tab | `Ctrl+Shift+W` | `Cmd+W` |
 | Close pane | `Ctrl+Shift+Q` | `Cmd+Shift+W` |
 | Split right / down | `Ctrl+Shift+D` / `E` | `Cmd+D` / `Cmd+Shift+D` |

@@ -19,6 +19,7 @@ mod first_run;
 mod frame;
 mod markdown;
 mod motion;
+mod session_bar;
 mod settings_view;
 mod sidebar;
 mod smoke;
