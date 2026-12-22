@@ -242,11 +242,31 @@ pub fn resolve(path: &str, bases: &[PathBuf]) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// The first reading of the text at `index` that names an existing file.
+/// `bases`, then the root of each one's repository (tools often print paths from there). A
+/// `.git` file counts, as in a worktree.
+fn with_repo_roots(bases: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = bases.to_vec();
+    for base in bases {
+        if let Some(root) = base.ancestors().find(|a| a.join(".git").exists())
+            && !out.iter().any(|b| b == root)
+        {
+            out.push(root.to_path_buf());
+        }
+    }
+    out
+}
+
+/// The first reading of the text at `index` that names an existing file. A relative one is
+/// tried against each of `bases`, then against their repository roots.
 pub fn find(line: &str, index: usize, bases: &[PathBuf]) -> Option<(PathRef, PathBuf)> {
-    candidates_at(line, index)
+    let candidates = candidates_at(line, index);
+    if candidates.is_empty() {
+        return None;
+    }
+    let bases = with_repo_roots(bases);
+    candidates
         .into_iter()
-        .find_map(|r| resolve(&r.path, bases).map(|p| (r, p)))
+        .find_map(|r| resolve(&r.path, &bases).map(|p| (r, p)))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -403,6 +423,25 @@ mod tests {
         assert!(find(&quoted, 3, &[]).is_some());
         assert!(find("src/missing.rs", 2, &bases).is_none());
         assert!(find("src", 1, &bases).is_none(), "folders are not files");
+    }
+
+    #[test]
+    fn repo_root_relative_paths_are_found_from_a_subfolder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let sub = root.join("crates").join("core");
+        std::fs::create_dir_all(sub.join("src")).unwrap();
+        std::fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+        std::fs::write(sub.join("src").join("x.rs"), "").unwrap();
+        let line = "--> crates/core/src/x.rs:12";
+        let (r, p) = find(line, 5, std::slice::from_ref(&sub)).unwrap();
+        assert_eq!((p, r.line), (sub.join("src").join("x.rs"), Some(12)));
+        // The current folder wins over the root.
+        let near = sub.join("crates").join("core").join("src");
+        std::fs::create_dir_all(&near).unwrap();
+        std::fs::write(near.join("x.rs"), "").unwrap();
+        let (_, p) = find(line, 5, &[sub]).unwrap();
+        assert_eq!(p, near.join("x.rs"));
     }
 
     #[test]
