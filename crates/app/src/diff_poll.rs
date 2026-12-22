@@ -1,0 +1,369 @@
+//! The diff sidebar's background poll (17.2): which repositories the Sessions work in, and what
+//! each one shows. Runs git, reads processes and event logs, so only ever off the UI thread. No
+//! GPUI here.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use kiln_core::events::{self, Entry};
+use kiln_core::folders::hook_folders;
+use kiln_core::git::patch::{self, FilePatch};
+use kiln_core::repos::{self, ChangedFile, Commit, Ends, PrBases, RepoTracker, Selection};
+use kiln_core::review::{self, ReviewStore, Run};
+use kiln_core::session::SessionRecord;
+use kiln_core::terminal::{TerminalId, TerminalService};
+
+/// Lines of context around each change in an unfolded file.
+const CONTEXT: u32 = 3;
+
+/// One repository as the sidebar shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RepoView {
+    pub root: PathBuf,
+    pub shared: bool,
+    /// The open terminals that worked here.
+    pub users: Vec<TerminalId>,
+    pub branch: Option<String>,
+    /// The ref the commit list is measured against.
+    pub base: Option<String>,
+    /// The commits on the branch that are not on the base, newest first.
+    pub commits: Vec<Commit>,
+    /// What `files` shows; a selection of commits that are gone falls back to uncommitted.
+    pub selection: Selection,
+    pub ends: Ends,
+    pub files: Vec<ChangedFile>,
+    /// The unfolded files' patches by path.
+    pub patches: HashMap<String, Result<FilePatch, String>>,
+    /// The latest review of this repository run by this process.
+    pub review: Option<ReviewRun>,
+}
+
+/// A review run as the repository shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRun {
+    /// "running", "2 findings", "no findings", "failed", ...
+    pub status: String,
+    /// The reviewer's terminal, when this process still has it.
+    pub terminal: Option<u64>,
+}
+
+pub fn review_status(
+    run: &Run,
+    now: kiln_core::time::OffsetDateTime,
+    alive: impl Fn(u64) -> bool,
+) -> ReviewRun {
+    use kiln_core::review::store::Status;
+    let status = match &run.finished {
+        None if run.is_running(now, std::time::Duration::from_secs(3600)) => "running".to_owned(),
+        None => "interrupted".to_owned(),
+        Some(f) => match f.status {
+            Status::Ok if f.findings == 0 => "no findings".to_owned(),
+            Status::Ok if f.findings == 1 => "1 finding".to_owned(),
+            Status::Ok => format!("{} findings", f.findings),
+            Status::Invalid => "no valid findings".to_owned(),
+            Status::Failed => "failed".to_owned(),
+            Status::Timeout => "timed out".to_owned(),
+        },
+    };
+    ReviewRun {
+        status,
+        terminal: run.started.terminal.filter(|t| alive(*t)),
+    }
+}
+
+/// What the poll keeps between runs. It moves into the job and back, so runs never overlap.
+#[derive(Debug, Default)]
+pub struct PollState {
+    pub tracker: RepoTracker,
+    /// How far each Session's event log has been read.
+    offsets: HashMap<String, u64>,
+}
+
+pub struct PollInput {
+    pub terminals: TerminalService,
+    /// The terminals that have a tab.
+    pub ids: Vec<TerminalId>,
+    pub sessions: Vec<SessionRecord>,
+    pub events_dir: PathBuf,
+    pub reviews_file: PathBuf,
+    /// False while the sidebar is closed: repositories are still tracked, nothing is listed.
+    pub open: bool,
+    pub selections: HashMap<PathBuf, Selection>,
+    pub unfolded: HashSet<(PathBuf, String)>,
+    pub pr_bases: Arc<Mutex<PrBases>>,
+}
+
+/// Feeds the folders named by each Session's new hook events to the tracker.
+fn read_hooks(
+    state: &mut PollState,
+    sessions: &[SessionRecord],
+    ids: &HashSet<TerminalId>,
+    events_dir: &Path,
+) {
+    let own = std::process::id();
+    for s in sessions {
+        let Some(terminal) = s.terminal.map(TerminalId) else {
+            continue;
+        };
+        // Terminal numbers of another Kiln process mean other terminals.
+        if s.pid != Some(own) || !ids.contains(&terminal) {
+            continue;
+        }
+        let offset = state.offsets.get(&s.id).copied().unwrap_or(0);
+        let log = events_dir.join(format!("{}.jsonl", s.id));
+        // An unreadable log is tried again from the same place next time.
+        let Ok(tail) = events::read_from(&log, offset) else {
+            continue;
+        };
+        let mut folders: Vec<PathBuf> = tail
+            .records
+            .iter()
+            .filter_map(|r| match &r.entry {
+                Entry::Hook(e) => Some(hook_folders(&e.raw)),
+                Entry::Kiln(_) => None,
+            })
+            .flatten()
+            .collect();
+        folders.sort();
+        folders.dedup();
+        state.tracker.observe(terminal, &folders);
+        state.offsets.insert(s.id.clone(), tail.next_offset);
+    }
+}
+
+fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Result<RepoView> {
+    let branch = repos::current_branch(&root);
+    let pr = branch.as_deref().and_then(|b| {
+        input
+            .pr_bases
+            .lock()
+            .ok()
+            .and_then(|p| p.get(&root, b).map(str::to_owned))
+    });
+    let base = repos::base_ref(&root, pr.as_deref());
+    let commits = match &base {
+        Some(b) => repos::branch_commits(&root, b)?,
+        None => Vec::new(),
+    };
+    let mut selection = input.selections.get(&root).cloned().unwrap_or_default();
+    if let Selection::Commits { newest, oldest } = &selection
+        && ![newest, oldest]
+            .iter()
+            .all(|id| commits.iter().any(|c| c.id == **id))
+    {
+        selection = Selection::Uncommitted;
+    }
+    let ends = repos::ends(&root, base.as_deref(), &selection)?;
+    let files = repos::files(&root, &ends)?;
+    let patches = files
+        .iter()
+        .filter(|f| {
+            input
+                .unfolded
+                .contains(&(root.clone(), f.change.path.clone()))
+        })
+        .map(|f| {
+            let parsed = repos::patch(&root, &ends, f, CONTEXT)
+                .map(|text| patch::parse(&text))
+                .map_err(|e| e.to_string());
+            (f.change.path.clone(), parsed)
+        })
+        .collect();
+    Ok(RepoView {
+        users: Vec::new(),
+        root,
+        shared,
+        branch,
+        base,
+        commits,
+        selection,
+        ends,
+        files,
+        patches,
+        review: None,
+    })
+}
+
+/// One run. The repositories are `None` while the sidebar is closed.
+pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<RepoView>>) {
+    let runs = ReviewStore::new(&input.reviews_file)
+        .load()
+        .unwrap_or_default();
+    let own = std::process::id();
+    // A reviewer's terminal is not a Session, even when its output is opened as a tab.
+    let reviewers: HashSet<u64> = runs
+        .iter()
+        .filter(|r| r.started.pid == own)
+        .filter_map(|r| r.started.terminal)
+        .collect();
+    let ids: Vec<TerminalId> = input
+        .ids
+        .iter()
+        .copied()
+        .filter(|id| !reviewers.contains(&id.0))
+        .collect();
+    state.tracker.refresh_only(&input.terminals, &ids);
+    let set = ids.iter().copied().collect();
+    read_hooks(&mut state, &input.sessions, &set, &input.events_dir);
+    if !input.open {
+        return (state, None);
+    }
+    let now = kiln_core::time::OffsetDateTime::now_utc();
+    let views = state
+        .tracker
+        .repos(None)
+        .into_iter()
+        // A repository git cannot read is left out.
+        .filter_map(|(root, shared)| {
+            let mut view = repo_view(input, root, shared).ok()?;
+            view.users = state.tracker.users(&view.root);
+            let path = view.root.to_string_lossy();
+            view.review = runs
+                .iter()
+                .rev()
+                .find(|r| r.started.pid == own && r.started.repo == path)
+                .map(|r| review_status(r, now, |t| input.terminals.get(TerminalId(t)).is_some()));
+            Some(view)
+        })
+        .collect();
+    (state, Some(views))
+}
+
+/// The Session a review of a repository belongs to: of those running in a terminal that worked
+/// there, the focused one, else the most recently started.
+pub fn review_session<'a>(
+    sessions: &'a [SessionRecord],
+    users: &[TerminalId],
+    focused: Option<TerminalId>,
+    own_pid: u32,
+) -> Option<&'a SessionRecord> {
+    let candidates = || {
+        sessions.iter().filter(move |s| {
+            s.pid == Some(own_pid) && s.terminal.is_some_and(|t| users.contains(&TerminalId(t)))
+        })
+    };
+    // A terminal can have had several agents; the latest one is the one in it now.
+    let latest = |it: &mut dyn Iterator<Item = &'a SessionRecord>| it.max_by_key(|s| s.started_at);
+    latest(&mut candidates().filter(|s| s.terminal.map(TerminalId) == focused))
+        .or_else(|| latest(&mut candidates()))
+}
+
+/// What the reviewer is told it is looking at.
+pub fn review_label(view: &RepoView) -> String {
+    let branch = view.branch.as_deref().unwrap_or("a detached HEAD");
+    match &view.selection {
+        Selection::Uncommitted => format!("the uncommitted changes on {branch}"),
+        Selection::All => format!("all changes on {branch}, committed and uncommitted"),
+        Selection::Commits { newest, oldest } if newest == oldest => {
+            format!("one commit on {branch}")
+        }
+        Selection::Commits { .. } => format!("a range of commits on {branch}"),
+    }
+}
+
+/// The background part of "Review": runs the reviewer on `view`'s range to the end and says what
+/// came of it.
+pub fn run_review(
+    ws: &kiln_core::Workspace,
+    env: review::Env,
+    view: &RepoView,
+    session: Option<String>,
+) -> Result<String, String> {
+    use kiln_core::review::store::Status;
+    let e = |e: kiln_core::Error| e.to_string();
+    let index = kiln_core::index::Index::open(ws, &env.dirs).map_err(e)?;
+    let diff = repos::review_diff(&view.root, &view.ends).map_err(e)?;
+    // A Session the index does not have yet still gets its review.
+    let session = session.filter(|s| index.session(s).is_ok());
+    let req = review::range_request(&index, ws, diff, review_label(view), session.as_deref())
+        .map_err(e)?;
+    let out = review::review(&env, &req).map_err(e)?;
+    Ok(match out.status {
+        Status::Ok if out.findings == 0 => "Review finished: no findings.".to_owned(),
+        Status::Ok => format!(
+            "Review finished: {} finding(s), {} new card(s).",
+            out.findings,
+            out.cards.len()
+        ),
+        Status::Invalid => "Review finished without valid findings (see the card).".into(),
+        Status::Failed => format!("Review failed: {}.", out.error.unwrap_or_default()),
+        Status::Timeout => "Review timed out.".into(),
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use kiln_core::session::{Binding, SessionState};
+    use kiln_core::time::{Duration, OffsetDateTime};
+
+    pub(crate) fn record(id: &str, terminal: u64, pid: u32, minute: i64) -> SessionRecord {
+        SessionRecord {
+            id: id.to_owned(),
+            state: SessionState::Running,
+            binding: Binding::Scratch,
+            workspace: "/ws".into(),
+            cwd: "/repo".into(),
+            agent: "agent".into(),
+            branch: None,
+            terminal: Some(terminal),
+            pid: Some(pid),
+            started_at: OffsetDateTime::UNIX_EPOCH + Duration::minutes(minute),
+            last_event_at: None,
+            ended_at: None,
+            end_reason: None,
+            exit_code: None,
+            agent_session: None,
+            events: 0,
+            subagent_events: 0,
+            prompts: 0,
+            tools: 0,
+            skipped_lines: 0,
+        }
+    }
+
+    #[test]
+    fn a_review_goes_to_the_focused_session_that_works_in_the_repo() {
+        let sessions = vec![
+            record("old", 1, 7, 1),
+            record("new", 2, 7, 2),
+            record("elsewhere", 3, 7, 3),
+            record("foreign", 1, 8, 4),
+        ];
+        let users = [TerminalId(1), TerminalId(2)];
+        let pick = |focused| review_session(&sessions, &users, focused, 7).map(|s| s.id.as_str());
+        assert_eq!(pick(Some(TerminalId(1))), Some("old"));
+        assert_eq!(pick(Some(TerminalId(3))), Some("new"));
+        assert_eq!(pick(None), Some("new"));
+        assert_eq!(review_session(&sessions, &[], None, 7), None);
+    }
+
+    #[test]
+    fn hook_logs_are_read_from_where_the_last_run_stopped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(tmp.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let logs = tmp.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        let line = serde_json::json!({
+            "v": 1, "ts": "2026-01-01T00:00:00Z", "session": "s",
+            "payload": {"hook_event_name": "Stop", "cwd": tmp.path()},
+        });
+        std::fs::write(logs.join("s.jsonl"), format!("{line}\n")).unwrap();
+        let sessions = vec![record("s", 4, std::process::id(), 0)];
+        let ids = HashSet::from([TerminalId(4)]);
+        let mut state = PollState::default();
+        read_hooks(&mut state, &sessions, &ids, &logs);
+        assert_eq!(state.tracker.repos(None).len(), 1);
+        let end = state.offsets["s"];
+        read_hooks(&mut state, &sessions, &ids, &logs);
+        assert_eq!(state.offsets["s"], end);
+    }
+}

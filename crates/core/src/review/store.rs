@@ -94,12 +94,13 @@ pub struct Started {
 }
 
 impl Started {
-    /// What "one review at a time" is keyed by: the Ticket, else the Session.
+    /// What "one review at a time" is keyed by: the Ticket, else the Session, else the
+    /// repository.
     pub fn key(&self) -> &str {
         self.ticket
             .as_deref()
             .or(self.session.as_deref())
-            .unwrap_or("")
+            .unwrap_or(&self.repo)
     }
 }
 

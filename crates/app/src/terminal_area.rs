@@ -227,7 +227,7 @@ pub const KEYMAP: &[KeyRow] = &[
         mac: "cmd-shift-f",
     },
     KeyRow {
-        action: "Show or hide the diff panel",
+        action: "Show or hide the diff sidebar",
         other: "ctrl-shift-g",
         mac: "cmd-shift-g",
     },
@@ -259,7 +259,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(14), crate::sidebar::ToggleSidebar, app),
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
-        KeyBinding::new(k(17), crate::diff_panel::ToggleDiffPanel, app),
+        KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
     ]);
 }
 

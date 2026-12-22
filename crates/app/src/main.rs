@@ -10,7 +10,8 @@ mod cards_panel;
 mod chips;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod console;
-mod diff_panel;
+mod diff_poll;
+mod diff_sidebar;
 mod diff_view;
 mod doc_view;
 #[cfg(test)]

@@ -10,6 +10,7 @@ use super::report::{RepoDiff, SessionDiff, session_diff, ticket_diff};
 use crate::error::Result;
 use crate::index::Index;
 use crate::layout::DiffTarget;
+use crate::repos;
 use crate::session::SessionRecord;
 
 /// One Session of the panel.
@@ -107,9 +108,42 @@ pub enum PatchLoad {
     Unavailable(String),
 }
 
+/// The patch of a repository diff (the sidebar's "open as tab"), which needs no index; `None`
+/// for a Session or Ticket target.
+pub fn load_range_patch(target: &DiffTarget) -> Result<Option<PatchLoad>> {
+    let (None, None, Some(repo), Some(from)) =
+        (&target.session, &target.ticket, &target.repo, &target.from)
+    else {
+        return Ok(None);
+    };
+    let root = std::path::Path::new(repo);
+    let ends = repos::Ends {
+        from: from.clone(),
+        to: target.to.clone(),
+    };
+    let files = repos::files(root, &ends)?;
+    let Some(file) = files.iter().find(|f| f.change.path == target.file) else {
+        return Ok(Some(PatchLoad::Unavailable(format!(
+            "{} is not changed in this diff",
+            target.file
+        ))));
+    };
+    let parsed = patch::parse(&repos::patch(root, &ends, file, diff::FULL_CONTEXT)?);
+    Ok(Some(PatchLoad::Patch {
+        patch: parsed,
+        live: ends.to.is_none(),
+        sizes: (None, None),
+        repo: repo.clone(),
+        file: target.file.clone(),
+    }))
+}
+
 /// Loads the patch a diff tab shows, with the whole file as context so the viewer can collapse
 /// and expand unchanged lines.
 pub fn load_patch(index: &Index, target: &DiffTarget) -> Result<PatchLoad> {
+    if let Some(load) = load_range_patch(target)? {
+        return Ok(load);
+    }
     let diffs: Vec<RepoDiff> = match (&target.session, &target.ticket) {
         (Some(session), _) => {
             let record = index.session(session)?;

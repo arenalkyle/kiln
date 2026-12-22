@@ -1,0 +1,959 @@
+//! The diff sidebar (17.2): one group per repository the Sessions work in, a selector
+//! (Uncommitted, All, single commits or a shift-clicked range), the changed files, their changes
+//! unfolded in place, and Review when a reviewer is chosen. The data comes from the background
+//! poll ([`crate::diff_poll`]); this view only paints it. All rows are one virtualised list.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, ClickEvent, Context, Entity, IntoElement, Render, SharedString,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+};
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable};
+use kiln_core::git::patch::{self, Row as PatchRow};
+use kiln_core::layout::DiffTarget;
+use kiln_core::repos::{self, PrBases, Selection};
+use kiln_core::review;
+use kiln_core::terminal::TerminalId;
+use kiln_core::{Dirs, Workspace};
+
+use crate::diff_poll::{self, PollInput, PollState, RepoView};
+use crate::motion::{IconSwap, busy_after, pulse};
+use crate::terminal_area::TerminalArea;
+use crate::tokens::{space, text};
+use crate::ui::{Pulses, paint_probe};
+
+actions!(kiln_diff_panel, [ToggleDiffPanel]);
+
+const ROW_HEIGHT: f32 = 24.0;
+/// The poll's pace while the sidebar shows, and while it is closed (tracking only).
+const OPEN_EVERY: Duration = Duration::from_secs(2);
+const CLOSED_EVERY: Duration = Duration::from_secs(10);
+/// Commits listed before "show all".
+const COMMITS_SHOWN: usize = 6;
+/// Rows of one unfolded file; the rest is for a tab.
+const PATCH_CAP: usize = 500;
+/// The width the sidebar takes while a file is unfolded.
+pub const UNFOLDED_WIDTH: f32 = 720.0;
+
+/// One row of the list. Numbers index the repositories and their commits and files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    Repo(usize),
+    Review(usize),
+    Mode(usize),
+    Commit(usize, usize),
+    MoreCommits(usize),
+    Clean(usize),
+    File(usize, usize),
+    /// A row of an unfolded file's patch.
+    Diff(usize, usize, PatchRow),
+    /// Why an unfolded file shows no lines, or that there are more.
+    DiffNote(usize, usize, DiffNote),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffNote {
+    Loading,
+    Failed,
+    NoText,
+    More,
+}
+
+/// The rows for `repos`.
+pub fn build_rows(
+    repos: &[RepoView],
+    unfolded: &HashSet<(PathBuf, String)>,
+    all_commits: &HashSet<PathBuf>,
+    reviewed: impl Fn(&Path) -> bool,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (r, repo) in repos.iter().enumerate() {
+        rows.push(Row::Repo(r));
+        if repo.review.is_some() || reviewed(&repo.root) {
+            rows.push(Row::Review(r));
+        }
+        rows.push(Row::Mode(r));
+        let shown = if all_commits.contains(&repo.root) {
+            repo.commits.len()
+        } else {
+            repo.commits.len().min(COMMITS_SHOWN)
+        };
+        rows.extend((0..shown).map(|c| Row::Commit(r, c)));
+        if shown < repo.commits.len() {
+            rows.push(Row::MoreCommits(r));
+        }
+        if repo.files.is_empty() {
+            rows.push(Row::Clean(r));
+        }
+        for (f, file) in repo.files.iter().enumerate() {
+            rows.push(Row::File(r, f));
+            let path = &file.change.path;
+            if !unfolded.contains(&(repo.root.clone(), path.clone())) {
+                continue;
+            }
+            let note = |n| Row::DiffNote(r, f, n);
+            match repo.patches.get(path) {
+                None => rows.push(note(DiffNote::Loading)),
+                Some(Err(_)) => rows.push(note(DiffNote::Failed)),
+                Some(Ok(p)) if p.binary || p.hunks.is_empty() => rows.push(note(DiffNote::NoText)),
+                Some(Ok(p)) => {
+                    let lines = patch::rows(p, &HashSet::new());
+                    let more = lines.len() > PATCH_CAP;
+                    rows.extend(
+                        lines
+                            .into_iter()
+                            .take(PATCH_CAP)
+                            .map(|l| Row::Diff(r, f, l)),
+                    );
+                    if more {
+                        rows.push(note(DiffNote::More));
+                    }
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// The selection a click on commit `clicked` makes: that commit, or with shift the range from
+/// `anchor` to it. `ids` are newest first.
+pub fn commit_selection(
+    ids: &[&str],
+    anchor: Option<&str>,
+    clicked: &str,
+    shift: bool,
+) -> Selection {
+    let at = |id: &str| ids.iter().position(|i| *i == id);
+    let (Some(a), Some(b)) = (at(anchor.filter(|_| shift).unwrap_or(clicked)), at(clicked)) else {
+        return Selection::Commits {
+            newest: clicked.to_owned(),
+            oldest: clicked.to_owned(),
+        };
+    };
+    Selection::Commits {
+        newest: ids[a.min(b)].to_owned(),
+        oldest: ids[a.max(b)].to_owned(),
+    }
+}
+
+/// Whether the commit at `ix` is inside the selection.
+fn selected_commit(repo: &RepoView, ix: usize) -> bool {
+    match &repo.selection {
+        Selection::Uncommitted => false,
+        Selection::All => true,
+        Selection::Commits { newest, oldest } => {
+            let at = |id: &str| repo.commits.iter().position(|c| c.id == id);
+            matches!((at(newest), at(oldest)), (Some(n), Some(o)) if n <= ix && ix <= o)
+        }
+    }
+}
+
+fn counts(added: Option<u64>, removed: Option<u64>) -> String {
+    match (added, removed) {
+        (Some(a), Some(r)) => format!("+{a} \u{2212}{r}"),
+        _ => "binary".to_owned(),
+    }
+}
+
+fn totals(repo: &RepoView) -> (u64, u64) {
+    repo.files.iter().fold((0, 0), |(a, r), f| {
+        (
+            a + f.change.added.unwrap_or(0),
+            r + f.change.removed.unwrap_or(0),
+        )
+    })
+}
+
+fn name_of(root: &Path) -> String {
+    root.file_name().map_or_else(
+        || root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+pub struct DiffSidebar {
+    ws: Workspace,
+    dirs: Dirs,
+    area: Entity<TerminalArea>,
+    visible: bool,
+    /// Away while a poll runs, so polls never overlap.
+    state: Option<PollState>,
+    again: bool,
+    /// Bumped by every click that changes what to load; an older poll's result is dropped.
+    generation: u64,
+    polled_at: Instant,
+    loaded: bool,
+    repos: Vec<RepoView>,
+    rows: Vec<Row>,
+    selections: HashMap<PathBuf, Selection>,
+    anchors: HashMap<PathBuf, String>,
+    unfolded: HashSet<(PathBuf, String)>,
+    all_commits: HashSet<PathBuf>,
+    reviewing: Option<PathBuf>,
+    /// What came of the last review of a repository; true for a failure.
+    notes: HashMap<PathBuf, (String, bool)>,
+    pr_bases: Arc<Mutex<PrBases>>,
+    pr_asking: HashSet<(PathBuf, String)>,
+    pulses: Pulses,
+    scroll: UniformListScrollHandle,
+}
+
+impl DiffSidebar {
+    pub fn new(
+        ws: Workspace,
+        dirs: Dirs,
+        area: Entity<TerminalArea>,
+        visible: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = Self {
+            ws,
+            dirs,
+            area,
+            visible,
+            state: Some(PollState::default()),
+            again: false,
+            generation: 0,
+            // Long ago, so the first tick polls.
+            polled_at: Instant::now()
+                .checked_sub(CLOSED_EVERY)
+                .unwrap_or_else(Instant::now),
+            loaded: false,
+            repos: Vec::new(),
+            rows: Vec::new(),
+            selections: HashMap::new(),
+            anchors: HashMap::new(),
+            unfolded: HashSet::new(),
+            all_commits: HashSet::new(),
+            reviewing: None,
+            notes: HashMap::new(),
+            pr_bases: Arc::default(),
+            pr_asking: HashSet::new(),
+            pulses: Pulses::default(),
+            scroll: UniformListScrollHandle::new(),
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(250))
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    let every = if this.visible {
+                        OPEN_EVERY
+                    } else {
+                        CLOSED_EVERY
+                    };
+                    if this.state.is_some() && this.polled_at.elapsed() >= every {
+                        this.poll(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        this
+    }
+
+    // ---- view model (app, smoke) ----
+
+    pub fn repos(&self) -> &[RepoView] {
+        &self.repos
+    }
+
+    /// A file is unfolded, so the sidebar wants to be wide.
+    pub fn is_unfolded(&self) -> bool {
+        self.rows
+            .iter()
+            .any(|r| matches!(r, Row::Diff(..) | Row::DiffNote(..)))
+    }
+
+    pub fn reviewing(&self) -> bool {
+        self.reviewing.is_some()
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible != visible {
+            self.visible = visible;
+            if visible {
+                self.refresh(cx);
+            }
+        }
+    }
+
+    // ---- loading ----
+
+    /// Loads again now, or as soon as the running poll is done.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.poll(cx);
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        let Some(state) = self.state.take() else {
+            self.again = true;
+            return;
+        };
+        self.again = false;
+        self.polled_at = Instant::now();
+        let area = self.area.read(cx);
+        let input = PollInput {
+            terminals: area.service().clone(),
+            ids: area.windows().terminal_ids(),
+            sessions: area.sessions().to_vec(),
+            events_dir: self.dirs.events_dir(),
+            reviews_file: self.dirs.reviews_file(),
+            open: self.visible,
+            selections: self.selections.clone(),
+            unfolded: self.unfolded.clone(),
+            pr_bases: self.pr_bases.clone(),
+        };
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let (state, repos) = cx
+                .background_executor()
+                .spawn(async move { diff_poll::poll(state, &input) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.state = Some(state);
+                if let Some(repos) = repos
+                    && generation == this.generation
+                {
+                    let changed = !this.loaded || this.repos != repos;
+                    this.loaded = true;
+                    this.repos = repos;
+                    this.ask_pr_bases(cx);
+                    if changed {
+                        this.rebuild(cx);
+                    }
+                }
+                if this.again {
+                    this.poll(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Asks `gh` for the base of each listed branch whose answer is old, off the UI thread.
+    fn ask_pr_bases(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let stale: Vec<(PathBuf, String)> = self
+            .repos
+            .iter()
+            .filter_map(|r| Some((r.root.clone(), r.branch.clone()?)))
+            .filter(|(root, branch)| {
+                self.pr_bases
+                    .lock()
+                    .is_ok_and(|p| !p.fresh(root, branch, now))
+            })
+            .collect();
+        for key in stale {
+            if !self.pr_asking.insert(key.clone()) {
+                continue;
+            }
+            let root = key.0.clone();
+            cx.spawn(async move |this, cx| {
+                let base = cx
+                    .background_executor()
+                    .spawn(async move { repos::pr_base(&["gh"], &root) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.pr_asking.remove(&key);
+                    let known = base.is_some();
+                    if let Ok(mut p) = this.pr_bases.lock() {
+                        p.store(&key.0, &key.1, base, Instant::now());
+                    }
+                    if known {
+                        this.refresh(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn rebuild(&mut self, cx: &mut Context<Self>) {
+        let notes = &self.notes;
+        let reviewing = self.reviewing.as_deref();
+        self.rows = build_rows(&self.repos, &self.unfolded, &self.all_commits, |root| {
+            notes.contains_key(root) || reviewing == Some(root)
+        });
+        cx.notify();
+    }
+
+    // ---- clicks ----
+
+    pub fn select(&mut self, root: &Path, selection: Selection, cx: &mut Context<Self>) {
+        self.notes.remove(root);
+        self.selections
+            .insert(root.to_path_buf(), selection.clone());
+        // The highlight moves at once; the files follow with the poll.
+        if let Some(r) = self.repos.iter_mut().find(|r| r.root == root) {
+            r.selection = selection;
+        }
+        self.rebuild(cx);
+        self.refresh(cx);
+    }
+
+    pub fn click_commit(&mut self, root: &Path, id: &str, shift: bool, cx: &mut Context<Self>) {
+        let Some(repo) = self.repos.iter().find(|r| r.root == root) else {
+            return;
+        };
+        let ids: Vec<&str> = repo.commits.iter().map(|c| c.id.as_str()).collect();
+        let anchor = self.anchors.get(root).map(String::as_str);
+        let selection = commit_selection(&ids, anchor, id, shift);
+        if !shift || anchor.is_none() {
+            self.anchors.insert(root.to_path_buf(), id.to_owned());
+        }
+        self.select(root, selection, cx);
+    }
+
+    /// Unfolds or folds one file.
+    pub fn toggle_file(&mut self, root: &Path, path: &str, cx: &mut Context<Self>) {
+        let key = (root.to_path_buf(), path.to_owned());
+        if !self.unfolded.remove(&key) {
+            self.unfolded.insert(key);
+        }
+        self.rebuild(cx);
+        self.refresh(cx);
+    }
+
+    /// Shows one file of the selected range in a tab.
+    pub fn open_tab(&mut self, root: &Path, path: &str, cx: &mut Context<Self>) -> bool {
+        let Some(repo) = self
+            .repos
+            .iter()
+            .find(|r| r.root == root && r.files.iter().any(|f| f.change.path == path))
+        else {
+            return false;
+        };
+        let target = DiffTarget::range(
+            repo.root.to_string_lossy(),
+            path,
+            repo.ends.from.clone(),
+            repo.ends.to.clone(),
+        );
+        self.area.update(cx, |a, acx| {
+            a.open_diff_tab(target, acx);
+        });
+        true
+    }
+
+    // ---- review ----
+
+    fn reviewer_chosen(&self, cx: &gpui::App) -> bool {
+        self.area
+            .read(cx)
+            .settings()
+            .is_some_and(|s| s.reviewer_cli != kiln_core::ReviewerCli::None)
+    }
+
+    /// Why a review cannot start, or `None` when it can.
+    pub fn review_blocked(&self, cx: &gpui::App) -> Option<String> {
+        if !self.reviewer_chosen(cx) {
+            return Some("Choose a Reviewer CLI (Codex or Copilot) in Settings to review.".into());
+        }
+        self.reviewing
+            .is_some()
+            .then(|| "A review is running.".into())
+    }
+
+    /// Runs the reviewer on the repository's selected range in a background terminal; findings
+    /// arrive as Decision cards.
+    pub fn start_review(&mut self, root: &Path, cx: &mut Context<Self>) {
+        if self.review_blocked(cx).is_some() {
+            return;
+        }
+        let area = self.area.read(cx);
+        let (Some(settings), Some(view)) = (
+            area.settings(),
+            self.repos.iter().find(|r| r.root == root).cloned(),
+        ) else {
+            return;
+        };
+        let focused = area.focused_tab().map(|t| t.terminal);
+        let session =
+            diff_poll::review_session(area.sessions(), &view.users, focused, std::process::id())
+                .map(|s| s.id.clone());
+        let service = area.service().clone();
+        let launcher = review::Launcher::current_exe();
+        let (ws, dirs) = (self.ws.clone(), self.dirs.clone());
+        let root = root.to_path_buf();
+        self.reviewing = Some(root.clone());
+        self.notes.remove(&root);
+        self.pulses.fire("review");
+        self.rebuild(cx);
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let env = review::Env {
+                        dirs,
+                        settings,
+                        service,
+                        launcher: launcher.map_err(|e| e.to_string())?,
+                    };
+                    diff_poll::run_review(&ws, env, &view, session)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reviewing = None;
+                let note = match result {
+                    Ok(note) => (note, false),
+                    Err(e) => (format!("Review: {e}"), true),
+                };
+                this.notes.insert(root, note);
+                this.pulses.fire("review");
+                this.rebuild(cx);
+                this.refresh(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// The review's terminal as a tab.
+    pub fn show_review_output(&mut self, terminal: u64, cx: &mut Context<Self>) {
+        self.area.update(cx, |a, cx| {
+            a.show_terminal(TerminalId(terminal), "Review", cx);
+        });
+    }
+
+    // ---- rendering ----
+
+    fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let base = div()
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::SM)
+            .px(space::SM)
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_size(text::SMALL);
+        let muted = theme.muted_foreground;
+        let grow = || div().flex_1().min_w_0().truncate();
+        let fixed = |t: String| div().flex_none().text_color(muted).child(t);
+        let Some(row) = self.rows.get(ix).copied() else {
+            return base.into_any_element();
+        };
+        match row {
+            Row::Repo(r) => {
+                let repo = &self.repos[r];
+                let (a, d) = totals(repo);
+                let mut line = base
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_none().child(name_of(&repo.root)))
+                    .child(
+                        grow()
+                            .text_color(muted)
+                            .child(repo.branch.clone().unwrap_or_else(|| "detached".into())),
+                    );
+                if repo.shared {
+                    line = line.child(div().flex_none().text_color(theme.warning).child("shared"));
+                }
+                line = line.child(fixed(counts(Some(a), Some(d))));
+                if self.reviewer_chosen(cx) {
+                    let root = repo.root.clone();
+                    let running = self.reviewing.as_deref() == Some(root.as_path());
+                    let blocked = self.review_blocked(cx);
+                    line = line.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                Button::new(("review", r))
+                                    .xsmall()
+                                    .primary()
+                                    .label(if running {
+                                        "Reviewing\u{2026}"
+                                    } else {
+                                        "Review"
+                                    })
+                                    .disabled(blocked.is_some())
+                                    .tooltip(blocked.unwrap_or_else(|| {
+                                        "Run the Reviewer CLI on this range; findings become \
+                                         Decision cards"
+                                            .into()
+                                    }))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.start_review(&root, cx);
+                                    })),
+                            )
+                            .children(pulse(
+                                "review-pulse",
+                                self.pulses.count("review"),
+                                theme.success,
+                            )),
+                    );
+                }
+                line.into_any_element()
+            }
+            Row::Review(r) => {
+                let repo = &self.repos[r];
+                let note = self.notes.get(&repo.root);
+                let (message, failed) = match (note, &repo.review) {
+                    _ if self.reviewing.as_ref() == Some(&repo.root) => {
+                        ("Review running\u{2026}".to_owned(), false)
+                    }
+                    (Some(note), _) => note.clone(),
+                    (None, Some(run)) => (format!("Last review: {}", run.status), false),
+                    (None, None) => (String::new(), false),
+                };
+                let mut line = base.child(
+                    grow()
+                        .text_color(if failed { theme.danger } else { muted })
+                        .child(message),
+                );
+                if let Some(t) = repo.review.as_ref().and_then(|run| run.terminal) {
+                    line = line.child(
+                        Button::new(("review-output", r))
+                            .xsmall()
+                            .ghost()
+                            .label("Output")
+                            .tooltip("Show reviewer output")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.show_review_output(t, cx);
+                            })),
+                    );
+                }
+                line.into_any_element()
+            }
+            Row::Mode(r) => {
+                let repo = &self.repos[r];
+                let button = |id: &'static str, label: &'static str, selection: Selection| {
+                    let root = repo.root.clone();
+                    Button::new((id, r))
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .selected(repo.selection == selection)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.select(&root, selection.clone(), cx);
+                        }))
+                };
+                let uncommitted = button("uncommitted", "Uncommitted", Selection::Uncommitted);
+                let all = button("all", "All", Selection::All);
+                let against = repo.base.as_deref().map_or_else(
+                    || "no base branch".to_owned(),
+                    |b| {
+                        let name = b
+                            .trim_start_matches("refs/heads/")
+                            .trim_start_matches("refs/remotes/");
+                        format!("{} commits, base {name}", repo.commits.len())
+                    },
+                );
+                base.child(uncommitted)
+                    .child(all)
+                    .child(grow().text_color(muted).child(against))
+                    .into_any_element()
+            }
+            Row::Commit(r, c) => {
+                let repo = &self.repos[r];
+                let commit = &repo.commits[c];
+                let (root, id) = (repo.root.clone(), commit.id.clone());
+                base.id(("commit", ix))
+                    .pl(space::LG)
+                    .cursor_pointer()
+                    .when(selected_commit(repo, c), |d| d.bg(theme.list_active))
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        this.click_commit(&root, &id, ev.modifiers().shift, cx);
+                    }))
+                    .child(fixed(commit.short.clone()).font_family(theme.mono_font_family.clone()))
+                    .child(grow().child(commit.subject.clone()))
+                    .child(fixed(counts(Some(commit.added), Some(commit.removed))))
+                    .into_any_element()
+            }
+            Row::MoreCommits(r) => {
+                let repo = &self.repos[r];
+                let root = repo.root.clone();
+                base.id(("more-commits", ix))
+                    .pl(space::LG)
+                    .cursor_pointer()
+                    .text_color(theme.primary)
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.all_commits.insert(root.clone());
+                        this.rebuild(cx);
+                    }))
+                    .child(format!(
+                        "Show {} more commits",
+                        repo.commits.len() - COMMITS_SHOWN
+                    ))
+                    .into_any_element()
+            }
+            Row::Clean(r) => {
+                let what = match self.repos[r].selection {
+                    Selection::Uncommitted => "No uncommitted changes",
+                    _ => "No changes",
+                };
+                base.text_color(muted).child(what).into_any_element()
+            }
+            Row::File(r, f) => {
+                let repo = &self.repos[r];
+                let change = &repo.files[f].change;
+                let colour = match change.status {
+                    'A' => theme.success,
+                    'D' => theme.danger,
+                    'R' => theme.warning,
+                    _ => theme.foreground,
+                };
+                let name = match &change.old_path {
+                    Some(old) => format!("{old} \u{2192} {}", change.path),
+                    None => change.path.clone(),
+                };
+                let open = self
+                    .unfolded
+                    .contains(&(repo.root.clone(), change.path.clone()));
+                let (root, path) = (repo.root.clone(), change.path.clone());
+                let (tab_root, tab_path) = (root.clone(), path.clone());
+                base.id(("file", ix))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_file(&root, &path, cx);
+                    }))
+                    .child(IconSwap::new(
+                        ("chevron", ix),
+                        if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                    ))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(10.0))
+                            .text_color(colour)
+                            .child(change.status.to_string()),
+                    )
+                    .child(grow().child(name))
+                    .child(fixed(counts(change.added, change.removed)))
+                    .child(
+                        Button::new(("open-tab", ix))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::ExternalLink)
+                            .tooltip("Open in a tab")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.open_tab(&tab_root, &tab_path, cx);
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Row::Diff(r, f, line) => {
+                let repo = &self.repos[r];
+                let patch = repo
+                    .patches
+                    .get(&repo.files[f].change.path)
+                    .and_then(|p| p.as_ref().ok());
+                let Some(patch) = patch else {
+                    return base.into_any_element();
+                };
+                crate::diff_view::patch_row(("unfolded", ix), patch, line, ROW_HEIGHT, &theme)
+            }
+            Row::DiffNote(r, f, note) => {
+                let repo = &self.repos[r];
+                let path = repo.files[f].change.path.clone();
+                let message = match note {
+                    DiffNote::Loading => "Loading\u{2026}".to_owned(),
+                    DiffNote::Failed => repo
+                        .patches
+                        .get(&path)
+                        .and_then(|p| p.as_ref().err().cloned())
+                        .unwrap_or_default(),
+                    DiffNote::NoText => "No textual changes to show.".to_owned(),
+                    DiffNote::More => "More lines: open in a tab".to_owned(),
+                };
+                let root = repo.root.clone();
+                let line = base.pl(space::LG).text_color(muted).child(message);
+                match note {
+                    DiffNote::More => line
+                        .id(("diff-more", ix))
+                        .cursor_pointer()
+                        .text_color(theme.primary)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_tab(&root, &path, cx);
+                        }))
+                        .into_any_element(),
+                    _ => line.into_any_element(),
+                }
+            }
+        }
+    }
+}
+
+impl Render for DiffSidebar {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let note = |t: &'static str| {
+            div()
+                .p(space::MD)
+                .text_size(text::SMALL)
+                .text_color(theme.muted_foreground)
+                .child(t)
+        };
+        let body = if !self.loaded {
+            busy_after(note("Loading changes\u{2026}"), "diff-sidebar-busy").into_any_element()
+        } else if self.repos.is_empty() {
+            note("A Session's changes appear here once it works in a git repository.")
+                .into_any_element()
+        } else {
+            uniform_list(
+                "diff-sidebar-rows",
+                self.rows.len(),
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&self.scroll)
+            .size_full()
+            .into_any_element()
+        };
+        let count = match self.repos.len() {
+            0 => String::new(),
+            1 => "1 repository".to_owned(),
+            n => format!("{n} repositories"),
+        };
+        div()
+            .id("diff-panel")
+            .key_context("DiffPanel")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .px(space::SM)
+                    .py(space::XS)
+                    .child(div().flex_1().text_size(text::BODY).child("Diff"))
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(theme.muted_foreground)
+                            .child(SharedString::from(count)),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+            .child(paint_probe("diff-panel"))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use kiln_core::git::diff::FileChange;
+    use kiln_core::repos::{ChangedFile, Commit, Ends};
+
+    fn repo(commits: usize, files: &[&str]) -> RepoView {
+        RepoView {
+            root: PathBuf::from("/r"),
+            shared: false,
+            users: Vec::new(),
+            branch: Some("work".into()),
+            base: Some("refs/heads/main".into()),
+            commits: (0..commits)
+                .map(|i| Commit {
+                    id: format!("c{i}"),
+                    short: format!("c{i}"),
+                    subject: "s".into(),
+                    added: 1,
+                    removed: 0,
+                })
+                .collect(),
+            selection: Selection::Uncommitted,
+            ends: Ends {
+                from: "a".into(),
+                to: None,
+            },
+            files: files
+                .iter()
+                .map(|p| ChangedFile {
+                    change: FileChange {
+                        path: (*p).into(),
+                        old_path: None,
+                        status: 'M',
+                        added: Some(1),
+                        removed: Some(0),
+                    },
+                    untracked: false,
+                })
+                .collect(),
+            patches: HashMap::new(),
+            review: None,
+        }
+    }
+
+    #[test]
+    fn a_click_selects_one_commit_and_shift_click_a_range_either_way() {
+        let ids = ["c0", "c1", "c2", "c3"];
+        let range = |newest: &str, oldest: &str| Selection::Commits {
+            newest: newest.into(),
+            oldest: oldest.into(),
+        };
+        let pick = |anchor, clicked, shift| commit_selection(&ids, anchor, clicked, shift);
+        assert_eq!(pick(Some("c1"), "c3", false), range("c3", "c3"));
+        assert_eq!(pick(Some("c1"), "c3", true), range("c1", "c3"));
+        assert_eq!(pick(Some("c3"), "c1", true), range("c1", "c3"));
+        assert_eq!(pick(Some("gone"), "c2", true), range("c2", "c2"));
+    }
+
+    #[test]
+    fn rows_list_the_selector_commits_and_files_and_cap_a_large_patch() {
+        let none = HashSet::new();
+        let many = repo(COMMITS_SHOWN + 2, &[]);
+        let rows = build_rows(&[many], &HashSet::new(), &none, |_| false);
+        assert_eq!(
+            rows.iter().filter(|r| matches!(r, Row::Commit(..))).count(),
+            COMMITS_SHOWN
+        );
+        assert!(rows.contains(&Row::MoreCommits(0)) && rows.contains(&Row::Clean(0)));
+
+        let mut big = repo(0, &["a", "b"]);
+        let body = "+x\n".repeat(PATCH_CAP * 2);
+        let text = format!("--- a/b\n+++ b/b\n@@ -0,0 +1,{} @@\n{body}", PATCH_CAP * 2);
+        big.patches.insert("b".into(), Ok(patch::parse(&text)));
+        let open: HashSet<_> = ["a", "b"]
+            .iter()
+            .map(|p| (PathBuf::from("/r"), (*p).to_owned()))
+            .collect();
+        let rows = build_rows(&[big], &open, &HashSet::new(), |_| true);
+        assert_eq!(
+            rows[..5],
+            [
+                Row::Repo(0),
+                Row::Review(0),
+                Row::Mode(0),
+                Row::File(0, 0),
+                Row::DiffNote(0, 0, DiffNote::Loading),
+            ]
+        );
+        assert_eq!(
+            rows.iter().filter(|r| matches!(r, Row::Diff(..))).count(),
+            PATCH_CAP
+        );
+        assert_eq!(rows.last(), Some(&Row::DiffNote(0, 1, DiffNote::More)));
+    }
+}

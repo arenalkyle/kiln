@@ -397,7 +397,7 @@ Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, remove
 
 ## Reviews
 
-Local app data. Manual runs only (`kiln review`, or Review in the diff panel).
+Local app data. Manual runs only (`kiln review`, or Review in the diff sidebar).
 
 ### Reviewer commands
 
@@ -412,11 +412,11 @@ The reviewer returns one JSON object: `{"version":1,"summary":"...","findings":[
 
 ### Review log
 
-`<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir`; `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Closing a review's terminal cancels it: the run ends `failed` with error "cancelled: ...", and the reviewer's whole process tree is killed (the runner records the reviewer's PID in `reviewer.pid`; the reviewing process kills that tree, process group on Unix, `taskkill /T` on Windows). Each run's prompt, schema, `job.json`, `reviewer.pid`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
+`<local app data>/reviews.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log. `review_started` carries `id, reviewer, prompt_version, scope (session|ticket), ticket, session, workspace, repo, from, to, files, omitted, pid, terminal, dir` (a diff sidebar review has scope `session`, and `session` may be `null`); `review_finished` carries `id, status (ok|invalid|failed|timeout), exit, findings, cards, source, summary, error`. Closing a review's terminal cancels it: the run ends `failed` with error "cancelled: ...", and the reviewer's whole process tree is killed (the runner records the reviewer's PID in `reviewer.pid`; the reviewing process kills that tree, process group on Unix, `taskkill /T` on Windows). Each run's prompt, schema, `job.json`, `reviewer.pid`, raw output and `result.json` are in `<local app data>/reviews/<id>/`.
 
-Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, finding, severity, file, line, title, detail, suggestion, reviewer`). Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
+Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_finding` (`review, repo, finding, severity, file, line, title, detail, suggestion, reviewer`). Zero findings, invalid output and failed runs give one Info card (`meta.type` `review_info`).
 
-**When a finding counts as new.** A review skips a finding that matches a card already in the card log by Ticket (for a review with no Ticket: by Session), file and title (case-insensitive). A match is an open finding card, or one the user dismissed, unless the new finding is more severe (`high` > `medium` > `low`) than the dismissed one. That keeps dismissed findings gone while a worse reading of the same problem still shows. An accepted finding is not suppressed: it went to the agent, and a later review that still finds it should say so. The same finding in another Ticket, file or (with a changed title) wording is new; there is no expiry.
+**When a finding counts as new.** A review skips a finding that matches a card already in the card log by Ticket (for a review with no Ticket: by Session; with no Session either: by `repo`), file and title (case-insensitive). A match is an open finding card, or one the user dismissed, unless the new finding is more severe (`high` > `medium` > `low`) than the dismissed one. That keeps dismissed findings gone while a worse reading of the same problem still shows. An accepted finding is not suppressed: it went to the agent, and a later review that still finds it should say so. The same finding in another Ticket, file or (with a changed title) wording is new; there is no expiry.
 
 ### Deliveries
 
@@ -506,7 +506,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
 - `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.
-- `tabs`: the document and diff tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
+- `tabs`: the document and diff tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Usage file
 

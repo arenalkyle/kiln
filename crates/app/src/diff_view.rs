@@ -14,8 +14,8 @@ use gpui::{
     SharedString, UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Sizable};
-use kiln_core::git::overview::{PatchLoad, load_patch};
+use gpui_component::{ActiveTheme, Sizable, Theme};
+use kiln_core::git::overview::{PatchLoad, load_patch, load_range_patch};
 use kiln_core::git::patch::{self, FilePatch, GapId, LineKind, Row};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
@@ -49,6 +49,88 @@ pub enum ViewState {
     Unavailable(String),
 }
 
+/// One painted row of a patch, shared with the diff sidebar's unfolded files.
+pub(crate) fn patch_row(
+    id: (&'static str, usize),
+    patch: &FilePatch,
+    row: Row,
+    height: f32,
+    theme: &Theme,
+) -> AnyElement {
+    let base = div()
+        .h(px(height))
+        .w_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_xs()
+        .font_family(theme.mono_font_family.clone());
+    let num_w = px(CHAR_W * patch::number_width(patch) as f32 + 10.0);
+    match row {
+        Row::Hunk { hunk } => base
+            .px_2()
+            .bg(theme.secondary)
+            .text_color(theme.muted_foreground)
+            .child(patch.hunks[hunk].header.clone())
+            .into_any_element(),
+        Row::Gap { hidden, .. } => base
+            .id(id)
+            .px_2()
+            .bg(theme.secondary.opacity(0.5))
+            .text_color(theme.primary)
+            .hover(|s| s.bg(theme.list_hover))
+            .child(format!("\u{22EF} {hidden} unchanged lines  (expand)"))
+            .into_any_element(),
+        Row::Line { hunk, line } => {
+            let l = &patch.hunks[hunk].lines[line];
+            let (bg, marker, color): (Option<Hsla>, &str, Hsla) = match l.kind {
+                LineKind::Added => (Some(theme.success.opacity(0.18)), "+", theme.success),
+                LineKind::Removed => (Some(theme.danger.opacity(0.18)), "-", theme.danger),
+                LineKind::Context => (None, " ", theme.foreground),
+                LineKind::NoNewline => (None, "\\", theme.muted_foreground),
+            };
+            let num = |n: Option<u32>| {
+                div()
+                    .flex_none()
+                    .w(num_w)
+                    .pr_1()
+                    .text_right()
+                    .text_color(theme.muted_foreground)
+                    .child(n.map_or_else(String::new, |n| n.to_string()))
+            };
+            let text = if l.kind == LineKind::NoNewline {
+                "No newline at end of file".to_owned()
+            } else {
+                l.text.replace('\t', "    ")
+            };
+            let mut row = base;
+            if let Some(bg) = bg {
+                row = row.bg(bg);
+            }
+            row.child(num(l.old_no))
+                .child(num(l.new_no))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(CHAR_W * 2.0))
+                        .text_color(color)
+                        .child(marker),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_color(color)
+                        .child(text),
+                )
+                .into_any_element()
+        }
+    }
+}
+
 pub struct DiffView {
     target: DiffTarget,
     ws: Option<Workspace>,
@@ -66,6 +148,10 @@ pub struct DiffView {
 }
 
 fn load(ws: &Workspace, dirs: &Dirs, target: &DiffTarget) -> Result<PatchLoad, String> {
+    // A repository diff needs git only, not the Session index.
+    if let Some(load) = load_range_patch(target).map_err(|e| e.to_string())? {
+        return Ok(load);
+    }
     let index = Index::open(ws, dirs).map_err(|e| e.to_string())?;
     load_patch(&index, target).map_err(|e| e.to_string())
 }
@@ -210,97 +296,24 @@ impl DiffView {
         cx.notify();
     }
 
-    fn render_row(
-        &self,
-        ix: usize,
-        loaded: &Loaded,
-        width: usize,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_row(&self, ix: usize, loaded: &Loaded, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let base = div()
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .flex()
-            .flex_none()
-            .items_center()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_xs()
-            .font_family(theme.mono_font_family.clone());
-        let num_w = px(CHAR_W * width as f32 + 10.0);
         match self.rows[ix] {
-            Row::Hunk { hunk } => base
-                .px_2()
-                .bg(theme.secondary)
-                .text_color(theme.muted_foreground)
-                .child(loaded.patch.hunks[hunk].header.clone())
-                .into_any_element(),
-            Row::Gap { hunk, line, hidden } => base
-                .id(("gap", ix))
-                .px_2()
-                .bg(theme.secondary.opacity(0.5))
-                .text_color(theme.primary)
+            Row::Gap { hunk, line, .. } => div()
+                .id(("expand", ix))
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.expand((hunk, line), cx);
                 }))
-                .child(format!("\u{22EF} {hidden} unchanged lines  (expand)"))
+                .child(patch_row(
+                    ("gap", ix),
+                    &loaded.patch,
+                    self.rows[ix],
+                    ROW_HEIGHT,
+                    &theme,
+                ))
                 .into_any_element(),
-            Row::Line { hunk, line } => {
-                let l = &loaded.patch.hunks[hunk].lines[line];
-                let (bg, marker, color): (Option<Hsla>, &str, Hsla) = match l.kind {
-                    LineKind::Added => (Some(theme.success.opacity(0.18)), "+", theme.success),
-                    LineKind::Removed => (Some(theme.danger.opacity(0.18)), "-", theme.danger),
-                    LineKind::Context => (None, " ", theme.foreground),
-                    LineKind::NoNewline => (None, "\\", theme.muted_foreground),
-                };
-                let num = |n: Option<u32>| n.map_or_else(String::new, |n| n.to_string());
-                let text = if l.kind == LineKind::NoNewline {
-                    "No newline at end of file".to_owned()
-                } else {
-                    l.text.replace('\t', "    ")
-                };
-                let mut row = base;
-                if let Some(bg) = bg {
-                    row = row.bg(bg);
-                }
-                row.child(
-                    div()
-                        .flex_none()
-                        .w(num_w)
-                        .pr_1()
-                        .text_right()
-                        .text_color(theme.muted_foreground)
-                        .child(num(l.old_no)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(num_w)
-                        .pr_1()
-                        .text_right()
-                        .text_color(theme.muted_foreground)
-                        .child(num(l.new_no)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(CHAR_W * 2.0))
-                        .text_color(color)
-                        .child(marker),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_color(color)
-                        .child(text),
-                )
-                .into_any_element()
-            }
+            row => patch_row(("row", ix), &loaded.patch, row, ROW_HEIGHT, &theme),
         }
     }
 
@@ -340,14 +353,13 @@ impl DiffView {
             };
             return note(text.into());
         }
-        let width = patch::number_width(&loaded.patch);
         let count = self.rows.len();
         uniform_list(
             "diff-rows",
             count,
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
-                    .map(|ix| this.render_row(ix, &loaded, width, cx))
+                    .map(|ix| this.render_row(ix, &loaded, cx))
                     .collect::<Vec<_>>()
             }),
         )

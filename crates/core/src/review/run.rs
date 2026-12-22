@@ -44,6 +44,8 @@ pub struct Request {
     pub cwd: PathBuf,
     /// Canonical Workspace root (as cards carry it).
     pub workspace: String,
+    /// What the prompt calls the change, when the scope and IDs do not say it.
+    pub label: Option<String>,
 }
 
 impl Request {
@@ -52,10 +54,13 @@ impl Request {
         self.ticket
             .as_deref()
             .or(self.session.as_deref())
-            .unwrap_or("")
+            .unwrap_or(&self.diff.repo)
     }
 
     fn scope_label(&self) -> String {
+        if let Some(label) = &self.label {
+            return label.clone();
+        }
         match (&self.scope, &self.session, &self.ticket) {
             (Scope::Session, Some(s), _) => format!("one Session ({})", short_id(s)),
             (_, _, Some(t)) => format!("Ticket {t}, all its Sessions"),
@@ -101,6 +106,34 @@ pub fn session_request(index: &Index, ws: &Workspace, session: &str) -> Result<R
         cwd: PathBuf::from(&record.cwd),
         diff,
         workspace: crate::session::workspace_key_of(ws),
+        label: None,
+    })
+}
+
+/// The request to review a repository's selected range (the diff sidebar). Findings go to
+/// `session` and its Ticket when one is working there.
+pub fn range_request(
+    index: &Index,
+    ws: &Workspace,
+    diff: RepoDiff,
+    label: String,
+    session: Option<&str>,
+) -> Result<Request> {
+    reviewable(&diff)?;
+    let record = session.map(|s| index.session(s)).transpose()?;
+    let ticket = record
+        .as_ref()
+        .and_then(|r| r.binding.id())
+        .map(str::to_owned);
+    Ok(Request {
+        scope: Scope::Session,
+        ticket_text: ticket.as_deref().and_then(|t| ticket_text(index, t)),
+        ticket,
+        session: record.map(|r| r.id),
+        cwd: PathBuf::from(&diff.repo),
+        diff,
+        workspace: crate::session::workspace_key_of(ws),
+        label: Some(label),
     })
 }
 
@@ -128,6 +161,7 @@ pub fn ticket_requests(index: &Index, ws: &Workspace, ticket: &str) -> Result<Ve
             cwd: PathBuf::from(&d.repo),
             diff: d,
             workspace: crate::session::workspace_key_of(ws),
+            label: None,
         })
         .collect();
     if out.is_empty() {
