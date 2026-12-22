@@ -564,6 +564,7 @@ impl FileView {
                 d.child(
                     Button::new("file-preview")
                         .small()
+                        .h(HIT_TARGET)
                         .ghost()
                         .label("Preview")
                         .selected(self.preview.is_some())
@@ -574,6 +575,7 @@ impl FileView {
                 d.child(
                     Button::new("file-save")
                         .small()
+                        .h(HIT_TARGET)
                         .label("Save")
                         .disabled(!self.dirty || self.saving)
                         .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(false, cx))),
@@ -582,6 +584,7 @@ impl FileView {
             .child(
                 Button::new("file-external")
                     .small()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label("Open in external editor")
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.open_external(cx))),

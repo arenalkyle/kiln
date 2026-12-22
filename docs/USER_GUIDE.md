@@ -8,7 +8,7 @@ A Workspace is a folder of markdown files: `tickets/`, `external/`, `scripts/`, 
 
 Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden (the Catch-up brief leaves Tickets out too); nothing is deleted, and the `kiln` command and hook work as usual.
 
-The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window. **Open in editor** uses your system's default application.
+The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
 ## Sessions and terminals
 
@@ -35,7 +35,7 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 
 Other ways to open a file:
 
-- **In a terminal**, hold `Ctrl` (macOS `Cmd`) over a path: it is underlined when the file exists, and a click opens it, at its line for `path:line:column` and `path(line,column)`. Relative paths are read from the folder the shell is in. A program that reads the mouse gets the click everywhere else.
+- **In a terminal**, hold `Ctrl` (macOS `Cmd`) over a path: it is underlined when the file exists, and a click opens it, at its line for `path:line:column` and `path(line,column)`. Relative paths are read from the folder the shell is in, then from the root of its repository. A program that reads the mouse gets the click everywhere else.
 - **In a Working Doc**, "Open as file" shows its source; links to files (also in a File tab's markdown preview) open in File tabs, relative to the document.
 - **Quick-open**, `Ctrl+P` (macOS `Cmd+P`): type to filter the files of the focused terminal's folder, `Up`/`Down` to choose, `Enter` to open, `Esc` to close. In a repository, ignored files are left out; elsewhere `.git`, `node_modules`, `target` and the like are. Very large folders are listed in part, and the panel says so.
 

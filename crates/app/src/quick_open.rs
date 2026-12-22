@@ -14,7 +14,7 @@ use kiln_core::terminal::TerminalHandle;
 
 use crate::motion::wipe_in;
 use crate::terminal_view::OpenPath;
-use crate::tokens::{radius, space, text};
+use crate::tokens::{HIT_TARGET, radius, space, text};
 
 actions!(kiln_quick_open, [QuickOpen, QuickOpenAnywhere]);
 
@@ -159,6 +159,7 @@ impl Render for QuickOpenPanel {
                 Some(
                     div()
                         .id(("quick-open-row", row))
+                        .min_h(HIT_TARGET)
                         .px(space::SM)
                         .py(space::XS)
                         .rounded(radius::SM)

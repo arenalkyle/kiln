@@ -225,6 +225,7 @@ impl SessionBar {
             Some(Popover::Menu(l)) if l == launch => Some(
                 Button::new("bar-choose-folder")
                     .small()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label("Choose folder\u{2026}")
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -244,6 +245,7 @@ impl SessionBar {
                     .child(
                         Button::new("bar-use-path")
                             .small()
+                            .h(HIT_TARGET)
                             .label("Use path")
                             .on_click(cx.listener(|this, _, _, cx| this.use_typed(cx))),
                     )

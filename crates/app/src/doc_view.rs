@@ -270,6 +270,7 @@ impl DocView {
                     .child(
                         Button::new("doc-cancel")
                             .small()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label("Cancel")
                             .on_click(
@@ -408,6 +409,7 @@ impl Render for DocView {
                     .child(
                         Button::new("doc-open-file")
                             .small()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label("Open as file")
                             .on_click(
@@ -417,6 +419,7 @@ impl Render for DocView {
                     .child(
                         Button::new("doc-open-editor")
                             .small()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label("Open in editor")
                             .on_click(
