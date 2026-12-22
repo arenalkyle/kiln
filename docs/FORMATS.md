@@ -256,7 +256,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 
 ### Agent settings file
 
-When Kiln starts a Session whose agent command is `claude` (program name `claude`, any extension), it adds `--settings <local app data>/agent/claude-settings.json` and does not touch the user's own Claude settings. The file registers `kiln-hook` (absolute path of the binary next to the running Kiln executable, quoted, forward slashes) for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd`; the two tool events carry `"matcher": "*"`:
+When Kiln starts a Session whose agent command is `claude` (program name `claude`, any extension), it adds `--settings <local app data>/agent/claude-settings.json` and does not touch the user's own Claude settings. The file registers `kiln-hook` (absolute path of the binary next to the running Kiln executable, forward slashes) for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd`; the two tool events carry `"matcher": "*"`:
 
 ```json
 {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}],"Stop":[{"hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}]}}
@@ -542,5 +542,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 ## Statusline snapshots
 
 `<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
+
+Hook handlers on Windows use exec form (`command` is the bare path, `args` is `[]`; Claude Code 2.1.139 or newer), so no shell reads the path; on macOS and Linux `command` is the quoted path, run by `sh`. `statusLine` has no `args` field, so it is a shell string: unquoted when the path needs none, else `'<path>' statusline` for Git Bash and `sh`, or `& '<path>' statusline` when Windows has no Git Bash (PowerShell).
 
 The wrapper is the `statusLine` of the generated `--settings` file (`<local app data>/agent/claude-settings.json`, or `claude-settings-<hash>.json` when the user's `statusLine` sets `padding`, `refreshInterval` or `hideVimModeIndicator`, which are copied). It then runs the user's own statusline command (first of `.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json` or `$CLAUDE_CONFIG_DIR`) with the same stdin and prints its output if it exits 0 within 5 seconds. The user's files are only read.

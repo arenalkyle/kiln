@@ -20,7 +20,15 @@ pub(crate) fn command(hook: &Path, powershell: bool) -> String {
     if plain {
         format!("{path} statusline")
     } else if powershell {
-        format!("& '{}' statusline", path.replace('\'', "''"))
+        // PowerShell also ends a single-quoted string at the typographic quotes.
+        let mut quoted = String::new();
+        for c in path.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        format!("& '{quoted}' statusline")
     } else {
         format!("'{}' statusline", path.replace('\'', r"'\''"))
     }
@@ -33,8 +41,15 @@ pub(crate) fn powershell_only() -> bool {
     }
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let named = var("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|p| p.is_file());
-    let on_path = std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("git.exe").is_file()));
+    // A `git.exe` counts only with a `bash.exe` beside its install: MinGit has none.
+    let on_path = std::env::var_os("PATH").is_some_and(|p| {
+        std::env::split_paths(&p)
+            .filter(|d| d.join("git.exe").is_file())
+            .any(|d| {
+                let mut roots = d.ancestors().skip(1).take(2);
+                roots.any(|r| r.join("bin/bash.exe").is_file())
+            })
+    });
     let installed = [
         ("ProgramFiles", "Git"),
         ("ProgramFiles(x86)", "Git"),
@@ -96,6 +111,19 @@ mod tests {
         assert_eq!(
             command(odd, true),
             "& '/opt/it''s $here/kiln-hook' statusline"
+        );
+    }
+
+    #[test]
+    fn windows_paths_with_spaces_and_special_characters() {
+        let odd = Path::new("C:\\Users\\Zoë O\u{2019}Brien & (co)\\kiln-hook.exe");
+        assert_eq!(
+            command(odd, false),
+            "'C:/Users/Zoë O\u{2019}Brien & (co)/kiln-hook.exe' statusline"
+        );
+        assert_eq!(
+            command(odd, true),
+            "& 'C:/Users/Zoë O\u{2019}\u{2019}Brien & (co)/kiln-hook.exe' statusline"
         );
     }
 
