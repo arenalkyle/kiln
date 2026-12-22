@@ -19,7 +19,7 @@ use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
 
-const WIDTH: f32 = 60.0;
+const WIDTH: f32 = 72.0;
 
 /// The numbers of the open terminals: 1, 2, 3... in the order they opened, across all windows.
 /// A number is not given out twice.
