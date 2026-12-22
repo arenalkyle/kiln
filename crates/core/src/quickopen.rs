@@ -101,7 +101,12 @@ fn walk(root: &Path, max: usize) -> Listing {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut entries: Vec<_> = entries.flatten().take(max * 2).collect();
+        let mut listed = entries.flatten();
+        let cap = max.saturating_mul(2).max(256);
+        let mut entries: Vec<_> = listed.by_ref().take(cap).collect();
+        if listed.next().is_some() {
+            truncated = true;
+        }
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for e in entries {
             seen += 1;
