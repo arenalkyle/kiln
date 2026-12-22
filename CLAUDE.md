@@ -56,5 +56,6 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 - Before hand-off: build, test, clippy (`-D warnings`) and fmt all pass.
 - Conventional commits, e.g. `feat(core): ...`, `fix(app): ...`, `chore(deps): ...`.
 - `STATUS.md` is current state only: overwrite in place, keep a last-updated date, no changelog.
+- Progress artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG> (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, file `project/Main.dc.html`). Keep it current without being asked: when a sub-phase starts or finishes, edit the block between `// PROGRESS` and `// END PROGRESS` (statuses and `updated`) in the same step as `STATUS.md`. If decisions change, update its "The overhaul" tab too. Always republish to this artifact, never a new one.
 - Manual checks (trackpad feel, Claude Code TUI, IME/CJK, emoji width) go in `MANUAL-CHECKS.md`.
 - Expect GPUI API churn on version bumps. Keep bumps out of feature commits.
