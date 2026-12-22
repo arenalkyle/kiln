@@ -521,3 +521,13 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 2. **Mouse programs.** In a TUI that reads the mouse (Claude Code, `htop`, `vim` with `set mouse=a`). Pass: plain clicks behave as before; Ctrl+click opens only on an underlined path.
 3. **Quick-open.** `Ctrl+P` at a shell prompt, type, choose with the arrows, Enter; Esc returns the keyboard to the terminal; `Ctrl+P` twice recalls history; in `vim` or `less` `Ctrl+P` reaches the program and `Ctrl+Shift+P` opens the panel. Also in a detached window, and outside a repository.
 4. **Working Doc.** "Open as file" and a relative link in the doc each open a File tab.
+## 15.1 Dragging tabs
+
+The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag or the keys.
+
+1. **Split and grid.** With two or more tabs, drag one to the right edge of the pane, then another to the bottom edge of a half. Pass: a highlight shows where it will land, the panes split there, and dividers resize them.
+2. **Tab and reorder.** Drag a tab to the middle of another pane, then onto a tab in a tab bar. Pass: it joins that pane, then moves before that tab; the emptied pane closes.
+3. **Out and back.** Drag a streaming, scrolled-up terminal tab outside the window. Pass: a new window opens near the pointer, the text does not move and the program keeps running. Drag it back onto an edge of the main window. Pass: the highlight shows in the main window, it splits there, and the empty window closes.
+4. **File tabs.** Repeat 1 to 3 with a File, document and diff tab; unsaved edits survive the moves.
+5. **Cancel.** Release a tab over the sidebar or the Session bar. Pass: nothing changes and no highlight stays.
+6. **Displays.** With two displays at different scales (Windows) and on macOS and X11, repeat 3 across displays. On Wayland, pass: release outside opens a new window; closing it re-docks.

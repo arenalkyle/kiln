@@ -16,7 +16,8 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 - Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
 - Every terminal has a number, listed under the buttons. Click it to focus that terminal, or to bring it into the current pane when it is hidden. Numbers are not reused until Kiln restarts.
 - With Tickets on, **Start Session** on a Ticket runs the agent in a new terminal.
-- Panes split and tabs detach into windows. Closing the main window quits Kiln and ends every terminal; at the next start your open document and diff tabs return, terminals and splits do not.
+- Drag a tab to arrange terminals and files. Drop it on the edge of a pane to split (again for a grid), in the middle or on the tab bar to add it as a tab, on another tab to put it before that one. Drag the dividers to resize. Drag a tab outside the window for a new window, and back onto a Kiln window to re-dock it; closing that window also re-docks its tabs. On Linux with Wayland a tab cannot be dragged back: close its window, click its number, or use the re-dock key.
+- Closing the main window quits Kiln and ends every terminal; at the next start your open document and diff tabs return, terminals and splits do not.
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
 
@@ -88,7 +89,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 | Focus pane | `Alt+Shift+arrows` | `Cmd+Alt+arrows` |
 | Next / previous tab | `Ctrl+PageDown` / `PageUp` | `Cmd+Shift+]` / `[` |
 | Paste in terminal | `Ctrl+Shift+V` | `Cmd+V` |
-| Detach / re-dock tab | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
+| Tab to new window / re-dock | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
 | Ticket sidebar (Tickets on) | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
 | Diff sidebar | `Ctrl+Shift+G` | `Cmd+Shift+G` |

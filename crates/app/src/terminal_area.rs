@@ -10,14 +10,16 @@
 //! Terminal key bindings use `ctrl-shift` on Windows and Linux (plain `ctrl-` is left to the
 //! shell) and `cmd` on macOS. See [`KEYMAP`].
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Subscription, Window,
-    WindowBounds, WindowOptions, actions, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Pixels, Point,
+    Subscription, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use gpui_component::Root;
 use kiln_core::attention::{AttentionCache, SessionAttention};
@@ -27,7 +29,9 @@ use kiln_core::cdp::Endpoint;
 use kiln_core::drift::resolve_card;
 use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
-use kiln_core::layout::{Axis, DiffTarget, Direction, Layout, PaneId, Tab, TabSpec};
+use kiln_core::layout::{
+    Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
+};
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -41,7 +45,7 @@ use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
-use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
+use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
@@ -55,6 +59,57 @@ use crate::session_bar::{Launch, Numbers, start_folder};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
+use crate::tokens::HIT_TARGET;
+
+/// Where a dragged tab would land: a zone of one pane of one window.
+pub type DropTarget = (WindowId, PaneId, DropZone);
+
+/// Where each pane was last painted, in its window's coordinates.
+pub type PaneBounds = Rc<RefCell<HashMap<(WindowId, PaneId), Bounds<Pixels>>>>;
+
+/// The window a drag comes from, as far as other windows' positions need it.
+#[derive(Clone, Copy)]
+pub struct DragSource {
+    pub window: WindowId,
+    /// The pointer in screen units; `None` where the platform does not tell window positions.
+    pub screen: Option<Point<f32>>,
+}
+
+/// Screen units per logical unit of a window: Windows places windows in physical pixels.
+fn screen_scale(window: &Window) -> f32 {
+    if cfg!(windows) {
+        window.scale_factor()
+    } else {
+        1.0
+    }
+}
+
+/// The content rectangle of a window, in screen units.
+fn screen_rect(window: &Window) -> Rect {
+    let (bounds, view, k) = (
+        window.bounds(),
+        window.viewport_size(),
+        screen_scale(window),
+    );
+    // The title bar, on the platforms whose window bounds include it.
+    let top = (bounds.size.height - view.height).max(px(0.0));
+    Rect {
+        x: bounds.origin.x.as_f32() * k,
+        y: (bounds.origin.y + top).as_f32() * k,
+        w: view.width.as_f32() * k,
+        h: view.height.as_f32() * k,
+    }
+}
+
+/// The pointer at `at` in `window`, as a [`DragSource`].
+pub fn drag_source(id: WindowId, at: Point<Pixels>, window: &Window, cx: &App) -> DragSource {
+    // Wayland does not tell a client where its windows are.
+    let screen = (cx.compositor_name() != "Wayland").then(|| {
+        let (r, k) = (screen_rect(window), screen_scale(window));
+        point(r.x + at.x.as_f32() * k, r.y + at.y.as_f32() * k)
+    });
+    DragSource { window: id, screen }
+}
 
 actions!(
     kiln_terminal,
@@ -339,6 +394,13 @@ pub struct TerminalArea {
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
     opening: HashSet<WindowId>,
+    /// Where to open the OS window of a tab dragged out, in screen units.
+    open_at: HashMap<WindowId, Point<f32>>,
+    /// Windows in the order they were last active: a stand-in for their stacking order.
+    recent: Vec<WindowId>,
+    pane_bounds: PaneBounds,
+    /// Where the tab being dragged would land.
+    drop_preview: Option<DropTarget>,
     _quit: Subscription,
 }
 
@@ -584,6 +646,10 @@ impl TerminalArea {
             notice: None,
             handles: HashMap::new(),
             opening: HashSet::new(),
+            open_at: HashMap::new(),
+            recent: Vec::new(),
+            pane_bounds: Rc::default(),
+            drop_preview: None,
             _quit: quit,
         };
         // Terminals and splits are never restored; only documents and diffs come back.
@@ -988,19 +1054,22 @@ impl TerminalArea {
         }
     }
 
-    /// Brings the detached window holding `id` to the front.
+    /// Brings the window holding `id` to the front.
     fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
-        let handle = self
-            .windows
-            .ids()
-            .into_iter()
-            .find(|w| self.windows.layout(*w).is_some_and(|l| l.tab(id).is_some()))
-            .and_then(|w| self.handles.get(&w).copied());
-        if let Some(handle) = handle {
-            cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+        let shown_in = self.windows.window_of(id);
+        let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
+        let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
+        cx.defer(move |cx| {
+            // The main window is the only one not held here.
+            let handle = handle.or_else(|| {
+                (shown_in == Some(MAIN_WINDOW))
+                    .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
+                    .flatten()
             });
-        }
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        });
     }
 
     /// Selects the tab `id` and asks what to do with its unsaved changes.
@@ -1546,6 +1615,8 @@ impl TerminalArea {
     /// window. Terminals are never killed.
     pub fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         self.handles.remove(&id);
+        self.recent.retain(|w| *w != id);
+        self.pane_bounds.borrow_mut().retain(|k, _| k.0 != id);
         let moved = self.windows.close_window(id);
         if !moved.is_empty() {
             self.notice = Some(format!(
@@ -1558,6 +1629,127 @@ impl TerminalArea {
 
     pub fn window_activated(&mut self, id: WindowId) {
         self.windows.set_focused(id);
+        self.recent.retain(|w| *w != id);
+        self.recent.insert(0, id);
+    }
+
+    // ---- dragging tabs ----
+
+    pub fn pane_bounds(&self) -> PaneBounds {
+        Rc::clone(&self.pane_bounds)
+    }
+
+    pub fn drop_preview(&self) -> Option<DropTarget> {
+        self.drop_preview
+    }
+
+    pub fn set_drop_preview(&mut self, target: Option<DropTarget>, cx: &mut Context<Self>) {
+        if self.drop_preview != target {
+            self.drop_preview = target;
+            cx.notify();
+        }
+    }
+
+    /// The drop target under `at` of window `window`.
+    pub fn target_in(&self, window: WindowId, at: Point<Pixels>) -> Option<DropTarget> {
+        let layout = self.windows.layout(window)?;
+        let bounds = self.pane_bounds.borrow();
+        layout.panes().into_iter().find_map(|p| {
+            let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
+            let zone = DropZone::at(
+                (at.x - b.origin.x).as_f32(),
+                (at.y - b.origin.y).as_f32(),
+                b.size.width.as_f32(),
+                b.size.height.as_f32(),
+                HIT_TARGET.as_f32(),
+            );
+            Some((window, p.id, zone))
+        })
+    }
+
+    /// The other Kiln window under the pointer of a drag that left its own window, and the
+    /// pointer in that window's coordinates.
+    fn window_under(
+        &self,
+        source: DragSource,
+        cx: &mut Context<Self>,
+    ) -> Option<(WindowId, Point<Pixels>)> {
+        let screen = source.screen?;
+        let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
+        let mut order = self.recent.clone();
+        order.extend(self.windows.ids());
+        let stack = cx.window_stack().unwrap_or_default();
+        let mut rects: Vec<(WindowId, Rect, AnyWindowHandle, f32)> = Vec::new();
+        for id in order {
+            if id == source.window || rects.iter().any(|r| r.0 == id) {
+                continue;
+            }
+            // The main window's handle is the one not held here.
+            let handle = self.handles.get(&id).copied().or_else(|| {
+                (id == MAIN_WINDOW)
+                    .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
+                    .flatten()
+            });
+            let Some(handle) = handle else { continue };
+            if let Ok((r, k)) = handle.update(cx, |_, w, _| (screen_rect(w), screen_scale(w))) {
+                rects.push((id, r, handle, k));
+            }
+        }
+        rects.sort_by_key(|r| stack.iter().position(|h| *h == r.2).unwrap_or(usize::MAX));
+        let list: Vec<_> = rects.iter().map(|r| (r.0, r.1)).collect();
+        let (id, x, y) = window_at(&list, screen.x, screen.y)?;
+        let k = rects.iter().find(|r| r.0 == id)?.3;
+        Some((id, point(px(x / k), px(y / k))))
+    }
+
+    /// The preview of a drag outside its own window.
+    pub fn preview_outside(&mut self, source: DragSource, cx: &mut Context<Self>) {
+        let target = self
+            .window_under(source, cx)
+            .and_then(|(w, at)| self.target_in(w, at));
+        self.set_drop_preview(target, cx);
+    }
+
+    /// A tab was dropped on a pane (view move only).
+    pub fn drop_tab(
+        &mut self,
+        terminal: TerminalId,
+        target: DropTarget,
+        before: Option<TerminalId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.drop_preview = None;
+        let (window, pane, zone) = target;
+        if self.windows.drop_tab(terminal, window, pane, zone, before) {
+            self.after_change(cx);
+        }
+        cx.notify();
+    }
+
+    /// A dragged tab was released outside its window: it goes to the Kiln window under the
+    /// pointer, else into a new window there.
+    pub fn drag_out(
+        &mut self,
+        terminal: TerminalId,
+        source: DragSource,
+        cx: &mut Context<Self>,
+    ) -> Option<WindowId> {
+        self.drop_preview = None;
+        if let Some((window, at)) = self.window_under(source, cx) {
+            match self.target_in(window, at) {
+                Some(target) => self.drop_tab(terminal, target, None, cx),
+                None => self.move_to_window(terminal, window, cx),
+            }
+            self.raise_window_of(terminal, cx);
+            return Some(window);
+        }
+        // A tab alone in its detached window stays there.
+        let id = self.windows.detach(terminal)?;
+        if let Some(screen) = source.screen {
+            self.open_at.insert(id, screen);
+        }
+        self.after_change(cx);
+        Some(id)
     }
 
     // ---- operations ----
@@ -1586,47 +1778,36 @@ impl TerminalArea {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let focused = self
-            .active_terminal(window)
-            .and_then(|t| self.service.get(t));
-        let root = self.cwd.clone();
         self.starting += 1;
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let folder = cx
-                .background_executor()
-                .spawn(async move {
-                    folder.unwrap_or_else(|| {
-                        start_folder(focused.and_then(|t| t.current_folder()), &root)
-                    })
-                })
-                .await;
-            let _ = this.update(cx, |a, acx| {
-                a.starting -= 1;
-                match launch {
-                    Launch::Shell => {
-                        let spec = TabSpec {
-                            cwd: Some(folder),
-                            ..a.default_spec()
-                        };
-                        a.open_tab(window, spec, acx);
-                    }
-                    Launch::Claude => {
-                        let result = a.context.clone().ok_or("no Workspace is open".to_owned());
-                        let result = result.and_then(|(_, settings)| {
-                            let shell = Some(default_shell());
-                            let binding = Binding::Scratch;
-                            a.launch_session(window, &settings, binding, folder, shell, acx)
-                        });
-                        if let Err(e) = result {
-                            a.set_notice(format!("Could not start Claude: {e}"), acx);
-                        }
+        let run = move |a: &mut Self, folder: PathBuf, acx: &mut Context<Self>| {
+            a.starting -= 1;
+            match launch {
+                Launch::Shell => {
+                    let spec = TabSpec {
+                        cwd: Some(folder),
+                        ..a.default_spec()
+                    };
+                    a.open_tab(window, spec, acx);
+                }
+                Launch::Claude => {
+                    let result = a.context.clone().ok_or("no Workspace is open".to_owned());
+                    let result = result.and_then(|(_, settings)| {
+                        let shell = Some(default_shell());
+                        let binding = Binding::Scratch;
+                        a.launch_session(window, &settings, binding, folder, shell, acx)
+                    });
+                    if let Err(e) = result {
+                        a.set_notice(format!("Could not start Claude: {e}"), acx);
                     }
                 }
-                acx.notify();
-            });
-        })
-        .detach();
+            }
+            acx.notify();
+        };
+        match folder {
+            Some(folder) => run(self, folder, cx),
+            None => self.in_current_folder(window, cx, run),
+        }
     }
 
     /// A number of the bar was clicked: focuses its terminal where it is shown, else brings it
@@ -1651,20 +1832,8 @@ impl TerminalArea {
             }
         }
         self.activate(id, cx);
-        // The terminal may be in another OS window. The main one is the only one not held here.
-        let shown_in = self.windows.window_of(id);
-        let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
-        let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
-        cx.defer(move |cx| {
-            let handle = handle.or_else(|| {
-                (shown_in == Some(MAIN_WINDOW))
-                    .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
-                    .flatten()
-            });
-            if let Some(handle) = handle {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-            }
-        });
+        // The terminal may be in another OS window.
+        self.raise_window_of(id, cx);
     }
 
     /// The Settings the app runs with, once a Workspace is open.
@@ -1848,19 +2017,59 @@ impl TerminalArea {
         Ok(terminal)
     }
 
+    /// Splits the focused pane with a new shell, started like any other: in the focused
+    /// terminal's folder.
     pub fn split(&mut self, window: WindowId, axis: Axis, cx: &mut Context<Self>) {
-        let spec = self.default_spec();
-        if let Some(terminal) = self.spawn_terminal(&spec, cx) {
-            let split = self.windows.layout_mut(window).and_then(|l| {
-                let pane = l.focus();
-                l.split(pane, axis, Tab { terminal, spec })
+        let Some(pane) = self.windows.layout(window).map(Layout::focus) else {
+            return;
+        };
+        self.in_current_folder(window, cx, move |a, folder, cx| {
+            let spec = TabSpec {
+                cwd: Some(folder),
+                ..a.default_spec()
+            };
+            let Some(terminal) = a.spawn_terminal(&spec, cx) else {
+                return;
+            };
+            let tab = Tab { terminal, spec };
+            let split = a.windows.layout_mut(window).and_then(|l| {
+                // The pane may have closed while the folder was looked up.
+                let pane = if l.pane(pane).is_some() {
+                    pane
+                } else {
+                    l.focus()
+                };
+                l.split(pane, axis, tab)
             });
             if split.is_none() {
-                self.forget_terminal(terminal);
+                a.forget_terminal(terminal);
             }
-            self.windows.set_focused(window);
-            self.after_change(cx);
-        }
+            a.windows.set_focused(window);
+            a.after_change(cx);
+        });
+    }
+
+    /// Runs `then` with the folder a new terminal of `window` starts in: the focused terminal's
+    /// current folder, else the Workspace root. Finding it reads the process list, off the UI
+    /// thread.
+    fn in_current_folder(
+        &mut self,
+        window: WindowId,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Context<Self>) + 'static,
+    ) {
+        let focused = self
+            .active_terminal(window)
+            .and_then(|t| self.service.get(t));
+        let root = self.cwd.clone();
+        cx.spawn(async move |this, cx| {
+            let folder = cx
+                .background_executor()
+                .spawn(async move { start_folder(focused.and_then(|t| t.current_folder()), &root) })
+                .await;
+            let _ = this.update(cx, |a, acx| then(a, folder, acx));
+        })
+        .detach();
     }
 
     /// Closes a tab; a File tab with unsaved changes asks first.
@@ -2013,7 +2222,17 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         area.update(cx, |a, _| a.window_opened(id, None));
         return;
     }
-    let bounds = Bounds::centered(None, size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)), cx);
+    let dims = size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1));
+    let mut bounds = Bounds::centered(None, dims, cx);
+    // A dragged-out tab opens where it was let go, its tab bar near the pointer.
+    if let Some(at) = area.update(cx, |a, _| a.open_at.remove(&id)) {
+        let k = cx
+            .windows()
+            .first()
+            .and_then(|w| w.update(cx, |_, w, _| screen_scale(w)).ok())
+            .unwrap_or(1.0);
+        bounds.origin = point(px(at.x / k - 60.0), px(at.y / k - 20.0));
+    }
     let title = format!("Kiln - {}", TerminalArea::window_label(id));
     let hub = area.clone();
     let opened = cx.open_window(
