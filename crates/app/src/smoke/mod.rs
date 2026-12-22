@@ -359,17 +359,14 @@ pub async fn run(
     let _ = fs::remove_dir_all(&env.root);
 }
 
-/// The terminal area with the start-up shell closed.
+/// The terminal area, which has no terminal at launch.
 async fn clean_area(cx: &mut AsyncWindowContext, view: &Entity<AppView>) -> Entity<TerminalArea> {
     let area = view
         .read_with(cx, |v, _| v.terminals().cloned())
         .unwrap_or_else(|| fail("terminal area missing on the main screen"));
-    wait_for(cx, "the start-up shell", |cx| {
-        let s = area.read_with(cx, |a, _| a.summary());
-        s.terminals == 1 && s.alive == 1
-    })
-    .await;
-    area.update(cx, |a, cx| a.close_all(cx));
+    if area.read_with(cx, |a, _| a.summary().terminals) != 0 {
+        fail("a terminal was started at launch");
+    }
     area
 }
 

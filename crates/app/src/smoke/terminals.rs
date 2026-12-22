@@ -9,6 +9,10 @@ pub(super) async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView
     let summary = |cx: &mut AsyncWindowContext, area: &Entity<TerminalArea>| {
         area.read_with(cx, |a, _| a.summary())
     };
+    if summary(cx, &area).terminals != 0 {
+        fail("a terminal was started at launch");
+    }
+    area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx));
     wait_for(cx, "terminal paint", |_| {
         PAINTS.load(std::sync::atomic::Ordering::Relaxed) > 0
     })

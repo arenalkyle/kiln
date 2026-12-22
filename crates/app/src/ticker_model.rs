@@ -202,9 +202,6 @@ mod tests {
             label: label.into(),
             title: String::new(),
             state: SessionState::Running,
-            repo: None,
-            worktree: None,
-            branch: None,
         }
     }
 

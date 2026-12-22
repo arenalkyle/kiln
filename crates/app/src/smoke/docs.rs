@@ -38,18 +38,21 @@ pub(super) async fn working_docs(
     .await;
     println!("smoke: header chip for {tid} appeared");
 
-    // Clicking the chip selects its tab; "more" shows details and the Working Doc button.
+    // Clicking the chip selects its tab; the header reads the folder and finds no Working Doc.
     let chip = area
         .read_with(cx, |a, _| a.chips().into_iter().next())
         .unwrap_or_else(|| fail("chip vanished"));
-    area.update(cx, |a, acx| {
-        a.focus_chip(&chip, acx);
-        a.toggle_chip(&chip.session, acx);
-    });
-    if area.read_with(cx, |a, _| a.expanded_chip().map(str::to_owned)) != Some(chip.session.clone())
-        || area.read_with(cx, |a, _| a.expanded_has_doc())
-    {
-        fail("chip did not expand, or claims a Working Doc that does not exist");
+    area.update(cx, |a, acx| a.focus_chip(&chip, acx));
+    wait_for(cx, "the terminal header", |cx| {
+        area.read_with(cx, |a, _| {
+            a.header(chip.terminal).is_some_and(|h| h.folder.is_some())
+        })
+    })
+    .await;
+    if area.read_with(cx, |a, _| {
+        a.header(chip.terminal).is_some_and(|h| h.has_doc)
+    }) {
+        fail("the header claims a Working Doc that does not exist");
     }
 
     // Open the Working Doc, creating it; the viewer renders its heading.
@@ -82,8 +85,8 @@ pub(super) async fn working_docs(
     }
     println!("smoke: Working Doc created and rendered (heading shown)");
 
-    // The doc tab is remembered by path, and a fresh area (a restart) reopens it beside one
-    // new shell.
+    // The doc tab is remembered by path, and a fresh area (a restart) reopens it, with no
+    // terminal.
     if !load_open_tabs(&env.dirs)
         .iter()
         .any(|t| t.doc.as_deref() == Some(doc_path.as_path()))
@@ -98,11 +101,11 @@ pub(super) async fn working_docs(
         .unwrap_or_else(|e| fail(&e.to_string()));
     let s = restarted.read_with(cx, |a, _| a.summary());
     let tabs = restarted.read_with(cx, |a, _| a.windows().terminal_ids().len());
-    if s.terminals != 1 || s.panes != 1 || tabs != 2 {
+    if s.terminals != 0 || s.panes != 1 || tabs != 1 {
         fail(&format!("a restart gave {s:?} with {tabs} tabs"));
     }
     restarted.update(cx, |a, acx| a.close_all(acx));
-    println!("smoke: a restart reopens the doc tab and one new shell");
+    println!("smoke: a restart reopens the doc tab and no terminal");
     // Opening it again selects the same tab instead of adding one.
     let tabs = area.read_with(cx, |a, _| a.windows().terminal_ids().len());
     area.update(cx, |a, acx| {
