@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use gpui::{
@@ -22,7 +22,9 @@ use gpui::{
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
 use kiln_core::attention::{AttentionCache, SessionAttention};
+use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore};
+use kiln_core::cdp::Endpoint;
 use kiln_core::drift::resolve_card;
 use kiln_core::git::{shared, worktree};
 use kiln_core::gitinfo::{GitInfo, probe};
@@ -45,6 +47,7 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
@@ -96,6 +99,22 @@ pub fn path_inside(path: &Path, root: &Path) -> bool {
     let (p, r) = (norm(path), norm(root));
     let r = r.trim_end_matches('/');
     p == r || p.strip_prefix(r).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The browser of a Session tab.
+struct BrowserLink {
+    endpoint: Endpoint,
+    /// `None` for `--smoke`'s fake browser.
+    browser: Option<Weak<Browser>>,
+    headed: bool,
+}
+
+impl BrowserLink {
+    fn alive(&self) -> bool {
+        self.browser
+            .as_ref()
+            .is_none_or(|b| b.upgrade().is_some_and(|b| b.is_running()))
+    }
 }
 
 /// Terminal IDs at or above this number belong to document tabs, which have no terminal.
@@ -274,6 +293,9 @@ pub struct TerminalArea {
     expanded_chip: Option<String>,
     expanded_has_doc: bool,
     subs: HashMap<TerminalId, Subscription>,
+    /// Session browsers (ADR-0008) by terminal, and the screencast panels that are open.
+    browsers: HashMap<TerminalId, BrowserLink>,
+    browser_panels: HashMap<TerminalId, Entity<BrowserPanel>>,
     /// Working directory of new tabs (the Workspace root).
     cwd: PathBuf,
     dirs: Dirs,
@@ -539,6 +561,8 @@ impl TerminalArea {
             expanded_chip: None,
             expanded_has_doc: false,
             subs: HashMap::new(),
+            browsers: HashMap::new(),
+            browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
             context: None,
@@ -1186,6 +1210,68 @@ impl TerminalArea {
         self.notice.as_deref()
     }
 
+    /// Whether this tab has a Session browser to show (or a panel to close).
+    pub fn has_browser(&self, id: TerminalId) -> bool {
+        self.browser_panels.contains_key(&id)
+            || self.browsers.get(&id).is_some_and(BrowserLink::alive)
+    }
+
+    pub fn browser_panel(&self, id: TerminalId) -> Option<&Entity<BrowserPanel>> {
+        self.browser_panels.get(&id)
+    }
+
+    /// Opens or closes the screencast panel beside a Session's terminal.
+    pub fn toggle_browser_panel(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if let Some(panel) = self.browser_panels.remove(&id) {
+            panel.update(cx, BrowserPanel::stop);
+            self.focus_active(cx);
+        } else if let Some(link) = self.browsers.get(&id).filter(|l| l.alive()) {
+            let (endpoint, headed) = (link.endpoint.clone(), link.headed);
+            let panel = cx.new(|cx| BrowserPanel::new(endpoint, headed, cx));
+            self.browser_panels.insert(id, panel);
+        }
+        cx.notify();
+    }
+
+    /// `--smoke` only: gives a tab a browser at `endpoint` (a fake one).
+    pub fn smoke_link_browser(&mut self, id: TerminalId, endpoint: Endpoint) {
+        let link = BrowserLink {
+            endpoint,
+            browser: None,
+            headed: false,
+        };
+        self.browsers.insert(id, link);
+    }
+
+    fn stop_browser_of_ended(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if self
+            .service
+            .get(id)
+            .is_some_and(|t| t.exit_status().is_some())
+        {
+            self.browsers.remove(&id);
+            if let Some(panel) = self.browser_panels.get(&id) {
+                panel.update(cx, BrowserPanel::stop);
+            }
+        }
+    }
+
+    /// Pauses the screencasts of panels behind another tab.
+    fn sync_browser_panels(&mut self, cx: &mut Context<Self>) {
+        for (id, panel) in &self.browser_panels {
+            let visible = self
+                .windows
+                .window_of(*id)
+                .and_then(|w| self.windows.layout(w))
+                .is_some_and(|l| {
+                    l.panes()
+                        .iter()
+                        .any(|p| p.active_tab().is_some_and(|t| t.terminal == *id))
+                });
+            panel.update(cx, |p, _| p.set_visible(visible));
+        }
+    }
+
     pub fn view(&self, id: TerminalId) -> Option<&Entity<TerminalView>> {
         self.views.get(&id)
     }
@@ -1297,7 +1383,10 @@ impl TerminalArea {
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));
-        let sub = cx.subscribe(&view, |_, _, _: &TerminalChanged, cx| cx.notify());
+        let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
+            this.stop_browser_of_ended(id, cx);
+            cx.notify();
+        });
         self.views.insert(id, view);
         self.subs.insert(id, sub);
         Ok(id)
@@ -1309,6 +1398,8 @@ impl TerminalArea {
         self.diffs.remove(&id);
         self.views.remove(&id);
         self.subs.remove(&id);
+        self.browsers.remove(&id);
+        self.browser_panels.remove(&id);
         self.service.close(id);
     }
 
@@ -1326,6 +1417,7 @@ impl TerminalArea {
     fn after_change(&mut self, cx: &mut Context<Self>) {
         self.save_last();
         self.sync_windows(cx);
+        self.sync_browser_panels(cx);
         self.focus_active(cx);
         cx.notify();
     }
@@ -1544,6 +1636,11 @@ impl TerminalArea {
                         .map(|_| {
                             if let Some(e) = &p.browser_error {
                                 a.set_notice(format!("Session started without {e}"), acx);
+                            } else if p.browser.as_ref().is_some_and(|b| b.headed()) {
+                                a.set_notice(
+                                    "No headless browser; this Session's has a window".into(),
+                                    acx,
+                                );
                             }
                         })
                 });
@@ -1579,6 +1676,14 @@ impl TerminalArea {
         self.session_labels.insert(terminal, prepared.title.clone());
         if let Some(handle) = self.service.get(terminal) {
             prepared.attached(&handle);
+        }
+        if let Some(browser) = &prepared.browser {
+            let link = BrowserLink {
+                endpoint: browser.cdp_endpoint(),
+                browser: Some(Arc::downgrade(browser)),
+                headed: browser.headed(),
+            };
+            self.browsers.insert(terminal, link);
         }
         self.windows.set_focused(window);
         self.after_change(cx);

@@ -469,3 +469,22 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 | 1 Card from real work | | | |
 | 2 Save and reuse | | | |
 | 3 CLI confirmation | | | |
+
+## 12.2 Screencast panel
+
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and click "Browser" at the right of its tab bar.
+
+1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
+2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
+3. **No leaks.** While taken over, click the terminal and type. Pass: nothing appears in the page; app shortcuts (split, new tab) still work; no modifier is stuck in the page.
+4. **Lifecycle.** Switch tabs and back, detach the tab, close the panel and reopen it, then end the Session. Pass: the picture resumes each time; after the end it says the browser closed; no browser process is left.
+5. **Cost.** Leave the panel open on an animated page. Pass: the app stays responsive and memory does not grow.
+6. **IME/CJK** in a page field (composition is not forwarded yet; paste works).
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Watch | | | |
+| 2 Take over | | | |
+| 3 No leaks | | | |
+| 4 Lifecycle | | | |
+| 5 Cost | | | |

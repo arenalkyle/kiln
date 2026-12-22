@@ -18,6 +18,8 @@ gpui-component = "=1.1.0"
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
 serde_json.workspace = true
+# Decodes the browser's screencast JPEGs (12.2); already in the tree for gpui.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"

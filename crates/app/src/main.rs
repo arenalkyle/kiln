@@ -4,6 +4,7 @@
 mod app;
 mod assets;
 mod brief_panel;
+mod browser_panel;
 mod cards_model;
 mod cards_panel;
 mod chips;

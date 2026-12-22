@@ -2,6 +2,7 @@
 //! scratch config, data and Workspace dirs, several at a time (`windows` alone). `--smoke-scenario <name>` runs
 //! one of them. Never touches the real config or data dirs.
 
+mod browser;
 mod children;
 mod docs;
 mod drift;
@@ -58,7 +59,7 @@ const SLOT_FLAG: &str = "--smoke-slot";
 
 /// Every scenario, longest first so the parallel run finishes sooner. Each one starts from the
 /// common setup (first run, a new Workspace, saved Settings).
-const SCENARIOS: [Scenario; 10] = [
+const SCENARIOS: [Scenario; 11] = [
     Scenario::Review,
     Scenario::Results,
     Scenario::Git,
@@ -69,6 +70,7 @@ const SCENARIOS: [Scenario; 10] = [
     Scenario::Tickets,
     Scenario::Sessions,
     Scenario::Terminals,
+    Scenario::Browser,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +85,7 @@ pub enum Scenario {
     Review,
     Results,
     Ticker,
+    Browser,
 }
 
 impl Scenario {
@@ -98,6 +101,7 @@ impl Scenario {
             Self::Review => "review",
             Self::Results => "results",
             Self::Ticker => "ticker",
+            Self::Browser => "browser",
         }
     }
 
@@ -332,6 +336,10 @@ pub async fn run(
         Scenario::Results => {
             let area = clean_area(cx, &view).await;
             results::result_cards(cx, &view, &area, env, &ws_root).await;
+        }
+        Scenario::Browser => {
+            let area = clean_area(cx, &view).await;
+            browser::browser_panel(cx, &area, env).await;
         }
         Scenario::Ticker => {
             let area = clean_area(cx, &view).await;

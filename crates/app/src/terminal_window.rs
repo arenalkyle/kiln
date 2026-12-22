@@ -3,7 +3,7 @@
 //! every detached window use this same view; only the toolbar differs.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
@@ -21,6 +21,7 @@ use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
+use crate::browser_panel::BrowserPanel;
 use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
@@ -48,6 +49,9 @@ struct Snap {
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    /// Tabs with a Session browser, and the panels that are open.
+    browsers: HashSet<TerminalId>,
+    panels: HashMap<TerminalId, Entity<BrowserPanel>>,
     chips: Vec<Chip>,
     expanded: Option<String>,
     expanded_has_doc: bool,
@@ -170,7 +174,15 @@ impl TerminalWindow {
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
         let mut diffs = HashMap::new();
+        let mut browsers = HashSet::new();
+        let mut panels = HashMap::new();
         for t in layout.terminal_ids() {
+            if a.has_browser(t) {
+                browsers.insert(t);
+            }
+            if let Some(p) = a.browser_panel(t) {
+                panels.insert(t, p.clone());
+            }
             if let Some(tab) = layout.tab(t) {
                 labels.insert(t, a.tab_label(tab));
             }
@@ -209,6 +221,8 @@ impl TerminalWindow {
             views,
             docs,
             diffs,
+            browsers,
+            panels,
         }
     }
 
@@ -686,6 +700,7 @@ impl TerminalWindow {
         let focused = snap.focused_window && snap.layout.focus() == pane_id;
         let theme = cx.theme().clone();
         let mut bar = div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -701,14 +716,55 @@ impl TerminalWindow {
             bar = bar.child(self.render_tab(terminal, label, active, &theme));
         }
         let active = pane.active_tab().map(|t| t.terminal);
+        if let Some(t) = active.filter(|t| snap.browsers.contains(t)) {
+            let area = self.area.clone();
+            bar = bar.child(
+                // Pinned over the right end, so that many tabs cannot push it out of sight.
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .px(space::XS)
+                    .bg(theme.secondary)
+                    .child(
+                        Button::new(SharedString::from(format!("browser-{}", t.0)))
+                            .ghost()
+                            .small()
+                            .h(HIT_TARGET)
+                            .label("Browser")
+                            .selected(snap.panels.contains_key(&t))
+                            .on_click(move |_: &ClickEvent, _, cx| {
+                                area.update(cx, |a, acx| a.toggle_browser_panel(t, acx));
+                            }),
+                    ),
+            );
+        }
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
             Some(t) if snap.diffs.contains_key(&t) => {
                 div().size_full().child(snap.diffs[&t].clone())
             }
-            Some(t) if snap.views.contains_key(&t) => {
-                div().size_full().child(snap.views[&t].clone())
-            }
+            Some(t) if snap.views.contains_key(&t) => match snap.panels.get(&t) {
+                // The terminal and, beside it, the Session's browser.
+                Some(panel) => div()
+                    .size_full()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(snap.views[&t].clone()),
+                    )
+                    .child(div().flex_none().w(relative(0.5)).h_full().child(wipe_in(
+                        SharedString::from(format!("browser-wipe-{}", t.0)),
+                        panel.clone(),
+                    ))),
+                None => div().size_full().child(snap.views[&t].clone()),
+            },
             _ => div()
                 .size_full()
                 .flex()
