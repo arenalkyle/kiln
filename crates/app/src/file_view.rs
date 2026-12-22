@@ -555,7 +555,9 @@ impl FileView {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::CAPTION)
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.muted_foreground)
                     .child(format!("{marker}{}", self.path.display())),
             )
             .when(editable && is_markdown(&self.path), |d| {

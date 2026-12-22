@@ -1,7 +1,7 @@
 //! Small UI helpers shared by the screens.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Div, IntoElement, SharedString, div, prelude::*, px};
@@ -12,6 +12,20 @@ use crate::tokens::{HIT_TARGET, radius, space, text};
 /// How long after a success its element still counts as pulsing. An element drawn later (scrolled
 /// back to, reopened) must not flash again.
 const PULSE_FRESH: Duration = Duration::from_secs(1);
+
+/// The window class Linux desktops match against `kiln.desktop`.
+pub const APP_ID: &str = "kiln";
+
+/// The window icon, used by X11 only: Windows takes the executable's, macOS the bundle's.
+pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let png = include_bytes!("../../../assets/icons/hicolor/128x128/apps/kiln.png");
+    image::load_from_memory(png)
+        .ok()
+        .map(|i| Arc::new(i.into_rgba8()))
+}
 
 /// Which elements a view should pulse: one entry per element that just succeeded.
 #[derive(Default)]
@@ -131,6 +145,7 @@ pub fn value_box(text: impl Into<SharedString>, cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .rounded(radius::MD)
+        .bg(cx.theme().popover)
         .text_size(text::BODY)
         .child(text.into())
 }

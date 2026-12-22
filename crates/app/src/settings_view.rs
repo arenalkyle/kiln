@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, EventEmitter, IntoElement, PathPromptOptions, Render, SharedString, Window,
-    div, prelude::*, px,
+    Context, Entity, EventEmitter, FontWeight, IntoElement, PathPromptOptions, Render,
+    SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
@@ -331,7 +331,12 @@ impl Render for SettingsView {
                 .flex_col()
                 .gap(space::LG)
                 .p(space::XL)
-                .child(div().text_size(text::HEADING).child("Settings"))
+                .child(
+                    div()
+                        .text_size(text::HEADING)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Settings"),
+                )
                 .child(field(
                     "Workspace",
                     div()

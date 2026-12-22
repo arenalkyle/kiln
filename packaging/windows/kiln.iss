@@ -18,12 +18,16 @@ OutputBaseFilename=kiln-{#AppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\kiln-desktop.exe
+; The setup program's own icon; the shortcuts take the one inside the executables.
+SetupIconFile=..\..\assets\icons\kiln.ico
 
 [Files]
 Source: "{#BinDir}\kiln-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Licences of the fonts built into kiln-desktop.
+Source: "..\..\assets\fonts\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Kiln"; Filename: "{app}\kiln-launcher.exe"

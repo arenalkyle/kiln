@@ -39,7 +39,7 @@ mod webview;
 mod window_state;
 
 use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions, prelude::*};
-use gpui_component::{Root, Theme};
+use gpui_component::{Root, Theme, TitleBar};
 use gpui_platform::application;
 use kiln_core::Dirs;
 
@@ -143,7 +143,10 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(bounds),
                 display_id,
-                ..Default::default()
+                app_id: Some(ui::APP_ID.to_owned()),
+                icon: ui::window_icon(),
+                // Kiln draws its own title bar (`AppView`).
+                ..TitleBar::window_options()
             },
             move |window, cx| {
                 Theme::sync_system_appearance(Some(window), cx);
@@ -167,15 +170,7 @@ fn main() {
                         })
                         .detach();
                 }
-                let closing = view.clone();
-                let frame = cx.new(|_| {
-                    frame::Frame::new(view, "Kiln", move |_, cx| {
-                        if closing.update(cx, |v, cx| v.confirm_quit(cx)) {
-                            cx.quit();
-                        }
-                    })
-                });
-                cx.new(|cx| Root::new(frame, window, cx))
+                cx.new(|cx| Root::new(view, window, cx))
             },
         )
         .detach_and_log_err(cx);

@@ -117,6 +117,7 @@ jobs:
           hdiutil detach "$mnt"
           dir="$RUNNER_TEMP/Kiln.app/Contents/MacOS"
           test -x "$dir/kiln-desktop"
+          test -f "$RUNNER_TEMP/Kiln.app/Contents/Resources/kiln.icns"
           "$dir/kiln" --version
           echo '{}' | "$dir/kiln-hook"
 
@@ -125,6 +126,7 @@ jobs:
         run: |
           sudo apt-get install -y ./dist/*.deb
           test -x /usr/lib/kiln/kiln-desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/kiln.png
           if ldd /usr/lib/kiln/kiln-desktop | grep 'not found'; then exit 1; fi
           kiln --version
           echo '{}' | /usr/lib/kiln/kiln-hook

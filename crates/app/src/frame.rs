@@ -1,10 +1,14 @@
-//! Title bar for Linux compositors that draw no window decorations (WSLg, GNOME Wayland).
-//! Without it the window cannot be moved, minimised or closed.
+//! The title bar of a detached window, drawn by Kiln. (The main window's is part of
+//! [`crate::app::AppView`].) Linux compositors that draw decorations themselves keep theirs.
 
 use std::rc::Rc;
 
-use gpui::{AnyView, App, Context, Decorations, Render, SharedString, Window, div, prelude::*};
-use gpui_component::TitleBar;
+use gpui::{
+    AnyView, App, Context, Decorations, FontWeight, Render, SharedString, Window, div, prelude::*,
+};
+use gpui_component::{ActiveTheme, TitleBar};
+
+use crate::tokens::text;
 
 type Close = dyn Fn(&mut Window, &mut App);
 
@@ -30,9 +34,9 @@ impl Frame {
 }
 
 impl Render for Frame {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let draw = cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), Decorations::Client { .. });
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = !cfg!(target_os = "linux")
+            || matches!(window.window_decorations(), Decorations::Client { .. });
         let close = self.close.clone();
         div()
             .size_full()
@@ -41,8 +45,16 @@ impl Render for Frame {
             .when(draw, |this| {
                 this.child(
                     TitleBar::new()
+                        .bg(cx.theme().title_bar)
                         .on_close_window(move |_, window, cx| close(window, cx))
-                        .child(self.title.clone()),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .text_size(text::SMALL)
+                                .font_weight(FontWeight::BOLD)
+                                .child(self.title.clone()),
+                        ),
                 )
             })
             .child(div().flex_1().min_h_0().child(self.view.clone()))

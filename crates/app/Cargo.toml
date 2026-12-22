@@ -20,8 +20,9 @@ gpui-component = { version = "=1.1.0", features = ["syntect"] }
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
 serde_json.workspace = true
-# Decodes the browser's screencast JPEGs (12.2); already in the tree for gpui.
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree
+# for gpui.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"
@@ -29,6 +30,10 @@ tao = "0.38"
 # Asks whether the app owns its console window (`console`). Already in the tree for gpui.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
+# Puts the icon into the Windows executables (`build.rs`); already in the tree for gpui.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
 
 # Headless e2e tests (src/e2e.rs). Test builds only.
 [dev-dependencies]

@@ -4,7 +4,11 @@ set -euo pipefail
 version=$1 bin=$2 out=$3
 stage=$(mktemp -d)
 app="$stage/Kiln.app/Contents"
-mkdir -p "$app/MacOS" "$out"
+mkdir -p "$app/MacOS" "$app/Resources" "$out"
+assets="$(cd "$(dirname "$0")/../../assets" && pwd)"
+cp "$assets/icons/kiln.icns" "$app/Resources/"
+# Licences of the fonts built into kiln-desktop.
+cp "$assets"/fonts/*.txt "$app/Resources/"
 # All three binaries in one folder: the app finds `kiln-hook` and `kiln` next to itself.
 install -m 755 "$bin/kiln-desktop" "$bin/kiln" "$bin/kiln-hook" "$app/MacOS/"
 cat > "$app/Info.plist" <<PLIST
@@ -16,6 +20,7 @@ cat > "$app/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Kiln</string>
   <key>CFBundleIdentifier</key><string>dev.kiln.app</string>
   <key>CFBundleExecutable</key><string>kiln-desktop</string>
+  <key>CFBundleIconFile</key><string>kiln</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
