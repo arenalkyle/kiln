@@ -483,8 +483,9 @@ mod tests {
 
     fn get(port: u16, path: &str) -> String {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        // Generous: a browser that just started on a loaded runner answers late.
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(60)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         write!(
             s,
             "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"

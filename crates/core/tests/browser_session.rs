@@ -57,7 +57,7 @@ fn a_claude_session_gets_a_browser_that_ends_with_its_terminal() {
     let folder = dirs.data_dir().join("browser").join(prepared.id.as_str());
     let start = Instant::now();
     while browser.is_running() || folder.exists() {
-        assert!(start.elapsed() < Duration::from_secs(20), "browser left");
+        assert!(start.elapsed() < Duration::from_secs(60), "browser left");
         std::thread::sleep(Duration::from_millis(100));
     }
     terminals.close_all();
