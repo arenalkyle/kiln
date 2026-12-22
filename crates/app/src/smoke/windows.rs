@@ -1,12 +1,22 @@
 use super::*;
+use crate::terminal_area::DragSource;
+use kiln_core::layout::DropZone;
+
+/// A drag released outside every window, on a platform that does not tell positions.
+fn nowhere() -> DragSource {
+    DragSource {
+        window: MAIN_WINDOW,
+        screen: None,
+    }
+}
 
 pub(super) fn os_windows(cx: &mut AsyncWindowContext) -> usize {
     cx.update(|_, cx| cx.windows().len())
         .unwrap_or_else(|e| fail(&e.to_string()))
 }
 
-// 6. Multi-window: detach a streaming tab, check the scrolled-up viewport, re-dock through
-// the window-close path.
+// 6. Multi-window: drag a streaming tab out of the window, check the scrolled-up viewport,
+// re-dock through the window-close path, then drag out again and drop it back on a pane.
 pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<TerminalArea>) {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let spec = TabSpec {
@@ -54,11 +64,12 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     };
     let before = view();
 
-    // Detach: a second OS window appears, the pty is untouched.
+    // Dragged out (what releasing a tab outside the window runs): a second OS window appears,
+    // the pty is untouched.
     let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
     let wid = area
-        .update(cx, |a, cx| a.detach(id, cx))
-        .unwrap_or_else(|| fail("detach refused"));
+        .update(cx, |a, cx| a.drag_out(id, nowhere(), cx))
+        .unwrap_or_else(|| fail("drag-out refused"));
     wait_for(cx, "two OS windows", |cx| {
         os_windows(cx) == 2 && area.read_with(cx, |a, _| a.window_handle(wid).is_some())
     })
@@ -69,11 +80,11 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     .await;
     let s = area.read_with(cx, |a, _| a.summary());
     if s.windows != 2 || s.terminals != 1 || s.alive != 1 || !t.is_alive() {
-        fail("detach changed the terminal set");
+        fail("drag-out changed the terminal set");
     }
     if t.with_model(|m| m.visible_top_line()) != top {
         fail(&format!(
-            "detach moved the scrolled-up viewport (before: {before}; after: {})",
+            "drag-out moved the scrolled-up viewport (before: {before}; after: {})",
             view()
         ));
     }
@@ -134,6 +145,29 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
         fail("scrollback or viewport changed across re-dock");
     }
     println!("smoke: re-docked via window close, pty alive, scrollback intact");
+
+    // Out again, and dropped back on an edge of a main pane (what a drag back runs).
+    let other = area.update(cx, |a, cx| {
+        a.new_tab(MAIN_WINDOW, cx);
+        a.active_terminal(MAIN_WINDOW)
+            .unwrap_or_else(|| fail("no second terminal"))
+    });
+    area.update(cx, |a, cx| a.drag_out(id, nowhere(), cx))
+        .unwrap_or_else(|| fail("second drag-out refused"));
+    wait_for(cx, "two OS windows again", |cx| os_windows(cx) == 2).await;
+    area.update(cx, |a, cx| {
+        let pane = a
+            .layout()
+            .pane_of(other)
+            .unwrap_or_else(|| fail("second terminal left the main window"));
+        a.drop_tab(id, (MAIN_WINDOW, pane, DropZone::Right), None, cx);
+    });
+    wait_for(cx, "one OS window after the drop", |cx| os_windows(cx) == 1).await;
+    let s = area.read_with(cx, |a, _| a.summary());
+    if s.panes != 2 || s.terminals != 2 || s.alive != 2 || !t.is_alive() {
+        fail("the drop back did not split the main window");
+    }
+    println!("smoke: dragged out and dropped back as a split");
 
     area.update(cx, |a, cx| a.close_all(cx));
     wait_for(cx, "back to one window", |cx| os_windows(cx) == 1).await;

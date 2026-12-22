@@ -7,14 +7,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Render, SharedString,
-    Subscription, Window, canvas, deferred, div, prelude::*, px, relative,
+    AnyElement, App, Bounds, ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, Focusable,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    SharedString, Subscription, Window, canvas, deferred, div, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
-use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId};
+use kiln_core::layout::{Axis, Direction, DropZone, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
@@ -29,7 +29,7 @@ use crate::motion::{IconSwap, expand, wipe_in};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
-    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
+    PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target, drag_source,
 };
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
@@ -39,6 +39,35 @@ use crate::ui::hit_box;
 struct Drag {
     path: Vec<bool>,
     axis: Axis,
+}
+
+/// A tab being dragged, and what follows the pointer.
+#[derive(Clone)]
+struct DragTab {
+    terminal: TerminalId,
+    label: SharedString,
+    /// Where the tab was grabbed: the ghost is drawn at the pointer.
+    grab: Point<Pixels>,
+}
+
+impl Render for DragTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div().pl(self.grab.x).pt(self.grab.y).child(
+            div()
+                .px(space::SM)
+                .py(space::XS)
+                .max_w(px(260.0))
+                .truncate()
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(theme.primary)
+                .bg(theme.secondary)
+                .text_color(theme.foreground)
+                .text_size(text::SMALL)
+                .child(self.label.clone()),
+        )
+    }
 }
 
 /// Everything a render needs, copied out of the hub so no borrow of it is held while building
@@ -57,7 +86,8 @@ struct Snap {
     expanded: Option<String>,
     expanded_has_doc: bool,
     focused_window: bool,
-    others: Vec<(WindowId, String)>,
+    /// The pane and zone a dragged tab would land in.
+    drop: Option<(PaneId, DropZone)>,
     numbers: HashMap<TerminalId, u32>,
     cards: Vec<Card>,
     cards_open: bool,
@@ -74,6 +104,9 @@ pub struct TerminalWindow {
     /// The Session bar of a detached window; the main window's is at the app's far left.
     bar: Option<Entity<SessionBar>>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
+    pane_bounds: PaneBounds,
+    /// The tab being dragged out of or within this window.
+    dragging: Option<TerminalId>,
     /// The chip whose details were open last: they stay drawn while they collapse.
     last_expanded: Option<String>,
     _subs: Vec<Subscription>,
@@ -100,6 +133,8 @@ impl TerminalWindow {
             (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
         Self {
             bar,
+            pane_bounds: area.read(cx).pane_bounds(),
+            dragging: None,
             area,
             id,
             cards_panel,
@@ -182,13 +217,10 @@ impl TerminalWindow {
         }
         Snap {
             focused_window: a.windows().focused() == self.id,
-            others: a
-                .windows()
-                .ids()
-                .into_iter()
-                .filter(|w| *w != self.id)
-                .map(|w| (w, TerminalArea::window_label(w)))
-                .collect(),
+            drop: a
+                .drop_preview()
+                .filter(|(w, ..)| *w == self.id && cx.has_active_drag())
+                .map(|(_, pane, zone)| (pane, zone)),
             numbers: a
                 .numbers()
                 .list()
@@ -241,6 +273,45 @@ impl TerminalWindow {
         }
     }
 
+    // ---- tab dragging ----
+
+    fn tab_drag_move(
+        &mut self,
+        ev: &DragMoveEvent<DragTab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging = Some(ev.drag(cx).terminal);
+        let at = ev.event.position;
+        let inside = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()).contains(&at);
+        if inside {
+            self.with_area(cx, |a, id, acx| {
+                let target = a.target_in(id, at);
+                a.set_drop_preview(target, acx);
+            });
+        } else {
+            let source = drag_source(self.id, at, window, cx);
+            self.with_area(cx, |a, _, acx| a.preview_outside(source, acx));
+        }
+    }
+
+    /// The button went up somewhere no pane took the tab: outside the window it moves there.
+    fn tab_drag_end(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(terminal) = self.dragging.take() else {
+            return;
+        };
+        let inside =
+            Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()).contains(&ev.position);
+        if !inside && cx.has_active_drag() {
+            let source = drag_source(self.id, ev.position, window, cx);
+            self.with_area(cx, |a, _, acx| {
+                a.drag_out(terminal, source, acx);
+            });
+        } else {
+            self.with_area(cx, |a, _, acx| a.set_drop_preview(None, acx));
+        }
+    }
+
     // ---- rendering ----
 
     fn render_toolbar(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
@@ -254,48 +325,7 @@ impl TerminalWindow {
             .px(space::SM)
             .py(space::XS)
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(
-                Button::new("term-split-right")
-                    .small()
-                    .ghost()
-                    .label("Split right")
-                    .on_click(self.on::<ClickEvent>(|a, w, acx| a.split(w, Axis::Row, acx))),
-            )
-            .child(
-                Button::new("term-split-down")
-                    .small()
-                    .ghost()
-                    .label("Split down")
-                    .on_click(self.on::<ClickEvent>(|a, w, acx| a.split(w, Axis::Column, acx))),
-            )
-            .child(
-                Button::new("term-detach")
-                    .small()
-                    .ghost()
-                    .label("Detach")
-                    .on_click(self.on::<ClickEvent>(|a, w, acx| a.detach_active(w, acx))),
-            );
-        // "Move to window": one button per other window ("Main" re-docks).
-        for (target, label) in &snap.others {
-            let target = *target;
-            bar = bar.child(
-                Button::new(SharedString::from(format!("term-move-{}", target.0)))
-                    .small()
-                    .ghost()
-                    .label(format!("Move to {label}"))
-                    .on_click(self.on::<ClickEvent>(move |a, w, acx| {
-                        let active = a
-                            .windows()
-                            .layout(w)
-                            .and_then(|l| l.pane(l.focus()).and_then(Pane::active_tab))
-                            .map(|t| t.terminal);
-                        if let Some(t) = active {
-                            a.move_to_window(t, target, acx);
-                        }
-                    })),
-            );
-        }
+            .border_color(cx.theme().border);
         let open: Vec<&Card> = snap.cards.iter().filter(|c| c.is_open()).collect();
         let decisions = open.iter().filter(|c| c.kind == CardKind::Decision).count();
         let label = match (open.len(), decisions) {
@@ -602,7 +632,7 @@ impl TerminalWindow {
             let terminal = tab.terminal;
             let label = snap.labels.get(&terminal).cloned().unwrap_or_default();
             let number = snap.numbers.get(&terminal).copied();
-            bar = bar.child(self.render_tab(terminal, number, label, active, &theme));
+            bar = bar.child(self.render_tab(pane_id, terminal, number, label, active, &theme));
         }
         let active = pane.active_tab().map(|t| t.terminal);
         if let Some(t) = active.filter(|t| snap.browsers.contains(t)) {
@@ -668,8 +698,36 @@ impl TerminalWindow {
         };
         let wid = self.id;
         let area = self.area.clone();
+        let bounds = self.pane_bounds.clone();
+        let measure = canvas(
+            move |b, _, _| {
+                bounds.borrow_mut().insert((wid, pane_id), b);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        let dropped = self.area.clone();
+        let preview = snap.drop.filter(|(p, _)| *p == pane_id).map(|(_, zone)| {
+            let r = zone.preview();
+            wipe_in(
+                SharedString::from(format!("drop-{}-{zone:?}", pane_id.0)),
+                div()
+                    .absolute()
+                    .left(relative(r.x))
+                    .top(relative(r.y))
+                    .w(relative(r.w))
+                    .h(relative(r.h))
+                    .border_2()
+                    .border_color(theme.primary)
+                    .bg(theme.primary.opacity(0.15)),
+            )
+        });
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -683,13 +741,30 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 area.update(cx, |a, acx| a.focus_pane(wid, pane_id, acx));
             })
+            .on_drop(move |tab: &DragTab, window, cx| {
+                let (at, terminal) = (window.mouse_position(), tab.terminal);
+                dropped.update(cx, |a, acx| {
+                    if let Some(target) = a.target_in(wid, at) {
+                        a.drop_tab(terminal, target, None, acx);
+                    }
+                });
+            })
+            .child(measure)
             .child(bar)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(body)
+                    .children(preview),
+            )
             .into_any_element()
     }
 
     fn render_tab(
         &self,
+        pane: PaneId,
         terminal: TerminalId,
         number: Option<u32>,
         label: String,
@@ -697,9 +772,17 @@ impl TerminalWindow {
         theme: &gpui_component::Theme,
     ) -> AnyElement {
         let select = self.area.clone();
-        let detach = self.area.clone();
         let close = self.area.clone();
         let hover = theme.border;
+        let drag = DragTab {
+            terminal,
+            label: match number {
+                Some(n) => format!("{n}  {label}").into(),
+                None => label.clone().into(),
+            },
+            grab: Point::default(),
+        };
+        let (dropped, wid, accent) = (self.area.clone(), self.id, theme.primary);
         div()
             .id(SharedString::from(format!("tab-{}", terminal.0)))
             .flex()
@@ -716,6 +799,22 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 select.update(cx, |a, acx| a.activate(terminal, acx));
             })
+            .on_drag(drag, |drag, grab, _, cx| {
+                let drag = DragTab {
+                    grab,
+                    ..drag.clone()
+                };
+                cx.new(|_| drag)
+            })
+            // Dropped on a tab: it takes the place before this one.
+            .drag_over::<DragTab>(move |style, _, _, _| style.border_l_2().border_color(accent))
+            .on_drop(move |tab: &DragTab, _, cx| {
+                let dragged = tab.terminal;
+                dropped.update(cx, |a, acx| {
+                    let target = (wid, pane, DropZone::Center);
+                    a.drop_tab(dragged, target, Some(terminal), acx);
+                });
+            })
             .children(number.map(|n| {
                 div()
                     .flex_none()
@@ -725,23 +824,7 @@ impl TerminalWindow {
             }))
             .child(div().min_w_0().truncate().pr(space::SM).child(label))
             .child(
-                hit_box()
-                    .id(SharedString::from(format!("tab-detach-{}", terminal.0)))
-                    .px(space::XS)
-                    .rounded(radius::SM)
-                    .text_size(text::CAPTION)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(hover))
-                    .child("detach")
-                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                        detach.update(cx, |a, acx| {
-                            a.detach(terminal, acx);
-                        });
-                        cx.stop_propagation();
-                    }),
-            )
-            .child(
-                // Closing ends the program: kept away from detach.
+                // Closing ends the program: kept away from the tab itself.
                 hit_box()
                     .id(SharedString::from(format!("tab-close-{}", terminal.0)))
                     .ml(space::DESTRUCTIVE)
@@ -815,8 +898,19 @@ impl Render for TerminalWindow {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.drag_end(cx);
+                    this.tab_drag_end(ev, window, cx);
+                }),
             )
+            // Released outside this view, which includes outside the OS window.
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.tab_drag_end(ev, window, cx);
+                }),
+            )
+            .on_drag_move::<DragTab>(cx.listener(Self::tab_drag_move))
             .size_full()
             .relative()
             .flex()

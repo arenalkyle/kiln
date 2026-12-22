@@ -33,6 +33,66 @@ pub enum Direction {
     Down,
 }
 
+/// Where a dragged tab is released on a pane: an edge splits the pane, the middle tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropZone {
+    Center,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// Share of a pane's width or height, from each edge, that splits instead of tabbing.
+pub const DROP_EDGE: f32 = 0.25;
+
+impl DropZone {
+    /// The zone at `(x, y)` in a pane `w` by `h`, whose first `header` units are the tab bar.
+    /// The tab bar is always [`DropZone::Center`]; below it the nearest edge wins.
+    pub fn at(x: f32, y: f32, w: f32, h: f32, header: f32) -> Self {
+        let body = h - header;
+        if y < header || w <= 0.0 || body <= 0.0 {
+            return Self::Center;
+        }
+        let (fx, fy) = (x / w, (y - header) / body);
+        let edges = [
+            (fx, Self::Left),
+            (1.0 - fx, Self::Right),
+            (fy, Self::Top),
+            (1.0 - fy, Self::Bottom),
+        ];
+        edges
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .filter(|(d, _)| *d < DROP_EDGE)
+            .map_or(Self::Center, |(_, zone)| zone)
+    }
+
+    /// The axis of the split this zone makes, and whether the dropped tab comes first.
+    pub fn split(self) -> Option<(Axis, bool)> {
+        match self {
+            Self::Center => None,
+            Self::Left => Some((Axis::Row, true)),
+            Self::Right => Some((Axis::Row, false)),
+            Self::Top => Some((Axis::Column, true)),
+            Self::Bottom => Some((Axis::Column, false)),
+        }
+    }
+
+    /// The part of the pane the dropped tab would take, in the unit square.
+    pub fn preview(self) -> Rect {
+        let (mut x, mut y, mut w, mut h) = (0.0, 0.0, 1.0, 1.0);
+        match self {
+            Self::Center => {}
+            Self::Left => w = 0.5,
+            Self::Right => (x, w) = (0.5, 0.5),
+            Self::Top => h = 0.5,
+            Self::Bottom => (y, h) = (0.5, 0.5),
+        }
+        Rect { x, y, w, h }
+    }
+}
+
 /// How to start a tab's terminal. `program: None` is the system shell.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TabSpec {
@@ -333,37 +393,74 @@ impl Layout {
     /// Splits `pane` into itself plus a new pane holding `tab`; the new pane is second (right
     /// or below) and gets focus. Returns its ID.
     pub fn split(&mut self, pane: PaneId, axis: Axis, tab: Tab) -> Option<PaneId> {
+        self.split_at(pane, axis, tab, false)
+    }
+
+    /// [`Layout::split`], with the new pane first (left or above) when `before`.
+    pub fn split_at(&mut self, pane: PaneId, axis: Axis, tab: Tab, before: bool) -> Option<PaneId> {
         let new_id = PaneId(self.next_pane);
         let new_pane = Pane {
             id: new_id,
             tabs: vec![tab],
             active: 0,
         };
-        fn walk(n: &mut Node, target: PaneId, axis: Axis, new_pane: &Pane) -> bool {
+        fn walk(n: &mut Node, target: PaneId, axis: Axis, new_pane: &Pane, before: bool) -> bool {
             match n {
                 Node::Pane(p) if p.id == target => {
                     let old = std::mem::replace(p, empty_pane(PaneId(0)));
+                    let (mut first, mut second) = (old, new_pane.clone());
+                    if before {
+                        std::mem::swap(&mut first, &mut second);
+                    }
                     *n = Node::Split(Split {
                         axis,
                         ratio: 0.5,
-                        first: Box::new(Node::Pane(old)),
-                        second: Box::new(Node::Pane(new_pane.clone())),
+                        first: Box::new(Node::Pane(first)),
+                        second: Box::new(Node::Pane(second)),
                     });
                     true
                 }
                 Node::Pane(_) => false,
                 Node::Split(s) => {
-                    walk(&mut s.first, target, axis, new_pane)
-                        || walk(&mut s.second, target, axis, new_pane)
+                    walk(&mut s.first, target, axis, new_pane, before)
+                        || walk(&mut s.second, target, axis, new_pane, before)
                 }
             }
         }
-        if !walk(&mut self.root, pane, axis, &new_pane) {
+        if !walk(&mut self.root, pane, axis, &new_pane, before) {
             return None;
         }
         self.next_pane += 1;
         self.focus = new_id;
         Some(new_id)
+    }
+
+    /// Adds a tab that is not in the layout where it was dropped on `pane`: an edge zone splits
+    /// the pane, the middle adds a tab, before the tab of `before` when that one is in the pane.
+    /// An empty pane just takes the tab.
+    pub fn insert_tab(
+        &mut self,
+        pane: PaneId,
+        tab: Tab,
+        zone: DropZone,
+        before: Option<TerminalId>,
+    ) -> bool {
+        let Some(empty) = self.pane(pane).map(|p| p.tabs.is_empty()) else {
+            return false;
+        };
+        if let Some((axis, first)) = zone.split().filter(|_| !empty) {
+            return self.split_at(pane, axis, tab, first).is_some();
+        }
+        let Some(p) = self.pane_mut(pane) else {
+            return false;
+        };
+        let index = before
+            .and_then(|b| p.tabs.iter().position(|t| t.terminal == b))
+            .unwrap_or(p.tabs.len());
+        p.tabs.insert(index, tab);
+        p.active = index;
+        self.focus = pane;
+        true
     }
 
     /// Removes the tab for `terminal`. An emptied pane is closed (its sibling takes the space)
@@ -818,6 +915,63 @@ mod tests {
         assert!(l.pane(b).is_none());
         assert_eq!(l.pane_of(TerminalId(2)), Some(a));
         assert_eq!(l.terminal_ids().len(), 2);
+    }
+
+    #[test]
+    fn drop_zones_follow_the_nearest_edge_below_the_tab_bar() {
+        let at = |x, y| DropZone::at(x, y, 400.0, 230.0, 30.0);
+        assert_eq!(at(200.0, 130.0), DropZone::Center);
+        assert_eq!(at(10.0, 130.0), DropZone::Left);
+        assert_eq!(at(390.0, 130.0), DropZone::Right);
+        assert_eq!(at(200.0, 35.0), DropZone::Top);
+        assert_eq!(at(200.0, 225.0), DropZone::Bottom);
+        assert_eq!(at(10.0, 10.0), DropZone::Center, "the tab bar tabs");
+        // In a corner the edge that is nearer, in shares of the size, wins.
+        assert_eq!(at(20.0, 60.0), DropZone::Left);
+        assert_eq!(at(80.0, 34.0), DropZone::Top);
+        assert_eq!(DropZone::at(1.0, 1.0, 0.0, 0.0, 30.0), DropZone::Center);
+    }
+
+    #[test]
+    fn insert_tab_splits_on_the_zone_side() {
+        for (zone, x, y) in [
+            (DropZone::Left, 0.0, 0.0),
+            (DropZone::Right, 0.5, 0.0),
+            (DropZone::Top, 0.0, 0.0),
+            (DropZone::Bottom, 0.0, 0.5),
+        ] {
+            let mut l = Layout::new();
+            let a = l.focus();
+            l.add_tab(a, tab(1));
+            assert!(l.insert_tab(a, tab(2), zone, None));
+            let new = l.pane_of(TerminalId(2)).unwrap();
+            assert_ne!(new, a);
+            assert_eq!(l.focus(), new);
+            let r = l.rects().into_iter().find(|r| r.0 == new).unwrap().1;
+            assert_eq!((r.x, r.y), (x, y), "{zone:?}");
+        }
+    }
+
+    #[test]
+    fn insert_tab_in_the_middle_goes_before_the_named_tab() {
+        let mut l = Layout::new();
+        let a = l.focus();
+        l.add_tab(a, tab(1));
+        l.add_tab(a, tab(2));
+        assert!(l.insert_tab(a, tab(3), DropZone::Center, Some(TerminalId(2))));
+        assert_eq!(
+            l.terminal_ids(),
+            [TerminalId(1), TerminalId(3), TerminalId(2)]
+        );
+        assert_eq!(l.pane(a).unwrap().active, 1);
+    }
+
+    #[test]
+    fn an_edge_drop_on_an_empty_pane_does_not_split() {
+        let mut l = Layout::new();
+        let a = l.focus();
+        assert!(l.insert_tab(a, tab(1), DropZone::Left, None));
+        assert_eq!(l.pane_count(), 1);
     }
 
     #[test]

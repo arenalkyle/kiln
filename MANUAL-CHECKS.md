@@ -509,3 +509,14 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
 5. With a Reviewer CLI chosen, press **Review** on a repository. Pass: findings arrive as cards; with `none` chosen there is no button.
+
+## 15.1 Dragging tabs
+
+The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag or the keys.
+
+1. **Split and grid.** With two or more tabs, drag one to the right edge of the pane, then another to the bottom edge of a half. Pass: a highlight shows where it will land, the panes split there, and dividers resize them.
+2. **Tab and reorder.** Drag a tab to the middle of another pane, then onto a tab in a tab bar. Pass: it joins that pane, then moves before that tab; the emptied pane closes.
+3. **Out and back.** Drag a streaming, scrolled-up terminal tab outside the window. Pass: a new window opens near the pointer, the text does not move and the program keeps running. Drag it back onto an edge of the main window. Pass: the highlight shows in the main window, it splits there, and the empty window closes.
+4. **File tabs.** Repeat 1 to 3 with a File, document and diff tab; unsaved edits survive the moves.
+5. **Cancel.** Release a tab over the sidebar or the Session bar. Pass: nothing changes and no highlight stays.
+6. **Displays.** With two displays at different scales (Windows) and on macOS and X11, repeat 3 across displays. On Wayland, pass: release outside opens a new window; closing it re-docks.

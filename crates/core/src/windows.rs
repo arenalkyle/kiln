@@ -7,7 +7,7 @@
 //!
 //! Pure logic: no window, no pty. The app maps these windows to OS windows.
 
-use crate::layout::{Layout, PaneId, Tab};
+use crate::layout::{DropZone, Layout, PaneId, Rect, Tab};
 use crate::terminal::TerminalId;
 
 /// Handle for a window within one process. [`MAIN_WINDOW`] always exists.
@@ -16,6 +16,19 @@ pub struct WindowId(pub u64);
 
 /// The main window: closing it quits the app, so it is never detached or dropped.
 pub const MAIN_WINDOW: WindowId = WindowId(0);
+
+/// The first window of `front_to_back` whose screen rectangle holds `(x, y)`, with the point
+/// relative to that window.
+pub fn window_at(
+    front_to_back: &[(WindowId, Rect)],
+    x: f32,
+    y: f32,
+) -> Option<(WindowId, f32, f32)> {
+    front_to_back.iter().find_map(|(id, r)| {
+        let (lx, ly) = (x - r.x, y - r.y);
+        (lx >= 0.0 && ly >= 0.0 && lx < r.w && ly < r.h).then_some((*id, lx, ly))
+    })
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetachedWindow {
@@ -220,6 +233,39 @@ impl Windows {
         true
     }
 
+    /// Moves a tab to where it was dropped: on `pane` of window `to`, in `zone` (see
+    /// [`Layout::insert_tab`]). False when nothing would change: unknown terminal or pane, or a
+    /// tab dropped on itself or on the pane it is alone in.
+    pub fn drop_tab(
+        &mut self,
+        terminal: TerminalId,
+        to: WindowId,
+        pane: PaneId,
+        zone: DropZone,
+        before: Option<TerminalId>,
+    ) -> bool {
+        let (Some((from, source)), Some(tab)) =
+            (self.pane_of(terminal), self.tab(terminal).cloned())
+        else {
+            return false;
+        };
+        let Some(target) = self.layout(to).and_then(|l| l.pane(pane)) else {
+            return false;
+        };
+        if from == to && source == pane && (target.tabs.len() == 1 || before == Some(terminal)) {
+            return false;
+        }
+        if let Some(l) = self.layout_mut(from) {
+            l.close_tab(terminal);
+        }
+        let done = self
+            .layout_mut(to)
+            .is_some_and(|l| l.insert_tab(pane, tab, zone, before));
+        self.focus = to;
+        self.prune();
+        done
+    }
+
     /// Closes a detached window by moving all its tabs to the main window (terminals are never
     /// killed). Returns the re-docked terminals; empty for the main window or an unknown ID.
     pub fn close_window(&mut self, id: WindowId) -> Vec<TerminalId> {
@@ -395,6 +441,51 @@ mod tests {
     }
 
     #[test]
+    fn dropping_a_tab_splits_tabs_and_crosses_windows() {
+        let mut w = windows_with(3);
+        let main = w.main().focus();
+        assert!(w.drop_tab(TerminalId(3), MAIN_WINDOW, main, DropZone::Right, None));
+        let right = w.main().pane_of(TerminalId(3)).unwrap();
+        assert!(w.drop_tab(TerminalId(2), MAIN_WINDOW, right, DropZone::Bottom, None));
+        assert_eq!(w.main().pane_count(), 3, "a grid");
+        // Back to the middle of the first pane: the emptied pane closes.
+        assert!(w.drop_tab(TerminalId(2), MAIN_WINDOW, main, DropZone::Center, None));
+        assert_eq!(w.main().pane_count(), 2);
+        assert!(!w.drop_tab(TerminalId(3), MAIN_WINDOW, right, DropZone::Left, None));
+        // Into another window and back.
+        let out = w.detach(TerminalId(1)).unwrap();
+        let pane = w.layout(out).unwrap().focus();
+        assert!(w.drop_tab(TerminalId(2), out, pane, DropZone::Top, None));
+        assert_eq!(w.layout(out).unwrap().pane_count(), 2);
+        assert!(w.drop_tab(TerminalId(1), MAIN_WINDOW, right, DropZone::Center, None));
+        assert!(w.drop_tab(TerminalId(2), MAIN_WINDOW, right, DropZone::Center, None));
+        assert!(!w.contains(out), "emptied window is dropped");
+    }
+
+    #[test]
+    fn window_at_takes_the_frontmost_window_under_the_point() {
+        let rect = |x, y| Rect {
+            x,
+            y,
+            w: 100.0,
+            h: 100.0,
+        };
+        let list = [
+            (WindowId(2), rect(50.0, 50.0)),
+            (MAIN_WINDOW, rect(0.0, 0.0)),
+        ];
+        assert_eq!(
+            window_at(&list, 60.0, 70.0),
+            Some((WindowId(2), 10.0, 20.0))
+        );
+        assert_eq!(
+            window_at(&list, 10.0, 20.0),
+            Some((MAIN_WINDOW, 10.0, 20.0))
+        );
+        assert_eq!(window_at(&list, 200.0, 20.0), None);
+    }
+
+    #[test]
     fn focus_follows_windows() {
         let mut w = windows_with(2);
         let a = w.detach(TerminalId(2)).unwrap();
@@ -458,7 +549,7 @@ mod tests {
                 let ids: Vec<_> = live.iter().copied().collect();
                 let pick = |rng: &mut Rng| ids.get(rng.below(ids.len())).copied();
                 let wins = w.ids();
-                let op = rng.below(10);
+                let op = rng.below(11);
                 let ctx = format!("seed {seed} step {step} op {op}");
                 match op {
                     0 | 1 => {
@@ -498,6 +589,28 @@ mod tests {
                         let pane = w.layout(win).map(|l| l.focus()).unwrap();
                         for t in w.close_pane(win, pane) {
                             assert!(live.remove(&t), "{ctx}");
+                        }
+                    }
+                    9 => {
+                        if let Some(t) = pick(&mut rng) {
+                            let win = wins[rng.below(wins.len())];
+                            let panes: Vec<_> = w
+                                .layout(win)
+                                .unwrap()
+                                .panes()
+                                .iter()
+                                .map(|p| p.id)
+                                .collect();
+                            let pane = panes[rng.below(panes.len())];
+                            let zone = [
+                                DropZone::Center,
+                                DropZone::Left,
+                                DropZone::Right,
+                                DropZone::Top,
+                                DropZone::Bottom,
+                            ][rng.below(5)];
+                            let before = pick(&mut rng);
+                            w.drop_tab(t, win, pane, zone, before);
                         }
                     }
                     _ => {
