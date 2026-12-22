@@ -509,6 +509,7 @@ impl TerminalWindow {
         let ticket = Button::new(SharedString::from(format!("header-ticket-{}", id.0)))
             .outline()
             .xsmall()
+            .h(HIT_TARGET)
             .border_color(theme.primary)
             .label(name);
         match &chip.binding {
@@ -530,6 +531,7 @@ impl TerminalWindow {
                         Button::new(SharedString::from(format!("header-link-{}", id.0)))
                             .outline()
                             .xsmall()
+                            .h(HIT_TARGET)
                             .label("Open link")
                             .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
                     );
@@ -542,10 +544,25 @@ impl TerminalWindow {
         } else {
             "Create Working Doc"
         };
+        if let Some(path) = header.html_doc.clone() {
+            row = row.child(
+                Button::new(SharedString::from(format!("header-doc-source-{}", id.0)))
+                    .outline()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .label("Open as file")
+                    .on_click(self.on::<ClickEvent>(move |a, _, acx| {
+                        if let Err(e) = a.open_file(&path, acx) {
+                            a.set_notice(format!("Working Doc: {e}"), acx);
+                        }
+                    })),
+            );
+        }
         row.child(
             Button::new(SharedString::from(format!("header-doc-{}", id.0)))
                 .outline()
                 .xsmall()
+                .h(HIT_TARGET)
                 .label(label)
                 .on_click(self.on::<ClickEvent>(move |a, w, acx| {
                     if let Err(e) = a.open_working_doc(w, &target, true, acx) {

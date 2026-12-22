@@ -30,7 +30,7 @@ use kiln_core::ticket::{
     Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
 };
 use kiln_core::windows::MAIN_WINDOW;
-use kiln_core::workdoc::{self, WorkingDoc};
+use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Workspace};
 
 use crate::markdown::{DocRender, render_doc};
@@ -886,6 +886,15 @@ impl TicketsSidebar {
         cx.notify();
     }
 
+    /// Shows the source of an HTML Working Doc in a File tab.
+    fn open_doc_as_file(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let result = self.area.update(cx, |a, acx| a.open_file(path, acx));
+        if let Some(d) = &mut self.detail {
+            d.error = result.err().map(|e| format!("Working Doc: {e}"));
+        }
+        cx.notify();
+    }
+
     fn open_in_editor(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &mut self.detail else { return };
         d.error = open_in_default_app(&d.path)
@@ -1378,6 +1387,7 @@ impl TicketsSidebar {
             states = states.child(
                 Button::new(label)
                     .small()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label(label)
                     .selected(t.state == state)
@@ -1403,6 +1413,7 @@ impl TicketsSidebar {
                     .child(
                         Button::new("close-confirm")
                             .small()
+                            .h(HIT_TARGET)
                             .primary()
                             .label("Close ticket")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1413,6 +1424,7 @@ impl TicketsSidebar {
                     .child(
                         Button::new("close-cancel")
                             .small()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label("Cancel")
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1461,6 +1473,8 @@ impl TicketsSidebar {
             prio = prio.child(
                 Button::new(SharedString::from(format!("prio-{label}")))
                     .xsmall()
+                    .h(HIT_TARGET)
+                    .min_w(HIT_TARGET)
                     .ghost()
                     .label(label)
                     .selected(t.priority == p)
@@ -1475,6 +1489,8 @@ impl TicketsSidebar {
         col = col.child(
             pulsing(&self.pulses, "result-cards", &theme, div()).child(
                 Checkbox::new("result-cards")
+                    .min_h(HIT_TARGET)
+                    .py(space::XS)
                     .label("Result cards")
                     .checked(d.result_cards)
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -1567,6 +1583,7 @@ impl TicketsSidebar {
                 .child(
                     Button::new("working-doc")
                         .small()
+                        .h(HIT_TARGET)
                         .ghost()
                         .label(if d.doc.is_some() {
                             "Working Doc"
@@ -1578,9 +1595,29 @@ impl TicketsSidebar {
                             this.open_working_doc(create, cx);
                         })),
                 )
+                .children(match &d.doc {
+                    Some(WorkingDoc::File {
+                        path,
+                        kind: DocKind::Html,
+                    }) => {
+                        let path = path.clone();
+                        Some(
+                            Button::new("working-doc-source")
+                                .small()
+                                .h(HIT_TARGET)
+                                .ghost()
+                                .label("Open as file")
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.open_doc_as_file(&path, cx)
+                                })),
+                        )
+                    }
+                    _ => None,
+                })
                 .child(
                     Button::new("open-editor")
                         .small()
+                        .h(HIT_TARGET)
                         .ghost()
                         .label("Open in editor")
                         .on_click(

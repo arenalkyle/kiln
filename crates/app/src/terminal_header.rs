@@ -11,7 +11,7 @@ use kiln_core::folders::ProcessTable;
 use kiln_core::gitinfo::probe;
 use kiln_core::terminal::{TerminalHandle, TerminalId};
 use kiln_core::ticket::Ticket;
-use kiln_core::workdoc::{self, WorkingDoc};
+use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 
 use crate::terminal_area::DocTarget;
 
@@ -28,6 +28,8 @@ pub struct Header {
     /// `None` outside a repository and on a detached HEAD.
     pub branch: Option<String>,
     pub has_doc: bool,
+    /// The Working Doc when it is HTML: it opens rendered, so its source is offered too.
+    pub html_doc: Option<PathBuf>,
 }
 
 /// The branch of each folder asked about, and when.
@@ -68,13 +70,20 @@ impl HeaderJob {
                 used.insert(f.clone(), (branch.clone(), at));
                 branch
             });
-            let has_doc = self.docs.get(id).is_some_and(|t| has_doc(&self.ws, t));
+            let doc = self.docs.get(id).and_then(|t| found_doc(&self.ws, t));
             headers.insert(
                 *id,
                 Header {
                     folder,
                     branch,
-                    has_doc,
+                    has_doc: doc.is_some(),
+                    html_doc: match doc {
+                        Some(WorkingDoc::File {
+                            path,
+                            kind: DocKind::Html,
+                        }) => Some(path),
+                        _ => None,
+                    },
                 },
             );
         }
@@ -82,14 +91,14 @@ impl HeaderJob {
     }
 }
 
-fn has_doc(ws: &Workspace, target: &DocTarget) -> bool {
+fn found_doc(ws: &Workspace, target: &DocTarget) -> Option<WorkingDoc> {
     let doc = match target {
         DocTarget::Ticket(id) => Ticket::read(&ws.tickets_dir().join(format!("{id}.md")))
             .ok()
             .and_then(|t| workdoc::resolve_for_ticket(ws, &t)),
         DocTarget::External(id) => workdoc::resolve_for_external(ws, id),
     };
-    doc.is_some_and(|d| match d {
+    doc.filter(|d| match d {
         WorkingDoc::File { path, .. } => path.is_file(),
         WorkingDoc::Url(_) => true,
     })

@@ -23,7 +23,7 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
-use crate::tokens::{space, text};
+use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{paint_probe, screen};
 use crate::window_state;
 use kiln_core::windows::MAIN_WINDOW;
@@ -489,6 +489,7 @@ impl Render for AppView {
                     Button::new("toggle-sidebar")
                         .ghost()
                         .small()
+                        .h(HIT_TARGET)
                         .label("Tickets")
                         .selected(!self.sidebar_state.collapsed)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
@@ -515,6 +516,7 @@ impl Render for AppView {
                             Button::new("toggle-brief")
                                 .ghost()
                                 .small()
+                                .h(HIT_TARGET)
                                 .label("Catch up")
                                 .selected(self.main_terminals.as_ref().is_some_and(|t| {
                                     let panel = t.read(cx).cards_panel().read(cx);
@@ -530,6 +532,7 @@ impl Render for AppView {
                             Button::new("toggle-diff-panel")
                                 .ghost()
                                 .small()
+                                .h(HIT_TARGET)
                                 .label("Diff")
                                 .selected(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
@@ -539,6 +542,7 @@ impl Render for AppView {
                             Button::new("open-settings")
                                 .ghost()
                                 .small()
+                                .h(HIT_TARGET)
                                 .label("Settings")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)

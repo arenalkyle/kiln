@@ -25,12 +25,12 @@ use kiln_core::{Dirs, Workspace};
 use crate::diff_poll::{self, PollInput, PollState, RepoView};
 use crate::motion::{IconSwap, busy_after, pulse};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{space, text};
+use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{Pulses, paint_probe};
 
 actions!(kiln_diff_panel, [ToggleDiffPanel]);
 
-const ROW_HEIGHT: f32 = 24.0;
+const ROW_HEIGHT: f32 = 28.0;
 /// The poll's pace while the sidebar shows, and while it is closed (tracking only).
 const OPEN_EVERY: Duration = Duration::from_secs(2);
 const CLOSED_EVERY: Duration = Duration::from_secs(10);
@@ -583,6 +583,7 @@ impl DiffSidebar {
                             .child(
                                 Button::new(("review", r))
                                     .xsmall()
+                                    .h(HIT_TARGET)
                                     .outline()
                                     .label(if running {
                                         "Reviewing\u{2026}"
@@ -628,6 +629,7 @@ impl DiffSidebar {
                     line = line.child(
                         Button::new(("review-output", r))
                             .xsmall()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label("Output")
                             .tooltip("Show reviewer output")
@@ -644,6 +646,7 @@ impl DiffSidebar {
                     let root = repo.root.clone();
                     Button::new((id, r))
                         .xsmall()
+                        .h(HIT_TARGET)
                         .ghost()
                         .label(label)
                         .selected(repo.selection == selection)
@@ -758,6 +761,8 @@ impl DiffSidebar {
                     .child(
                         Button::new(("open-tab", ix))
                             .xsmall()
+                            .h(HIT_TARGET)
+                            .w(HIT_TARGET)
                             .ghost()
                             .icon(IconName::ExternalLink)
                             .tooltip("Open in a tab")

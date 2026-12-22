@@ -146,6 +146,26 @@ pub struct Display {
     pub height: f32,
 }
 
+/// How a platform places displays and windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coordinates {
+    /// One space across all displays (Windows, X11).
+    Global,
+    /// Each display's own space: GPUI 0.3.0 on macOS reports window and display bounds from
+    /// the top left of the display they are on, so positions on two displays do not compare.
+    PerDisplay,
+}
+
+impl Coordinates {
+    pub fn native() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::PerDisplay
+        } else {
+            Self::Global
+        }
+    }
+}
+
 impl Display {
     /// How much of `w` shows on this display.
     fn overlap(&self, w: &WindowState) -> (f32, f32) {
@@ -189,7 +209,11 @@ impl WindowState {
     /// display (else the one showing most of it), no larger than it and wholly inside it; centred
     /// on the primary display when too little of it would show anywhere. Returns the window and
     /// the index of its display (`None` when no display is known).
-    pub fn fit(&self, displays: &[Display]) -> (Self, Option<usize>) {
+    ///
+    /// With [`Coordinates::PerDisplay`] the position is only meaningful on the window's own
+    /// display, so it never moves to another while that one is connected, and goes to the
+    /// primary one when it is not.
+    pub fn fit(&self, displays: &[Display], coords: Coordinates) -> (Self, Option<usize>) {
         let mut out = self.clone();
         out.width = out.width.max(WINDOW_MIN_SIZE.0);
         out.height = out.height.max(WINDOW_MIN_SIZE.1);
@@ -205,11 +229,16 @@ impl WindowState {
             .display
             .as_ref()
             .and_then(|id| displays.iter().position(|d| d.id.as_ref() == Some(id)));
-        let found = own.filter(|i| visible(&displays[*i])).or_else(|| {
-            (0..displays.len())
-                .filter(|i| visible(&displays[*i]))
-                .max_by(|a, b| area(&displays[*a]).total_cmp(&area(&displays[*b])))
-        });
+        let found = own
+            .filter(|i| visible(&displays[*i]))
+            .or_else(|| match coords {
+                Coordinates::Global => (0..displays.len())
+                    .filter(|i| visible(&displays[*i]))
+                    .max_by(|a, b| area(&displays[*a]).total_cmp(&area(&displays[*b]))),
+                Coordinates::PerDisplay => {
+                    (own.is_none() && displays.first().is_some_and(&visible)).then_some(0)
+                }
+            });
         let Some(index) = found.or(own).or((!displays.is_empty()).then_some(0)) else {
             return (out, None);
         };
@@ -492,7 +521,7 @@ mod tests {
             display("a", 0.0, 1920.0, 1040.0),
             display("b", 1920.0, 1280.0, 1000.0),
         ];
-        let (w, at) = window(2000.0, 0.0, 900.0, 600.0).fit(&screens);
+        let (w, at) = window(2000.0, 0.0, 900.0, 600.0).fit(&screens, Coordinates::Global);
         assert_eq!((rect(&w), at), ((2000.0, 0.0, 900.0, 600.0), Some(1)));
         assert_eq!(w.display.as_deref(), Some("b"));
     }
@@ -501,18 +530,59 @@ mod tests {
     fn a_window_partly_or_wholly_off_screen_is_brought_back() {
         let screens = [display("a", 0.0, 1920.0, 1040.0)];
         // Hanging off the right and bottom: moved inside.
-        let (w, _) = window(1500.0, 800.0, 900.0, 600.0).fit(&screens);
+        let (w, _) = window(1500.0, 800.0, 900.0, 600.0).fit(&screens, Coordinates::Global);
         assert_eq!(rect(&w), (1020.0, 440.0, 900.0, 600.0));
         // On an unplugged monitor: centred on the primary one.
-        let (w, at) = window(5000.0, 100.0, 900.0, 600.0).fit(&screens);
+        let (w, at) = window(5000.0, 100.0, 900.0, 600.0).fit(&screens, Coordinates::Global);
         assert_eq!((rect(&w), at), ((510.0, 220.0, 900.0, 600.0), Some(0)));
         // Larger than the display, and too small.
-        let (w, _) = window(-10.0, -10.0, 4000.0, 3000.0).fit(&screens);
+        let (w, _) = window(-10.0, -10.0, 4000.0, 3000.0).fit(&screens, Coordinates::Global);
         assert_eq!(rect(&w), (0.0, 32.0, 1920.0, 1008.0));
-        let (w, _) = window(100.0, 100.0, 1.0, 1.0).fit(&screens);
+        let (w, _) = window(100.0, 100.0, 1.0, 1.0).fit(&screens, Coordinates::Global);
         assert_eq!((w.width, w.height), WINDOW_MIN_SIZE);
         // No display is known: only the size is checked.
-        assert_eq!(window(5.0, 5.0, 900.0, 600.0).fit(&[]).1, None);
+        assert_eq!(
+            window(5.0, 5.0, 900.0, 600.0)
+                .fit(&[], Coordinates::Global)
+                .1,
+            None
+        );
+    }
+
+    #[test]
+    fn per_display_coordinates_keep_the_window_on_its_own_display() {
+        // As macOS reports them: every display starts at its own top left.
+        let screens = [
+            display("a", 0.0, 1440.0, 875.0),
+            display("b", 0.0, 2560.0, 1415.0),
+        ];
+        let on = |id: &str, x: f32| WindowState {
+            display: Some(id.into()),
+            ..window(x, 100.0, 900.0, 600.0)
+        };
+        let fit = |w: WindowState, screens: &[Display]| {
+            let (w, at) = w.fit(screens, Coordinates::PerDisplay);
+            (rect(&w), at)
+        };
+        // On the second display, past the first one's width: left alone.
+        assert_eq!(
+            fit(on("b", 1600.0), &screens),
+            ((1600.0, 100.0, 900.0, 600.0), Some(1))
+        );
+        // Its display shrank: centred there, not moved to a display where x happens to fit.
+        assert_eq!(
+            fit(on("a", 1600.0), &screens),
+            ((270.0, 137.5, 900.0, 600.0), Some(0))
+        );
+        // Unplugged: the primary display, at the same place or centred.
+        assert_eq!(
+            fit(on("gone", 100.0), &screens),
+            ((100.0, 100.0, 900.0, 600.0), Some(0))
+        );
+        assert_eq!(
+            fit(on("gone", 1600.0), &screens),
+            ((270.0, 137.5, 900.0, 600.0), Some(0))
+        );
     }
 
     #[test]

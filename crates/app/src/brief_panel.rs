@@ -290,6 +290,7 @@ impl BriefPanel {
             more = more.child(
                 Button::new(name("open"))
                     .xsmall()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label("Open")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -372,6 +373,7 @@ impl BriefPanel {
                     div().child(
                         Button::new(SharedString::from(format!("brief-all-{n}")))
                             .xsmall()
+                            .h(HIT_TARGET)
                             .ghost()
                             .label(label)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -403,6 +405,7 @@ impl Render for BriefPanel {
         let variant_button = |label: &'static str, v: Variant, cx: &mut Context<Self>| {
             Button::new(label)
                 .small()
+                .h(HIT_TARGET)
                 .ghost()
                 .label(label)
                 .selected(self.variant == v)
@@ -422,6 +425,7 @@ impl Render for BriefPanel {
                     .child(
                         Button::new("brief-seen")
                             .small()
+                            .h(HIT_TARGET)
                             .primary()
                             .label(if self.seen { "Seen" } else { "Mark as seen" })
                             .disabled(self.seen || !matches!(self.loaded, Some(Ok(_))))

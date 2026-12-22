@@ -23,7 +23,7 @@ use kiln_core::{Dirs, Workspace};
 
 use crate::motion::busy_after;
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{space, text};
+use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::paint_probe;
 
 const ROW_HEIGHT: f32 = 20.0;
@@ -299,12 +299,9 @@ impl DiffView {
     fn render_row(&self, ix: usize, loaded: &Loaded, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         match self.rows[ix] {
+            // The target reaches over the plain lines around the row.
             Row::Gap { hunk, line, .. } => div()
-                .id(("expand", ix))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.expand((hunk, line), cx);
-                }))
+                .relative()
                 .child(patch_row(
                     ("gap", ix),
                     &loaded.patch,
@@ -312,6 +309,19 @@ impl DiffView {
                     ROW_HEIGHT,
                     &theme,
                 ))
+                .child(
+                    div()
+                        .id(("expand", ix))
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px((ROW_HEIGHT - f32::from(HIT_TARGET)) / 2.0))
+                        .h(HIT_TARGET)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.expand((hunk, line), cx);
+                        })),
+                )
                 .into_any_element(),
             row => patch_row(("row", ix), &loaded.patch, row, ROW_HEIGHT, &theme),
         }
@@ -414,6 +424,7 @@ impl Render for DiffView {
             head = head.child(
                 Button::new("diff-refresh")
                     .small()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label("Refresh")
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reload(cx))),
@@ -422,6 +433,7 @@ impl Render for DiffView {
         head = head.child(
             Button::new("diff-open-file")
                 .small()
+                .h(HIT_TARGET)
                 .ghost()
                 .label("Open file")
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_file(cx))),

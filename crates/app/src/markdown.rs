@@ -2,6 +2,7 @@
 //! ticket detail body. Links open in the system browser; with an action handler, task-list
 //! checkboxes toggle and paragraphs, headings and list items start an in-place edit.
 
+use crate::tokens::HIT_TARGET;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -283,7 +284,13 @@ fn render_list(
                     .text_color(theme.primary)
                     .child(label);
                 match r.on_action.clone() {
+                    // A taller target than the line, without moving the lines.
                     Some(act) => m
+                        .flex()
+                        .items_center()
+                        .min_w(HIT_TARGET)
+                        .h(HIT_TARGET)
+                        .my(px(-4.0))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
                             act(DocAction::Toggle(block, ix), window, cx);

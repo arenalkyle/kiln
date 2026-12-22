@@ -218,6 +218,7 @@ pub fn render_card<V: 'static>(
         row = row.child(
             Button::new(SharedString::from(format!("card-expand-{}", v.id)))
                 .xsmall()
+                .h(HIT_TARGET)
                 .ghost()
                 .label(if v.expanded { "Show less" } else { "Show full" })
                 .on_click(cx.listener({
@@ -271,6 +272,7 @@ pub fn render_card<V: 'static>(
         row = row.child(
             Button::new(SharedString::from(format!("card-open-{}", v.id)))
                 .xsmall()
+                .h(HIT_TARGET)
                 .ghost()
                 .label("Open")
                 .on_click(cx.listener({
@@ -284,6 +286,7 @@ pub fn render_card<V: 'static>(
             row = row.child(
                 Button::new(SharedString::from(format!("card-send-{}", v.id)))
                     .xsmall()
+                    .h(HIT_TARGET)
                     .label(d.send_label)
                     .on_click(cx.listener({
                         let id = id.clone();
@@ -297,6 +300,7 @@ pub fn render_card<V: 'static>(
             row = row.child(
                 Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
                     .xsmall()
+                    .h(HIT_TARGET)
                     .ghost()
                     .ml(space::DESTRUCTIVE)
                     .label("Cancel send")
@@ -627,6 +631,7 @@ impl CardsPanel {
             row = row.child(
                 Button::new(SharedString::from(format!("panel-tab-{label}")))
                     .small()
+                    .h(HIT_TARGET)
                     .ghost()
                     .label(label)
                     .selected(on)
@@ -772,6 +777,7 @@ impl CardsPanel {
                 filters = filters.child(
                     Button::new(SharedString::from(format!("cards-filter-{}", f.label())))
                         .small()
+                        .h(HIT_TARGET)
                         .ghost()
                         .label(f.label())
                         .selected(self.state.filter == f)
@@ -785,6 +791,8 @@ impl CardsPanel {
         if cards.iter().any(|c| !c.is_open()) {
             header = header.child(
                 Checkbox::new("cards-show-resolved")
+                    .min_h(HIT_TARGET)
+                    .py(space::XS)
                     .label("Show resolved")
                     .checked(self.state.show_resolved)
                     .on_click(cx.listener(|this, on: &bool, _, cx| {
@@ -797,6 +805,8 @@ impl CardsPanel {
         {
             header = header.child(
                 Checkbox::new("cards-ticket-only")
+                    .min_h(HIT_TARGET)
+                    .py(space::XS)
                     .label(format!("Only {t}"))
                     .checked(self.state.ticket_only)
                     .on_click(cx.listener(|this, on: &bool, _, cx| {

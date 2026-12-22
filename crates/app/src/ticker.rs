@@ -19,7 +19,7 @@ use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::motion::{pulse, rubber_band, settle};
 use crate::terminal_area::TerminalArea;
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
-use crate::tokens::{radius, space, text};
+use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
 
 /// Height of the strip: a row of chips as tall as the hit target, and its border.
@@ -179,7 +179,7 @@ impl Ticker {
             .flex()
             .items_center()
             .gap(space::XS)
-            .h(px(24.0))
+            .h(HIT_TARGET)
             .px(space::SM)
             .rounded(radius::MD)
             .whitespace_nowrap()

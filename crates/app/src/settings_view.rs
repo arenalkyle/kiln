@@ -15,7 +15,7 @@ use gpui_component::scroll::ScrollableElement;
 use kiln_core::validate::{check_external_prefixes, parse_retention_days, validate_settings};
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
 
-use crate::tokens::{space, text};
+use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{error_text, field, paint_probe, screen, value_box};
 
 pub enum SettingsEvent {
@@ -367,6 +367,8 @@ impl Render for SettingsView {
                 .child(field(
                     "Tickets",
                     Checkbox::new("tickets-enabled")
+                        .min_h(HIT_TARGET)
+                        .py(space::XS)
                         .label("Show Tickets")
                         .checked(self.tickets_enabled)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -415,6 +417,8 @@ impl Render for SettingsView {
                 .child(field(
                     "Scratch result cards",
                     Checkbox::new("scratch-result-cards")
+                        .min_h(HIT_TARGET)
+                        .py(space::XS)
                         .label("Raise a result card when a Scratch Session ends")
                         .checked(self.scratch_result_cards)
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
