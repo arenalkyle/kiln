@@ -152,6 +152,19 @@ impl FileView {
         self.dirty
     }
 
+    /// The editor's text while it has unsaved changes.
+    pub fn unsaved_text(&self, cx: &App) -> Option<String> {
+        if !self.dirty {
+            return None;
+        }
+        // `pending` holds the text while the editor moves to another window.
+        self.pending.clone().or_else(|| self.text(cx))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn prompt(&self) -> Option<Prompt> {
         self.prompt
     }

@@ -31,7 +31,7 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 
 ## Files
 
-"Open file" on a diff, or a read file in the diff panel, opens it in a File tab: syntax colour, line numbers, Ctrl+S (Cmd+S on macOS) to save, and a preview for markdown. A dot marks unsaved changes, and closing the tab or quitting asks first. Line endings, the BOM and the trailing newline are kept. If the file changed on disk, Kiln asks before overwriting. Binary, non-UTF-8 and files over 2 MB are not edited here; "Open in external editor" uses the command in Settings, else the system's default application.
+"Open file" on a diff, or a read file in the diff panel, opens it in a File tab: syntax colour, line numbers, Ctrl+S (Cmd+S on macOS) to save, and a preview for markdown. A dot marks unsaved changes, and closing the tab or quitting asks first; an edit in place in a Working Doc does the same. If the system ends Kiln instead (macOS Dock Quit, logout, shutdown), it cannot ask: the unsaved text is copied to the `recovery` folder in Kiln's local app data, and the file itself is left as it was. A killed or crashed Kiln keeps no copy. Line endings, the BOM and the trailing newline are kept. If the file changed on disk, Kiln asks before overwriting. Binary, non-UTF-8 and files over 2 MB are not edited here; "Open in external editor" uses the command in Settings, else the system's default application.
 
 Other ways to open a file:
 

@@ -31,6 +31,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
+use kiln_core::recovery;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -344,7 +345,7 @@ pub struct TerminalArea {
     diffs: HashMap<TerminalId, Entity<DiffView>>,
     /// File tabs, keyed by their virtual tab ID (same ID space as `docs`).
     files: HashMap<TerminalId, Entity<FileView>>,
-    /// The File tabs with unsaved changes.
+    /// The File and document tabs with unsaved changes.
     unsaved: HashSet<TerminalId>,
     next_doc: u64,
     /// Titles of the Tickets and External tickets that running Sessions are bound to.
@@ -593,7 +594,8 @@ impl TerminalArea {
     ) -> Self {
         let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
-        let quit = cx.on_app_quit(|this: &mut Self, _| {
+        let quit = cx.on_app_quit(|this: &mut Self, cx| {
+            this.keep_unsaved(cx);
             this.card_writes.drain(QUIT_LIMIT);
             this.save_tabs();
             this.save_usage();
@@ -1108,10 +1110,34 @@ impl TerminalArea {
             self.activate(id, cx);
             self.raise_window_of(id, cx);
             view.update(cx, |v, cx| v.ask_close(cx));
+        } else if let Some(view) = self.docs.get(&id).cloned() {
+            self.activate(id, cx);
+            self.raise_window_of(id, cx);
+            view.update(cx, |v, cx| v.ask_close(cx));
         }
     }
 
-    /// Whether the app may quit. With unsaved File tabs it may not: each of them asks.
+    /// The app is quitting without having asked (the OS ended it): keeps a recovery copy of
+    /// each unsaved edit. The edited files themselves are not written.
+    fn keep_unsaved(&self, cx: &App) {
+        for id in &self.unsaved {
+            let file = self.files.get(id).and_then(|v| {
+                let v = v.read(cx);
+                Some((v.path(), v.unsaved_text(cx)?))
+            });
+            let unsaved = file.or_else(|| {
+                let v = self.docs.get(id)?.read(cx);
+                Some((v.path(), v.unsaved_text(cx)?))
+            });
+            if let Some((path, text)) = unsaved
+                && let Err(e) = recovery::save(&self.dirs, path, &text)
+            {
+                eprintln!("kiln: could not keep the unsaved {}: {e}", path.display());
+            }
+        }
+    }
+
+    /// Whether the app may quit. With unsaved File or document tabs it may not: each of them asks.
     pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let unsaved: Vec<TerminalId> = self.unsaved.iter().copied().collect();
         for id in &unsaved {
@@ -1576,6 +1602,21 @@ impl TerminalArea {
         }
     }
 
+    fn file_event(&mut self, id: TerminalId, ev: &FileEvent, cx: &mut Context<Self>) {
+        match ev {
+            FileEvent::DirtyChanged(dirty) => {
+                if *dirty {
+                    self.unsaved.insert(id);
+                } else {
+                    self.unsaved.remove(&id);
+                }
+                cx.notify();
+            }
+            FileEvent::Close => self.close_tab(id, cx),
+            FileEvent::Open(target) => self.open_at(target, cx),
+        }
+    }
+
     fn spawn_terminal(&mut self, spec: &TabSpec, cx: &mut Context<Self>) -> Option<TerminalId> {
         if let Some(path) = &spec.doc {
             let id = TerminalId(DOC_TAB_BASE + self.next_doc);
@@ -1583,7 +1624,11 @@ impl TerminalArea {
             let view = cx.new(|cx| DocView::new(path, cx));
             cx.subscribe(&view, |this, _, ev: &OpenPath, cx| this.open_at(ev, cx))
                 .detach();
+            let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| {
+                this.file_event(id, ev, cx)
+            });
             self.docs.insert(id, view);
+            self.subs.insert(id, sub);
             return Some(id);
         }
         if let Some(target) = &spec.diff {
@@ -1601,17 +1646,8 @@ impl TerminalArea {
             self.next_doc += 1;
             let dirs = self.dirs.clone();
             let view = cx.new(|cx| FileView::new(path, dirs, cx));
-            let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| match ev {
-                FileEvent::DirtyChanged(dirty) => {
-                    if *dirty {
-                        this.unsaved.insert(id);
-                    } else {
-                        this.unsaved.remove(&id);
-                    }
-                    cx.notify();
-                }
-                FileEvent::Close => this.close_tab(id, cx),
-                FileEvent::Open(target) => this.open_at(target, cx),
+            let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| {
+                this.file_event(id, ev, cx)
             });
             self.files.insert(id, view);
             self.subs.insert(id, sub);

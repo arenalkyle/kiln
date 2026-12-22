@@ -52,6 +52,11 @@ impl Dirs {
         &self.data
     }
 
+    /// Recovery copies of unsaved edits, see `docs/FORMATS.md`.
+    pub fn recovery_dir(&self) -> PathBuf {
+        self.data.join("recovery")
+    }
+
     /// Session event spool: one `<session id>.jsonl` per Session, see `docs/FORMATS.md`.
     pub fn events_dir(&self) -> PathBuf {
         self.data.join("events")
