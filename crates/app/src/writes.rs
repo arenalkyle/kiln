@@ -2,7 +2,12 @@
 //! write never lands before an earlier one. A repeat of the latest write still waiting for the
 //! same target (a double click, a second Enter) is refused.
 
+use std::time::Duration;
+
 use flume::{Receiver, Sender};
+
+/// How long quitting waits for unfinished writes.
+pub const QUIT_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Writes {
@@ -50,6 +55,15 @@ impl Writes {
 
     pub fn busy(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Blocks until every write asked so far is over, so that quitting does not lose one. Each
+    /// [`Turn`] must already be running on a background thread. Gives up after `limit`.
+    pub fn drain(&self, limit: Duration) {
+        if let Some(tail) = self.tail.as_ref().filter(|_| self.busy()) {
+            // Nothing is sent: this returns when the newest write drops its sender.
+            let _ = tail.recv_timeout(limit);
+        }
     }
 }
 
@@ -108,6 +122,28 @@ mod tests {
             .collect();
         threads.into_iter().for_each(|t| t.join().unwrap());
         assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn draining_waits_for_the_queued_writes() {
+        let mut w = Writes::default();
+        w.drain(QUIT_LIMIT);
+        let written = Arc::new(Mutex::new(0));
+        let threads: Vec<_> = (0..2)
+            .map(|i| {
+                let turn = w.begin("kiln-1", &i.to_string()).unwrap();
+                let written = written.clone();
+                std::thread::spawn(move || {
+                    gpui::block_on(turn.run(|| {
+                        std::thread::sleep(Duration::from_millis(50));
+                        *written.lock().unwrap() += 1;
+                    }));
+                })
+            })
+            .collect();
+        w.drain(QUIT_LIMIT);
+        assert_eq!(*written.lock().unwrap(), 2);
+        threads.into_iter().for_each(|t| t.join().unwrap());
     }
 
     #[test]

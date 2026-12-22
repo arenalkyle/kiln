@@ -60,7 +60,7 @@ use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::tokens::TAB_BAR;
-use crate::writes::Writes;
+use crate::writes::{QUIT_LIMIT, Writes};
 
 /// Where a dragged tab would land: a zone of one pane of one window.
 pub type DropTarget = (WindowId, PaneId, DropZone);
@@ -594,6 +594,7 @@ impl TerminalArea {
         let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
         let quit = cx.on_app_quit(|this: &mut Self, _| {
+            this.card_writes.drain(QUIT_LIMIT);
             this.save_tabs();
             this.save_usage();
             this.service.close_all();
@@ -2039,6 +2040,16 @@ impl TerminalArea {
         true
     }
 
+    /// `window`, else the main window: one that closed while a Session was starting must not
+    /// cost the Session.
+    fn open_window_or_main(&self, window: WindowId) -> WindowId {
+        if self.windows.contains(window) {
+            window
+        } else {
+            MAIN_WINDOW
+        }
+    }
+
     /// Starts a terminal from `spec` as a new tab in `window`'s focused pane.
     pub fn open_tab(
         &mut self,
@@ -2046,6 +2057,7 @@ impl TerminalArea {
         spec: TabSpec,
         cx: &mut Context<Self>,
     ) -> Option<TerminalId> {
+        let window = self.open_window_or_main(window);
         let terminal = self.spawn_terminal(&spec, cx)?;
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.forget_terminal(terminal);
@@ -2153,6 +2165,7 @@ impl TerminalArea {
         prepared: &PreparedSession,
         cx: &mut Context<Self>,
     ) -> Result<TerminalId, String> {
+        let window = self.open_window_or_main(window);
         let terminal = self.spawn_spec(prepared.spawn.clone(), cx)?;
         let spec = TabSpec {
             title: prepared.title.clone(),
