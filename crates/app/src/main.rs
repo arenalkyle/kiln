@@ -38,6 +38,7 @@ mod tokens;
 mod ui;
 mod webview;
 mod window_state;
+mod writes;
 
 use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions, prelude::*};
 use gpui_component::{Root, Theme, TitleBar};

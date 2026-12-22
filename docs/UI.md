@@ -21,7 +21,7 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 - **Fitts's law**: frequent and important targets are large and close to where the pointer already is. Hit areas may be larger than the visible control. Keep destructive actions away from common ones.
 - **Hick's law**: show few choices at once. One clear primary action; put the rest behind expansion or a menu.
-- **Doherty threshold**: respond to every input within 400 ms. If the work takes longer, show feedback within that time and keep the UI thread free. Animation never delays input.
+- **Doherty threshold**: respond to every input within 400 ms. If the work takes longer, show feedback within that time and keep the UI thread free. Animation never delays input. Ticket writes and card resolution run off the UI thread, one at a time in the order asked (`app/src/writes.rs`); a repeat of the latest write still waiting is dropped, and "Saving" appears after 150 ms. A Ticket's Start Session and the bar's Claude button ignore a second press while starting.
 
 ## Status
 

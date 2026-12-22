@@ -65,27 +65,30 @@ pub fn split_command(line: &str) -> Vec<String> {
     words
 }
 
-/// The hook command for the generated settings: the quoted absolute path with forward
-/// slashes, which Claude Code's shell accepts on every OS.
-pub fn hook_command(hook: &Path) -> String {
-    format!("\"{}\"", hook.to_string_lossy().replace('\\', "/"))
+/// One hook handler of the generated settings. On Windows it is exec form (`args` set, Claude
+/// Code 2.1.139+): no shell, so nothing depends on Git Bash, PowerShell or quoting; in
+/// PowerShell a quoted path alone is only a string. Elsewhere it is the quoted path for `sh`.
+fn hook_entry(hook: &Path, windows: bool) -> Value {
+    let path = hook.to_string_lossy().replace('\\', "/");
+    if windows {
+        json!({ "type": "command", "command": path, "args": [] })
+    } else {
+        json!({ "type": "command", "command": format!("\"{path}\"") })
+    }
 }
 
 /// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`] (only
 /// tool events carry a matcher) and as the `statusLine`, with the user's other `statusLine`
 /// `keys`.
 pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -> String {
-    let command = hook_command(hook);
+    let entry = hook_entry(hook, cfg!(windows));
     let mut hooks = serde_json::Map::new();
     for event in AGENT_HOOK_EVENTS {
         let mut group = serde_json::Map::new();
         if event.ends_with("ToolUse") {
             group.insert("matcher".into(), json!("*"));
         }
-        group.insert(
-            "hooks".into(),
-            json!([{ "type": "command", "command": command }]),
-        );
+        group.insert("hooks".into(), json!([entry]));
         hooks.insert(event.into(), Value::Array(vec![Value::Object(group)]));
     }
     let line = statusline::entry(hook, statusline::powershell_only(), keys);
@@ -545,11 +548,17 @@ mod tests {
     }
 
     #[test]
-    fn hook_command_is_quoted_with_forward_slashes() {
-        assert_eq!(
-            hook_command(Path::new(r"C:\Users\a b\kiln-hook.exe")),
-            "\"C:/Users/a b/kiln-hook.exe\""
-        );
+    fn windows_hooks_use_exec_form_so_no_shell_reads_the_path() {
+        let entry = hook_entry(Path::new(r"C:\Users\a b\it's $x & (y)\kiln-hook.exe"), true);
+        assert_eq!(entry["command"], "C:/Users/a b/it's $x & (y)/kiln-hook.exe");
+        assert_eq!(entry["args"], json!([]));
+    }
+
+    #[test]
+    fn unix_hooks_stay_a_quoted_shell_command() {
+        let entry = hook_entry(Path::new("/opt/a b/kiln-hook"), false);
+        assert_eq!(entry["command"], "\"/opt/a b/kiln-hook\"");
+        assert!(entry.get("args").is_none());
     }
 
     #[test]
@@ -563,7 +572,8 @@ mod tests {
             assert_eq!(groups.len(), 1);
             let inner = groups[0]["hooks"].as_array().unwrap();
             assert_eq!(inner[0]["type"], "command");
-            assert_eq!(inner[0]["command"], "\"/opt/kiln/kiln-hook\"");
+            let hook = Path::new("/opt/kiln/kiln-hook");
+            assert_eq!(inner[0], hook_entry(hook, cfg!(windows)));
             let tool_event = matches!(event, "PreToolUse" | "PostToolUse");
             assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
         }

@@ -398,6 +398,10 @@ pub(super) async fn accept_step(
     area.update(cx, |a, acx| {
         a.resolve_card_option(&dismissed.id, "dismiss", acx)
     });
+    wait_for(cx, "the card to be resolved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     if !deliveries().is_empty() {
         fail("dismissing queued a delivery");
     }
@@ -407,6 +411,10 @@ pub(super) async fn accept_step(
     area.update(cx, |a, acx| {
         a.resolve_card_option(&accepted.id, "accept", acx)
     });
+    wait_for(cx, "the card to be resolved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     if deliveries().len() != 1 {
         fail("a double accept queued twice");
     }
@@ -458,6 +466,10 @@ pub(super) async fn accept_step(
     for c in open_findings() {
         area.update(cx, |a, acx| a.resolve_card_option(&c.id, "dismiss", acx));
     }
+    wait_for(cx, "the card to be resolved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     println!("smoke: a repeated review did not bring back the dismissed finding");
 
     // A live agent.
@@ -599,6 +611,10 @@ pub(super) async fn accept_step(
     for id in [&cb, &cc, &cb] {
         area.update(cx, |a, acx| a.resolve_card_option(id, "accept", acx));
     }
+    wait_for(cx, "the card to be resolved", |cx| {
+        area.read_with(cx, |a, _| !a.saving_cards())
+    })
+    .await;
     wait_for(cx, "the draft reason", |cx| {
         label(cx, &cb).is_some_and(|l| l.contains("unsent text"))
     })

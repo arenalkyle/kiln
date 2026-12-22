@@ -31,7 +31,7 @@ use crate::cards_model::{
     with_script, with_session,
 };
 use crate::markdown::{DocRender, render_doc};
-use crate::motion::{pulse, staged, wipe_in};
+use crate::motion::{busy_after, pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::Pulses;
@@ -525,14 +525,19 @@ impl CardsPanel {
                         return;
                     }
                 }
-                let resolved = self.area.update(cx, |a, acx| {
-                    a.resolve_card_option(&id, &key, acx);
-                    a.cards().iter().any(|c| c.id == id && c.resolved.is_some())
-                });
-                if resolved {
-                    // The card usually leaves the list, so the open count confirms it.
-                    self.pulses.fire("counts");
-                }
+                let resolved = self
+                    .area
+                    .update(cx, |a, acx| a.resolve_card_option(&id, &key, acx));
+                cx.spawn(async move |this, cx| {
+                    if resolved.recv_async().await == Ok(true) {
+                        let _ = this.update(cx, |this, cx| {
+                            // The card usually leaves the list, so the open count confirms it.
+                            this.pulses.fire("counts");
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
             }
             CardCmd::SendNow(id) => self.area.update(cx, |a, acx| a.send_delivery_now(&id, acx)),
             CardCmd::CancelDelivery(id) => {
@@ -631,6 +636,15 @@ impl CardsPanel {
                         }
                     })),
             );
+        }
+        if self.area.read(cx).saving_cards() {
+            row = row.child(busy_after(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Saving\u{2026}"),
+                "cards-saving",
+            ));
         }
         row.into_any_element()
     }
