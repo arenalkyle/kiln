@@ -56,3 +56,11 @@ Picked by the user on 2026-12-21: [assets/logo/kiln.svg](../assets/logo/kiln.svg
 
 - Reading a shell's current folder on Windows, macOS and Linux (17.1).
 - Percentages reach only a statusline script, only for Pro, Max and gateway spend limits, per current docs; none found for Enterprise seats (19.2). The script must keep the user's own statusline working. A `claude` typed by hand may report none.
+
+## Decided while building (2026-12-22)
+
+The user delegated these to the agents.
+
+- **Claude button (14.2)**: types the agent command, with Kiln's hook wiring, into a shell; the Session ends when the agent process goes, and accepted findings are pasted only while it is seen running. A Ticket's Start Session still spawns the agent directly. A `claude` typed by hand is not tracked.
+- **Diff sidebar (17.2)**: replaces the diff panel; its activity list, Attach result and Session/Ticket lists are gone from the UI (result cards and the CLI still cover them). Unfolded files stop at 500 rows.
+- **File tabs (18.1)**: gpui-component's `syntect` feature for colour; files over 2 MB are not opened; mixed line endings are kept as they are.
