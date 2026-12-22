@@ -402,6 +402,9 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
     }
     assert_saved_path(&env.dirs, &ws_root);
     println!("smoke: main painted for {}", ws_root.display());
+    if view.read_with(cx, |v, _| v.sidebar().is_some()) {
+        fail("Tickets must be off by default");
+    }
 
     // 3. Settings: change the agent command, add an external prefix row, save.
     view.update_in(cx, |v, window, cx| v.open_settings(window, cx))
@@ -411,6 +414,8 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
         .read_with(cx, |v, _| v.settings_view().cloned())
         .unwrap_or_else(|| fail("settings view missing"));
     sv.update_in(cx, |s, window, cx| {
+        // The scenarios use the Ticket UI, which is off by default.
+        s.set_tickets_enabled(true, cx);
         s.set_agent_command("my-agent --fast", window, cx);
         s.add_row("UX", "https://linear.app/acme/issue/{id}", window, cx);
         s.save(cx);

@@ -48,6 +48,9 @@ pub struct ExternalPrefix {
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace_path: Option<PathBuf>,
+    /// Whether the Ticket UI (sidebar, chips, Ticket cards, Working Doc) is shown. Off by
+    /// default; Ticket files, the CLI and the hook work either way.
+    pub tickets_enabled: bool,
     pub id_prefix: String,
     pub agent_command: String,
     /// Command that starts the Playwright MCP server (e.g. `npx @playwright/mcp@latest`).
@@ -81,6 +84,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             workspace_path: None,
+            tickets_enabled: false,
             id_prefix: DEFAULT_ID_PREFIX.into(),
             agent_command: "claude".into(),
             playwright_mcp_command: String::new(),
@@ -172,6 +176,19 @@ mod tests {
         assert_eq!(s.done_retention_days, 30);
         assert_eq!(s.reviewer_cli, ReviewerCli::None);
         assert_eq!(s.workspace_path, None);
+    }
+
+    #[test]
+    fn tickets_are_off_until_switched_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        // A file written before the key existed, by a user who has Tickets.
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(!s.tickets_enabled);
+        s.tickets_enabled = true;
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().tickets_enabled);
     }
 
     #[test]

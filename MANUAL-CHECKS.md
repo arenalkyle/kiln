@@ -509,3 +509,9 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
 5. With a Reviewer CLI chosen, press **Review** on a repository. Pass: findings arrive as cards; with `none` chosen there is no button.
+
+## 16.1 Tickets setting
+
+1. In a Workspace with Tickets and no setting yet, start Kiln. Pass: no Tickets button, sidebar, Ticket chips or Ticket cards; the Ticket shortcuts do nothing.
+2. Turn on **Show Tickets** in Settings and save. Pass: the sidebar appears beside the Session bar with Todo (Ready and Blocked badges), In Progress and Done, each collapsible.
+3. With a Ticket Session running, turn it off and on again. Pass: its chip and tab read Scratch, then the Ticket ID again; the Ticket files are unchanged.

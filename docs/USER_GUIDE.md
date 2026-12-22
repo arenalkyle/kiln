@@ -6,14 +6,16 @@ Terms are defined in [GLOSSARY.md](../GLOSSARY.md). The installers and requireme
 
 A Workspace is a folder of markdown files: `tickets/`, `external/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. The files are the truth; Kiln's index can be rebuilt from them.
 
-The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window. **Open in editor** uses your system's default application.
+Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden (the Catch-up brief leaves Tickets out too); nothing is deleted, and the `kiln` command and hook work as usual.
+
+The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window. **Open in editor** uses your system's default application.
 
 ## Sessions and terminals
 
 - The bar at the far left has **Claude** and **Shell**. Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
 - Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
 - Every terminal has a number, listed under the buttons. Click it to focus that terminal, or to bring it into the current pane when it is hidden. Numbers are not reused until Kiln restarts.
-- **Start Session** on a Ticket runs the agent in a new terminal.
+- With Tickets on, **Start Session** on a Ticket runs the agent in a new terminal.
 - Panes split and tabs detach into windows. Closing the main window quits Kiln and ends every terminal; at the next start your open document and diff tabs return, terminals and splits do not.
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
@@ -55,7 +57,7 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, external ticket prefixes.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 
@@ -79,7 +81,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, revi
 | Next / previous tab | `Ctrl+PageDown` / `PageUp` | `Cmd+Shift+]` / `[` |
 | Paste in terminal | `Ctrl+Shift+V` | `Cmd+V` |
 | Detach / re-dock tab | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
-| Ticket sidebar | `Ctrl+Shift+B` | `Cmd+B` |
+| Ticket sidebar (Tickets on) | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
 | Diff sidebar | `Ctrl+Shift+G` | `Cmd+Shift+G` |
 

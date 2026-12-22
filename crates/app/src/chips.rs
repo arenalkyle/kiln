@@ -27,6 +27,24 @@ pub struct Chip {
     pub branch: Option<String>,
 }
 
+/// The binding the UI shows: with Tickets off every Session looks like a Scratch one.
+pub fn shown_binding(binding: &Binding, tickets: bool) -> Binding {
+    if tickets {
+        binding.clone()
+    } else {
+        Binding::Scratch
+    }
+}
+
+impl Chip {
+    /// Drops the Ticket from the chip (Tickets are off).
+    pub fn hide_ticket(&mut self) {
+        self.binding = shown_binding(&self.binding, false);
+        self.label = self.binding.label();
+        self.title.clear();
+    }
+}
+
 /// `text` cut to `max` characters, with an ellipsis when cut.
 pub fn short_title(text: &str, max: usize) -> String {
     let text = text.trim();
@@ -119,6 +137,13 @@ mod tests {
             tools: 0,
             skipped_lines: 0,
         }
+    }
+
+    #[test]
+    fn with_tickets_off_a_ticket_session_shows_as_scratch() {
+        let ticket = Binding::Ticket("kiln-2".into());
+        assert_eq!(shown_binding(&ticket, true), ticket);
+        assert_eq!(shown_binding(&ticket, false), Binding::Scratch);
     }
 
     fn windows_with(terminals: &[u64]) -> Windows {

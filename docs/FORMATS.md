@@ -7,6 +7,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | Key | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `workspace_path` | string path, optional | absent | The Workspace folder. |
+| `tickets_enabled` | boolean | `false` | Shows the Ticket UI (sidebar, Ticket chips and cards, Working Doc). Absent, as in files written before it existed, means off, even in a Workspace that has Tickets. Ticket files, the CLI and the hook are not affected. |
 | `id_prefix` | string | `"kiln"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
 | `agent_command` | string | `"claude"` | Command run in a Session's terminal. |
 | `playwright_mcp_command` | string | `""` | Command of the Playwright MCP server, e.g. `"npx @playwright/mcp@latest"`. When set, a Claude Session gets its own browser (see "Session browser"); empty means off. |

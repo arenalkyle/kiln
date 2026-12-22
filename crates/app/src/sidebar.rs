@@ -1,4 +1,4 @@
-//! The ticket sidebar (6.1): a light list of Tickets (Ready, In Progress, Blocked, Done), a
+//! The ticket sidebar (6.1): a light list of Tickets (Todo, In Progress, Done), a
 //! quick-create line and a detail view with short comments. Data comes from the SQLite index
 //! (loaded off the UI thread) and is refreshed when the `tickets/` watcher, a poll of Session
 //! events or one of our own writes says something changed. All writes go through `kiln-core`.
@@ -37,7 +37,7 @@ use crate::markdown::{DocRender, render_doc};
 use crate::motion::{IconSwap, busy_after, expand, pulse, wipe_in};
 use crate::terminal_area::{AreaEvent, DocTarget, TerminalArea};
 use crate::tickets_model::{
-    BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
+    Badge, BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
     move_selection, parse_quick_create, relations, sessions_for,
 };
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
@@ -189,7 +189,7 @@ impl TicketsSidebar {
             snapshot: Snapshot::default(),
             groups: Groups::default(),
             items: Vec::new(),
-            collapsed: [Group::Blocked].into(),
+            collapsed: HashSet::new(),
             show_all_done: false,
             selected: None,
             detail: None,
@@ -1141,6 +1141,12 @@ impl TicketsSidebar {
                             .text_size(text::BODY)
                             .child(r.title.clone()),
                     );
+                if let Some(badge) = r.badge() {
+                    row = row.child(
+                        chip(badge.title(), &theme)
+                            .when(badge == Badge::Blocked, |d| d.text_color(theme.warning)),
+                    );
+                }
                 if !r.blocked_by.is_empty() {
                     row = row.child(
                         div()
@@ -1209,7 +1215,7 @@ impl TicketsSidebar {
             .items_center()
             .gap(space::XS);
         for (state, label) in [
-            (State::NotStarted, "Not Started"),
+            (State::NotStarted, "Todo"),
             (State::InProgress, "In Progress"),
             (State::Done, "Done"),
         ] {

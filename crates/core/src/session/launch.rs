@@ -316,7 +316,7 @@ pub fn prepare_session_opts(
         pid: Some(std::process::id()),
     };
     // Best effort: a Session still starts without a Primer.
-    crate::primer::write_primer_for(ws, dirs, &id, &binding);
+    crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
     append_line(
         &log,

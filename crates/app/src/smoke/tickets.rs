@@ -68,17 +68,18 @@ pub(super) async fn tickets_sidebar(
         .read_with(cx, |v, _| v.sidebar().cloned())
         .unwrap_or_else(|| fail("ticket sidebar missing"));
     wait_for(cx, "sidebar paint", |_| has_painted("sidebar")).await;
-    wait_for(cx, "sidebar groups (Ready 1, Blocked 1, Done 1)", |cx| {
+    wait_for(cx, "sidebar groups (Todo 2, Done 1)", |cx| {
         sb.read_with(cx, |s, _| {
             let g = s.groups();
-            s.loaded() && g.ready.len() == 1 && g.blocked.len() == 1 && g.done.len() == 1
+            s.loaded() && g.todo.len() == 2 && g.done.len() == 1
         })
     })
     .await;
     let (ready, blocked_by) = sb.read_with(cx, |s, _| {
         (
-            s.groups().ready[0].id.clone(),
-            s.groups().blocked[0].blocked_by.clone(),
+            // Ready Tickets come before blocked ones.
+            s.groups().todo[0].id.clone(),
+            s.groups().todo[1].blocked_by.clone(),
         )
     });
     if ready != blocker.id.to_string() || blocked_by != [blocker.id.to_string()] {
@@ -86,7 +87,7 @@ pub(super) async fn tickets_sidebar(
             "unexpected groups: ready {ready}, blocked by {blocked_by:?}"
         ));
     }
-    println!("smoke: sidebar groups Ready 1, Blocked 1 (by {ready}), Done 1");
+    println!("smoke: sidebar groups Todo 2 (1 blocked by {ready}), Done 1");
 
     // Quick-create with tokens, then a child of the selected ticket.
     sb.update(cx, |s, cx| {
@@ -104,7 +105,7 @@ pub(super) async fn tickets_sidebar(
         ));
     }
     wait_for(cx, "the quick-created row", |cx| {
-        sb.read_with(cx, |s, _| s.groups().ready.iter().any(|r| r.id == fixed))
+        sb.read_with(cx, |s, _| s.groups().todo.iter().any(|r| r.id == fixed))
     })
     .await;
     sb.update(cx, |s, cx| s.quick_create("Child task", true, cx));
@@ -117,7 +118,7 @@ pub(super) async fn tickets_sidebar(
     wait_for(cx, "the child row indented under its parent", |cx| {
         sb.read_with(cx, |s, _| {
             s.groups()
-                .ready
+                .todo
                 .iter()
                 .any(|r| r.id == child && r.depth == 1)
         })

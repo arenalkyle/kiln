@@ -14,7 +14,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, Theme};
 use kiln_core::catchup::summary::{self, Variant};
 use kiln_core::catchup::{
-    BriefCard, Category, Fact, end_of_day_since, gather, last_viewed, mark_viewed,
+    BriefCard, Category, Fact, end_of_day_since, gather_with, last_viewed, mark_viewed,
 };
 use kiln_core::index::Index;
 use kiln_core::time::OffsetDateTime;
@@ -58,7 +58,7 @@ fn load(
         Variant::SinceViewed => last_viewed(dirs, ws),
         Variant::EndOfDay => Some(end_of_day_since(at)),
     };
-    let brief = gather(&index, dirs, since, at)?;
+    let brief = gather_with(&index, dirs, since, at, settings.tickets_enabled)?;
     let cards = brief.cards();
     let key = (!cards.is_empty() && summary::command(settings).is_some())
         .then(|| summary::prompt(&cards, variant));

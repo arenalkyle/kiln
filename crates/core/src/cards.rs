@@ -94,6 +94,17 @@ impl Card {
         self.resolved.is_none()
     }
 
+    /// Whether the card is about a Ticket, so it is hidden while Tickets are off. Review cards
+    /// are about the code, whatever Ticket their Session has.
+    pub fn is_ticket_card(&self) -> bool {
+        let kind = self.meta.get("type").and_then(Value::as_str);
+        self.ticket.is_some()
+            && !matches!(
+                kind,
+                Some(crate::review::cards::FINDING_META | crate::review::cards::INFO_META)
+            )
+    }
+
     pub fn has_option(&self, key: &str) -> bool {
         self.options.iter().any(|o| o.key == key)
     }
@@ -302,6 +313,18 @@ impl CardLog {
     }
 }
 
+/// The cards to show: all of them with Tickets on; with them off, no Ticket cards, and no
+/// Ticket named on the others. Only the view changes, never the store.
+pub fn visible_cards(mut cards: Vec<Card>, tickets: bool) -> Vec<Card> {
+    if !tickets {
+        cards.retain(|c| !c.is_ticket_card());
+        for c in &mut cards {
+            c.ticket = None;
+        }
+    }
+    cards
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -409,5 +432,25 @@ mod tests {
         ));
         assert!(matches!(log.find("zzz"), Err(Error::CardNotFound(_))));
         assert!(matches!(log.find(""), Err(Error::CardNotFound(_))));
+    }
+
+    #[test]
+    fn with_tickets_off_ticket_cards_are_hidden_and_review_cards_lose_their_ticket() {
+        let mut plain = Card::new(CardKind::Info, "plain", "ws");
+        plain.meta = Value::Null;
+        let mut about_ticket = Card::new(CardKind::Decision, "drift", "ws");
+        about_ticket.ticket = Some("kiln-1".into());
+        let mut finding = Card::new(CardKind::Decision, "finding", "ws");
+        finding.ticket = Some("kiln-1".into());
+        finding.meta = json!({"type": crate::review::cards::FINDING_META});
+        let all = vec![plain, about_ticket, finding];
+
+        assert_eq!(visible_cards(all.clone(), true), all);
+        let off = visible_cards(all, false);
+        let shown: Vec<(&str, Option<&str>)> = off
+            .iter()
+            .map(|c| (c.title.as_str(), c.ticket.as_deref()))
+            .collect();
+        assert_eq!(shown, [("plain", None), ("finding", None)]);
     }
 }
