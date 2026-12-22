@@ -10,16 +10,17 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeyDownEvent, Render, SharedString, Window, div, prelude::*,
+    KeyDownEvent, Render, SharedString, Subscription, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Textarea, TextareaState};
+use gpui_component::input::{InputEvent, Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::md::Doc;
 use kiln_core::pathref;
 use kiln_core::workdoc::{DocFile, stamp_of};
 
+use crate::file_view::FileEvent;
 use crate::markdown::{DocAction, DocRender, OnAction, OnLink, Target, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::sidebar::open_in_default_app;
@@ -37,6 +38,13 @@ pub struct DocView {
     editing: Option<Target>,
     /// The editor, created at the first render that needs it (it needs the window).
     input: Option<gpui::Entity<TextareaState>>,
+    input_sub: Option<Subscription>,
+    /// The source text the editor opened with.
+    original: String,
+    /// The editor holds text that differs from `original`.
+    dirty: bool,
+    /// The "unsaved changes" choice is showing.
+    asking: bool,
     /// Text for the editor, set at the next render (it needs the window).
     pending: Option<String>,
     focus_input: bool,
@@ -57,6 +65,10 @@ impl DocView {
             error,
             editing: None,
             input: None,
+            input_sub: None,
+            original: String::new(),
+            dirty: false,
+            asking: false,
             pending: None,
             focus_input: false,
             pulses: Pulses::default(),
@@ -65,6 +77,10 @@ impl DocView {
         };
         this.start_polling(cx);
         this
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn doc(&self) -> Option<&Doc> {
@@ -77,6 +93,49 @@ impl DocView {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// The editor's text while it has unsaved changes.
+    pub fn unsaved_text(&self, cx: &App) -> Option<String> {
+        let input = self.input.as_ref().filter(|_| self.dirty)?;
+        Some(input.read(cx).value().to_string())
+    }
+
+    /// Shows the "unsaved changes" choice.
+    pub fn ask_close(&mut self, cx: &mut Context<Self>) {
+        self.asking = true;
+        cx.notify();
+    }
+
+    fn set_dirty(&mut self, dirty: bool, cx: &mut Context<Self>) {
+        self.asking &= dirty;
+        if self.dirty != dirty {
+            self.dirty = dirty;
+            cx.emit(FileEvent::DirtyChanged(dirty));
+            cx.notify();
+        }
+    }
+
+    fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
+        // `pending` means the editor does not have this edit's text yet.
+        let Some(input) = self.input.as_ref().filter(|_| self.pending.is_none()) else {
+            return;
+        };
+        let dirty = self.editing.is_some() && input.read(cx).value() != self.original.as_str();
+        self.set_dirty(dirty, cx);
+    }
+
+    fn save_and_close(&mut self, cx: &mut Context<Self>) {
+        self.asking = false;
+        self.save_edit(cx);
+        if !self.dirty {
+            cx.emit(FileEvent::Close);
+        }
+    }
+
+    fn discard_and_close(&mut self, cx: &mut Context<Self>) {
+        self.cancel_edit(cx);
+        cx.emit(FileEvent::Close);
     }
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
@@ -103,6 +162,7 @@ impl DocView {
     /// The file changed (or appeared or vanished) outside the viewer: reload it.
     fn external_change(&mut self, cx: &mut Context<Self>) {
         let discarded = self.editing.take().is_some();
+        self.set_dirty(false, cx);
         match DocFile::open(&self.path) {
             Ok(f) => {
                 self.file = Some(f);
@@ -128,6 +188,7 @@ impl DocView {
         self.error = result.err();
         if ok {
             self.editing = None;
+            self.set_dirty(false, cx);
             self.pulses.fire("saved");
         }
         cx.notify();
@@ -173,7 +234,9 @@ impl DocView {
             Target::Item(b, i) => doc.item_source(b, i),
         };
         let Some(text) = text else { return };
+        self.set_dirty(false, cx);
         self.editing = Some(target);
+        self.original = text.clone();
         self.pending = Some(text);
         self.focus_input = true;
         self.error = None;
@@ -182,6 +245,7 @@ impl DocView {
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
+            self.set_dirty(false, cx);
             cx.notify();
         }
     }
@@ -241,6 +305,49 @@ impl DocView {
         });
     }
 
+    fn close_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let button = |id: &'static str, label: &'static str| {
+            Button::new(id).small().h(HIT_TARGET).label(label)
+        };
+        div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS)
+            .px(space::SM)
+            .py(space::XS)
+            .border_b_1()
+            .border_color(theme.warning)
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(text::SMALL)
+                    .child("Save the changes before closing?"),
+            )
+            .child(
+                button("doc-close-save", "Save")
+                    .primary()
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save_and_close(cx))),
+            )
+            .child(
+                button("doc-close-cancel", "Cancel")
+                    .ghost()
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                        v.asking = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("doc-close-discard", "Discard")
+                    .ghost()
+                    .ml(space::DESTRUCTIVE)
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.discard_and_close(cx))),
+            )
+            .into_any_element()
+    }
+
     fn editor(&self, input: &gpui::Entity<TextareaState>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         div()
@@ -289,6 +396,7 @@ impl DocView {
 }
 
 impl EventEmitter<OpenPath> for DocView {}
+impl EventEmitter<FileEvent> for DocView {}
 
 impl Focusable for DocView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -299,7 +407,13 @@ impl Focusable for DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editing.is_some() && self.input.is_none() {
-            self.input = Some(cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 14)));
+            let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 14));
+            self.input_sub = Some(cx.subscribe(&input, |v, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    v.refresh_dirty(cx);
+                }
+            }));
+            self.input = Some(input);
         }
         if let Some(input) = self.input.clone() {
             if let Some(text) = self.pending.take() {
@@ -427,6 +541,7 @@ impl Render for DocView {
                             ),
                     ),
             )
+            .children(self.asking.then(|| self.close_prompt(cx)))
             .children(self.error.clone().map(|e| {
                 div()
                     .px_2()

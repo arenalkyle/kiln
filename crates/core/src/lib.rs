@@ -21,6 +21,7 @@ pub mod pathref;
 pub mod primer;
 pub mod proc;
 pub mod quickopen;
+pub mod recovery;
 pub mod repos;
 pub mod result;
 pub mod review;

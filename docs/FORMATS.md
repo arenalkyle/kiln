@@ -539,6 +539,13 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 - `limits` (optional): the newest reading of `five_hour`, `seven_day` and `spend_limit`: `[unix milliseconds of the snapshot, percent used (rounded), reset in unix seconds or null]`. A reading is shown until its reset (without one: 5 hours, 7 days, 31 days).
 - `costs` (optional): per Claude Code `session_id`, `total` is its last `cost.total_cost_usd` in millionths of a dollar, `at` that snapshot's time, and `samples` the increases of the last 7 days (`[unix seconds, millionths]`). A total that went down counts from 0. Older files without these keys read as empty.
 
+## Recovery copies
+
+`recovery/` in local app data. Written only when the system ends Kiln (Dock Quit, logout, shutdown) while a File tab or a Working Doc edit has unsaved changes. Kiln never writes the edited file for this, and never reads or deletes these files.
+
+- `<unix millis>-<n>-<file name>`: the unsaved text as UTF-8. For a File tab, the whole file as the editor held it (no BOM; the file's line endings are not applied). For a Working Doc, only the source of the paragraph, heading or list item being edited.
+- the same name plus `.source.txt`: the full path of the edited file.
+
 ## Statusline snapshots
 
 `<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
