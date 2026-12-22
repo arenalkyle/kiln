@@ -50,6 +50,19 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 - Prefer crates already named in PLAN.md and the spike: `gpui`, `gpui-component`, `gpui_platform`, `alacritty_terminal`, `portable-pty`, `wry`, `tao`, `flume`.
 - Any unusual or heavy dependency needs a stated reason in the commit message or PR body.
 
+## `continue plan`
+
+When the user says `continue plan`, that is the go to implement and to spawn sub-agents. The main session is chief of staff: it directs, reviews and verifies, and does no coding itself.
+
+1. Read `STATUS.md`, `docs/PHASES.md` and `docs/UI-OVERHAUL.md`; check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`. Finish half-done work first, else take the first unfinished sub-phase.
+2. Mark it in progress in `STATUS.md` and the progress artifact.
+3. One sub-agent per sub-phase, `model` passed explicitly: `sonnet` for UI or work spanning components, `haiku` for small contained work. Give it the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
+4. After each, read the risky code yourself and re-run build, nextest, clippy and fmt. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
+5. Push to a `ci/` branch; push `main` only when Windows, macOS and Linux all pass.
+6. Mark it done in `STATUS.md` and the artifact, say what changed in a few lines, and go on to the next without asking.
+
+Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a to-verify item in `docs/UI-OVERHAUL.md` fails or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
+
 ## Workflow
 
 - One sub-phase at a time: `docs/PHASES.md` N.1 / N.2.
