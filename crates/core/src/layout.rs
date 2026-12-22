@@ -67,6 +67,13 @@ pub struct DiffTarget {
     pub repo: Option<String>,
     /// The file's path in the repository.
     pub file: String,
+    /// A repository diff from the sidebar (`repo` set, no Session or Ticket): the commit or tree
+    /// it starts at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Where a repository diff ends; absent means the working tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 impl DiffTarget {
@@ -91,13 +98,31 @@ impl DiffTarget {
         }
     }
 
-    /// Tab title: `<file name> (<session short id>|<ticket>)`.
+    pub fn range(
+        repo: impl Into<String>,
+        file: impl Into<String>,
+        from: impl Into<String>,
+        to: Option<String>,
+    ) -> Self {
+        Self {
+            repo: Some(repo.into()),
+            file: file.into(),
+            from: Some(from.into()),
+            to,
+            ..Self::default()
+        }
+    }
+
+    /// Tab title: `<file name> (<session short id>|<ticket>|<repository>)`.
     pub fn title(&self) -> String {
         let name = self.file.rsplit('/').next().unwrap_or(&self.file);
         match (&self.session, &self.ticket) {
             (Some(s), _) => format!("{name} ({})", crate::session::short_id(s)),
             (None, Some(t)) => format!("{name} ({t})"),
-            _ => name.to_owned(),
+            _ => match self.repo.as_deref() {
+                Some(r) => format!("{name} ({})", r.rsplit(['/', '\\']).next().unwrap_or(r)),
+                None => name.to_owned(),
+            },
         }
     }
 }

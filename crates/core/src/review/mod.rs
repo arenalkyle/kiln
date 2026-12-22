@@ -13,5 +13,7 @@ pub mod run;
 pub mod schema;
 pub mod store;
 
-pub use run::{Env, Launcher, Outcome, Request, review, session_request, ticket_requests};
+pub use run::{
+    Env, Launcher, Outcome, Request, range_request, review, session_request, ticket_requests,
+};
 pub use store::{ReviewStore, Run, Scope, Started, Status};

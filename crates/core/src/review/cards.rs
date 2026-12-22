@@ -60,6 +60,7 @@ pub fn finding_card(run: &Started, f: &Finding) -> Card {
     card.meta = json!({
         "type": FINDING_META,
         "review": run.id,
+        "repo": run.repo,
         "finding": f.id,
         "severity": f.severity.as_str(),
         "file": f.file,
@@ -81,6 +82,10 @@ fn duplicate(cards: &[Card], run: &Started, f: &Finding) -> bool {
     cards.iter().filter(|c| is_finding(c)).any(|c| {
         let text = |k: &str| c.meta.get(k).and_then(Value::as_str).unwrap_or("");
         let same_scope = match (&c.ticket, &run.ticket) {
+            // With neither a Ticket nor a Session, the repository tells findings apart.
+            (None, None) if c.session.is_none() && run.session.is_none() => {
+                text("repo") == run.repo
+            }
             (None, None) => c.session.as_ref().map(SessionId::as_str) == run.session.as_deref(),
             (a, b) => a.as_deref().map(str::to_lowercase) == b.as_deref().map(str::to_lowercase),
         };

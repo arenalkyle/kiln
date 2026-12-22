@@ -2,14 +2,24 @@
 //! repository's uncommitted files. Folders outside a git working tree never appear. Everything
 //! here runs git or reads processes; call it off the UI thread.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod gh;
+mod range;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub use gh::{PR_BASE_TTL, PrBases, pr_base};
+pub use range::{
+    Commit, Ends, MAX_COMMITS, Selection, base_ref, branch_commits, current_branch, default_branch,
+    ends, files, patch, review_diff,
+};
 
 use crate::error::Result;
 use crate::folders::ProcessTable;
-use crate::git::diff::{self, FileChange};
-use crate::git::{LONG, git, head_commit, repo_info};
+use crate::git::diff::FileChange;
+use crate::git::{LONG, git, repo_info};
 use crate::terminal::{TerminalId, TerminalService};
 
 /// Untracked files larger than this are not read for a line count.
@@ -33,22 +43,54 @@ pub struct RepoGroup {
     pub files: Vec<ChangedFile>,
 }
 
+/// How long the repository of a folder is believed before git is asked again.
+const FOUND_FOR: Duration = Duration::from_secs(60);
+const MISSING_FOR: Duration = Duration::from_secs(10);
+
 /// Remembers, until Kiln quits, which repositories each Session worked in.
 #[derive(Debug, Default)]
 pub struct RepoTracker {
     repos: BTreeMap<TerminalId, BTreeSet<PathBuf>>,
     closed: BTreeSet<TerminalId>,
+    /// Folders already looked up, so the poll does not run git for each every time.
+    folders: HashMap<PathBuf, (Instant, Option<PathBuf>)>,
 }
 
 impl RepoTracker {
     /// Records that `session` worked in `folders`; those outside git are ignored.
     pub fn observe<P: AsRef<Path>>(&mut self, session: TerminalId, folders: &[P]) {
         for dir in folders {
-            // A git error (unreadable or untrusted repository) leaves the folder out.
-            if let Ok(Some(info)) = repo_info(dir.as_ref()) {
-                self.repos.entry(session).or_default().insert(info.toplevel);
+            if let Some(root) = self.root_of(dir.as_ref()) {
+                self.repos.entry(session).or_default().insert(root);
             }
         }
+    }
+
+    fn root_of(&mut self, dir: &Path) -> Option<PathBuf> {
+        if let Some((at, root)) = self.folders.get(dir) {
+            let keep = if root.is_some() {
+                FOUND_FOR
+            } else {
+                MISSING_FOR
+            };
+            if at.elapsed() < keep {
+                return root.clone();
+            }
+        }
+        // A git error (unreadable or untrusted repository) leaves the folder out.
+        let root = repo_info(dir).ok().flatten().map(|i| i.toplevel);
+        self.folders
+            .insert(dir.to_path_buf(), (Instant::now(), root.clone()));
+        root
+    }
+
+    /// The Sessions that worked in the repository at `root`, closed ones left out.
+    pub fn users(&self, root: &Path) -> Vec<TerminalId> {
+        self.repos
+            .iter()
+            .filter(|(id, roots)| !self.closed.contains(id) && roots.contains(root))
+            .map(|(id, _)| *id)
+            .collect()
     }
 
     /// The Session's terminal is gone: it is no longer listed, but still makes a repository
@@ -61,9 +103,15 @@ impl RepoTracker {
     /// Sessions also need [`hook_folders`](crate::folders::hook_folders) passed to
     /// [`observe`](Self::observe).
     pub fn refresh(&mut self, terminals: &TerminalService) {
-        let open: Vec<_> = terminals
-            .ids()
-            .into_iter()
+        self.refresh_only(terminals, &terminals.ids());
+    }
+
+    /// [`refresh`](Self::refresh) for the terminals in `ids`, which leaves out ones that are not
+    /// Sessions (a reviewer's).
+    pub fn refresh_only(&mut self, terminals: &TerminalService, ids: &[TerminalId]) {
+        let open: Vec<_> = ids
+            .iter()
+            .copied()
             .filter_map(|id| terminals.get(id))
             .collect();
         let gone: Vec<_> = self
@@ -132,65 +180,15 @@ fn lines(root: &Path, args: &[&str]) -> Result<Vec<String>> {
 /// The working tree of the repository at `root` against `HEAD`, staged and unstaged, untracked
 /// (not ignored) files included. Sorted by path.
 pub fn uncommitted(root: &Path) -> Result<Vec<ChangedFile>> {
-    let mut files = Vec::new();
-    let mut untracked: Vec<String> = Vec::new();
-    if head_commit(root).is_some() {
-        let run = |mode: &str| {
-            let args = ["diff", mode, "-M", "-z", "--no-ext-diff", "--no-textconv"];
-            git(root, args.into_iter().chain(["HEAD", "--"]), &[], LONG)
-        };
-        let status = diff::parse_status(&run("--name-status")?)?;
-        let counts: BTreeMap<_, _> = diff::parse_numstat(&run("--numstat")?)
-            .into_iter()
-            .collect();
-        files.extend(status.into_iter().map(|(status, old_path, path)| {
-            let (added, removed) = counts.get(&path).copied().unwrap_or((Some(0), Some(0)));
-            ChangedFile {
-                change: FileChange {
-                    path,
-                    old_path,
-                    status,
-                    added,
-                    removed,
-                },
-                untracked: false,
-            }
-        }));
-        untracked = lines(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-    } else {
-        // No commit yet: everything is new, staged or not.
-        let all = lines(
-            root,
-            &[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-        )?;
-        let staged: BTreeSet<_> = lines(root, &["ls-files", "-z", "--cached"])?
-            .into_iter()
-            .collect();
-        for path in all {
-            if staged.contains(&path) {
-                if root.join(&path).exists() {
-                    files.push(added_file(root, path, false));
-                }
-            } else {
-                untracked.push(path);
-            }
-        }
-    }
-    // A trailing `/` is a repository nested inside this one; it is its own group.
-    let untracked = untracked.into_iter().filter(|p| !p.ends_with('/'));
-    files.extend(untracked.map(|p| added_file(root, p, true)));
-    files.sort_by(|a, b| a.change.path.cmp(&b.change.path));
-    Ok(files)
+    files(root, &ends(root, None, &Selection::Uncommitted)?)
 }
 
-fn added_file(root: &Path, path: String, untracked: bool) -> ChangedFile {
-    let added = count_lines(&root.join(&path));
+/// An untracked file, with its line count when `count`.
+fn added_file(root: &Path, path: String, count: bool) -> ChangedFile {
+    let added = count
+        .then(|| read_text_file(&root.join(&path)))
+        .flatten()
+        .map(|t| t.lines().count() as u64);
     ChangedFile {
         change: FileChange {
             path,
@@ -199,13 +197,12 @@ fn added_file(root: &Path, path: String, untracked: bool) -> ChangedFile {
             added,
             removed: added.map(|_| 0),
         },
-        untracked,
+        untracked: true,
     }
 }
 
-/// Lines as git counts them; `None` for a binary, huge or unreadable file. Links are not
-/// followed.
-fn count_lines(path: &Path) -> Option<u64> {
+/// The text of a file; `None` for a binary, huge or unreadable one. Links are not followed.
+fn read_text_file(path: &Path) -> Option<String> {
     let meta = std::fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX_COUNTED {
         return None;
@@ -219,6 +216,5 @@ fn count_lines(path: &Path) -> Option<u64> {
     if bytes.iter().take(8000).any(|b| *b == 0) {
         return None;
     }
-    let newlines = bytes.iter().filter(|b| **b == b'\n').count() as u64;
-    Some(newlines + u64::from(bytes.last().is_some_and(|b| *b != b'\n')))
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
