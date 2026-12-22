@@ -27,6 +27,7 @@ mod settings_view;
 mod sidebar;
 mod smoke;
 mod terminal_area;
+mod terminal_header;
 mod terminal_view;
 mod terminal_window;
 mod ticker;
@@ -35,10 +36,9 @@ mod tickets_model;
 mod tokens;
 mod ui;
 mod webview;
+mod window_state;
 
-use gpui::{
-    App, AppContext, Bounds, KeyBinding, WindowBounds, WindowOptions, prelude::*, px, size,
-};
+use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions, prelude::*};
 use gpui_component::{Root, Theme};
 use gpui_platform::application;
 use kiln_core::Dirs;
@@ -133,14 +133,16 @@ fn main() {
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         init_app(cx);
-        let bounds = if scenario.is_some() {
-            smoke::window_bounds(&args)
+        // A smoke scenario has its own place on screen; the user's window is where it was.
+        let (bounds, display_id) = if scenario.is_some() {
+            (WindowBounds::Windowed(smoke::window_bounds(&args)), None)
         } else {
-            Bounds::centered(None, size(px(1100.0), px(760.0)), cx)
+            window_state::restore(&dirs, cx)
         };
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
+                display_id,
                 ..Default::default()
             },
             move |window, cx| {

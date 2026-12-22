@@ -162,8 +162,7 @@ impl Harness {
         self.view.clone().read_with(&self.cx, |v, _| v.screen())
     }
 
-    /// First run to the main screen over a new Workspace, with the start-up shell closed (its
-    /// output differs from run to run).
+    /// First run to the main screen over a new Workspace. No terminal is started.
     fn open_workspace(&mut self) -> Workspace {
         let folder = self.root.join("ws");
         fs::create_dir_all(&folder).expect("workspace folder");
@@ -172,18 +171,12 @@ impl Harness {
         self.update(|window, cx| {
             view.update(cx, |v, cx| v.workspace_opened(opened, window, cx));
         });
+        self.settle();
         let area = self
             .view
             .read_with(&self.cx, |v, _| v.terminals().cloned())
             .expect("terminal area");
-        self.wait_for("the start-up shell", |h| {
-            area.read_with(&h.cx, |a, _| a.summary().alive == 1)
-        });
-        self.cx
-            .update(|cx| area.update(cx, |a, cx| a.close_all(cx)));
-        self.wait_for("the shell to close", |h| {
-            area.read_with(&h.cx, |a, _| a.summary().terminals == 0)
-        });
+        assert_eq!(area.read_with(&self.cx, |a, _| a.summary().terminals), 0);
         ws
     }
 

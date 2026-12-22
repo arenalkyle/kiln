@@ -27,7 +27,6 @@ use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::Endpoint;
 use kiln_core::drift::resolve_card;
-use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
@@ -43,7 +42,7 @@ use kiln_core::terminal::{
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
-use kiln_core::ui_state::{load_open_tabs, save_open_tabs};
+use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -56,6 +55,7 @@ use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::session_bar::{Launch, Numbers, start_folder};
+use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
@@ -175,9 +175,6 @@ impl BrowserLink {
 
 /// Terminal IDs at or above this number belong to document tabs, which have no terminal.
 const DOC_TAB_BASE: u64 = 1 << 48;
-
-/// How long a git probe result is reused.
-const GIT_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl EventEmitter<AreaEvent> for TerminalArea {}
 
@@ -347,11 +344,10 @@ pub struct TerminalArea {
     next_doc: u64,
     /// Titles of the Tickets and External tickets that running Sessions are bound to.
     titles: HashMap<String, String>,
-    /// What git said about each running Session's `cwd`, and when.
-    git: HashMap<String, (GitInfo, Instant)>,
-    /// The Session whose chip is expanded, and whether its Working Doc exists.
-    expanded_chip: Option<String>,
-    expanded_has_doc: bool,
+    /// What the header above each terminal shows, as of the last header poll.
+    headers: HashMap<TerminalId, Header>,
+    /// Remembered Working Doc tabs not reopened because Tickets are off.
+    held_tabs: Vec<TabSpec>,
     subs: HashMap<TerminalId, Subscription>,
     /// Session browsers (ADR-0008) by terminal, and the screencast panels that are open.
     browsers: HashMap<TerminalId, BrowserLink>,
@@ -493,7 +489,6 @@ struct PollJob {
     dirs: Dirs,
     settings: Settings,
     live: HashSet<u64>,
-    git: HashMap<String, (GitInfo, Instant)>,
     /// Prune snapshots of Sessions older than this many days first (once per start).
     prune_days: Option<u32>,
     ticker: Arc<Mutex<TickerState>>,
@@ -506,7 +501,6 @@ struct PollResult {
     /// Tab titles by terminal number, for the Sessions of this process.
     labels: HashMap<u64, String>,
     titles: HashMap<String, String>,
-    git: HashMap<String, (GitInfo, Instant)>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
     deliveries: Vec<Delivery>,
@@ -560,24 +554,12 @@ impl PollJob {
                 titles.insert(title_key(id), title);
             }
         }
-        let now = Instant::now();
-        let mut git = self.git;
-        for s in &running {
-            let stale = git
-                .get(&s.cwd)
-                .is_none_or(|(_, at)| now.duration_since(*at) > GIT_TTL);
-            if stale {
-                git.insert(s.cwd.clone(), (probe(Path::new(&s.cwd)), now));
-            }
-        }
-        git.retain(|cwd, _| running.iter().any(|s| &s.cwd == cwd));
         Some(PollResult {
             cards,
             sessions,
             tickets_changed,
             labels,
             titles,
-            git,
             attention,
             usage,
             deliveries: DeliveryStore::for_dirs(&self.dirs)
@@ -591,7 +573,8 @@ impl PollJob {
 const DETACHED_SIZE: (f32, f32) = (800.0, 520.0);
 
 impl TerminalArea {
-    /// Creates the hub, reopens the remembered document and diff tabs and opens one shell tab.
+    /// Creates the hub and reopens the remembered document, diff and File tabs. No terminal is
+    /// started (15.2).
     /// Call [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
     pub fn new(
         dirs: &Dirs,
@@ -618,9 +601,8 @@ impl TerminalArea {
             unsaved: HashSet::new(),
             next_doc: 0,
             titles: HashMap::new(),
-            git: HashMap::new(),
-            expanded_chip: None,
-            expanded_has_doc: false,
+            headers: HashMap::new(),
+            held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
             browser_panels: HashMap::new(),
@@ -652,15 +634,78 @@ impl TerminalArea {
             drop_preview: None,
             _quit: quit,
         };
-        // Terminals and splits are never restored; only documents and diffs come back.
-        for spec in load_open_tabs(&this.dirs) {
+        // Terminals and splits are never restored; only documents, diffs and files come back.
+        let tickets = this.tickets_enabled();
+        let (open, held) = restorable_tabs(load_open_tabs(&this.dirs), tickets);
+        this.held_tabs = held;
+        for spec in open {
             if let Some(terminal) = this.spawn_terminal(&spec, cx) {
                 this.windows.add_tab(MAIN_WINDOW, Tab { terminal, spec });
             }
         }
-        this.new_tab(MAIN_WINDOW, cx);
         this.start_polling(cx);
+        this.start_headers(cx);
         this
+    }
+
+    /// Every [`HEADER_EVERY`]: reads each terminal's folder and branch off the UI thread.
+    fn start_headers(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut branches = Branches::new();
+            loop {
+                let kept = std::mem::take(&mut branches);
+                let Ok(job) = this.update(cx, |a, _| a.header_job(kept)) else {
+                    break;
+                };
+                if let Some(job) = job {
+                    let (headers, used) = cx
+                        .background_executor()
+                        .spawn(async move { job.run() })
+                        .await;
+                    branches = used;
+                    let applied = this.update(cx, |a, acx| {
+                        if a.headers != headers {
+                            a.headers = headers;
+                            acx.notify();
+                        }
+                    });
+                    if applied.is_err() {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(HEADER_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// `None` while there is no terminal to read.
+    fn header_job(&self, branches: Branches) -> Option<HeaderJob> {
+        let (ws, _) = self.context.as_ref()?;
+        let terminals: Vec<_> = self
+            .views
+            .keys()
+            .filter_map(|id| Some((*id, self.service.get(*id)?)))
+            .collect();
+        if terminals.is_empty() {
+            return None;
+        }
+        let docs = self
+            .chips()
+            .iter()
+            .filter_map(|c| Some((c.terminal, doc_target(&c.binding)?)))
+            .collect();
+        Some(HeaderJob {
+            ws: ws.clone(),
+            terminals,
+            docs,
+            branches,
+        })
+    }
+
+    /// The header of a terminal tab, once it was read.
+    pub fn header(&self, id: TerminalId) -> Option<&Header> {
+        self.headers.get(&id)
     }
 
     /// Every [`POLL_EVERY`]: reads new Session events (raising drift cards, ending stale
@@ -695,7 +740,6 @@ impl TerminalArea {
             dirs: self.dirs.clone(),
             settings,
             live: self.service.ids().iter().map(|t| t.0).collect(),
-            git: self.git.clone(),
             ticker: Arc::clone(&self.ticker),
         })
     }
@@ -733,14 +777,8 @@ impl TerminalArea {
             ) != (self.usage.total, self.usage.window, &self.usage.sessions);
         self.attention = result.attention;
         self.usage = result.usage;
-        changed |= result.titles != self.titles
-            || result.git.len() != self.git.len()
-            || result
-                .git
-                .iter()
-                .any(|(k, (g, _))| self.git.get(k).is_none_or(|(o, _)| o != g));
+        changed |= result.titles != self.titles;
         self.titles = result.titles;
-        self.git = result.git;
         for (terminal, label) in result.labels {
             let id = TerminalId(terminal);
             if let Some(current) = self.session_labels.get_mut(&id)
@@ -879,18 +917,12 @@ impl TerminalArea {
         let Some((ws, _)) = &self.context else {
             return Vec::new();
         };
-        let git: HashMap<String, GitInfo> = self
-            .git
-            .iter()
-            .map(|(k, (g, _))| (k.clone(), g.clone()))
-            .collect();
         let mut chips = chips::build(
             &self.sessions,
             &workspace_key_of(ws),
             std::process::id(),
             &self.windows,
             &self.titles,
-            &git,
         );
         if !self.tickets_enabled() {
             chips.iter_mut().for_each(Chip::hide_ticket);
@@ -924,42 +956,6 @@ impl TerminalArea {
     /// Writes `usage.json` when it has unsaved changes.
     fn save_usage(&self) {
         lock(&self.ticker).save(&self.dirs);
-    }
-
-    pub fn expanded_chip(&self) -> Option<&str> {
-        self.expanded_chip.as_deref()
-    }
-
-    /// Whether the expanded chip's Session has a Working Doc file or link now.
-    pub fn expanded_has_doc(&self) -> bool {
-        self.expanded_has_doc
-    }
-
-    pub fn toggle_chip(&mut self, session: &str, cx: &mut Context<Self>) {
-        if self.expanded_chip.as_deref() == Some(session) {
-            self.expanded_chip = None;
-        } else {
-            self.expanded_chip = Some(session.to_owned());
-            let target = self
-                .chips()
-                .into_iter()
-                .find(|c| c.session == session)
-                .and_then(|c| doc_target(&c.binding));
-            self.expanded_has_doc = target
-                .and_then(|t| self.working_doc(&t).ok().flatten())
-                .is_some_and(|d| match d {
-                    WorkingDoc::File { path, .. } => path.is_file(),
-                    WorkingDoc::Url(_) => true,
-                });
-        }
-        cx.notify();
-    }
-
-    /// Re-checks whether the expanded chip's Working Doc exists (after creating it).
-    pub fn refresh_expanded(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = self.expanded_chip.take() {
-            self.toggle_chip(&session, cx);
-        }
     }
 
     /// Shows `message` in the notice line.
@@ -1100,18 +1096,6 @@ impl TerminalArea {
         Ok(index.resolve(id).map_err(|e| e.to_string())?.path)
     }
 
-    /// The Working Doc of a Ticket or External ticket, if it has one now.
-    pub fn working_doc(&self, target: &DocTarget) -> Result<Option<WorkingDoc>, String> {
-        let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
-        match target {
-            DocTarget::Ticket(id) => {
-                let ticket = Ticket::read(&self.ticket_path(ws, id)?).map_err(|e| e.to_string())?;
-                Ok(workdoc::resolve_for_ticket(ws, &ticket))
-            }
-            DocTarget::External(id) => Ok(workdoc::resolve_for_external(ws, id)),
-        }
-    }
-
     /// Opens the Working Doc: markdown in a doc tab beside the terminals, HTML in the webview
     /// helper, a link in the system browser. With `create`, a missing doc is created first.
     pub fn open_working_doc(
@@ -1194,6 +1178,8 @@ impl TerminalArea {
             self.activate(id, cx);
             return Some(id);
         }
+        // Open again: from now on it is remembered as an open tab, and closing it forgets it.
+        self.held_tabs.retain(|t| t.doc.as_deref() != Some(path));
         let spec = TabSpec::document(path, title);
         self.open_tab(window, spec, cx)
     }
@@ -1528,6 +1514,7 @@ impl TerminalArea {
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
         self.numbers.remove(id);
+        self.headers.remove(&id);
         self.docs.remove(&id);
         self.diffs.remove(&id);
         self.files.remove(&id);
@@ -1547,7 +1534,7 @@ impl TerminalArea {
             .into_iter()
             .filter_map(|id| self.windows.tab(id))
             .map(|t| &t.spec);
-        if let Err(e) = save_open_tabs(&self.dirs, tabs) {
+        if let Err(e) = save_open_tabs(&self.dirs, tabs.chain(&self.held_tabs)) {
             self.notice = Some(format!("Could not save the open tabs: {e}"));
         }
     }
@@ -2020,9 +2007,14 @@ impl TerminalArea {
     /// Splits the focused pane with a new shell, started like any other: in the focused
     /// terminal's folder.
     pub fn split(&mut self, window: WindowId, axis: Axis, cx: &mut Context<Self>) {
-        let Some(pane) = self.windows.layout(window).map(Layout::focus) else {
+        let Some(layout) = self.windows.layout(window) else {
             return;
         };
+        // Nothing to split yet: the new shell fills the empty pane.
+        if layout.terminal_ids().is_empty() {
+            return self.new_tab(window, cx);
+        }
+        let pane = layout.focus();
         self.in_current_folder(window, cx, move |a, folder, cx| {
             let spec = TabSpec {
                 cwd: Some(folder),

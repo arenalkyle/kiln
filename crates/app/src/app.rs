@@ -4,14 +4,15 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Window, actions, deferred, div, prelude::*,
-    px,
+    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, deferred, div,
+    prelude::*, px,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
 use kiln_core::ui_state::{
-    DiffPanelState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, clamp_sidebar_width,
+    DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
+    clamp_sidebar_width,
 };
 use kiln_core::{Dirs, Settings, Workspace};
 
@@ -26,10 +27,13 @@ use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
 use crate::tokens::{space, text};
 use crate::ui::{paint_probe, screen};
+use crate::window_state;
 use kiln_core::windows::MAIN_WINDOW;
 
 actions!(kiln, [OpenSettings]);
 
+/// The window is written this long after it last moved or was resized.
+const WINDOW_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 /// Room a divider stretches into past its least or greatest width.
 const DIVIDER_STRETCH: f32 = 96.0;
 
@@ -61,12 +65,16 @@ pub struct AppView {
     diff_over: f32,
     diff_panel: Option<Entity<DiffSidebar>>,
     diff_sub: Option<Subscription>,
-    diff_state: DiffPanelState,
+    diff_state: DiffSidebarState,
     diff_drag: bool,
     brief: Option<Entity<BriefPanel>>,
     brief_sub: Option<Subscription>,
     area_sub: Option<Subscription>,
+    /// The main window as last seen, until it is written.
+    window_state: Option<WindowState>,
+    window_save: Task<()>,
     focus: FocusHandle,
+    _window_subs: [Subscription; 2],
     _subs: Vec<Subscription>,
 }
 
@@ -100,8 +108,15 @@ impl AppView {
         } else {
             ScreenKind::FirstRun
         };
+        let window_subs = [
+            cx.observe_window_bounds(window, Self::window_moved),
+            cx.on_app_quit(|this: &mut Self, _| {
+                this.save_window_state();
+                std::future::ready(())
+            }),
+        ];
         let sidebar_state = SidebarState::load(&dirs);
-        let diff_state = DiffPanelState::load(&dirs);
+        let diff_state = DiffSidebarState::load(&dirs);
         let mut this = Self {
             dirs,
             settings,
@@ -125,12 +140,31 @@ impl AppView {
             brief: None,
             brief_sub: None,
             area_sub: None,
+            window_state: None,
+            window_save: Task::ready(()),
             focus: cx.focus_handle(),
+            _window_subs: window_subs,
             _subs: vec![sub],
         };
         this.ensure_terminals(window, cx);
         this.ensure_sidebar(window, cx);
         this
+    }
+
+    fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_state = Some(window_state::current(window, cx));
+        // Replacing the task cancels the one waiting.
+        self.window_save = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(WINDOW_SAVE_AFTER).await;
+            let _ = this.update(cx, |this, _| this.save_window_state());
+        });
+    }
+
+    fn save_window_state(&mut self) {
+        if let Some(state) = self.window_state.take() {
+            // A convenience only: a failed write loses the remembered window.
+            let _ = state.save(&self.dirs);
+        }
     }
 
     /// Creates the terminal area once a Workspace is open; terminals outlive screen switches.

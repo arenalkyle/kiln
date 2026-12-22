@@ -1,9 +1,10 @@
 //! `ui.json`: small UI state kept in local app data (docs/FORMATS.md, "UI state file").
-//! The ticket sidebar's and the diff panel's width and collapsed flag, and the open document,
-//! diff and File tabs. Never holds anything that only lives here and matters: losing the file resets the
-//! panels to their defaults and opens no tabs.
+//! The main window's size and position, the ticket and diff sidebars' width and collapsed flag,
+//! and the open document, diff and File tabs. Never holds anything that only lives here and
+//! matters: losing the file resets the window and sidebars to their defaults and opens no tabs.
 
 use std::fs;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -12,11 +13,12 @@ use crate::error::{Error, Result};
 use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
-/// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs).
-pub const UI_STATE_VERSION: u64 = 4;
+/// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs,
+/// 5 renamed `diff_panel` to `diff_sidebar` and added the window).
+pub const UI_STATE_VERSION: u64 = 5;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
-pub const DIFF_PANEL_DEFAULT_WIDTH: f32 = 360.0;
+pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
 pub const SIDEBAR_MIN_WIDTH: f32 = 200.0;
 pub const SIDEBAR_MAX_WIDTH: f32 = 640.0;
 pub const SIDEBAR_DEFAULT_WIDTH: f32 = 300.0;
@@ -45,18 +47,18 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
     }
 }
 
-/// The right-hand diff panel: collapsed by default until the user opens it.
+/// The right-hand diff sidebar: collapsed by default until the user opens it.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DiffPanelState {
+pub struct DiffSidebarState {
     pub collapsed: bool,
     pub width: f32,
 }
 
-impl Default for DiffPanelState {
+impl Default for DiffSidebarState {
     fn default() -> Self {
         Self {
             collapsed: true,
-            width: DIFF_PANEL_DEFAULT_WIDTH,
+            width: DIFF_SIDEBAR_DEFAULT_WIDTH,
         }
     }
 }
@@ -64,11 +66,18 @@ impl Default for DiffPanelState {
 /// The parsed file when it is a readable version.
 fn read_doc(dirs: &Dirs) -> Option<Value> {
     let text = fs::read_to_string(dirs.ui_state_file()).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    let mut v: Value = serde_json::from_str(&text).ok()?;
     let version = v.get("version")?.as_u64()?;
-    (MIN_UI_STATE_VERSION..=UI_STATE_VERSION)
-        .contains(&version)
-        .then_some(v)
+    if !(MIN_UI_STATE_VERSION..=UI_STATE_VERSION).contains(&version) {
+        return None;
+    }
+    if version < 5
+        && let Some(map) = v.as_object_mut()
+        && let Some(diff) = map.remove("diff_panel")
+    {
+        map.insert("diff_sidebar".to_owned(), diff);
+    }
+    Some(v)
 }
 
 fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
@@ -105,6 +114,133 @@ fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()
         "width": f64::from(clamp_sidebar_width(width)),
     });
     write_key(dirs, key, value)
+}
+
+/// Smallest main window that is restored.
+pub const WINDOW_MIN_SIZE: (f32, f32) = (480.0, 320.0);
+/// Room kept above a moved window for its title bar.
+const TITLE_BAR: f32 = 32.0;
+/// A saved window with less than this showing on every display is centred instead.
+const VISIBLE_MIN: (f32, f32) = (100.0, 50.0);
+
+/// The main window as last seen: its restored (not maximised) bounds in GPUI's logical pixels,
+/// and the display they are on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+    /// GPUI's stable display ID; `None` where the platform has none.
+    pub display: Option<String>,
+}
+
+/// One connected display's usable area, in the same pixels as [`WindowState`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Display {
+    pub id: Option<String>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Display {
+    /// How much of `w` shows on this display.
+    fn overlap(&self, w: &WindowState) -> (f32, f32) {
+        let x = (w.x + w.width).min(self.x + self.width) - w.x.max(self.x);
+        let y = (w.y + w.height).min(self.y + self.height) - w.y.max(self.y);
+        (x.max(0.0), y.max(0.0))
+    }
+}
+
+impl WindowState {
+    pub fn load(dirs: &Dirs) -> Option<Self> {
+        let v = read_doc(dirs)?;
+        let w = v.get("window")?;
+        let n = |key: &str| {
+            let n = w.get(key)?.as_f64()? as f32;
+            n.is_finite().then_some(n)
+        };
+        Some(Self {
+            x: n("x")?,
+            y: n("y")?,
+            width: n("width")?,
+            height: n("height")?,
+            maximized: w.get("maximized").and_then(Value::as_bool).unwrap_or(false),
+            display: w.get("display").and_then(Value::as_str).map(str::to_owned),
+        })
+    }
+
+    pub fn save(&self, dirs: &Dirs) -> Result<()> {
+        let value = json!({
+            "x": f64::from(self.x),
+            "y": f64::from(self.y),
+            "width": f64::from(self.width),
+            "height": f64::from(self.height),
+            "maximized": self.maximized,
+            "display": self.display,
+        });
+        write_key(dirs, "window", value)
+    }
+
+    /// Makes the saved window safe to open on `displays` (the primary one first): on its own
+    /// display (else the one showing most of it), no larger than it and wholly inside it; centred
+    /// on the primary display when too little of it would show anywhere. Returns the window and
+    /// the index of its display (`None` when no display is known).
+    pub fn fit(&self, displays: &[Display]) -> (Self, Option<usize>) {
+        let mut out = self.clone();
+        out.width = out.width.max(WINDOW_MIN_SIZE.0);
+        out.height = out.height.max(WINDOW_MIN_SIZE.1);
+        let visible = |d: &Display| {
+            let (x, y) = d.overlap(&out);
+            x >= VISIBLE_MIN.0 && y >= VISIBLE_MIN.1
+        };
+        let area = |d: &Display| {
+            let (x, y) = d.overlap(&out);
+            x * y
+        };
+        let own = out
+            .display
+            .as_ref()
+            .and_then(|id| displays.iter().position(|d| d.id.as_ref() == Some(id)));
+        let found = own.filter(|i| visible(&displays[*i])).or_else(|| {
+            (0..displays.len())
+                .filter(|i| visible(&displays[*i]))
+                .max_by(|a, b| area(&displays[*a]).total_cmp(&area(&displays[*b])))
+        });
+        let Some(index) = found.or(own).or((!displays.is_empty()).then_some(0)) else {
+            return (out, None);
+        };
+        let d = &displays[index];
+        out.display = d.id.clone();
+        out.width = out.width.min(d.width);
+        out.height = out.height.min(d.height);
+        let inside = out.x >= d.x
+            && out.y >= d.y
+            && out.x + out.width <= d.x + d.width
+            && out.y + out.height <= d.y + d.height;
+        if found.is_none() {
+            out.x = d.x + (d.width - out.width) / 2.0;
+            out.y = d.y + (d.height - out.height) / 2.0;
+        } else if !inside {
+            out.height = out.height.min(d.height - TITLE_BAR);
+            out.x = out.x.min(d.x + d.width - out.width).max(d.x);
+            out.y = out.y.min(d.y + d.height - out.height).max(d.y + TITLE_BAR);
+        }
+        (out, Some(index))
+    }
+}
+
+/// Splits the remembered tabs into those to reopen now and those kept for later: with Tickets
+/// off, Working Doc tabs are held back (and stay remembered). Tabs whose file is gone are
+/// dropped.
+pub fn restorable_tabs(tabs: Vec<TabSpec>, tickets: bool) -> (Vec<TabSpec>, Vec<TabSpec>) {
+    let there = |p: Option<&Path>| p.is_none_or(Path::is_file);
+    tabs.into_iter()
+        .filter(|t| there(t.doc.as_deref()) && there(t.file.as_deref()))
+        .partition(|t| tickets || t.doc.is_none())
 }
 
 /// Only a document, diff or File tab is remembered: terminals are never restored.
@@ -146,15 +282,15 @@ impl SidebarState {
     }
 }
 
-impl DiffPanelState {
+impl DiffSidebarState {
     pub fn load(dirs: &Dirs) -> Self {
         let d = Self::default();
-        let (collapsed, width) = read_panel(dirs, "diff_panel", (d.collapsed, d.width));
+        let (collapsed, width) = read_panel(dirs, "diff_sidebar", (d.collapsed, d.width));
         Self { collapsed, width }
     }
 
     pub fn save(&self, dirs: &Dirs) -> Result<()> {
-        write_panel(dirs, "diff_panel", self.collapsed, self.width)
+        write_panel(dirs, "diff_sidebar", self.collapsed, self.width)
     }
 }
 
@@ -226,10 +362,10 @@ mod tests {
         let s = SidebarState::load(&d);
         assert!(s.collapsed);
         assert_eq!(s.width, 410.0);
-        // No diff panel in a version 1 file: its defaults (collapsed).
-        assert_eq!(DiffPanelState::load(&d), DiffPanelState::default());
-        assert!(DiffPanelState::default().collapsed);
-        DiffPanelState {
+        // No diff sidebar in a version 1 file: its defaults (collapsed).
+        assert_eq!(DiffSidebarState::load(&d), DiffSidebarState::default());
+        assert!(DiffSidebarState::default().collapsed);
+        DiffSidebarState {
             collapsed: false,
             width: 500.0,
         }
@@ -241,13 +377,13 @@ mod tests {
         // The sidebar entry survives the upgrade.
         assert_eq!(v["sidebar"]["width"], 410.0);
         assert_eq!(SidebarState::load(&d).width, 410.0);
-        let p = DiffPanelState::load(&d);
+        let p = DiffSidebarState::load(&d);
         assert!(!p.collapsed);
         assert_eq!(p.width, 500.0);
     }
 
     #[test]
-    fn diff_panel_width_is_clamped_and_saves_do_not_disturb_the_sidebar() {
+    fn diff_sidebar_width_is_clamped_and_saves_do_not_disturb_the_sidebar() {
         let (_t, d) = dirs();
         SidebarState {
             collapsed: false,
@@ -255,13 +391,13 @@ mod tests {
         }
         .save(&d)
         .unwrap();
-        DiffPanelState {
+        DiffSidebarState {
             collapsed: false,
             width: 9999.0,
         }
         .save(&d)
         .unwrap();
-        assert_eq!(DiffPanelState::load(&d).width, SIDEBAR_MAX_WIDTH);
+        assert_eq!(DiffSidebarState::load(&d).width, SIDEBAR_MAX_WIDTH);
         assert_eq!(SidebarState::load(&d).width, 250.0);
     }
 
@@ -289,5 +425,113 @@ mod tests {
         )
         .unwrap();
         assert_eq!(load_open_tabs(&d), [doc]);
+    }
+
+    #[test]
+    fn version_4_diff_panel_becomes_the_diff_sidebar() {
+        let (_t, d) = dirs();
+        fs::create_dir_all(d.data_dir()).unwrap();
+        fs::write(
+            d.ui_state_file(),
+            r#"{"version":4,"diff_panel":{"collapsed":false,"width":480}}"#,
+        )
+        .unwrap();
+        let s = DiffSidebarState::load(&d);
+        assert_eq!((s.collapsed, s.width), (false, 480.0));
+        // Any save upgrades the file and renames the key.
+        SidebarState::default().save(&d).unwrap();
+        let v: Value =
+            serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
+        assert_eq!(v["version"], 5);
+        assert!(v.get("diff_panel").is_none());
+        assert_eq!(v["diff_sidebar"]["width"], 480.0);
+        assert_eq!(DiffSidebarState::load(&d), s);
+    }
+
+    fn window(x: f32, y: f32, width: f32, height: f32) -> WindowState {
+        WindowState {
+            x,
+            y,
+            width,
+            height,
+            maximized: false,
+            display: None,
+        }
+    }
+
+    fn display(id: &str, x: f32, width: f32, height: f32) -> Display {
+        Display {
+            id: Some(id.into()),
+            x,
+            y: 0.0,
+            width,
+            height,
+        }
+    }
+
+    fn rect(w: &WindowState) -> (f32, f32, f32, f32) {
+        (w.x, w.y, w.width, w.height)
+    }
+
+    #[test]
+    fn window_round_trips() {
+        let (_t, d) = dirs();
+        assert_eq!(WindowState::load(&d), None);
+        let w = WindowState {
+            maximized: true,
+            display: Some("a".into()),
+            ..window(10.0, 40.0, 900.0, 600.0)
+        };
+        w.save(&d).unwrap();
+        assert_eq!(WindowState::load(&d), Some(w));
+    }
+
+    #[test]
+    fn a_window_that_fits_is_left_alone() {
+        let screens = [
+            display("a", 0.0, 1920.0, 1040.0),
+            display("b", 1920.0, 1280.0, 1000.0),
+        ];
+        let (w, at) = window(2000.0, 0.0, 900.0, 600.0).fit(&screens);
+        assert_eq!((rect(&w), at), ((2000.0, 0.0, 900.0, 600.0), Some(1)));
+        assert_eq!(w.display.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_window_partly_or_wholly_off_screen_is_brought_back() {
+        let screens = [display("a", 0.0, 1920.0, 1040.0)];
+        // Hanging off the right and bottom: moved inside.
+        let (w, _) = window(1500.0, 800.0, 900.0, 600.0).fit(&screens);
+        assert_eq!(rect(&w), (1020.0, 440.0, 900.0, 600.0));
+        // On an unplugged monitor: centred on the primary one.
+        let (w, at) = window(5000.0, 100.0, 900.0, 600.0).fit(&screens);
+        assert_eq!((rect(&w), at), ((510.0, 220.0, 900.0, 600.0), Some(0)));
+        // Larger than the display, and too small.
+        let (w, _) = window(-10.0, -10.0, 4000.0, 3000.0).fit(&screens);
+        assert_eq!(rect(&w), (0.0, 32.0, 1920.0, 1008.0));
+        let (w, _) = window(100.0, 100.0, 1.0, 1.0).fit(&screens);
+        assert_eq!((w.width, w.height), WINDOW_MIN_SIZE);
+        // No display is known: only the size is checked.
+        assert_eq!(window(5.0, 5.0, 900.0, 600.0).fit(&[]).1, None);
+    }
+
+    #[test]
+    fn missing_files_are_skipped_and_working_docs_wait_for_tickets() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("a.md");
+        fs::write(&file, "x").unwrap();
+        let doc = TabSpec::document(&file, "doc");
+        let code = TabSpec::file_tab(&file);
+        let tabs = vec![
+            doc.clone(),
+            code.clone(),
+            TabSpec::file_tab(t.path().join("gone.rs")),
+            TabSpec::document(t.path().join("gone.md"), "gone"),
+        ];
+        assert_eq!(
+            restorable_tabs(tabs.clone(), true),
+            (vec![doc.clone(), code.clone()], vec![])
+        );
+        assert_eq!(restorable_tabs(tabs, false), (vec![code], vec![doc]));
     }
 }

@@ -13,7 +13,7 @@ use gpui::{
     SharedString, Subscription, Window, canvas, deferred, div, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, DropZone, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
@@ -26,13 +26,14 @@ use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
-use crate::motion::{IconSwap, expand, wipe_in};
+use crate::motion::wipe_in;
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
     PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target, drag_source,
 };
+use crate::terminal_header::{Header, short_folder};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -85,8 +86,7 @@ struct Snap {
     browsers: HashSet<TerminalId>,
     panels: HashMap<TerminalId, Entity<BrowserPanel>>,
     chips: Vec<Chip>,
-    expanded: Option<String>,
-    expanded_has_doc: bool,
+    headers: HashMap<TerminalId, Header>,
     focused_window: bool,
     /// The pane and zone a dragged tab would land in.
     drop: Option<(PaneId, DropZone)>,
@@ -109,8 +109,6 @@ pub struct TerminalWindow {
     pane_bounds: PaneBounds,
     /// The tab being dragged out of or within this window.
     dragging: Option<TerminalId>,
-    /// The chip whose details were open last: they stay drawn while they collapse.
-    last_expanded: Option<String>,
     /// The panel, what had the keyboard before it, and its events.
     quick_open: Option<(Entity<QuickOpenPanel>, Option<FocusHandle>, Subscription)>,
     _subs: Vec<Subscription>,
@@ -146,7 +144,6 @@ impl TerminalWindow {
             focus: cx.focus_handle(),
             drag: None,
             split_bounds: Rc::default(),
-            last_expanded: None,
             quick_open: None,
             _subs: subs,
         }
@@ -264,6 +261,7 @@ impl TerminalWindow {
         let mut files = HashMap::new();
         let mut browsers = HashSet::new();
         let mut panels = HashMap::new();
+        let mut headers = HashMap::new();
         for t in layout.terminal_ids() {
             if a.has_browser(t) {
                 browsers.insert(t);
@@ -276,6 +274,12 @@ impl TerminalWindow {
             }
             if let Some(v) = a.view(t) {
                 views.insert(t, v.clone());
+                // Until the first poll, the folder the shell was started in.
+                let header = a.header(t).cloned().unwrap_or_else(|| Header {
+                    folder: v.read(cx).handle().spec().cwd.clone(),
+                    ..Header::default()
+                });
+                headers.insert(t, header);
             }
             if let Some(d) = a.doc_view(t) {
                 docs.insert(t, d.clone());
@@ -302,8 +306,7 @@ impl TerminalWindow {
             cards: a.cards().to_vec(),
             cards_open: a.cards_open(),
             chips: a.chips(),
-            expanded: a.expanded_chip().map(str::to_owned),
-            expanded_has_doc: a.expanded_has_doc(),
+            headers,
             notice: a.notice().map(str::to_string),
             layout,
             labels,
@@ -417,178 +420,87 @@ impl TerminalWindow {
         bar.into_any_element()
     }
 
-    /// The header bar: one chip per running Session, and the expanded chip's details.
-    fn render_chips(
-        &mut self,
-        snap: &Snap,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if snap.chips.is_empty() {
-            return None;
-        }
+    /// The small header above a terminal: its Session number, folder and branch and, for a
+    /// Ticket Session while Tickets are on, the Ticket and its Working Doc.
+    fn render_header(&self, snap: &Snap, id: TerminalId, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let mut row = div().flex().flex_wrap().items_center().gap(space::XS);
-        for chip in &snap.chips {
-            row = row.child(self.render_chip(chip, snap.expanded.as_deref(), &theme));
-        }
-        let mut bar = div()
-            .id("header-chips")
+        let header = snap.headers.get(&id).cloned().unwrap_or_default();
+        let chip = snap.chips.iter().find(|c| c.terminal == id);
+        let folder = header
+            .folder
+            .as_deref()
+            .map(|f| short_folder(f, std::env::home_dir().as_deref()));
+        let mut row = div()
+            .id(SharedString::from(format!("header-{}", id.0)))
             .flex()
             .flex_none()
-            .flex_col()
+            .items_center()
+            .gap(space::SM)
+            .h(HIT_TARGET)
             .px(space::SM)
-            .py(space::XS)
+            .overflow_hidden()
             .border_b_1()
             .border_color(theme.border)
-            .child(row);
-        if snap.expanded.is_some() {
-            self.last_expanded.clone_from(&snap.expanded);
-        }
-        let shown = snap
-            .chips
-            .iter()
-            .find(|c| Some(c.session.as_str()) == self.last_expanded.as_deref());
-        // Rendered even while nothing is open, so that the first expansion animates too.
-        let details = match shown {
-            Some(chip) => self.render_chip_details(chip, snap.expanded_has_doc, cx),
-            None => div().into_any_element(),
-        };
-        let open = snap.expanded.is_some() && shown.is_some();
-        bar = bar.child(expand("chip-details", open, details, window, cx));
-        Some(bar.into_any_element())
-    }
-
-    fn render_chip(
-        &self,
-        chip: &Chip,
-        expanded: Option<&str>,
-        theme: &gpui_component::Theme,
-    ) -> AnyElement {
-        let open = expanded == Some(chip.session.as_str());
-        let (focus, toggle) = (self.area.clone(), self.area.clone());
-        let (c, session) = (chip.clone(), chip.session.clone());
-        let hover = theme.border;
-        div()
-            .id(SharedString::from(format!("chip-{}", chip.session)))
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .pl(space::SM)
-            .h(HIT_TARGET)
-            .rounded(radius::MD)
-            .border_1()
-            .border_color(if open { theme.primary } else { theme.border })
-            .bg(theme.secondary)
             .text_size(text::SMALL)
-            .cursor_pointer()
-            .hover(move |d| d.bg(hover))
-            .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                focus.update(cx, |a, acx| a.focus_chip(&c, acx));
-            })
-            .child(
+            .text_color(theme.muted_foreground)
+            .children(snap.numbers.get(&id).map(|n| {
+                div()
+                    .flex_none()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child(n.to_string())
+            }))
+            .children(chip.map(|c| {
                 div()
                     .flex_none()
                     .size(space::SM)
                     .rounded_full()
-                    .bg(match chip.state {
+                    .bg(match c.state {
                         SessionState::Running => theme.success,
                         SessionState::Starting => theme.warning,
                         SessionState::Ended => theme.muted_foreground,
-                    }),
-            )
-            .child(
+                    })
+            }))
+            .children(folder.map(|f| div().min_w_0().truncate().child(f)))
+            .children(header.branch.map(|b| {
                 div()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(chip.label.clone()),
-            )
-            .when(!chip.title.is_empty(), |d| {
-                d.child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child(chip.title.clone()),
-                )
-            })
-            .child(
-                hit_box()
-                    .id(SharedString::from(format!("chip-more-{}", chip.session)))
-                    .rounded(radius::SM)
-                    .hover(move |d| d.bg(hover))
-                    .child(
-                        IconSwap::new(
-                            SharedString::from(format!("chip-icon-{}", chip.session)),
-                            if open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                        )
-                        .color(theme.muted_foreground),
-                    )
-                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                        toggle.update(cx, |a, acx| a.toggle_chip(&session, acx));
-                        cx.stop_propagation();
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn render_chip_details(
-        &self,
-        chip: &Chip,
-        has_doc: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let mut facts = vec![format!("state: {}", chip.state.as_str())];
-        facts.extend(chip.repo.as_ref().map(|r| format!("repo: {r}")));
-        facts.extend(chip.worktree.as_ref().map(|w| format!("worktree: {w}")));
-        facts.extend(chip.branch.as_ref().map(|b| format!("branch: {b}")));
-        let mut buttons = div().flex().flex_wrap().items_center().gap(space::XS);
-        if let Some(target) = doc_target(&chip.binding) {
-            let label = if has_doc {
-                "Working Doc"
-            } else {
-                "Create Working Doc"
-            };
-            buttons = buttons.child(
-                Button::new("chip-working-doc")
-                    .small()
-                    .label(label)
-                    .on_click(self.on::<ClickEvent>(move |a, w, acx| {
-                        if let Err(e) = a.open_working_doc(w, &target, true, acx) {
-                            a.set_notice(format!("Working Doc: {e}"), acx);
-                        } else {
-                            a.refresh_expanded(acx);
-                        }
-                    })),
-            );
-        }
+                    .min_w_0()
+                    .max_w(px(220.0))
+                    .truncate()
+                    .child(format!("\u{2387} {b}"))
+            }))
+            .child(div().flex_1());
+        // With Tickets off every chip reads as Scratch: nothing below shows.
+        let Some((chip, target)) = chip.and_then(|c| Some((c, doc_target(&c.binding)?))) else {
+            return row.into_any_element();
+        };
+        let name = if chip.title.is_empty() {
+            chip.label.clone()
+        } else {
+            format!("{}  {}", chip.label, chip.title)
+        };
+        let ticket = Button::new(SharedString::from(format!("header-ticket-{}", id.0)))
+            .ghost()
+            .small()
+            .label(name);
         match &chip.binding {
-            Binding::Ticket(id) => {
-                let id = id.clone();
-                buttons = buttons.child(
-                    Button::new("chip-open-ticket")
-                        .small()
-                        .label("Open ticket")
-                        .on_click(self.on::<ClickEvent>(move |a, _, acx| a.open_ticket(&id, acx))),
-                );
+            Binding::Ticket(ticket_id) => {
+                let ticket_id = ticket_id.clone();
+                row = row.child(ticket.on_click(
+                    self.on::<ClickEvent>(move |a, _, acx| a.open_ticket(&ticket_id, acx)),
+                ));
             }
-            Binding::External { id, url } => {
-                let (stub_id, stub_url, link) = (id.clone(), url.clone(), url.clone());
-                buttons = buttons.child(
-                    Button::new("chip-open-stub")
-                        .small()
-                        .label("Open stub")
-                        .on_click(self.on::<ClickEvent>(move |a, _, acx| {
-                            if let Err(e) = a.open_external_stub(&stub_id, &stub_url) {
-                                a.set_notice(format!("Stub: {e}"), acx);
-                            }
-                        })),
-                );
+            Binding::External { id: external, url } => {
+                let (stub_id, stub_url, link) = (external.clone(), url.clone(), url.clone());
+                row = row.child(ticket.on_click(self.on::<ClickEvent>(move |a, _, acx| {
+                    if let Err(e) = a.open_external_stub(&stub_id, &stub_url) {
+                        a.set_notice(format!("Stub: {e}"), acx);
+                    }
+                })));
                 if crate::markdown::safe_url(&link) {
-                    buttons = buttons.child(
-                        Button::new("chip-open-link")
+                    row = row.child(
+                        Button::new(SharedString::from(format!("header-link-{}", id.0)))
+                            .ghost()
                             .small()
                             .label("Open link")
                             .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
@@ -597,20 +509,23 @@ impl TerminalWindow {
             }
             Binding::Scratch => {}
         }
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(space::MD)
-            .pt(space::XS)
-            .child(
-                div()
-                    .text_size(text::SMALL)
-                    .text_color(theme.muted_foreground)
-                    .child(facts.join("  |  ")),
-            )
-            .child(buttons)
-            .into_any_element()
+        let label = if header.has_doc {
+            "Working Doc"
+        } else {
+            "Create Working Doc"
+        };
+        row.child(
+            Button::new(SharedString::from(format!("header-doc-{}", id.0)))
+                .ghost()
+                .small()
+                .label(label)
+                .on_click(self.on::<ClickEvent>(move |a, w, acx| {
+                    if let Err(e) = a.open_working_doc(w, &target, true, acx) {
+                        a.set_notice(format!("Working Doc: {e}"), acx);
+                    }
+                })),
+        )
+        .into_any_element()
     }
 
     fn render_node(
@@ -707,6 +622,12 @@ impl TerminalWindow {
             bar = bar.child(self.render_tab(pane_id, terminal, number, label, active, &theme));
         }
         let active = pane.active_tab().map(|t| t.terminal);
+        // Only the very first pane of an empty window says how to start.
+        let empty = if snap.layout.terminal_ids().is_empty() {
+            "No terminals yet. Start Claude or a Shell from the bar on the left."
+        } else {
+            "No terminals in this pane"
+        };
         if let Some(t) = active.filter(|t| snap.browsers.contains(t)) {
             let area = self.area.clone();
             bar = bar.child(
@@ -766,8 +687,11 @@ impl TerminalWindow {
                 .justify_center()
                 .text_size(text::BODY)
                 .text_color(theme.muted_foreground)
-                .child("No terminals in this pane"),
+                .child(empty),
         };
+        let header = active
+            .filter(|t| snap.views.contains_key(t))
+            .map(|t| self.render_header(snap, t, cx));
         let wid = self.id;
         let area = self.area.clone();
         let bounds = self.pane_bounds.clone();
@@ -828,7 +752,10 @@ impl TerminalWindow {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(body)
+                    .flex()
+                    .flex_col()
+                    .children(header)
+                    .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
             )
             .into_any_element()
@@ -922,6 +849,11 @@ impl Focusable for TerminalWindow {
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.snapshot(cx);
+        // With no terminal to take the keyboard (none at launch), the window's keys still work.
+        // A terminal or file that wants it takes it when it renders, after this.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         let toolbar = self.render_toolbar(&snap, cx);
         let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), cx);
         let mut col = div()
@@ -996,7 +928,6 @@ impl Render for TerminalWindow {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(toolbar)
-            .children(self.render_chips(&snap, window, cx))
             .child(div().flex_1().min_h_0().child(tree))
             .child(self.ticker.clone());
         if let Some(n) = &snap.notice {

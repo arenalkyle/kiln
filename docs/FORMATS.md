@@ -494,9 +494,10 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ```json
 {
-  "version": 4,
+  "version": 5,
+  "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
-  "diff_panel": { "collapsed": true, "width": 360.0 },
+  "diff_sidebar": { "collapsed": true, "width": 360.0 },
   "tabs": [
     { "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" },
     { "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } },
@@ -505,11 +506,12 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 }
 ```
 
-- `version`: format version, currently `4` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs). Version `1` to `3` files are still read (missing entries have their defaults) and are written back as version `4` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `window`: the main window when last moved or resized: its restored (not maximised) bounds in logical pixels, whether it was maximised, and the stable ID of its display (`null` where there is none). Absent: 1100 by 760, centred. At start it is kept to its display (else the one showing most of it): no larger than it, wholly inside it, at least 480 by 320; a window that would barely show anywhere is centred on the primary display. Full screen is not restored, and Wayland ignores the position.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
-- `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.
-- `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
+- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp.
+- `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Usage file
 

@@ -531,3 +531,11 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 4. **File tabs.** Repeat 1 to 3 with a File, document and diff tab; unsaved edits survive the moves.
 5. **Cancel.** Release a tab over the sidebar or the Session bar. Pass: nothing changes and no highlight stays.
 6. **Displays.** With two displays at different scales (Windows) and on macOS and X11, repeat 3 across displays. On Wayland, pass: release outside opens a new window; closing it re-docks.
+
+## 15.2 Launch and terminal header
+
+1. **Empty launch.** Quit with terminals open and start again. Pass: the last Workspace, no terminal, an empty pane that says how to start; `Ctrl+Shift+T` (`Cmd+T`) starts a shell without clicking first.
+2. **Window.** Move and resize the window, restart: same size and place. Maximise, restart: maximised, and restoring gives the earlier size. Repeat on a second display, then unplug it and start. Pass: the window opens wholly visible on the remaining display. Check mixed scales on Windows and a second display on macOS; on Wayland only the size returns.
+3. **Sidebars and tabs.** Open both sidebars, set widths, open a File tab and (Tickets on) a Working Doc, restart. Pass: all return. Delete the file behind a tab, restart: that tab is absent.
+4. **Header.** `cd` into another repository and switch branch in PowerShell, cmd, bash and zsh. Pass: folder and branch follow within a few seconds; long paths are shortened and the header stays one line in a narrow split. With Tickets off there is no Ticket or Working Doc.
+5. **Drag with header.** Drag tabs onto the header and the edges. Pass: the drop highlight and splits behave as in 15.1.

@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use kiln_core::gitinfo::GitInfo;
 use kiln_core::session::{Binding, SessionRecord, SessionState};
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{WindowId, Windows};
@@ -22,9 +21,6 @@ pub struct Chip {
     /// Short ticket title (empty for Scratch or when unknown).
     pub title: String,
     pub state: SessionState,
-    pub repo: Option<String>,
-    pub worktree: Option<String>,
-    pub branch: Option<String>,
 }
 
 /// The binding the UI shows: with Tickets off every Session looks like a Scratch one.
@@ -62,14 +58,13 @@ pub fn title_key(id: &str) -> String {
 
 /// Chips for the Sessions of workspace `ws_key` that are not ended and whose terminal lives in
 /// this process (`own_pid`) and in one of `windows`; oldest first. `titles` maps
-/// [`title_key`] to a title and `git` maps a Session's `cwd` to what git said about it.
+/// [`title_key`] to a title.
 pub fn build(
     sessions: &[SessionRecord],
     ws_key: &str,
     own_pid: u32,
     windows: &Windows,
     titles: &HashMap<String, String>,
-    git: &HashMap<String, GitInfo>,
 ) -> Vec<Chip> {
     let mut chips: Vec<Chip> = sessions
         .iter()
@@ -78,7 +73,6 @@ pub fn build(
         .filter_map(|s| {
             let terminal = TerminalId(s.terminal?);
             let window = windows.window_of(terminal)?;
-            let info = git.get(&s.cwd).cloned().unwrap_or_default();
             let title = s
                 .binding
                 .id()
@@ -93,9 +87,6 @@ pub fn build(
                 label: s.binding.label(),
                 title,
                 state: s.state,
-                repo: info.repo,
-                worktree: info.worktree,
-                branch: s.branch.clone().or(info.branch),
             })
         })
         .collect();
@@ -205,15 +196,7 @@ mod tests {
             ),
             (title_key("ux-12"), "Login".to_owned()),
         ]);
-        let git = HashMap::from([(
-            "/w/repo".to_owned(),
-            GitInfo {
-                repo: Some("repo".into()),
-                branch: Some("main".into()),
-                worktree: Some("wt".into()),
-            },
-        )]);
-        let chips = build(&sessions, "ws", 7, &windows, &titles, &git);
+        let chips = build(&sessions, "ws", 7, &windows, &titles);
         let got: Vec<(&str, &str, &str)> = chips
             .iter()
             .map(|c| (c.session.as_str(), c.label.as_str(), c.title.as_str()))
@@ -226,27 +209,15 @@ mod tests {
                 ("c", "kiln-2", "Fix the parser properly\u{2026}")
             ]
         );
-        assert_eq!(chips[0].repo.as_deref(), Some("repo"));
-        assert_eq!(chips[0].worktree.as_deref(), Some("wt"));
-        assert_eq!(chips[0].branch.as_deref(), Some("main"));
     }
 
     #[test]
-    fn scratch_chip_and_recorded_branch_wins() {
+    fn a_scratch_chip() {
         let windows = windows_with(&[1]);
-        let mut s = record("a", Binding::Scratch, Some(1), SessionState::Running);
-        s.branch = Some("ux-1-fix".into());
-        let git = HashMap::from([(
-            "/w/repo".to_owned(),
-            GitInfo {
-                branch: Some("other".into()),
-                ..GitInfo::default()
-            },
-        )]);
-        let chips = build(&[s], "ws", 7, &windows, &HashMap::new(), &git);
+        let s = record("a", Binding::Scratch, Some(1), SessionState::Running);
+        let chips = build(&[s], "ws", 7, &windows, &HashMap::new());
         assert_eq!(chips[0].label, "Scratch");
         assert_eq!(chips[0].title, "");
-        assert_eq!(chips[0].branch.as_deref(), Some("ux-1-fix"));
         assert_eq!(chips[0].window, kiln_core::windows::MAIN_WINDOW);
     }
 }
