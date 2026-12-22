@@ -24,6 +24,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Both already in the dependency tree: the Script card digest and the machine tag (11.2).
 sha2 = "0.11"
 gethostname = "1.1"
+# Another process's current folder on Windows, macOS and Linux without unsafe code (17.1); this
+# version is already in the dependency tree.
+sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }
 yaml-rust2 = "0.13.2"
 # CDP is WebSocket-only (12.2 screencast); client and the test fake, no TLS (loopback).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
