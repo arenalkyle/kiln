@@ -6,6 +6,8 @@
 //! - Windows: no headless renderer in `gpui_platform`. The wgpu one is used when the machine
 //!   has Vulkan or GL, only to write PNGs; its output depends on the GPU, so nothing is compared.
 //!
+//! Views whose baselines are not committed yet are only written (`e2e/shots.rs`).
+//!
 //! PNGs of the last run are in `target/e2e/out/`. `KILN_E2E_BLESS=1` writes the baselines
 //! (refused when `CI` is set). `--smoke` stays: it is the only check of real windows.
 
@@ -26,6 +28,8 @@ use kiln_core::ticket::{Priority, Ticket};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
+
+mod shots;
 
 /// Real time a condition may take (watcher threads and shells are real).
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -212,6 +216,16 @@ impl Harness {
 
     /// Writes `target/e2e/out/<name>.png` and, off Windows, compares it with the baseline.
     fn screenshot(&mut self, name: &str) {
+        self.capture(name, false);
+    }
+
+    /// [`Harness::screenshot`] for a view whose baseline may not be committed yet: without one
+    /// the PNG is only written, for review. Once it is there it is compared like any other.
+    fn screenshot_pending(&mut self, name: &str) {
+        self.capture(name, true);
+    }
+
+    fn capture(&mut self, name: &str, pending: bool) {
         self.update(|window, cx| {
             window.blur(cx);
             window.refresh();
@@ -230,7 +244,8 @@ impl Harness {
         self.settle();
         let second = self.cx.capture_screenshot(self.window).expect("screenshot");
         assert!(first == second, "{name}: two captures of one frame differ");
-        self.mismatches.extend(check_image(name, &first).err());
+        self.mismatches
+            .extend(check_image(name, &first, pending).err());
     }
 
     /// Every test that takes screenshots ends with this.
@@ -249,7 +264,7 @@ impl Drop for Harness {
     }
 }
 
-fn check_image(name: &str, image: &RgbaImage) -> Result<(), String> {
+fn check_image(name: &str, image: &RgbaImage, pending: bool) -> Result<(), String> {
     let file = format!("{name}.png");
     let out = Path::new("../../target/e2e/out");
     fs::create_dir_all(out).expect("output dir");
@@ -266,6 +281,13 @@ fn check_image(name: &str, image: &RgbaImage) -> Result<(), String> {
         );
         fs::create_dir_all(&dir).expect("baseline dir");
         image.save(&baseline).expect("save baseline");
+        return Ok(());
+    }
+    if pending && !baseline.exists() {
+        println!(
+            "no baseline {} yet; review target/e2e/out/{file}",
+            baseline.display()
+        );
         return Ok(());
     }
     let expected = image::open(&baseline)
