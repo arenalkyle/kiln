@@ -20,8 +20,8 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 ## Cards, diffs, review
 
 - The strip along the window shows what needs you and what is running; click a badge to open its cards.
-- **Diff** shows what a Session or a Ticket changed, from git snapshots, and which files the agent read and ran.
-- **Review** there runs a Reviewer CLI (Codex or Copilot, chosen in Settings) and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
+- **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
+- With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
 ## Catch up
@@ -76,7 +76,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, revi
 | Detach / re-dock tab | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
 | Ticket sidebar | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
-| Diff panel | `Ctrl+Shift+G` | `Cmd+Shift+G` |
+| Diff sidebar | `Ctrl+Shift+G` | `Cmd+Shift+G` |
 
 ## The `kiln` command
 

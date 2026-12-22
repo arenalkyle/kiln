@@ -16,6 +16,14 @@ pub(super) async fn diff_and_review(
     let ticket =
         create_ticket(&ws, "Smoke git ticket", None).unwrap_or_else(|e| fail(&e.to_string()));
     let settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    // A branch with one commit, so the sidebar has a commit list.
+    let branched = git::git_ok(&repo, &["checkout", "-q", "-b", "smoke-work"])
+        && fs::write(repo.join("committed.txt"), "on the branch\n").is_ok()
+        && git::git_ok(&repo, &["add", "-A"])
+        && git::git_ok(&repo, &["commit", "-q", "-m", "branch work"]);
+    if !branched {
+        fail("could not prepare the branch of the smoke repository");
+    }
     area.update(cx, |a, _| a.set_cwd(repo));
     let mut index = Index::open(&ws, &env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     let tid = ticket.id.to_string();
@@ -23,10 +31,10 @@ pub(super) async fn diff_and_review(
     area.update(cx, |a, _| a.set_cwd(ws_root.to_path_buf()));
 }
 
-/// Step 11, diff panel and file activity (7.2): a Ticket Session whose fake agent reads a.txt,
-/// edits b.txt, writes a new c.txt and searches. After it ends the panel's activity shows all
-/// four, the diff list shows the edit and the new file, a diff tab for b.txt holds one hunk with
-/// the edit, and that tab is remembered.
+/// Step 11, diff sidebar (17.2): a Ticket Session whose fake agent edits b.txt and writes a new
+/// c.txt in a repository. The sidebar lists that repository with both files, the branch's commit
+/// can be selected, unfolding b.txt shows the edit in place and "open as tab" opens a diff tab
+/// that is remembered.
 pub(super) async fn diff_panel_step(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -36,11 +44,9 @@ pub(super) async fn diff_panel_step(
     settings: &Settings,
     tid: &str,
 ) {
-    use crate::diff_panel::{PanelTab, Sel, Subject};
     use crate::diff_view::ViewState;
-    use kiln_core::activity::ActivityKind;
-    use kiln_core::git::patch::LineKind;
-    use kiln_core::layout::DiffTarget;
+    use kiln_core::git::patch::{FilePatch, LineKind};
+    use kiln_core::repos::Selection;
 
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let mut settings = settings.clone();
@@ -59,128 +65,113 @@ pub(super) async fn diff_panel_step(
     })
     .await;
 
-    // Open the panel on the Ticket and select that Session.
     view.update(cx, |v, vcx| v.set_diff_panel_collapsed(false, vcx));
     let panel = view
         .read_with(cx, |v, _| v.diff_panel().cloned())
-        .unwrap_or_else(|| fail("diff panel missing"));
-    let (sid, ticket) = (id.clone(), tid.to_owned());
-    panel.update(cx, |p, pcx| {
-        p.pin(Subject::Ticket(ticket), Some(sid), pcx);
-        p.set_tab(PanelTab::Files, pcx);
-    });
-    wait_for(cx, "the panel to list the Session", |cx| {
+        .unwrap_or_else(|| fail("diff sidebar missing"));
+    let listed = |cx: &mut AsyncWindowContext| -> Vec<(String, Option<u64>, Option<u64>)> {
         panel.read_with(cx, |p, _| {
-            p.overview().sessions.iter().any(|r| r.record.id == id)
+            p.repos()
+                .iter()
+                .filter(|r| r.root.ends_with("smoke-repo"))
+                .flat_map(|r| &r.files)
+                .map(|f| {
+                    let c = &f.change;
+                    (c.path.clone(), c.added, c.removed)
+                })
+                .collect()
         })
-    })
-    .await;
-    panel.update(cx, |p, pcx| p.select(Sel::Session(id.clone()), pcx));
-    wait_for(cx, "the panel's activity", |cx| {
-        panel.read_with(cx, |p, _| {
-            p.selected() == Some(&Sel::Session(id.clone()))
-                && !p.is_loading()
-                && !p.activity().is_empty()
-        })
-    })
-    .await;
-    let got: Vec<(ActivityKind, String)> = panel.read_with(cx, |p, _| {
-        p.activity()
-            .iter()
-            .map(|e| {
-                let what = e
-                    .path
-                    .clone()
-                    .or_else(|| e.detail.clone())
-                    .unwrap_or_default();
-                (e.kind, what)
-            })
-            .collect()
-    });
-    let want = [
-        (ActivityKind::Read, "a.txt"),
-        (ActivityKind::Edited, "b.txt"),
-        (ActivityKind::Created, "c.txt"),
-        (ActivityKind::Searched, "needle"),
+    };
+    let uncommitted = [
+        ("b.txt".to_owned(), Some(1), Some(0)),
+        ("c.txt".to_owned(), Some(1), Some(0)),
     ];
-    if got.len() != want.len() || got.iter().zip(want).any(|(g, w)| g.0 != w.0 || g.1 != w.1) {
-        fail(&format!("unexpected file activity: {got:?}"));
-    }
-    let (line, touched) = panel.read_with(cx, |p, _| {
-        (
-            p.session_lines().into_iter().find(|l| l.id == id),
-            p.file_activity().len(),
-        )
-    });
-    if line.map(|l| l.files) != Some("2 files".to_owned()) || touched != 3 {
-        fail(&format!(
-            "unexpected panel summary: {touched} files touched"
-        ));
-    }
-    println!(
-        "smoke: activity view-model shows Read a.txt, Edited b.txt, Created c.txt, Searched: {got:?}"
-    );
-    let changed: Vec<String> = panel.update(cx, |p, pcx| {
-        p.set_tab(PanelTab::Diff, pcx);
-        p.rows()
+    wait_for(cx, "the sidebar to list the repository's changes", |cx| {
+        listed(cx) == uncommitted
+    })
+    .await;
+    let (root, commits) = panel.read_with(cx, |p, _| {
+        let r = p
+            .repos()
             .iter()
-            .filter_map(|r| match r {
-                crate::diff_panel::ListRow::Change { change, .. } => Some(change.path.clone()),
-                _ => None,
-            })
-            .collect()
+            .find(|r| r.root.ends_with("smoke-repo"))
+            .unwrap_or_else(|| fail("the repository is gone from the sidebar"));
+        (r.root.clone(), r.commits.clone())
     });
-    if changed != ["b.txt", "c.txt"] {
-        fail(&format!("unexpected diff list in the panel: {changed:?}"));
-    }
+    let [commit] = commits.as_slice() else {
+        fail(&format!("expected one commit on the branch: {commits:?}"));
+    };
+    println!("smoke: the diff sidebar lists b.txt and c.txt (+1 \u{2212}0 each)");
 
-    // A diff tab for b.txt: one hunk with the edit.
-    if !panel.update(cx, |p, pcx| p.open_diff("b.txt", pcx)) {
-        fail("the panel would not open b.txt's diff");
+    panel.update(cx, |p, pcx| p.click_commit(&root, &commit.id, false, pcx));
+    wait_for(cx, "the commit's files", |cx| {
+        listed(cx) == [("committed.txt".to_owned(), Some(1), Some(0))]
+    })
+    .await;
+    panel.update(cx, |p, pcx| p.select(&root, Selection::All, pcx));
+    wait_for(cx, "all changes", |cx| listed(cx).len() == 3).await;
+    panel.update(cx, |p, pcx| p.select(&root, Selection::Uncommitted, pcx));
+    wait_for(cx, "the uncommitted files again", |cx| {
+        listed(cx) == uncommitted
+    })
+    .await;
+    println!("smoke: single commit, All and Uncommitted select their files");
+
+    let edit = |p: &FilePatch| {
+        let added: Vec<&str> = p
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter(|l| l.kind == LineKind::Added)
+            .map(|l| l.text.as_str())
+            .collect();
+        p.hunks.len() == 1 && added == ["edited by tool"]
+    };
+    panel.update(cx, |p, pcx| p.toggle_file(&root, "b.txt", pcx));
+    wait_for(cx, "b.txt to unfold", |cx| {
+        panel.read_with(cx, |p, _| {
+            p.is_unfolded()
+                && p.repos().iter().any(|r| {
+                    r.patches
+                        .get("b.txt")
+                        .is_some_and(|x| x.as_ref().is_ok_and(edit))
+                })
+        })
+    })
+    .await;
+    println!("smoke: b.txt unfolds in place with its edit");
+
+    // Open as a tab: the same change.
+    if !panel.update(cx, |p, pcx| p.open_tab(&root, "b.txt", pcx)) {
+        fail("the sidebar would not open b.txt in a tab");
     }
-    let target = DiffTarget::session(id.clone(), "b.txt");
     let find_view = |cx: &mut AsyncWindowContext| {
         area.read_with(cx, |a, _| {
             a.windows().terminal_ids().into_iter().find_map(|t| {
                 let v = a.diff_view(t)?;
-                (a.windows().tab(t)?.spec.diff.as_ref() == Some(&target)).then(|| v.clone())
+                let spec = a.windows().tab(t)?.spec.diff.as_ref()?;
+                (spec.file == "b.txt").then(|| v.clone())
             })
         })
     };
-    let ready = |cx: &mut AsyncWindowContext| {
+    wait_for(cx, "the diff tab to load", |cx| {
         find_view(cx)
             .is_some_and(|v| v.read_with(cx, |v, _| matches!(v.state(), ViewState::Ready(_))))
-    };
-    wait_for(cx, "the diff tab to load", |cx| ready(cx)).await;
+    })
+    .await;
     let dv = find_view(cx).unwrap_or_else(|| fail("diff tab missing"));
-    let (hunks, added): (usize, Vec<String>) = dv.read_with(cx, |v, _| {
-        let p = v.patch_model();
-        (
-            p.map_or(0, |p| p.hunks.len()),
-            p.map(|p| {
-                p.hunks
-                    .iter()
-                    .flat_map(|h| &h.lines)
-                    .filter(|l| l.kind == LineKind::Added)
-                    .map(|l| l.text.clone())
-                    .collect()
-            })
-            .unwrap_or_default(),
-        )
-    });
-    if hunks != 1 || added != ["edited by tool"] {
-        fail(&format!(
-            "unexpected patch for b.txt: {hunks} hunk(s), added {added:?}"
-        ));
+    if !dv.read_with(cx, |v, _| v.patch_model().is_some_and(edit)) {
+        fail("unexpected patch in b.txt's diff tab");
     }
-    println!("smoke: diff tab for b.txt has 1 hunk with the edit");
+    println!("smoke: the diff tab for b.txt has 1 hunk with the edit");
+    panel.update(cx, |p, pcx| p.toggle_file(&root, "b.txt", pcx));
 
     // The open diff tab is remembered.
     if !load_open_tabs(&env.dirs).iter().any(|t| t.diff.is_some()) {
         fail("the diff tab is not remembered");
     }
     println!("smoke: the diff tab is remembered");
-    review_step(cx, area, &panel, env, index, &settings, &id).await;
+    review_step(cx, area, &panel, env, index, &settings, &id, &root).await;
     accept_step(
         cx,
         area,
@@ -189,6 +180,7 @@ pub(super) async fn diff_panel_step(
         index.workspace().root(),
         &settings,
         &id,
+        &root,
     )
     .await;
     view.update(cx, |v, vcx| v.set_diff_panel_collapsed(true, vcx));
@@ -199,16 +191,17 @@ pub(super) async fn diff_panel_step(
 /// Session's diff. Codex format: two finding Decision cards (accept / dismiss) and the run listed
 /// under the Session, its output openable as a tab. Copilot format: the same findings, no
 /// duplicate cards. Then invalid output: one Info card.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn review_step(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
-    panel: &Entity<crate::diff_panel::DiffPanel>,
+    panel: &Entity<crate::diff_sidebar::DiffSidebar>,
     env: &SmokeEnv,
     index: &mut Index,
     settings: &Settings,
     session: &str,
+    root: &Path,
 ) {
-    use crate::diff_panel::Sel;
     use kiln_core::ReviewerCli;
     use kiln_core::cards::CardKind;
     use kiln_core::review::cards::is_finding;
@@ -234,11 +227,11 @@ pub(super) async fn review_step(
         area.update(cx, |a, _| a.set_context(ws, s));
     };
 
-    // Not configured: the button is blocked with a hint.
+    // Not configured: there is no button, and a review is refused.
     area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
     let blocked = panel.read_with(cx, |p, app| p.review_blocked(app));
     if !blocked.is_some_and(|b| b.contains("Reviewer CLI")) {
-        fail("Review is not disabled while no reviewer is chosen");
+        fail("Review is offered while no reviewer is chosen");
     }
 
     // Codex format, with an output file.
@@ -248,11 +241,7 @@ pub(super) async fn review_step(
         ReviewerCli::Codex,
         &format!("canned=two out=\"{}\"", out_file.display()),
     );
-    let sid = session.to_owned();
-    panel.update(cx, |p, pcx| {
-        p.select(Sel::Session(sid), pcx);
-        p.start_review(pcx);
-    });
+    panel.update(cx, |p, pcx| p.start_review(root, pcx));
     if !panel.read_with(cx, |p, _| p.reviewing()) {
         fail("Review did not start");
     }
@@ -285,9 +274,15 @@ pub(super) async fn review_step(
     if !out_file.is_file() {
         fail("the fake Codex did not write its output file");
     }
-    wait_for(cx, "the review run in the panel", |cx| {
-        panel.read_with(cx, |p, app| {
-            !p.reviewing() && p.review_lines(app).iter().any(|l| l.status == "2 findings")
+    let run = |p: &crate::diff_sidebar::DiffSidebar| {
+        p.repos()
+            .iter()
+            .find(|r| r.root == root)
+            .and_then(|r| r.review.clone())
+    };
+    wait_for(cx, "the review run in the sidebar", |cx| {
+        panel.read_with(cx, |p, _| {
+            !p.reviewing() && run(p).is_some_and(|r| r.status == "2 findings")
         })
     })
     .await;
@@ -295,9 +290,7 @@ pub(super) async fn review_step(
 
     // "Show reviewer output" opens the background terminal as a tab.
     let terminal = panel
-        .read_with(cx, |p, app| p.review_lines(app))
-        .into_iter()
-        .find_map(|l| l.terminal)
+        .read_with(cx, |p, _| run(p).and_then(|r| r.terminal))
         .unwrap_or_else(|| fail("the review run lost its terminal"));
     panel.update(cx, |p, pcx| p.show_review_output(terminal, pcx));
     let shown = area.read_with(cx, |a, _| {
@@ -313,12 +306,8 @@ pub(super) async fn review_step(
 
     // Copilot format: the same findings are not raised twice.
     configure(cx, ReviewerCli::Copilot, "canned=two");
-    panel.update(cx, |p, pcx| {
-        p.select(Sel::Session(session.to_owned()), pcx);
-        p.start_review(pcx);
-    });
+    panel.update(cx, |p, pcx| p.start_review(root, pcx));
     wait_for(cx, "the copilot-format review", |cx| {
-        // The panel follows focus, which the reviewer's output tab took; read the log instead.
         let done = kiln_core::review::ReviewStore::new(env.dirs.reviews_file())
             .load()
             .unwrap_or_default()
@@ -335,10 +324,7 @@ pub(super) async fn review_step(
 
     // Invalid output: one Info card.
     configure(cx, ReviewerCli::Codex, "canned=invalid");
-    panel.update(cx, |p, pcx| {
-        p.select(Sel::Session(session.to_owned()), pcx);
-        p.start_review(pcx);
-    });
+    panel.update(cx, |p, pcx| p.start_review(root, pcx));
     wait_for(cx, "the invalid-output card", |_| {
         cards()
             .iter()
@@ -359,14 +345,16 @@ pub(super) async fn review_step(
 /// Then on a live fake agent in a real terminal: accepting at a permission prompt writes nothing
 /// and shows why, the answer lets it through once, two accepts go out as one paste, a double
 /// accept queues once, and an ended Session is never written to.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn accept_step(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
-    panel: &Entity<crate::diff_panel::DiffPanel>,
+    panel: &Entity<crate::diff_sidebar::DiffSidebar>,
     env: &SmokeEnv,
     ws_root: &Path,
     settings: &Settings,
     tools_session: &str,
+    root: &Path,
 ) {
     use kiln_core::cards::Card;
     use kiln_core::review::cards::is_finding;
@@ -458,11 +446,7 @@ pub(super) async fn accept_step(
     ));
     let ws0 = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
     area.update(cx, |a, _| a.set_context(ws0.clone(), rs));
-    let sel = tools_session.to_owned();
-    panel.update(cx, |p, pcx| {
-        p.select(crate::diff_panel::Sel::Session(sel), pcx);
-        p.start_review(pcx);
-    });
+    panel.update(cx, |p, pcx| p.start_review(root, pcx));
     wait_for(cx, "the repeated review", |cx| {
         finished() > before && !panel.read_with(cx, |p, _| p.reviewing())
     })

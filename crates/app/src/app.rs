@@ -16,7 +16,7 @@ use kiln_core::ui_state::{
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::brief_panel::BriefPanel;
-use crate::diff_panel::{DiffPanel, ToggleDiffPanel};
+use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
 use crate::motion::{rubber_clamp, settle, wipe_in};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -55,8 +55,8 @@ pub struct AppView {
     /// How far a divider drag is stretched past a width limit; springs back to 0 on release.
     sidebar_over: f32,
     diff_over: f32,
-    diff_panel: Option<Entity<DiffPanel>>,
-    diff_root: Option<PathBuf>,
+    diff_panel: Option<Entity<DiffSidebar>>,
+    diff_sub: Option<Subscription>,
     diff_state: DiffPanelState,
     diff_drag: bool,
     brief: Option<Entity<BriefPanel>>,
@@ -114,7 +114,7 @@ impl AppView {
             sidebar_over: 0.0,
             diff_over: 0.0,
             diff_panel: None,
-            diff_root: None,
+            diff_sub: None,
             diff_state,
             diff_drag: false,
             brief: None,
@@ -173,14 +173,15 @@ impl AppView {
             TicketsSidebar::new(ws.clone(), dirs.clone(), area.clone(), days, window, cx)
         });
         let visible = !self.diff_state.collapsed;
-        self.diff_panel =
-            Some(cx.new(|cx| DiffPanel::new(ws, dirs, area, sidebar.clone(), visible, cx)));
-        self.diff_root = Some(root.clone());
+        let diff = cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx));
+        // Unfolding a file widens the sidebar, which the layout here decides.
+        self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
+        self.diff_panel = Some(diff);
         self.sidebar = Some(sidebar);
         self.sidebar_root = Some(root);
     }
 
-    pub fn diff_panel(&self) -> Option<&Entity<DiffPanel>> {
+    pub fn diff_panel(&self) -> Option<&Entity<DiffSidebar>> {
         self.diff_panel.as_ref()
     }
 
@@ -397,7 +398,18 @@ impl Render for AppView {
             .width
             .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
             + settle("sidebar-stretch", self.sidebar_over, window, cx);
-        let diff_width = self.diff_state.width + settle("diff-stretch", self.diff_over, window, cx);
+        let unfolded = self
+            .diff_panel
+            .as_ref()
+            .is_some_and(|p| p.read(cx).is_unfolded());
+        // Unfolded changes need room, but never more than most of the window.
+        let widened = if unfolded {
+            UNFOLDED_WIDTH.min(window.viewport_size().width.as_f32() * 0.6)
+        } else {
+            0.0
+        };
+        let diff_width =
+            self.diff_state.width.max(widened) + settle("diff-stretch", self.diff_over, window, cx);
         let body = match self.screen {
             ScreenKind::FirstRun => div().size_full().child(self.first_run.clone()),
             ScreenKind::Settings => {
