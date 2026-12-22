@@ -15,7 +15,6 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `review_timeout_secs` | integer | `600` | A review running longer is killed and recorded as `timeout`. |
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
-| `worktrees_dir` | string path | `""` | Folder for Ticket worktrees (`<dir>/<ticket id>`). Empty means `<repo parent>/<repo name>.worktrees` beside the main checkout. |
 | `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 
 ## Workspace layout
@@ -243,7 +242,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 {"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix","pid":4242}}
 ```
 
-- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). `worktree` is the folder name of the Ticket worktree the Session runs in (`null` or absent when it runs in the main checkout; absent before 7.1).
+- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored.
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
@@ -304,7 +303,7 @@ A snapshot is a commit whose tree is a Session's working tree at start or end (d
 
 ## File activity
 
-The file activity log of a Session (7.2) is derived from its event log and never stored: the app and `kiln activity` read the log from a byte offset and keep the result in memory, so only appended lines are parsed (a log that gets shorter is read again from the start). Nothing about it is persisted in the index, ui.json or layouts.
+The file activity log of a Session (7.2) is derived from its event log and never stored: the app and `kiln activity` read the log from a byte offset and keep the result in memory, so only appended lines are parsed (a log that gets shorter is read again from the start). Nothing about it is persisted in the index or ui.json.
 
 Each `PreToolUse` or `PostToolUse` line of a known tool gives one entry `{ts, last_ts, kind, path, detail, tool, subagent, count}`:
 
@@ -392,9 +391,9 @@ The block's fence is longer than any run of backticks in the step. The file is t
 
 `<Workspace>/.claude/skills/kiln-scripts/SKILL.md`: frontmatter `name: kiln-scripts` and `description`, one `- <name>: <description> (machine: <tag>)` line per `scripts/*.md` (at most 200; no command text), and a last line `<!-- kiln:generated sha256=<hex of all before it> -->`. Kiln rewrites it after a save and at Session start, only while that hash still matches (line ends aside). With no Scripts it is not created.
 
-### Shared-checkout cards
+### Removed card types
 
-When two running Sessions of a Workspace have the same working tree root in their start snapshots, one Decision card is raised for the pair (never again for that pair, whatever the resolution), titled `Sessions <id12> and <id12> share the checkout <path>`, with options `worktree` (start the newer one in a worktree next time; records the intent only) and `ignore`. `meta` is `{"type":"shared_checkout","repo":"/work/repo","sessions":["<older id>","<newer id>"]}`; `session` is the newer Session. Header chips of both Sessions show a warning while the card is open. Linked worktrees are different working trees, so they never raise it; Scratch Sessions count.
+Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, removed by [ADR-0010](adr/0010-sessions-are-numbered-terminals.md)) may be in `cards.jsonl`; readers ignore them.
 
 ## Reviews
 
@@ -449,49 +448,9 @@ Checked in this order; the first that applies wins:
 
 Pending items show on their card ("Not sent yet: <reason>", with Send now (or Send after my text) when only a busy agent or your draft is in the way, and Cancel send); `kiln cards deliveries` lists them. Detection is best effort: it relies on the agent's hook events, which can lag by a moment, and it only sees that the user typed, not what is on their screen (a menu that took no typing is invisible).
 
-## Layout files
+## Layout files (removed)
 
-Saved terminal layouts are local app data, not part of a Workspace: `<local app data>/layouts/<name>.json` (`KILN_DATA_DIR` overrides the data folder). A layout is the pane tree plus how to start each tab, never live state: loading one spawns fresh shells. The layout named `last` is rewritten after every change and restored on start; it is not listed among the saved names.
-
-Names are 1 to 64 characters from ASCII letters, digits, space, `-`, `_` and `.`, not starting with `.`, with no surrounding spaces. Files are written to a temp file and renamed.
-
-```json
-{
-  "version": 4,
-  "focus": 1,
-  "windows": [
-    {
-      "focus": 0,
-      "bounds": { "x": 1920.0, "y": 80.0, "w": 800.0, "h": 520.0 },
-      "root": { "type": "pane", "active": 0, "tabs": [{ "title": "pwsh" }] }
-    }
-  ],
-  "root": {
-    "type": "split",
-    "axis": "row",
-    "ratio": 0.5,
-    "first": { "type": "pane", "active": 0, "tabs": [{ "title": "pwsh", "cwd": "C:\work" }] },
-    "second": {
-      "type": "pane",
-      "active": 1,
-      "tabs": [
-        { "title": "sh", "program": "sh", "args": ["-l"], "cwd": "/work" },
-        { "title": "pwsh" }
-      ]
-    }
-  }
-}
-```
-
-- `version`: format version, currently `4`. Version `1` files (4.1, no detached windows), version `2` files (4.2, no document tabs) and version `3` files (6.2, no diff tabs) are still read and are written back as version `4` on the next save; any other version is rejected, not rewritten.
-- `root` and `focus` describe the main window. `windows` (version 2, omitted when empty) lists the detached windows in creation order, each with its own pane tree (`root`, same node format) and `focus` (focused pane index in that tree's reading order), plus optional `bounds` (`x`, `y`, `w`, `h` in logical pixels, global screen coordinates). A saved layout never names live terminals: loading spawns every tab of every window fresh, main window first. On load, `bounds` is used only if its top-left corner is on a connected display and the size is at least 200 by 120; otherwise the window opens centered. Detached windows left with no tab (every spawn failed) are dropped.
-- `focus`: index of the focused pane in the main window in reading order (depth first, `first` before `second`).
-- Node `type: "split"`: `axis` is `row` (children side by side, `first` on the left) or `column` (stacked, `first` on top); `ratio` is the share given to `first`, clamped to 0.1 to 0.9 on read.
-- Node `type: "pane"`: `tabs` in tab order and `active`, the active tab index (clamped on read).
-- Document tab (version 3): `{ "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" }`. `doc` is the file the Working Doc viewer shows (saved as given, normally absolute); such a tab has no terminal, so `program`, `args` and `cwd` are absent. Loading a layout opens the viewer on that path; a file that no longer exists shows the read error in the tab.
-- Diff tab (version 4): `{ "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } }` shows one file's diff in a Session; `{ "diff": { "ticket": "kiln-7", "repo": "/work/repo", "file": "src/b.txt" } }` shows it in the whole-Ticket diff (`repo` only when needed, `ticket` is ignored when `session` is present). Such a tab has no terminal either. Loading a layout opens the tab and loads the patch again (a running Session's patch is "so far"); a Session whose snapshots were pruned, or a file the diff no longer contains, shows the reason in the tab.
-- Tab: `title` (label until the shell sets its own), optional `program` (the system shell when absent: pwsh, powershell, then cmd on Windows; the login `$SHELL` elsewhere), optional `args` and `cwd` (the Workspace root, then the home folder, when absent or no longer a folder).
-- Panes that end up with no tab after loading (every spawn failed) are dropped and their sibling takes the space.
+Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/0010-sessions-are-numbered-terminals.md)). Kiln neither reads nor writes them; old files may be deleted. Open document and diff tabs are in `ui.json`.
 
 ## Ticket prefs file
 
@@ -533,16 +492,21 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "sidebar": { "collapsed": false, "width": 300.0 },
-  "diff_panel": { "collapsed": true, "width": 360.0 }
+  "diff_panel": { "collapsed": true, "width": 360.0 },
+  "tabs": [
+    { "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" },
+    { "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } }
+  ]
 }
 ```
 
-- `version`: format version, currently `2` (7.2 added `diff_panel`). Version `1` files are still read (the diff panel then has its defaults) and are written back as version `2` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `3` (7.2 added `diff_panel`, 14.1 `tabs`). Version `1` and `2` files are still read (missing entries have their defaults) and are written back as version `3` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
 - `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.
+- `tabs`: the document and diff tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Usage file
 

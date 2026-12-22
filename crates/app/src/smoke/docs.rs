@@ -1,4 +1,5 @@
 use super::*;
+use gpui::AppContext as _;
 
 /// Step 9, header chips, Working Doc and External ticket stubs: a Ticket Session shows a chip; its
 /// Working Doc is created and shown; a checkbox toggle and a paragraph edit change only their
@@ -81,19 +82,27 @@ pub(super) async fn working_docs(
     }
     println!("smoke: Working Doc created and rendered (heading shown)");
 
-    // The doc tab is saved in the layout by path (version 3).
-    let saved = LayoutStore::new(&env.dirs)
-        .load(LAST_LAYOUT)
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| fail("no saved layout"));
-    if !saved
-        .spawn_specs()
+    // The doc tab is remembered by path, and a fresh area (a restart) reopens it beside one
+    // new shell.
+    if !load_open_tabs(&env.dirs)
         .iter()
         .any(|t| t.doc.as_deref() == Some(doc_path.as_path()))
     {
-        fail("the doc tab is not in the saved layout");
+        fail("the doc tab is not remembered");
     }
+    let settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
+    let restarted = cx
+        .update(|window, cx| {
+            cx.new(|cx| TerminalArea::new(&env.dirs, ws.clone(), settings, window, cx))
+        })
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    let s = restarted.read_with(cx, |a, _| a.summary());
+    let tabs = restarted.read_with(cx, |a, _| a.windows().terminal_ids().len());
+    if s.terminals != 1 || s.panes != 1 || tabs != 2 {
+        fail(&format!("a restart gave {s:?} with {tabs} tabs"));
+    }
+    restarted.update(cx, |a, acx| a.close_all(acx));
+    println!("smoke: a restart reopens the doc tab and one new shell");
     // Opening it again selects the same tab instead of adding one.
     let tabs = area.read_with(cx, |a, _| a.windows().terminal_ids().len());
     area.update(cx, |a, acx| {

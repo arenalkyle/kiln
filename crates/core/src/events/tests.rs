@@ -182,7 +182,6 @@ fn kiln_lines_round_trip() {
             agent: "claude".into(),
             branch: Some("main".into()),
             pid: Some(42),
-            worktree: Some("kiln-12".into()),
         },
         KilnEvent::SessionStarted {
             binding: Binding::Scratch,
@@ -191,7 +190,6 @@ fn kiln_lines_round_trip() {
             agent: "a b".into(),
             branch: None,
             pid: None,
-            worktree: None,
         },
         KilnEvent::SessionRebound {
             binding: Binding::Ticket("kiln-3".into()),

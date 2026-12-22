@@ -59,7 +59,7 @@ pub struct SyncOptions {
     pub alive: fn(u32) -> bool,
     /// Raise drift cards for the new events.
     pub drift: bool,
-    /// Take end snapshots of Sessions that ended, and raise shared-checkout cards.
+    /// Take end snapshots of Sessions that ended.
     pub git: bool,
     /// Raise result Info cards for Sessions that ended (see [`crate::result`]).
     pub results: bool,
@@ -261,13 +261,10 @@ impl Index {
             report.updated += again.updated;
             report.ended.extend(again.ended);
         }
-        if opts.git {
-            if self.end_snapshots(dirs)? > 0 {
-                let (again, _, _) = self.read_logs(dirs, &detector, false)?;
-                report.updated += again.updated;
-                report.ended.extend(again.ended);
-            }
-            cards.extend(crate::git::shared::raise(self, dirs)?);
+        if opts.git && self.end_snapshots(dirs)? > 0 {
+            let (again, _, _) = self.read_logs(dirs, &detector, false)?;
+            report.updated += again.updated;
+            report.ended.extend(again.ended);
         }
         if opts.results {
             cards.extend(crate::result::raise(self, dirs, opts.now)?);

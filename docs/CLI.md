@@ -39,8 +39,6 @@
 | `usage [--json]` | Token usage of this Workspace's Sessions from their agents' transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. Reads new transcript lines first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). No cost or plan limit is estimated. |
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
-| `worktree list [--repo <path>] [--json]` | The Ticket worktrees (`kiln/<ticket>` branches) of the repository in the current directory (or `--repo`), with whether each has uncommitted changes. |
-| `worktree remove <ticket> [--force] [--repo <path>] [--json]` | Removes a Ticket's worktree and keeps its branch. Refuses (exit 1) when it has uncommitted changes, untracked files included, unless `--force`. |
 | `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
@@ -174,7 +172,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 
 `path` is relative to the repository root (absolute outside it) and `null` for `searched` and `command`, whose `detail` holds the pattern or the first 80 characters of the command. `count` merges consecutive identical steps; `ts` is the first and `last_ts` the last of the run. With `--by-file` it prints `{"session": "...", "files": [{"path": "src/a.rs", "reads": 2, "edits": 1, "last_ts": "...", "last_kind": "edited", "subagent_only": false}]}`.
 
-`git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`. `worktree list --json` prints `{"worktrees": [{"ticket": "kiln-12", "path": "/work/repo.worktrees/kiln-12", "branch": "kiln/kiln-12", "head": "<sha>", "dirty": false}]}`; `worktree remove --json` prints `{"ticket": "kiln-12", "path": "...", "branch": "kiln/kiln-12"}`.
+`git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`.
 
 ## Result cards
 

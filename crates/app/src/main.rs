@@ -1,5 +1,5 @@
-//! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2), terminal panes, tabs
-//! and saved layouts (4.1); `--smoke` drives them against scratch dirs and exits 0 (see `smoke`).
+//! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2), terminal panes and tabs
+//! (4.1); `--smoke` drives them against scratch dirs and exits 0 (see `smoke`).
 
 mod app;
 mod assets;

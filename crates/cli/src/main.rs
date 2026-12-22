@@ -97,11 +97,6 @@ enum Command {
         #[command(subcommand)]
         command: git::GitCmd,
     },
-    /// Ticket worktrees of the current repository.
-    Worktree {
-        #[command(subcommand)]
-        command: git::WorktreeCmd,
-    },
 }
 
 #[derive(Subcommand)]
@@ -240,7 +235,6 @@ fn run(cli: Cli) -> Result<()> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             git::git(&mut session, &dirs, command)?;
         }
-        Command::Worktree { command } => git::worktree_cmd(command)?,
         Command::Settings { command } => match command {
             SettingsCmd::Show { json } => {
                 let s = Settings::load_from(&dirs)?;

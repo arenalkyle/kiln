@@ -1,6 +1,7 @@
 //! `ui.json`: small UI state kept in local app data (docs/FORMATS.md, "UI state file").
-//! The ticket sidebar's and the diff panel's width and collapsed flag. Never holds anything that
-//! only lives here and matters: losing the file resets both to their defaults.
+//! The ticket sidebar's and the diff panel's width and collapsed flag, and the open document and
+//! diff tabs. Never holds anything that only lives here and matters: losing the file resets the
+//! panels to their defaults and opens no tabs.
 
 use std::fs;
 
@@ -8,10 +9,11 @@ use serde_json::{Value, json};
 
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
+use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
-/// Current `ui.json` format version (2 added the diff panel).
-pub const UI_STATE_VERSION: u64 = 2;
+/// Current `ui.json` format version (2 added the diff panel, 3 the open tabs).
+pub const UI_STATE_VERSION: u64 = 3;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_PANEL_DEFAULT_WIDTH: f32 = 360.0;
@@ -85,19 +87,50 @@ fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
 
 /// Writes `key` atomically, keeping any other keys already in the file. An older file is
 /// upgraded to the current version.
-fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()> {
+fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
     let path = dirs.ui_state_file();
     let mut doc = read_doc(dirs).unwrap_or_else(|| json!({}));
     doc["version"] = json!(UI_STATE_VERSION);
-    doc[key] = json!({
-        "collapsed": collapsed,
-        "width": f64::from(clamp_sidebar_width(width)),
-    });
+    doc[key] = value;
     let text = serde_json::to_string_pretty(&doc).map_err(|e| Error::Serialize {
         what: "ui state",
         message: e.to_string(),
     })?;
     write_atomic(&path, text.as_bytes())
+}
+
+fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()> {
+    let value = json!({
+        "collapsed": collapsed,
+        "width": f64::from(clamp_sidebar_width(width)),
+    });
+    write_key(dirs, key, value)
+}
+
+/// Only a document or diff tab is remembered: terminals are never restored.
+fn is_remembered(spec: &TabSpec) -> bool {
+    spec.doc.is_some() || spec.diff.is_some()
+}
+
+/// The document and diff tabs that were open, in order. Unreadable entries are skipped.
+pub fn load_open_tabs(dirs: &Dirs) -> Vec<TabSpec> {
+    let Some(Value::Array(tabs)) = read_doc(dirs).and_then(|v| v.get("tabs").cloned()) else {
+        return Vec::new();
+    };
+    tabs.into_iter()
+        .filter_map(|t| serde_json::from_value::<TabSpec>(t).ok())
+        .filter(is_remembered)
+        .collect()
+}
+
+/// Remembers the open document and diff tabs among `tabs`.
+pub fn save_open_tabs<'a>(dirs: &Dirs, tabs: impl IntoIterator<Item = &'a TabSpec>) -> Result<()> {
+    let tabs: Vec<&TabSpec> = tabs.into_iter().filter(|t| is_remembered(t)).collect();
+    let value = serde_json::to_value(tabs).map_err(|e| Error::Serialize {
+        what: "ui state",
+        message: e.to_string(),
+    })?;
+    write_key(dirs, "tabs", value)
 }
 
 impl SidebarState {
@@ -174,7 +207,7 @@ mod tests {
         assert_eq!(SidebarState::load(&d), SidebarState::default());
         fs::write(d.ui_state_file(), "not json").unwrap();
         assert_eq!(SidebarState::load(&d), SidebarState::default());
-        fs::write(d.ui_state_file(), r#"{"version":2,"future":{"a":1}}"#).unwrap();
+        fs::write(d.ui_state_file(), r#"{"version":3,"future":{"a":1}}"#).unwrap();
         SidebarState::default().save(&d).unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
@@ -204,7 +237,7 @@ mod tests {
         .unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
-        assert_eq!(v["version"], 2);
+        assert_eq!(v["version"], 3);
         // The sidebar entry survives the upgrade.
         assert_eq!(v["sidebar"]["width"], 410.0);
         assert_eq!(SidebarState::load(&d).width, 410.0);
@@ -230,5 +263,29 @@ mod tests {
         .unwrap();
         assert_eq!(DiffPanelState::load(&d).width, SIDEBAR_MAX_WIDTH);
         assert_eq!(SidebarState::load(&d).width, 250.0);
+    }
+
+    #[test]
+    fn only_document_and_diff_tabs_are_remembered() {
+        let (_t, d) = dirs();
+        assert!(load_open_tabs(&d).is_empty());
+        let shell = TabSpec {
+            title: "pwsh".into(),
+            ..TabSpec::default()
+        };
+        let doc = TabSpec::document("/ws/doc.md", "doc");
+        let diff = TabSpec::diff_tab(crate::layout::DiffTarget::session("s1", "a.txt"));
+        save_open_tabs(&d, [&shell, &doc, &diff]).unwrap();
+        assert_eq!(load_open_tabs(&d), [doc.clone(), diff]);
+        // The panels' entries and the tabs do not disturb each other.
+        SidebarState::default().save(&d).unwrap();
+        assert_eq!(load_open_tabs(&d).len(), 2);
+        // Bad entries are skipped one by one.
+        fs::write(
+            d.ui_state_file(),
+            r#"{"version":3,"tabs":[5,{"title":"sh"},{"title":"doc","doc":"/ws/doc.md"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(load_open_tabs(&d), [doc]);
     }
 }

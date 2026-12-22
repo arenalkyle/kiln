@@ -6,12 +6,8 @@ pub(super) fn os_windows(cx: &mut AsyncWindowContext) -> usize {
 }
 
 // 6. Multi-window: detach a streaming tab, check the scrolled-up viewport, re-dock through
-// the window-close path, save and restore a layout with a detached window.
-pub(super) async fn detached_windows(
-    cx: &mut AsyncWindowContext,
-    area: &Entity<TerminalArea>,
-    env: &SmokeEnv,
-) {
+// the window-close path.
+pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<TerminalArea>) {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let spec = TabSpec {
         title: "stream".into(),
@@ -138,34 +134,6 @@ pub(super) async fn detached_windows(
     }
     println!("smoke: re-docked via window close, pty alive, scrollback intact");
 
-    // A layout saved with a detached window restores both windows.
-    let wid = area
-        .update(cx, |a, cx| a.detach(id, cx))
-        .unwrap_or_else(|| fail("second detach refused"));
-    wait_for(cx, "second window", |cx| {
-        os_windows(cx) == 2 && area.read_with(cx, |a, _| a.window_handle(wid).is_some())
-    })
-    .await;
-    area.update(cx, |a, cx| a.save_layout("smoke-windows", cx));
-    let store = LayoutStore::new(&env.dirs);
-    for name in ["smoke-windows", LAST_LAYOUT] {
-        let saved = store
-            .load(name)
-            .unwrap_or_else(|e| fail(&e.to_string()))
-            .unwrap_or_else(|| fail("layout not saved"));
-        if saved.windows.len() != 1 || saved.spawn_specs().len() != 1 {
-            fail(&format!("layout {name} lacks the detached window"));
-        }
-    }
-    area.update(cx, |a, cx| a.close_all(cx));
-    wait_for(cx, "windows closed by close all", |cx| os_windows(cx) == 1).await;
-    area.update(cx, |a, cx| a.load_layout("smoke-windows", cx));
-    wait_for(cx, "layout with a detached window restored", |cx| {
-        let s = area.read_with(cx, |a, _| a.summary());
-        os_windows(cx) == 2 && s.windows == 2 && s.terminals == 1 && s.alive == 1
-    })
-    .await;
-    println!("smoke: layout with a detached window loaded (2 OS windows)");
     area.update(cx, |a, cx| a.close_all(cx));
     wait_for(cx, "back to one window", |cx| os_windows(cx) == 1).await;
 }

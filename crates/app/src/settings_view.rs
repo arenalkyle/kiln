@@ -38,7 +38,6 @@ pub struct SettingsView {
     workspace_prefix: String,
     agent: Entity<InputState>,
     retention: Entity<InputState>,
-    worktrees: Entity<InputState>,
     reviewer_command: Entity<InputState>,
     review_timeout: Entity<InputState>,
     reviewer: ReviewerCli,
@@ -58,7 +57,6 @@ impl SettingsView {
     ) -> Self {
         let agent_value = settings.agent_command.clone();
         let days = settings.done_retention_days.to_string();
-        let worktrees_value = settings.worktrees_dir.clone();
         let reviewer_command_value = settings.reviewer_command.clone().unwrap_or_default();
         let timeout_value = settings.review_timeout_secs.to_string();
         let mut view = Self {
@@ -67,11 +65,6 @@ impl SettingsView {
             workspace_prefix,
             agent: cx.new(|cx| InputState::new(window, cx).default_value(agent_value)),
             retention: cx.new(|cx| InputState::new(window, cx).default_value(days)),
-            worktrees: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(worktrees_value)
-                    .placeholder("Default: <repo>.worktrees beside the repository")
-            }),
             reviewer_command: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(reviewer_command_value)
@@ -206,7 +199,6 @@ impl SettingsView {
             }
         }
         s.scratch_result_cards = self.scratch_result_cards;
-        s.worktrees_dir = self.worktrees.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
             Err(e) => {
@@ -389,13 +381,6 @@ impl Render for SettingsView {
                             this.set_scratch_result_cards(*checked, cx);
                         })),
                     Some("Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail."),
-                    None,
-                    cx,
-                ))
-                .child(field(
-                    "Worktrees folder",
-                    Input::new(&self.worktrees),
-                    Some("Where \"Use worktree\" puts a Ticket's worktree. Empty: next to the repository."),
                     None,
                     cx,
                 ))

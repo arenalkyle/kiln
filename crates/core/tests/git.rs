@@ -1,4 +1,4 @@
-//! Git snapshots, diffs, worktrees and the shared-checkout warning against real temp
+//! Git snapshots and diffs, hand-made worktrees included, against real temp
 //! repositories. User git configuration is isolated (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`).
 #![allow(clippy::unwrap_used)]
 
@@ -16,10 +16,9 @@ use kiln_core::Settings;
 use kiln_core::cards::CardStore;
 use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::git::report::{SessionDiff, session_diff, ticket_diff};
-use kiln_core::git::shared::{self, META_TYPE};
-use kiln_core::git::{self, snapshot, worktree};
+use kiln_core::git::{self, snapshot};
 use kiln_core::index::Index;
-use kiln_core::session::{Binding, StartOptions, prepare_session_opts, workspace_key_of};
+use kiln_core::session::{Binding, StartOptions, prepare_session_opts};
 use time::OffsetDateTime;
 
 fn env_pairs() -> &'static Vec<(OsString, OsString)> {
@@ -381,130 +380,34 @@ fn a_ticket_diff_spans_its_sessions_per_repo() {
 }
 
 #[test]
-fn worktrees_are_added_reused_and_removed_safely() {
-    isolate();
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = repo(tmp.path(), "proj");
-    let root = tmp.path().join("proj.worktrees");
-
-    let made = worktree::ensure(&dir, "", "kiln-3").unwrap();
-    assert!(made.created);
-    assert_eq!(made.worktree.path, canon(&root.join("kiln-3")));
-    assert_eq!(made.worktree.branch.as_deref(), Some("kiln/kiln-3"));
-    assert_eq!(made.cwd, made.worktree.path);
-    assert!(made.worktree.path.join("a.txt").is_file());
-    let info = git::repo_info(&made.cwd).unwrap().unwrap();
-    assert!(info.is_linked());
-
-    let again = worktree::ensure(&dir, "", "kiln-3").unwrap();
-    assert!(!again.created);
-    assert_eq!(again.worktree.path, made.worktree.path);
-
-    let listed = worktree::list(&dir).unwrap();
-    assert_eq!(listed.len(), 2);
-    assert!(listed[0].main);
-    assert_eq!(listed[1].ticket(), Some("kiln-3"));
-
-    // Uncommitted work (even an untracked file) blocks removal unless forced.
-    fs::write(made.worktree.path.join("wip.txt"), "wip\n").unwrap();
-    let err = worktree::remove(&dir, "kiln-3", false)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("uncommitted"), "{err}");
-    assert!(made.worktree.path.is_dir());
-    worktree::remove(&dir, "kiln-3", true).unwrap();
-    assert!(!made.worktree.path.exists());
-    assert_eq!(worktree::list(&dir).unwrap().len(), 1);
-
-    // The branch survives, so the worktree comes back on it; clean ones go without --force.
-    let back = worktree::ensure(&dir, "", "kiln-3").unwrap();
-    assert!(back.created);
-    worktree::remove(&dir, "kiln-3", false).unwrap();
-    assert!(worktree::remove(&dir, "kiln-3", false).is_err());
-    assert!(worktree::ensure(&dir, "", "../evil").is_err());
-
-    // An explicit folder wins over the default.
-    let custom = tmp.path().join("elsewhere");
-    let c = worktree::ensure(&dir, custom.to_str().unwrap(), "kiln-4").unwrap();
-    assert_eq!(c.worktree.path, canon(&custom.join("kiln-4")));
-}
-
-#[test]
-fn a_worktree_session_snapshots_its_own_tree_and_keeps_the_sub_folder() {
+fn a_session_in_a_hand_made_worktree_is_diffed_like_any_repository() {
     let w = world();
     let dir = repo(w.tmp.path(), "proj");
-    fs::create_dir_all(dir.join("sub")).unwrap();
-    fs::write(dir.join("sub").join("f.txt"), "f\n").unwrap();
-    g(&dir, &["add", "-A"]);
-    g(&dir, &["commit", "-q", "-m", "sub"]);
-    let made = worktree::ensure(&dir.join("sub"), "", "kiln-5").unwrap();
-    assert_eq!(made.cwd, made.worktree.path.join("sub"));
+    let linked = w.tmp.path().join("linked");
+    g(
+        &dir,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let linked = canon(&linked);
 
     let mut index = w.index();
-    let id = w.start(Binding::Ticket("kiln-5".into()), &made.cwd);
-    fs::write(made.worktree.path.join("only-here.txt"), "x\n").unwrap();
+    let id = w.start(Binding::Ticket("kiln-5".into()), &linked);
+    fs::write(linked.join("only-here.txt"), "x\n").unwrap();
     w.end(&mut index, &id);
     let s = index.session(&id).unwrap();
     let SessionDiff::Diff(d) = session_diff(&index, &s).unwrap() else {
         panic!("no diff");
     };
-    assert_eq!(d.repo, made.worktree.path.to_string_lossy());
+    assert_eq!(d.repo, linked.to_string_lossy());
     assert_eq!(d.files.len(), 1);
     assert!(!dir.join("only-here.txt").exists());
-}
-
-fn shared_cards(w: &World) -> Vec<kiln_core::cards::Card> {
-    CardStore::new(w.env.dirs.cards_file())
-        .load()
-        .unwrap()
-        .cards
-        .into_iter()
-        .filter(shared::is_shared)
-        .collect()
-}
-
-#[test]
-fn two_running_sessions_in_one_checkout_raise_one_card_per_pair() {
-    let w = world();
-    let dir = repo(w.tmp.path(), "proj");
-    let mut index = w.index();
-    let a = w.start(Binding::Ticket("kiln-1".into()), &dir);
-    index.sync_sessions(&w.env.dirs, &[]).unwrap();
-    assert!(shared_cards(&w).is_empty(), "one Session shares nothing");
-
-    let b = w.start(Binding::Scratch, &dir);
-    index.sync_sessions(&w.env.dirs, &[]).unwrap();
-    index.sync_sessions(&w.env.dirs, &[]).unwrap();
-    let cards = shared_cards(&w);
-    assert_eq!(cards.len(), 1, "once per pair, not once per sync");
-    let c = &cards[0];
-    assert_eq!(c.meta["type"], META_TYPE);
-    assert_eq!(shared::sessions_of(c), [a.clone(), b.clone()]);
-    assert!(c.title.contains("share the checkout"));
-    assert_eq!(c.kind, kiln_core::cards::CardKind::Decision);
-    assert!(c.has_option("worktree") && c.has_option("ignore"));
-    assert_eq!(c.workspace, workspace_key_of(&w.env.ws));
-    assert_eq!(shared::warned_sessions(&cards).len(), 2);
-
-    // A third Session pairs with both; a Session in a linked worktree pairs with nobody.
-    let third = w.start(Binding::Scratch, &dir);
-    let wt = worktree::ensure(&dir, "", "kiln-2").unwrap();
-    let linked = w.start(Binding::Ticket("kiln-2".into()), &wt.cwd);
-    index.sync_sessions(&w.env.dirs, &[]).unwrap();
-    assert_eq!(shared_cards(&w).len(), 3);
-    assert!(
-        shared_cards(&w)
-            .iter()
-            .all(|c| !shared::sessions_of(c).contains(&linked))
-    );
-
-    // Ended Sessions raise nothing; a resolved card is not raised again.
-    for id in [&a, &b, &third] {
-        w.end(&mut index, id);
-    }
-    let again = w.start(Binding::Scratch, &dir);
-    index.sync_sessions(&w.env.dirs, &[]).unwrap();
-    assert_eq!(shared_cards(&w).len(), 3, "{again} runs alone");
 }
 
 /// Manual timing: `KILN_SNAPSHOT_TIMING_REPO=<repo> cargo test -p kiln-core --test git -- --ignored --nocapture`.

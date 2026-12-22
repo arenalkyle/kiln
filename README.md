@@ -1,6 +1,6 @@
 # Kiln
 
-A desktop app for agentic work on Windows, macOS and Linux. CLI agents run in Kiln's terminals, one Session per Ticket, and Kiln shows what they did and what needs your call. Tickets are markdown files in a folder you choose (the Workspace).
+A desktop app for agentic work on Windows, macOS and Linux. CLI agents run in Kiln's terminals, and Kiln shows what they did and what needs your call. Tickets are markdown files in a folder you choose (the Workspace).
 
 **Status: early (version 0.0.0).** No release has been published. There is no app icon and no LICENSE file yet.
 

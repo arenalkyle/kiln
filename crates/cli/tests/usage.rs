@@ -40,7 +40,6 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
         agent: "claude".into(),
         branch: None,
         pid: None,
-        worktree: None,
     };
     append_line(&log, &kiln_line(id, now - Duration::minutes(20), &started)).unwrap();
     let payload = serde_json::json!({

@@ -1,5 +1,6 @@
 //! Git for Sessions (ADR-0005): snapshots of the working tree at Session start and end, diffs
-//! between snapshots, optional worktrees per Ticket, and the shared-checkout warning.
+//! between snapshots. A linked worktree (made by the user or an agent) is a repository path
+//! like any other.
 //!
 //! Everything runs the `git` command line with a time limit; call it off the UI thread. Kiln
 //! never touches the user's index, working tree, stash list or `HEAD`.
@@ -8,9 +9,7 @@ pub mod diff;
 pub mod overview;
 pub mod patch;
 pub mod report;
-pub mod shared;
 pub mod snapshot;
-pub mod worktree;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;

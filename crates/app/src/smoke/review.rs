@@ -15,12 +15,7 @@ pub(super) async fn diff_and_review(
     let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
     let ticket =
         create_ticket(&ws, "Smoke git ticket", None).unwrap_or_else(|e| fail(&e.to_string()));
-    let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
-    settings.worktrees_dir = env
-        .root
-        .join("smoke-worktrees")
-        .to_string_lossy()
-        .into_owned();
+    let settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     area.update(cx, |a, _| a.set_cwd(repo));
     let mut index = Index::open(&ws, &env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     let tid = ticket.id.to_string();
@@ -31,7 +26,7 @@ pub(super) async fn diff_and_review(
 /// Step 11, diff panel and file activity (7.2): a Ticket Session whose fake agent reads a.txt,
 /// edits b.txt, writes a new c.txt and searches. After it ends the panel's activity shows all
 /// four, the diff list shows the edit and the new file, a diff tab for b.txt holds one hunk with
-/// the edit, and a saved layout with that tab reloads it.
+/// the edit, and that tab is remembered.
 pub(super) async fn diff_panel_step(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -180,15 +175,11 @@ pub(super) async fn diff_panel_step(
     }
     println!("smoke: diff tab for b.txt has 1 hunk with the edit");
 
-    // The layout with the diff tab reloads it.
-    area.update(cx, |a, acx| a.save_layout("smoke-diff", acx));
-    area.update(cx, |a, acx| a.close_all(acx));
-    if find_view(cx).is_some() {
-        fail("the diff tab survived close_all");
+    // The open diff tab is remembered.
+    if !load_open_tabs(&env.dirs).iter().any(|t| t.diff.is_some()) {
+        fail("the diff tab is not remembered");
     }
-    area.update(cx, |a, acx| a.load_layout("smoke-diff", acx));
-    wait_for(cx, "the reloaded diff tab", |cx| ready(cx)).await;
-    println!("smoke: a saved layout reloads the diff tab");
+    println!("smoke: the diff tab is remembered");
     review_step(cx, area, &panel, env, index, &settings, &id).await;
     accept_step(
         cx,

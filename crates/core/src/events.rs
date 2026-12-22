@@ -123,8 +123,6 @@ pub enum KilnEvent {
         branch: Option<String>,
         /// Process ID of the Kiln process that started the Session (stale detection).
         pid: Option<u32>,
-        /// The Ticket worktree the Session runs in (its folder name), when it uses one.
-        worktree: Option<String>,
     },
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
@@ -317,7 +315,6 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .get("pid")
                 .and_then(Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok()),
-            worktree: str_of(v, "worktree"),
         }),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
@@ -410,11 +407,9 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             agent,
             branch,
             pid,
-            worktree,
         } => json!({
             "type": "session_started", "binding": binding.to_json(),
             "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
-            "worktree": worktree,
         }),
         KilnEvent::SessionRebound { binding } => {
             json!({"type": "session_rebound", "binding": binding.to_json()})
