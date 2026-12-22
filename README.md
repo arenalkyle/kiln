@@ -48,3 +48,7 @@ The app looks for `kiln-hook` and `kiln` beside its own binary.
 ## Contributing
 
 See [GLOSSARY.md](GLOSSARY.md), [docs/PLAN.md](docs/PLAN.md), [docs/PHASES.md](docs/PHASES.md) and [docs/adr/](docs/adr/). Current state: [STATUS.md](STATUS.md).
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
