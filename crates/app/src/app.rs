@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, deferred, div,
+    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
     prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
@@ -15,10 +15,10 @@ use kiln_core::ui_state::{
 };
 use kiln_core::{Dirs, Settings, Workspace};
 
-use crate::brief_panel::BriefPanel;
+use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
-use crate::motion::{rubber_clamp, settle, wipe_in};
+use crate::motion::{rubber_clamp, settle};
 use crate::session_bar::SessionBar;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
@@ -66,8 +66,7 @@ pub struct AppView {
     diff_sub: Option<Subscription>,
     diff_state: DiffSidebarState,
     diff_drag: bool,
-    brief: Option<Entity<BriefPanel>>,
-    brief_sub: Option<Subscription>,
+    panel_sub: Option<Subscription>,
     area_sub: Option<Subscription>,
     /// The main window as last seen, until it is written.
     window_state: Option<WindowState>,
@@ -136,8 +135,7 @@ impl AppView {
             diff_sub: None,
             diff_state,
             diff_drag: false,
-            brief: None,
-            brief_sub: None,
+            panel_sub: None,
             area_sub: None,
             window_state: None,
             window_save: Task::ready(()),
@@ -188,9 +186,9 @@ impl AppView {
                         this.set_sidebar_collapsed(false, cx);
                     }
                 }));
-                let brief = cx.new(|cx| BriefPanel::new(area.clone(), cx));
-                self.brief_sub = Some(cx.observe(&brief, |_, _, cx| cx.notify()));
-                self.brief = Some(brief);
+                // The Catch up button shows whether its view is open.
+                let panel = main.read(cx).cards_panel().clone();
+                self.panel_sub = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
                 let area = self.terminals.clone();
@@ -519,10 +517,13 @@ impl Render for AppView {
                                 .ghost()
                                 .small()
                                 .label("Catch up")
-                                .selected(self.brief.as_ref().is_some_and(|b| b.read(cx).is_open()))
+                                .selected(self.main_terminals.as_ref().is_some_and(|t| {
+                                    let panel = t.read(cx).cards_panel().read(cx);
+                                    panel.showing(PanelTarget::CatchUp, cx)
+                                }))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(b) = &this.brief {
-                                        b.update(cx, |b, cx| b.toggle(window, cx));
+                                    if let Some(t) = &this.main_terminals {
+                                        t.update(cx, |t, cx| t.toggle_catch_up(window, cx));
                                     }
                                 })),
                         )
@@ -606,16 +607,6 @@ impl Render for AppView {
                         );
                 }
                 body = body.child(main);
-                if let Some(brief) = self.brief.as_ref().filter(|b| b.read(cx).is_open()) {
-                    // The brief hangs under its title bar button.
-                    body = body.relative().child(deferred(
-                        div()
-                            .absolute()
-                            .top(space::XS)
-                            .right(space::SM)
-                            .child(wipe_in("brief-wipe", brief.clone())),
-                    ));
-                }
                 body.child(paint_probe("main"))
             }
         };

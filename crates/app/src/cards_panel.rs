@@ -1,10 +1,11 @@
-//! The cards panel (8.1): a popover under the toolbar badge with the Workspace's cards, newest
-//! first, Decisions before Info. [`render_card`] is the reusable card component (the 8.2 Ticker
-//! draws the same [`CardView`]s): kind marker, title, source, body from the core markdown block
-//! model (condensed, "Show full" expands in place), one button per option and "Open". Keyboard:
-//! a card takes focus (Tab), Enter picks its primary option, Esc closes an expansion and then
-//! the popover. A Script card (11.2) draws the whole command, uncondensed and as plain text, and
-//! offers "Save Script" only once it does.
+//! The card panel (19.1): the one panel that grows out of a status bar chip (or the Catch up
+//! button). Its views are the chips' contents (Sessions that need you, cards, Tickets awaiting
+//! you) and "Since you last looked". [`render_card`] is the reusable card component: kind marker,
+//! title, source, body from the core markdown block model (condensed, "Show full" expands in
+//! place), one button per option, the Session's number and "Open". Keyboard: a card takes focus
+//! (Tab), Enter picks its primary option, Esc closes an expansion and then the panel. A Script
+//! card (11.2) draws the whole command, uncondensed and as plain text, and offers "Save Script"
+//! only once it does.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -20,10 +21,14 @@ use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::md::Doc;
 use kiln_core::scripts::card::{self as script, Step};
+use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
+use kiln_core::windows::WindowId;
 
+use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, ScriptView, card_view, open_counts, visible, with_script,
+    CardFilter, CardView, PanelState, PanelTarget, ScriptView, card_view, open_counts, visible,
+    with_script, with_session,
 };
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, staged, wipe_in};
@@ -31,13 +36,17 @@ use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::Pulses;
 
-actions!(kiln_cards, [CardPrimary, CardEscape]);
+actions!(kiln_cards, [CardPrimary, CardEscape, ClosePanel]);
 
-/// Key bindings that apply while a card has focus.
+/// Width of the panel; the status bar keeps it inside the window.
+pub const PANEL_WIDTH: f32 = 460.0;
+
+/// Key bindings that apply while the panel or a card in it has focus.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", CardPrimary, Some("KilnCard")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
+        KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
     ]);
 }
 
@@ -50,6 +59,8 @@ pub enum CardCmd {
     ToggleExpand(String),
     /// Esc: close the expansion, else the panel.
     Escape(String),
+    /// The card's Session number: focus that terminal.
+    Focus(TerminalId),
     /// Jump to the card's Session tab or Ticket.
     Open(String),
     /// Send an accepted finding now, without waiting for an idle agent.
@@ -63,7 +74,7 @@ pub type CardHandler<V> = fn(&mut V, CardCmd, &mut Window, &mut Context<V>);
 
 fn kind_color(kind: CardKind, theme: &Theme) -> gpui::Hsla {
     match kind {
-        CardKind::Decision => theme.warning,
+        CardKind::Decision => theme.primary,
         CardKind::Info => theme.muted_foreground,
     }
 }
@@ -111,40 +122,37 @@ pub fn render_card<V: 'static>(
         .flex()
         .flex_none()
         .flex_col()
-        .gap(space::XS)
-        .p(space::MD)
+        .gap(space::SM)
+        .p(space::LG)
         .rounded(radius::LG)
         .border_1()
-        .border_color(if focused { theme.primary } else { theme.border })
+        // An open Decision wears the accent: it is the card that asks something.
+        .border_color(
+            if focused || (v.kind == CardKind::Decision && v.resolved.is_none()) {
+                theme.primary
+            } else {
+                theme.border
+            },
+        )
         .bg(theme.popover)
         .when(v.resolved.is_some(), |d| d.opacity(QUIET_OPACITY));
 
-    // Marker, title.
-    card = card.child(
-        div()
-            .flex()
-            .items_start()
-            .gap(space::SM)
-            .child(
-                div()
-                    .flex_none()
-                    .px(space::XS)
-                    .rounded(radius::SM)
-                    .text_size(text::CAPTION)
-                    .text_color(accent)
-                    .border_1()
-                    .border_color(accent)
-                    .child(marker),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(text::BODY)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(v.title.clone()),
-            ),
-    );
+    // Marker, title, source.
+    card = card
+        .child(
+            div()
+                .text_size(text::SMALL)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(accent)
+                .child(marker),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .text_size(text::TITLE)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(v.title.clone()),
+        );
     card = card.child(
         div()
             .text_size(text::CAPTION)
@@ -247,6 +255,18 @@ pub fn render_card<V: 'static>(
             );
         })));
     }
+    if let Some((number, terminal)) = v.terminal {
+        row = row.child(
+            Button::new(SharedString::from(format!("card-session-{}", v.id)))
+                .small()
+                .h(HIT_TARGET)
+                .ghost()
+                .label(format!("Session {number}"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::Focus(terminal), w, cx);
+                })),
+        );
+    }
     if v.can_open {
         row = row.child(
             Button::new(SharedString::from(format!("card-open-{}", v.id)))
@@ -338,12 +358,20 @@ fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
     }
 }
 
-/// The popover: filters, the "show resolved" and "this ticket only" switches, and the cards.
+/// The panel: a tab per view that has something, then the view.
 pub struct CardsPanel {
     area: Entity<TerminalArea>,
+    window: WindowId,
+    brief: Entity<BriefPanel>,
+    view: PanelTarget,
+    /// The chip the panel grew from; `None` when the Catch up button opened it.
+    origin: Option<&'static str>,
     state: PanelState,
     card_focus: HashMap<String, FocusHandle>,
-    /// Focus the first card at the next render (the popover just opened).
+    focus: FocusHandle,
+    /// What had focus before the panel opened; Esc gives it back.
+    prior: Option<FocusHandle>,
+    /// Take the keyboard at the next render (the panel just opened).
     focus_first: bool,
     was_open: bool,
     pulses: Pulses,
@@ -354,19 +382,26 @@ pub struct CardsPanel {
 }
 
 impl CardsPanel {
-    pub fn new(area: Entity<TerminalArea>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&area, |this, area, cx| {
-            let open = area.read(cx).cards_open();
+    pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&area, |this, _, cx| {
+            let open = this.is_open(cx);
             if open && !this.was_open {
                 this.focus_first = true;
             }
             this.was_open = open;
             cx.notify();
         });
+        let brief = cx.new(|_| BriefPanel::new(area.clone()));
         Self {
             area,
+            window,
+            brief,
+            view: PanelTarget::Cards(CardFilter::All),
+            origin: None,
             state: PanelState::default(),
             card_focus: HashMap::new(),
+            focus: cx.focus_handle(),
+            prior: None,
             focus_first: false,
             was_open: false,
             pulses: Pulses::default(),
@@ -376,25 +411,97 @@ impl CardsPanel {
         }
     }
 
+    pub fn is_open(&self, cx: &App) -> bool {
+        let a = self.area.read(cx);
+        a.cards_open() && a.cards_window() == self.window
+    }
+
+    /// The chip the panel hangs from.
+    pub fn origin(&self) -> Option<&'static str> {
+        self.origin
+    }
+
+    /// Open and showing this view.
+    pub fn showing(&self, target: PanelTarget, cx: &App) -> bool {
+        self.is_open(cx) && self.view.same_view(target)
+    }
+
+    /// Opens the panel on `target`, growing out of the chip `origin`.
+    pub fn show(
+        &mut self,
+        target: PanelTarget,
+        origin: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.origin = origin;
+        self.switch(target, cx);
+        let window = self.window;
+        self.area.update(cx, |a, acx| a.open_cards_in(window, acx));
+    }
+
+    /// A click on the element that opens `target`: opens it, or collapses it back.
+    pub fn toggle(
+        &mut self,
+        target: PanelTarget,
+        origin: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_open(cx) && self.view == target && self.origin == origin {
+            self.dismiss(window, cx);
+        } else {
+            self.show(target, origin, cx);
+        }
+    }
+
+    fn switch(&mut self, target: PanelTarget, cx: &mut Context<Self>) {
+        // The facts are read each time the view comes up, not while it stays.
+        if target == PanelTarget::CatchUp && !self.showing(target, cx) {
+            self.brief.update(cx, BriefPanel::refresh);
+        }
+        if let PanelTarget::Cards(filter) = target {
+            self.state.filter = filter;
+        }
+        self.view = target;
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
+    }
+
+    /// Closes on the user's own request: the keyboard goes back where it was.
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prior) = self.prior.take() {
+            window.focus(&prior, cx);
+        }
+        self.close(cx);
+    }
+
     // ---- view model (smoke and tests) ----
 
-    /// The views the panel draws now, in order.
+    /// The card views the panel draws in its Cards view, in order.
     pub fn views(&self, cx: &App) -> Vec<CardView> {
         let a = self.area.read(cx);
         let now = OffsetDateTime::now_utc();
         visible(a.cards(), &self.state, a.detail_ticket())
             .iter()
-            .map(|c| {
-                let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
-                v.delivery = a.delivery_view(&c.id);
-                with_script(v, c, self.scripts.get(&c.id))
-            })
+            .map(|c| self.view_of(c, a, now))
             .collect()
     }
 
+    fn view_of(&self, c: &Card, a: &TerminalArea, now: OffsetDateTime) -> CardView {
+        let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
+        v.delivery = a.delivery_view(&c.id);
+        let open = c
+            .session
+            .as_ref()
+            .and_then(|s| a.session_terminal(s.as_str()));
+        with_script(with_session(v, c, open, now), c, self.scripts.get(&c.id))
+    }
+
     pub fn set_filter(&mut self, filter: CardFilter, cx: &mut Context<Self>) {
-        self.state.filter = filter;
-        cx.notify();
+        self.switch(PanelTarget::Cards(filter), cx);
     }
 
     pub fn set_show_resolved(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -434,8 +541,14 @@ impl CardsPanel {
             CardCmd::ToggleExpand(id) => self.state.toggle_expanded(&id),
             CardCmd::Escape(id) => {
                 if !self.state.collapse(&id) {
-                    self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
+                    self.close(cx);
                 }
+            }
+            CardCmd::Focus(terminal) => {
+                self.area.update(cx, |a, acx| {
+                    a.activate(terminal, acx);
+                    a.set_cards_open(false, acx);
+                });
             }
             CardCmd::Open(id) => {
                 self.area.update(cx, |a, acx| {
@@ -473,17 +586,154 @@ impl CardsPanel {
         .detach();
     }
 
-    fn on_card(&mut self, cmd: CardCmd, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_card(&mut self, cmd: CardCmd, window: &mut Window, cx: &mut Context<Self>) {
+        let escape = matches!(cmd, CardCmd::Escape(_));
         self.handle(cmd, cx);
+        if escape
+            && !self.is_open(cx)
+            && let Some(prior) = self.prior.take()
+        {
+            window.focus(&prior, cx);
+        }
     }
-}
 
-impl Render for CardsPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// One tab per view with something in it, and always the one shown.
+    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (needs, cards, tickets) = {
+            let a = self.area.read(cx);
+            (
+                !a.needs_you().is_empty(),
+                !a.cards().is_empty(),
+                !a.tickets_awaiting().is_empty(),
+            )
+        };
+        let tabs = [
+            ("Needs you", PanelTarget::NeedsYou, needs),
+            ("Cards", PanelTarget::Cards(CardFilter::All), cards),
+            ("Tickets", PanelTarget::Tickets, tickets),
+            ("Since you last looked", PanelTarget::CatchUp, true),
+        ];
+        let mut row = div().flex().flex_wrap().items_center().gap(space::XS);
+        for (label, target, has) in tabs {
+            let on = self.view.same_view(target);
+            if !has && !on {
+                continue;
+            }
+            row = row.child(
+                Button::new(SharedString::from(format!("panel-tab-{label}")))
+                    .small()
+                    .ghost()
+                    .label(label)
+                    .selected(on)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.view.same_view(target) {
+                            this.switch(target, cx);
+                        }
+                    })),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// A compact row card for a waiting Session or Ticket.
+    fn render_row(
+        &self,
+        id: SharedString,
+        title: String,
+        detail: String,
+        terminal: Option<TerminalId>,
+        ticket: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let number = terminal.and_then(|t| {
+            let list = self.area.read(cx).numbers().list();
+            list.into_iter().find(|(_, x)| *x == t).map(|(n, _)| n)
+        });
+        let mut buttons = div().flex().flex_wrap().items_center().gap(space::XS);
+        if let (Some(number), Some(terminal)) = (number, terminal) {
+            buttons = buttons.child(
+                Button::new(SharedString::from(format!("{id}-session")))
+                    .small()
+                    .h(HIT_TARGET)
+                    .primary()
+                    .label(format!("Session {number}"))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.handle(CardCmd::Focus(terminal), cx);
+                    })),
+            );
+        }
+        if let Some(ticket) = ticket {
+            buttons = buttons.child(
+                Button::new(SharedString::from(format!("{id}-ticket")))
+                    .small()
+                    .h(HIT_TARGET)
+                    .ghost()
+                    .label("Open Ticket")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.area.update(cx, |a, acx| {
+                            a.open_ticket(&ticket, acx);
+                            a.set_cards_open(false, acx);
+                        });
+                    })),
+            );
+        }
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(space::SM)
+            .p(space::LG)
+            .rounded(radius::LG)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .child(
+                div()
+                    .text_size(text::TITLE)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child(detail),
+            )
+            .child(buttons)
+            .into_any_element()
+    }
+
+    fn render_needs(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let rows = self.area.read(cx).needs_you();
+        rows.into_iter()
+            .map(|r| {
+                let id = SharedString::from(format!("needs-row-{}", r.session));
+                self.render_row(id, r.label, r.message, Some(r.terminal), None, cx)
+            })
+            .collect()
+    }
+
+    fn render_tickets(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let rows = self.area.read(cx).tickets_awaiting();
+        rows.into_iter()
+            .map(|r| {
+                let id = SharedString::from(format!("ticket-row-{}", r.id));
+                let title = format!("{}  {}", r.id, r.title).trim_end().to_owned();
+                let open = r.local.then(|| r.id.clone());
+                self.render_row(id, title, r.why, r.terminal, open, cx)
+            })
+            .collect()
+    }
+
+    /// The Cards view: filters, the "show resolved" and "this ticket only" switches, the cards.
+    fn render_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (cards, open_ticket) = {
             let a = self.area.read(cx);
-            (a.cards().to_vec(), a.detail_ticket().map(str::to_owned))
+            let ticket = a.detail_ticket().filter(|_| a.tickets_enabled());
+            (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
         let shown = visible(&cards, &self.state, open_ticket.as_deref());
@@ -492,33 +742,34 @@ impl Render for CardsPanel {
                 .entry(c.id.clone())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
-        if std::mem::take(&mut self.focus_first)
+        if self.focus_first
             && let Some(first) = shown.first().and_then(|c| self.card_focus.get(&c.id))
         {
+            self.focus_first = false;
+            self.prior = window.focused(cx);
             window.focus(first, cx);
         }
         let (decisions, infos) = open_counts(&cards);
 
-        let mut filters = div().flex().items_center().gap(space::XS);
-        for f in CardFilter::ALL {
-            filters = filters.child(
-                Button::new(SharedString::from(format!("cards-filter-{}", f.label())))
-                    .small()
-                    .ghost()
-                    .label(f.label())
-                    .selected(self.state.filter == f)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_filter(f, cx);
-                    })),
-            );
+        let mut header = div().flex().flex_wrap().items_center().gap(space::SM);
+        if !cards.is_empty() {
+            let mut filters = div().flex().items_center().gap(space::XS);
+            for f in CardFilter::ALL {
+                filters = filters.child(
+                    Button::new(SharedString::from(format!("cards-filter-{}", f.label())))
+                        .small()
+                        .ghost()
+                        .label(f.label())
+                        .selected(self.state.filter == f)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_filter(f, cx);
+                        })),
+                );
+            }
+            header = header.child(filters);
         }
-        let mut header = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(space::SM)
-            .child(filters)
-            .child(
+        if cards.iter().any(|c| !c.is_open()) {
+            header = header.child(
                 Checkbox::new("cards-show-resolved")
                     .label("Show resolved")
                     .checked(self.state.show_resolved)
@@ -526,7 +777,10 @@ impl Render for CardsPanel {
                         this.set_show_resolved(*on, cx);
                     })),
             );
-        if let Some(t) = &open_ticket {
+        }
+        if let Some(t) = &open_ticket
+            && !cards.is_empty()
+        {
             header = header.child(
                 Checkbox::new("cards-ticket-only")
                     .label(format!("Only {t}"))
@@ -537,14 +791,9 @@ impl Render for CardsPanel {
             );
         }
 
-        let mut list = div()
-            .id("cards-scroll")
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .max_h(px(440.0));
+        let mut list = Vec::new();
         if shown.is_empty() {
-            list = list.child(
+            list.push(
                 div()
                     .text_size(text::BODY)
                     .text_color(theme.muted_foreground)
@@ -552,41 +801,34 @@ impl Render for CardsPanel {
                         "No cards yet."
                     } else {
                         "No cards match."
-                    }),
+                    })
+                    .into_any_element(),
             );
         }
         // Decisions come first in `shown`, so the leading card is also staged first.
         for (rank, c) in (0_u32..).zip(&shown) {
-            let mut view = card_view(c, self.state.expanded.contains(&c.id), now);
-            view.delivery = self.area.read(cx).delivery_view(&c.id);
             self.read_script(c, cx);
-            let view = with_script(view, c, self.scripts.get(&c.id));
+            let view = self.view_of(c, self.area.read(cx), now);
             let focus = self
                 .card_focus
                 .get(&c.id)
                 .cloned()
                 .unwrap_or_else(|| cx.focus_handle());
             let card = render_card(&view, &focus, window, &theme, cx, Self::on_card);
-            list = list.child(staged(
-                div().flex_none().child(card),
-                SharedString::from(format!("card-stage-{}", c.id)),
-                rank.min(4),
-            ));
+            list.push(
+                staged(
+                    div().flex_none().child(card),
+                    SharedString::from(format!("card-stage-{}", c.id)),
+                    rank.min(4),
+                )
+                .into_any_element(),
+            );
         }
 
         div()
-            .id("cards-panel")
-            .occlude()
             .flex()
             .flex_col()
             .gap(space::SM)
-            .p(space::SM)
-            .w(px(440.0))
-            .rounded(radius::LG)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_lg()
             .child(
                 div()
                     .relative()
@@ -603,7 +845,78 @@ impl Render for CardsPanel {
                     )),
             )
             .child(header)
-            .child(list.overflow_y_scrollbar().scroll_bounce(true))
+            .child(scrolling(list))
+            .into_any_element()
+    }
+}
+
+/// A list that scrolls (and bounces) once it is taller than the panel allows.
+fn scrolling(children: Vec<AnyElement>) -> impl IntoElement {
+    div()
+        .id("cards-scroll")
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .max_h(px(440.0))
+        .children(children)
+        .overflow_y_scrollbar()
+        .scroll_bounce(true)
+}
+
+impl Render for CardsPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let tabs = self.render_tabs(cx);
+        let body = match self.view {
+            PanelTarget::Cards(_) => self.render_cards(window, cx),
+            PanelTarget::NeedsYou => {
+                let mut rows = self.render_needs(cx);
+                if rows.is_empty() {
+                    rows.push(quiet("Nothing needs you.", &theme));
+                }
+                scrolling(rows).into_any_element()
+            }
+            PanelTarget::Tickets => {
+                let mut rows = self.render_tickets(cx);
+                if rows.is_empty() {
+                    rows.push(quiet("No Tickets await you.", &theme));
+                }
+                scrolling(rows).into_any_element()
+            }
+            PanelTarget::CatchUp => self.brief.clone().into_any_element(),
+        };
+        // No card took the keyboard: the panel does, so that Esc closes it.
+        if std::mem::take(&mut self.focus_first) {
+            self.prior = window.focused(cx);
+            window.focus(&self.focus, cx);
+        }
+
+        div()
+            .id("cards-panel")
+            .key_context("KilnPanel")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ClosePanel, window, cx| this.dismiss(window, cx)))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .p(space::SM)
+            .w(px(PANEL_WIDTH))
+            .rounded(radius::LG)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_lg()
+            .child(tabs)
+            .child(body)
             .child(crate::ui::paint_probe("cards-panel"))
     }
+}
+
+fn quiet(message: &'static str, theme: &Theme) -> AnyElement {
+    div()
+        .text_size(text::BODY)
+        .text_color(theme.muted_foreground)
+        .child(message)
+        .into_any_element()
 }

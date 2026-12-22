@@ -24,7 +24,7 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 
 ## Cards, diffs, review
 
-- The strip along the window shows what needs you and what is running; click a badge to open its cards.
+- The strip along the bottom of the window has a chip for what needs you, open decisions and info cards, Tickets awaiting you, and usage; it is absent while there is nothing to show. Click a chip and its panel unfolds above it; **Session N** on a card goes to that terminal. A chip pulses when something new arrives; nothing opens by itself.
 - **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
@@ -43,7 +43,7 @@ On Windows and Linux, `Ctrl+P` stays with full-screen programs (an editor, a pag
 
 ## Catch up
 
-**Catch up** lists what happened since you last looked. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
+**Catch up** opens the card panel on "Since you last looked", which lists what happened since then. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
 
 ## Scripts
 

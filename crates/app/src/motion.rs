@@ -207,6 +207,8 @@ impl RenderOnce for IconSwap {
 /// from the first frame, so nothing around it moves.
 pub struct Wipe {
     progress: f32,
+    /// Uncover from the bottom edge up instead of from the top down.
+    from_bottom: bool,
     child: AnyElement,
 }
 
@@ -214,6 +216,7 @@ impl Wipe {
     pub fn new(progress: f32, child: impl IntoElement) -> Self {
         Self {
             progress,
+            from_bottom: false,
             child: child.into_any_element(),
         }
     }
@@ -221,10 +224,39 @@ impl Wipe {
     /// None once uncovered, so that shadows and outlines are no longer clipped.
     fn mask(&self, mut bounds: Bounds<Pixels>) -> Option<ContentMask<Pixels>> {
         (self.progress < 1.0).then(|| {
+            let full = bounds.size.height;
             bounds.size.height *= self.progress.max(0.0);
+            if self.from_bottom {
+                bounds.origin.y += full - bounds.size.height;
+            }
             ContentMask { bounds }
         })
     }
+}
+
+/// A panel that grows out of the element it was opened from and collapses back into it: upwards
+/// with `from_bottom`, else downwards. Call it on every render so that both directions animate;
+/// `None` once it is closed and gone.
+pub fn grow(
+    id: &'static str,
+    open: bool,
+    from_bottom: bool,
+    child: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Wipe> {
+    let progress = transition(
+        (ElementId::from(id), "grow"),
+        if open { 1.0_f32 } else { 0.0 },
+        Transition::new(NORMAL).ease(ease_out),
+        window,
+        cx,
+    );
+    (open || progress > 0.0).then(|| {
+        let mut wipe = Wipe::new(progress, child);
+        wipe.from_bottom = from_bottom;
+        wipe
+    })
 }
 
 /// A [`Wipe`] that runs once when first drawn.

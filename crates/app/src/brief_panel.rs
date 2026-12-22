@@ -1,13 +1,13 @@
-//! The Catch-up brief (10.2): a popover under the header's "Catch up" button with at most seven
-//! cards, one per theme. Facts are read off the UI thread and shown first; the `claude -p`
+//! The Catch-up brief (10.2), "Since you last looked": a view of the card panel with at most
+//! seven cards, one per theme. Facts are read off the UI thread and shown first; the `claude -p`
 //! summaries fill in when they arrive. Nothing counts as seen until "Mark as seen". "End of day"
-//! is the last 24 hours as a wrap-up and never moves that mark. Esc closes.
+//! is the last 24 hours as a wrap-up and never moves that mark.
 
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding, Render,
-    SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, IntoElement, Render, SharedString, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::scroll::ScrollableElement;
@@ -25,14 +25,8 @@ use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
 
-actions!(kiln_brief, [CloseBrief]);
-
 /// Facts a card shows before "Show all".
 const FACTS_SHOWN: usize = 3;
-
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseBrief, Some("KilnBrief"))]);
-}
 
 /// One read of the facts.
 struct Loaded {
@@ -98,10 +92,6 @@ fn category_color(c: Category, theme: &Theme) -> gpui::Hsla {
 
 pub struct BriefPanel {
     area: Entity<TerminalArea>,
-    focus: FocusHandle,
-    /// What had focus before the brief opened; it gets it back.
-    prior: Option<FocusHandle>,
-    open: bool,
     variant: Variant,
     /// Bumped by every read; an older read's result is dropped.
     generation: u64,
@@ -119,12 +109,9 @@ pub struct BriefPanel {
 }
 
 impl BriefPanel {
-    pub fn new(area: Entity<TerminalArea>, cx: &mut Context<Self>) -> Self {
+    pub fn new(area: Entity<TerminalArea>) -> Self {
         Self {
             area,
-            focus: cx.focus_handle(),
-            prior: None,
-            open: false,
             variant: Variant::SinceViewed,
             generation: 0,
             loaded: None,
@@ -138,34 +125,6 @@ impl BriefPanel {
         }
     }
 
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            self.dismiss(window, cx);
-        } else {
-            self.prior = window.focused(cx);
-            self.open = true;
-            window.focus(&self.focus, cx);
-            self.refresh(cx);
-        }
-    }
-
-    /// Closes on the user's own request (Esc, the button): focus goes back where it was.
-    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(prior) = self.prior.take() {
-            window.focus(&prior, cx);
-        }
-        self.close(cx);
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
-        cx.notify();
-    }
-
     fn set_variant(&mut self, variant: Variant, cx: &mut Context<Self>) {
         if self.variant != variant {
             self.variant = variant;
@@ -173,7 +132,8 @@ impl BriefPanel {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Reads the facts again; the panel calls it each time it shows this view.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.loaded = None;
         self.failed = None;
@@ -261,7 +221,7 @@ impl BriefPanel {
                 (None, None) => {}
             }
         });
-        self.close(cx);
+        self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
     }
 
     fn render_fact(
@@ -515,20 +475,9 @@ impl Render for BriefPanel {
 
         div()
             .id("brief-panel")
-            .key_context("KilnBrief")
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &CloseBrief, window, cx| this.dismiss(window, cx)))
-            .occlude()
             .flex()
             .flex_col()
             .gap(space::SM)
-            .p(space::SM)
-            .w(px(480.0))
-            .rounded(radius::LG)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .shadow_lg()
             .child(header)
             .child(status)
             .child(list.overflow_y_scrollbar().scroll_bounce(true))

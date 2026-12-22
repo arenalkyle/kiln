@@ -30,6 +30,7 @@ pub mod text {
     pub const CAPTION: Pixels = px(11.0);
     pub const SMALL: Pixels = px(12.0);
     pub const BODY: Pixels = px(14.0);
+    pub const TITLE: Pixels = px(16.0);
     pub const HEADING: Pixels = px(20.0);
 }
 

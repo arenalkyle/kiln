@@ -58,7 +58,6 @@ fn init_app(cx: &mut App) {
     terminal_area::bind_keys(cx);
     sidebar::bind_keys(cx);
     cards_panel::bind_keys(cx);
-    brief_panel::bind_keys(cx);
     quick_open::bind_keys(cx);
 }
 

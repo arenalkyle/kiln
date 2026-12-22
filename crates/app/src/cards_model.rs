@@ -8,6 +8,7 @@ use kiln_core::cards::{Card, CardKind, CardOption};
 use kiln_core::drift::short_id;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
+use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 
 /// Info cards show this much of the body until expanded.
@@ -106,6 +107,26 @@ impl CardFilter {
     }
 }
 
+/// What the card panel shows: the views a status bar chip or the Catch up button can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PanelTarget {
+    /// Sessions at a permission prompt or a question.
+    NeedsYou,
+    Cards(CardFilter),
+    /// Tickets that wait on you.
+    Tickets,
+    /// "Since you last looked".
+    #[default]
+    CatchUp,
+}
+
+impl PanelTarget {
+    /// The same view, whatever its filter.
+    pub fn same_view(self, other: Self) -> bool {
+        std::mem::discriminant(&self) == std::mem::discriminant(&other)
+    }
+}
+
 /// What the panel remembers between renders.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelState {
@@ -193,6 +214,23 @@ pub fn source_line(card: &Card, now: OffsetDateTime) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// Gives the view the number of the Session's terminal, when it is still open. The number's
+/// button then stands for the Session, so the source line drops its ID.
+pub fn with_session(
+    mut view: CardView,
+    card: &Card,
+    open: Option<(u32, TerminalId)>,
+    now: OffsetDateTime,
+) -> CardView {
+    if open.is_some() {
+        let mut bare = card.clone();
+        bare.session = None;
+        view.source = source_line(&bare, now);
+    }
+    view.terminal = open;
+    view
+}
+
 /// What Enter does on a focused card: a Decision's first option; an Info card's `dismiss` (never
 /// a side effect such as `attach`), else its first option.
 pub fn primary_option(card: &Card) -> Option<&CardOption> {
@@ -231,6 +269,8 @@ pub struct CardView {
     pub delivery: Option<DeliveryView>,
     /// The command an open Script card asks to save, shown whole.
     pub script: Option<ScriptView>,
+    /// The number and terminal of the card's Session, while its terminal is open.
+    pub terminal: Option<(u32, TerminalId)>,
 }
 
 /// An open Script card's text on its way to the screen (11.2).
@@ -326,6 +366,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     };
     let is_script = card.is_open() && script::is_script(card);
     CardView {
+        terminal: None,
         id: card.id.clone(),
         kind: card.kind,
         title: card.title.clone(),

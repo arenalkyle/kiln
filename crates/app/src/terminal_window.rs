@@ -15,18 +15,19 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
-use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, DropZone, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use crate::browser_panel::BrowserPanel;
+use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
+use crate::motion::grow;
 use crate::motion::wipe_in;
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::session_bar::{Launch, SessionBar};
@@ -92,8 +93,6 @@ struct Snap {
     /// The pane and zone a dragged tab would land in.
     drop: Option<(PaneId, DropZone)>,
     numbers: HashMap<TerminalId, u32>,
-    cards: Vec<Card>,
-    cards_open: bool,
     notice: Option<String>,
 }
 
@@ -130,7 +129,7 @@ impl TerminalWindow {
                 }
             }),
         );
-        let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), cx));
+        let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
         let bar =
             (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
@@ -155,7 +154,14 @@ impl TerminalWindow {
         &self.ticker
     }
 
-    /// The cards popover of this window.
+    /// The Catch up button: the card panel on "Since you last looked".
+    pub fn toggle_catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cards_panel.update(cx, |p, pcx| {
+            p.toggle(PanelTarget::CatchUp, None, window, pcx)
+        });
+    }
+
+    /// The card panel of this window.
     pub fn cards_panel(&self) -> &Entity<CardsPanel> {
         &self.cards_panel
     }
@@ -304,8 +310,6 @@ impl TerminalWindow {
                 .into_iter()
                 .map(|(n, t)| (t, n))
                 .collect(),
-            cards: a.cards().to_vec(),
-            cards_open: a.cards_open(),
             chips: a.chips(),
             headers,
             notice: a.notice().map(str::to_string),
@@ -389,37 +393,6 @@ impl TerminalWindow {
     }
 
     // ---- rendering ----
-
-    fn render_toolbar(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = div()
-            .flex()
-            .flex_none()
-            // Narrow windows get a second row instead of clipping controls.
-            .flex_wrap()
-            .items_center()
-            .gap(space::XS)
-            .px(space::SM)
-            .py(space::XS)
-            .border_b_1()
-            .border_color(cx.theme().border);
-        let open: Vec<&Card> = snap.cards.iter().filter(|c| c.is_open()).collect();
-        let decisions = open.iter().filter(|c| c.kind == CardKind::Decision).count();
-        let label = match (open.len(), decisions) {
-            (0, _) => "Cards".to_owned(),
-            (n, 0) => format!("{n} card{}", if n == 1 { "" } else { "s" }),
-            (n, d) => format!("{n} card{} ({d} to decide)", if n == 1 { "" } else { "s" }),
-        };
-        bar = bar.child(
-            div().ml_auto().child(
-                Button::new("term-cards")
-                    .small()
-                    .label(label)
-                    .selected(snap.cards_open)
-                    .on_click(self.on::<ClickEvent>(|a, _, acx| a.toggle_cards(acx))),
-            ),
-        );
-        bar.into_any_element()
-    }
 
     /// The small header above a terminal: its Session number, folder and branch and, for a
     /// Ticket Session while Tickets are on, the Ticket and its Working Doc.
@@ -542,6 +515,48 @@ impl TerminalWindow {
                 })),
         )
         .into_any_element()
+    }
+
+    /// The status bar and the card panel: `(bar, under_button)`. A panel opened from a chip is
+    /// part of the bar and grows up out of that chip; one opened by the Catch up button is
+    /// returned separately, to hang from the top under the button.
+    fn render_status(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<AnyElement>) {
+        let panel = self.cards_panel.read(cx);
+        let (open, origin) = (panel.is_open(cx), panel.origin());
+        let wipe = grow(
+            "cards-grow",
+            open,
+            origin.is_some(),
+            self.cards_panel.clone(),
+            window,
+            cx,
+        );
+        let mut bar = div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(self.ticker.clone());
+        let mut under_button = None;
+        match (wipe, origin) {
+            (Some(wipe), Some(chip)) => {
+                let place = div().absolute().bottom_full();
+                let place = match self.ticker.read(cx).anchor(chip) {
+                    Some(x) => place.left(px(x)),
+                    None => place.right(space::SM),
+                };
+                bar = bar.child(deferred(place.child(wipe)));
+            }
+            (Some(wipe), None) => {
+                let place = div().absolute().top(space::SM).right(space::SM);
+                under_button = Some(deferred(place.child(wipe)).into_any_element());
+            }
+            (None, _) => {}
+        }
+        (bar.into_any_element(), under_button)
     }
 
     fn render_node(
@@ -903,8 +918,8 @@ impl Render for TerminalWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let toolbar = self.render_toolbar(&snap, cx);
         let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), cx);
+        let (status, under_button) = self.render_status(window, cx);
         let mut col = div()
             .id(SharedString::from(format!("terminal-window-{}", self.id.0)))
             .key_context("TerminalArea")
@@ -976,9 +991,9 @@ impl Render for TerminalWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(toolbar)
             .child(div().flex_1().min_h_0().child(tree))
-            .child(self.ticker.clone());
+            .child(status)
+            .children(under_button);
         if let Some(n) = &snap.notice {
             col = col.child(
                 div()
@@ -991,16 +1006,6 @@ impl Render for TerminalWindow {
                     .border_color(cx.theme().border)
                     .child(n.clone()),
             );
-        }
-        if snap.cards_open {
-            // The cards popover hangs under the badge at the toolbar's right end.
-            col = col.child(deferred(
-                div()
-                    .absolute()
-                    .top(px(38.0))
-                    .right(space::SM)
-                    .child(wipe_in("cards-wipe", self.cards_panel.clone())),
-            ));
         }
         if let Some((panel, ..)) = &self.quick_open {
             col = col.child(deferred(
