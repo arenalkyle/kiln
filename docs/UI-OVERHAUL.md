@@ -50,7 +50,7 @@ Visual target and motion rules: [UI.md](UI.md). Light and dark follow the OS.
 
 ## Logo
 
-Dark gray rounded square, red-orange dome kiln with a glowing opening. Draft three SVGs and show all to the user; then Windows, macOS and Linux icons.
+Picked by the user on 2026-12-21: [assets/logo/kiln.svg](../assets/logo/kiln.svg), with [kiln-small.svg](../assets/logo/kiln-small.svg) for 16 to 32 px. 16.2 makes the Windows, macOS and Linux icons from these.
 
 ## To verify before building on it
 
