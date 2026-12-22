@@ -73,6 +73,7 @@ fn render(
     scripts: &[PrimerScript],
     body_chars: usize,
     max_scripts: usize,
+    tickets: bool,
 ) -> (String, bool) {
     let mut cut_any = false;
     let mut out = String::from("# Kiln Primer\n\n");
@@ -122,6 +123,7 @@ fn render(
                  Kiln keeps no copy of it; read it in its own tracker.\n"
             ));
         }
+        (Binding::Scratch, _) if !tickets => {}
         (Binding::Scratch, _) => {
             out.push_str(
                 "This is a Scratch Session: it is not bound to a Ticket. Make a Ticket with \
@@ -147,7 +149,9 @@ fn render(
              lists them all.\n",
         );
     }
-    if *binding != Binding::Scratch {
+    if *binding == Binding::Scratch && !tickets {
+        // With Tickets off the agent is not nudged towards them.
+    } else if *binding != Binding::Scratch {
         out.push_str("\n## How to use Kiln\n\n");
         out.push_str(
             "- `kiln show <id>` reads a Ticket; `kiln ready` lists Tickets that can start.\n\
@@ -171,10 +175,19 @@ pub fn build_primer(
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
 ) -> String {
+    build_with(binding, ticket, scripts, true)
+}
+
+fn build_with(
+    binding: &Binding,
+    ticket: Option<&PrimerTicket>,
+    scripts: &[PrimerScript],
+    tickets: bool,
+) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
     for (body, listed) in steps {
-        let (text, _) = render(binding, ticket, scripts, body, listed);
+        let (text, _) = render(binding, ticket, scripts, body, listed, tickets);
         if text.len() <= PRIMER_CAP {
             return text;
         }
@@ -306,6 +319,10 @@ fn primer_ticket(ws: &Workspace, index: &Index, id: &str) -> Result<PrimerTicket
 
 /// The Primer for a Session bound to `binding`, read from the Workspace.
 pub fn primer_for(ws: &Workspace, dirs: &Dirs, binding: &Binding) -> Result<String> {
+    primer_with(ws, dirs, binding, true)
+}
+
+fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) -> Result<String> {
     let ticket = match binding {
         Binding::Ticket(id) => {
             let mut index = Index::open(ws, dirs)?;
@@ -314,7 +331,8 @@ pub fn primer_for(ws: &Workspace, dirs: &Dirs, binding: &Binding) -> Result<Stri
         }
         _ => None,
     };
-    Ok(build_primer(binding, ticket.as_ref(), &read_scripts(ws)))
+    let scripts = read_scripts(ws);
+    Ok(build_with(binding, ticket.as_ref(), &scripts, tickets))
 }
 
 /// Where the hook looks for a Session's Primer.
@@ -333,10 +351,11 @@ pub fn write_primer_for(
     dirs: &Dirs,
     session: &SessionId,
     binding: &Binding,
+    tickets: bool,
 ) -> bool {
     // The Primer points at the skill, so it is brought up to date first (best effort).
     let _ = crate::scripts::skill::refresh(ws);
-    primer_for(ws, dirs, binding)
+    primer_with(ws, dirs, binding, tickets)
         .and_then(|text| write_primer(dirs, session, &text))
         .is_ok()
 }
@@ -363,6 +382,16 @@ pub fn sweep_primers(dirs: &Dirs, max_age: std::time::Duration) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_tickets_off_a_scratch_primer_does_not_mention_them() {
+        let text = build_with(&Binding::Scratch, None, &[], false);
+        assert!(
+            !text.contains("Ticket") && !text.contains("kiln create"),
+            "{text}"
+        );
+        assert!(build_primer(&Binding::Scratch, None, &[]).contains("kiln create"));
+    }
 
     fn ticket() -> PrimerTicket {
         PrimerTicket {

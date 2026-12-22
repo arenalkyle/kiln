@@ -43,6 +43,7 @@ pub struct SettingsView {
     review_timeout: Entity<InputState>,
     reviewer: ReviewerCli,
     scratch_result_cards: bool,
+    tickets_enabled: bool,
     rows: Vec<Row>,
     errors: HashMap<String, String>,
     banner: Option<String>,
@@ -80,6 +81,7 @@ impl SettingsView {
             review_timeout: cx.new(|cx| InputState::new(window, cx).default_value(timeout_value)),
             reviewer: settings.reviewer_cli,
             scratch_result_cards: settings.scratch_result_cards,
+            tickets_enabled: settings.tickets_enabled,
             rows: Vec::new(),
             errors: HashMap::new(),
             banner: None,
@@ -93,6 +95,11 @@ impl SettingsView {
 
     pub fn set_scratch_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
         self.scratch_result_cards = on;
+        cx.notify();
+    }
+
+    pub fn set_tickets_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.tickets_enabled = on;
         cx.notify();
     }
 
@@ -206,6 +213,7 @@ impl SettingsView {
             }
         }
         s.scratch_result_cards = self.scratch_result_cards;
+        s.tickets_enabled = self.tickets_enabled;
         s.editor_command = self.editor_command.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
@@ -348,6 +356,18 @@ impl Render for SettingsView {
                         "Read-only. The prefix lives in the Workspace's .kiln/config.toml; \
                      changing it would not renumber existing Tickets.",
                     ),
+                    None,
+                    cx,
+                ))
+                .child(field(
+                    "Tickets",
+                    Checkbox::new("tickets-enabled")
+                        .label("Show Tickets")
+                        .checked(self.tickets_enabled)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_tickets_enabled(*checked, cx);
+                        })),
+                    Some("Adds the Ticket sidebar, Ticket chips and cards and Working Docs. Ticket files are kept either way."),
                     None,
                     cx,
                 ))

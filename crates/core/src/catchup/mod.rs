@@ -19,7 +19,7 @@ use time::{Duration, OffsetDateTime};
 pub use cards::{BriefCard, MAX_CARDS, end_of_day_since};
 pub use state::{VIEWED_VERSION, last_viewed, mark_viewed};
 
-use crate::cards::{Card, CardKind, CardStore};
+use crate::cards::{Card, CardKind, CardStore, visible_cards};
 use crate::dirs::Dirs;
 use crate::error::Result;
 use crate::events::SnapKind;
@@ -27,7 +27,7 @@ use crate::git::diff::{self, FileChange};
 use crate::index::{Index, ListQuery};
 use crate::result;
 use crate::review::cards::INFO_META;
-use crate::session::{SessionRecord, SessionState, short_id, workspace_key_of};
+use crate::session::{Binding, SessionRecord, SessionState, short_id, workspace_key_of};
 use crate::ticket::{State, Ticket};
 
 /// How far back the first brief goes, when nothing was marked viewed yet.
@@ -278,6 +278,16 @@ fn session_fact(input: &SessionInput, since: OffsetDateTime, cards: &[Card]) -> 
     Some(fact)
 }
 
+impl Inputs {
+    fn hide_tickets(&mut self) {
+        self.tickets.clear();
+        self.cards = visible_cards(std::mem::take(&mut self.cards), false);
+        for s in &mut self.sessions {
+            s.record.binding = Binding::Scratch;
+        }
+    }
+}
+
 fn card_fact(card: &Card, since: OffsetDateTime) -> Option<Fact> {
     let new = card.created >= since;
     let mut fact = match (card.kind, &card.resolved) {
@@ -516,6 +526,18 @@ pub fn gather(
     since: Option<OffsetDateTime>,
     now: OffsetDateTime,
 ) -> Result<Brief> {
+    gather_with(index, dirs, since, now, true)
+}
+
+/// [`gather`], leaving out everything about Tickets when `tickets` is false (the app with
+/// Tickets off): no Ticket facts or Ticket cards, and no Ticket named on a Session.
+pub fn gather_with(
+    index: &Index,
+    dirs: &Dirs,
+    since: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+    tickets_shown: bool,
+) -> Result<Brief> {
     let first_view = since.is_none();
     let since = since.unwrap_or_else(|| now - Duration::days(FIRST_VIEW_DAYS));
     let workspace = workspace_key_of(index.workspace());
@@ -544,10 +566,13 @@ pub fn gather(
         .into_iter()
         .filter(|c| c.workspace == workspace)
         .collect();
-    let inputs = Inputs {
+    let mut inputs = Inputs {
         tickets,
         sessions,
         cards,
     };
+    if !tickets_shown {
+        inputs.hide_tickets();
+    }
     Ok(compose(&inputs, since, first_view))
 }

@@ -187,6 +187,25 @@ impl Harness {
         ws
     }
 
+    /// Switches Tickets on (off by default), through the Settings screen.
+    fn enable_tickets(&mut self) {
+        let view = self.view.clone();
+        self.update(|window, cx| {
+            view.update(cx, |v, cx| v.open_settings(window, cx));
+        });
+        let settings = self
+            .view
+            .read_with(&self.cx, |v, _| v.settings_view().cloned())
+            .expect("settings view");
+        self.cx.update(|cx| {
+            settings.update(cx, |s, cx| {
+                s.set_tickets_enabled(true, cx);
+                s.save(cx);
+            });
+        });
+        self.wait_for("the main screen", |h| h.screen() == ScreenKind::Main);
+    }
+
     /// Focuses the root view, as a click on the header would: app-wide key bindings apply only
     /// while something inside it has focus.
     fn focus_app(&mut self) {
@@ -324,6 +343,7 @@ fn settings_open_by_keystroke_and_save() {
 fn quick_create_a_ticket_by_typing() {
     let mut h = Harness::new("quick-create");
     let ws = h.open_workspace();
+    h.enable_tickets();
     let sidebar = h
         .view
         .read_with(&h.cx, |v, _| v.sidebar().cloned())
@@ -341,7 +361,7 @@ fn quick_create_a_ticket_by_typing() {
     h.type_text("Fix login #auth !high");
     h.press("enter");
     h.wait_for("the new row", |h| {
-        sidebar.read_with(&h.cx, |s, _| s.groups().ready.len() == 1)
+        sidebar.read_with(&h.cx, |s, _| s.groups().todo.len() == 1)
     });
     let id = sidebar
         .read_with(&h.cx, |s, _| s.selected().map(str::to_owned))

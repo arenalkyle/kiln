@@ -22,7 +22,7 @@ use gpui::{
 use gpui_component::Root;
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
-use kiln_core::cards::{Card, CardStore};
+use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::Endpoint;
 use kiln_core::drift::resolve_card;
 use kiln_core::gitinfo::{GitInfo, probe};
@@ -473,7 +473,10 @@ impl PollJob {
         let labels = sessions
             .iter()
             .filter(|s| s.pid.is_none_or(|p| p == own))
-            .filter_map(|s| Some((s.terminal?, s.binding.label())))
+            .filter_map(|s| {
+                let binding = chips::shown_binding(&s.binding, self.settings.tickets_enabled);
+                Some((s.terminal?, binding.label()))
+            })
             .collect();
         let key = workspace_key_of(&self.ws);
         let cards = recent_cards(&CardStore::new(self.dirs.cards_file()), &key).ok()?;
@@ -484,7 +487,7 @@ impl PollJob {
             .collect();
         let mut titles = HashMap::new();
         for s in &running {
-            let title = match &s.binding {
+            let title = match &chips::shown_binding(&s.binding, self.settings.tickets_enabled) {
                 Binding::Ticket(id) => index.resolve(id).ok().map(|t| t.title),
                 Binding::External { id, .. } => {
                     index.external(id).ok().flatten().and_then(|e| e.title)
@@ -633,8 +636,10 @@ impl TerminalArea {
 
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
         let Some(result) = result else { return };
-        let mut changed = result.cards != self.cards;
-        self.cards = result.cards;
+        let tickets = self.tickets_enabled();
+        let cards = visible_cards(result.cards, tickets);
+        let mut changed = cards != self.cards;
+        self.cards = cards;
         if result.sessions != self.sessions {
             self.sessions = result.sessions;
             cx.emit(AreaEvent::SessionsChanged);
@@ -813,14 +818,25 @@ impl TerminalArea {
             .iter()
             .map(|(k, (g, _))| (k.clone(), g.clone()))
             .collect();
-        chips::build(
+        let mut chips = chips::build(
             &self.sessions,
             &workspace_key_of(ws),
             std::process::id(),
             &self.windows,
             &self.titles,
             &git,
-        )
+        );
+        if !self.tickets_enabled() {
+            chips.iter_mut().for_each(Chip::hide_ticket);
+        }
+        chips
+    }
+
+    /// Whether Settings has Tickets on.
+    pub fn tickets_enabled(&self) -> bool {
+        self.context
+            .as_ref()
+            .is_some_and(|(_, s)| s.tickets_enabled)
     }
 
     /// The Ticker's items now (see [`ticker_model::build`]).

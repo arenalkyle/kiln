@@ -50,7 +50,9 @@ pub struct AppView {
     terminals: Option<Entity<TerminalArea>>,
     main_terminals: Option<Entity<TerminalWindow>>,
     session_bar: Option<Entity<SessionBar>>,
+    /// Only while Settings has Tickets on.
     sidebar: Option<Entity<TicketsSidebar>>,
+    /// The Workspace the diff panel and ticket sidebar were made for.
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
     sidebar_drag: bool,
@@ -149,7 +151,7 @@ impl AppView {
                 };
                 // A header chip's "Open ticket" shows the sidebar (the sidebar opens the detail).
                 self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
-                    if matches!(ev, AreaEvent::OpenTicket(_)) {
+                    if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                         this.set_sidebar_collapsed(false, cx);
                     }
                 }));
@@ -165,26 +167,30 @@ impl AppView {
         }
     }
 
-    /// Creates the ticket sidebar for the open Workspace (again when the Workspace changed).
+    /// Creates the diff panel for the open Workspace (again when the Workspace changed) and,
+    /// while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
     fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(ws), Some(area)) = (&self.workspace, &self.terminals) else {
             return;
         };
-        if self.sidebar_root.as_deref() == Some(ws.root()) && self.sidebar.is_some() {
-            return;
-        }
         let (ws, area, dirs) = (ws.clone(), area.clone(), self.dirs.clone());
-        let (root, days) = (ws.root().to_path_buf(), self.settings.done_retention_days);
-        let sidebar = cx.new(|cx| {
-            TicketsSidebar::new(ws.clone(), dirs.clone(), area.clone(), days, window, cx)
-        });
-        let visible = !self.diff_state.collapsed;
-        let diff = cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx));
-        // Unfolding a file widens the sidebar, which the layout here decides.
-        self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
-        self.diff_panel = Some(diff);
-        self.sidebar = Some(sidebar);
-        self.sidebar_root = Some(root);
+        if self.sidebar_root.as_deref() != Some(ws.root()) {
+            self.sidebar_root = Some(ws.root().to_path_buf());
+            self.sidebar = None;
+            let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
+            let visible = !self.diff_state.collapsed;
+            let diff = cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx));
+            // Unfolding a file widens the sidebar, which the layout here decides.
+            self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
+            self.diff_panel = Some(diff);
+        }
+        if !self.settings.tickets_enabled {
+            self.sidebar = None;
+            area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
+        } else if self.sidebar.is_none() {
+            let days = self.settings.done_retention_days;
+            self.sidebar = Some(cx.new(|cx| TicketsSidebar::new(ws, dirs, area, days, window, cx)));
+        }
     }
 
     pub fn diff_panel(&self) -> Option<&Entity<DiffSidebar>> {
@@ -229,12 +235,15 @@ impl AppView {
     }
 
     pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.tickets_enabled {
+            return;
+        }
         self.set_sidebar_collapsed(!self.sidebar_state.collapsed, cx);
     }
 
     /// Opens the sidebar (when collapsed) and focuses `target` in it.
     fn focus_sidebar(&mut self, target: FocusTarget, cx: &mut Context<Self>) {
-        if self.screen != ScreenKind::Main {
+        if self.screen != ScreenKind::Main || !self.settings.tickets_enabled {
             return;
         }
         self.set_sidebar_collapsed(false, cx);
@@ -437,6 +446,13 @@ impl Render for AppView {
                     .workspace
                     .as_ref()
                     .map_or(String::new(), |w| w.root().display().to_string());
+                let tickets_button = self.settings.tickets_enabled.then(|| {
+                    Button::new("toggle-sidebar")
+                        .ghost()
+                        .label("Tickets")
+                        .selected(!self.sidebar_state.collapsed)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                });
                 let mut body = screen(cx).child(
                     div()
                         .flex()
@@ -474,13 +490,7 @@ impl Render for AppView {
                                 .selected(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
                         )
-                        .child(
-                            Button::new("toggle-sidebar")
-                                .ghost()
-                                .label("Tickets")
-                                .selected(!self.sidebar_state.collapsed)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
-                        )
+                        .children(tickets_button)
                         .child(
                             Button::new("open-settings")
                                 .ghost()

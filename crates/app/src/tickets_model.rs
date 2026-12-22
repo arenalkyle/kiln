@@ -21,20 +21,19 @@ pub struct Snapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Group {
-    Ready,
+    /// Not Started Tickets, ready or blocked. A display name: files keep their states.
+    Todo,
     InProgress,
-    Blocked,
     Done,
 }
 
 impl Group {
-    pub const ALL: [Group; 4] = [Group::Ready, Group::InProgress, Group::Blocked, Group::Done];
+    pub const ALL: [Group; 3] = [Group::Todo, Group::InProgress, Group::Done];
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Ready => "Ready",
+            Self::Todo => "Todo",
             Self::InProgress => "In Progress",
-            Self::Blocked => "Blocked",
             Self::Done => "Done",
         }
     }
@@ -51,15 +50,42 @@ pub struct Row {
     pub depth: u8,
     /// A Session that has not ended is bound to this Ticket.
     pub running: bool,
-    /// Unfinished blockers (filled for every row, shown in the Blocked group).
+    /// Unfinished blockers (filled for every row).
     pub blocked_by: Vec<String>,
+}
+
+/// What a row in Todo says about whether it can start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Badge {
+    Ready,
+    Blocked,
+}
+
+impl Badge {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::Blocked => "Blocked",
+        }
+    }
+}
+
+impl Row {
+    /// Only Not Started Tickets (the Todo group) carry one.
+    pub fn badge(&self) -> Option<Badge> {
+        let badge = if self.blocked_by.is_empty() {
+            Badge::Ready
+        } else {
+            Badge::Blocked
+        };
+        (self.state == State::NotStarted).then_some(badge)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Groups {
-    pub ready: Vec<Row>,
+    pub todo: Vec<Row>,
     pub in_progress: Vec<Row>,
-    pub blocked: Vec<Row>,
     pub done: Vec<Row>,
     /// Done Tickets older than the retention window (not in `done` unless `show_all`).
     pub hidden_done: usize,
@@ -68,9 +94,8 @@ pub struct Groups {
 impl Groups {
     pub fn rows(&self, g: Group) -> &[Row] {
         match g {
-            Group::Ready => &self.ready,
+            Group::Todo => &self.todo,
             Group::InProgress => &self.in_progress,
-            Group::Blocked => &self.blocked,
             Group::Done => &self.done,
         }
     }
@@ -141,28 +166,27 @@ fn closed_at(t: &IndexedTicket) -> i64 {
     t.closed.unwrap_or(t.updated).unix_timestamp()
 }
 
-/// Groups the Tickets: Ready, In Progress, Blocked (Not Started with an unfinished blocker) and
+/// Groups the Tickets: Todo (Not Started; ready ones before blocked ones), In Progress and
 /// Done (within retention unless `show_all_done`).
 pub fn build(s: &Snapshot, o: &BuildOptions<'_>) -> Groups {
     let blockers = blockers_of(s);
     let running = running_ids(&s.sessions);
     let cutoff = o.now - i64::from(o.retention_days) * DAY;
     let mut g = Groups::default();
-    let mut members: [Vec<&IndexedTicket>; 4] = Default::default();
+    let mut members: [Vec<&IndexedTicket>; 3] = Default::default();
     for t in &s.tickets {
         if !matches_filter(t, o.filter) {
             continue;
         }
         let slot = match t.state {
             State::InProgress => 1,
-            State::NotStarted if blockers.contains_key(&key(&t.id)) => 2,
             State::NotStarted => 0,
             State::Done => {
                 if !o.show_all_done && closed_at(t) < cutoff {
                     g.hidden_done += 1;
                     continue;
                 }
-                3
+                2
             }
         };
         members[slot].push(t);
@@ -179,22 +203,24 @@ pub fn build(s: &Snapshot, o: &BuildOptions<'_>) -> Groups {
     };
     for (i, group) in Group::ALL.iter().enumerate() {
         let done = *group == Group::Done;
-        let rows = ordered(&members[i], done, &row_of);
+        let blocked = (*group == Group::Todo).then_some(&blockers);
+        let rows = ordered(&members[i], done, blocked, &row_of);
         match group {
-            Group::Ready => g.ready = rows,
+            Group::Todo => g.todo = rows,
             Group::InProgress => g.in_progress = rows,
-            Group::Blocked => g.blocked = rows,
             Group::Done => g.done = rows,
         }
     }
     g
 }
 
-/// Orders one group: top rows by priority then ID (Done: newest first), each followed by its
+/// Orders one group: top rows by priority then ID (Done: newest first; those in `blocked`
+/// after the others), each followed by its
 /// children (same group) indented, depth-first.
 fn ordered(
     members: &[&IndexedTicket],
     done: bool,
+    blocked: Option<&HashMap<String, Vec<String>>>,
     row_of: &impl Fn(&IndexedTicket, u8) -> Row,
 ) -> Vec<Row> {
     let present: HashSet<String> = members.iter().map(|t| key(&t.id)).collect();
@@ -210,9 +236,11 @@ fn ordered(
         if done {
             v.sort_by(|a, b| closed_at(b).cmp(&closed_at(a)).then(a.id.cmp(&b.id)));
         } else {
+            let held = |t: &IndexedTicket| blocked.is_some_and(|b| b.contains_key(&key(&t.id)));
             v.sort_by(|a, b| {
-                priority_rank(a.priority)
-                    .cmp(&priority_rank(b.priority))
+                held(a)
+                    .cmp(&held(b))
+                    .then(priority_rank(a.priority).cmp(&priority_rank(b.priority)))
                     .then(a.id.cmp(&b.id))
             });
         }
@@ -470,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_ready_blocked_in_progress_done() {
+    fn groups_todo_in_progress_done_with_badges_in_todo() {
         let mut done = t("kiln-4", State::Done);
         done.closed = Some(at(NOW - DAY));
         let s = Snapshot {
@@ -484,9 +512,11 @@ mod tests {
             sessions: Vec::new(),
         };
         let g = build(&s, &opts(""));
-        assert_eq!(ids(&g.ready), [("kiln-1", 0)]);
-        assert_eq!(ids(&g.blocked), [("kiln-2", 0)]);
-        assert_eq!(g.blocked[0].blocked_by, ["kiln-1"]);
+        assert_eq!(ids(&g.todo), [("kiln-1", 0), ("kiln-2", 0)]);
+        assert_eq!(g.todo[0].badge(), Some(Badge::Ready));
+        assert_eq!(g.todo[1].badge(), Some(Badge::Blocked));
+        assert_eq!(g.todo[1].blocked_by, ["kiln-1"]);
+        assert_eq!(g.in_progress[0].badge(), None);
         assert_eq!(ids(&g.in_progress), [("kiln-3", 0)]);
         assert_eq!(ids(&g.done), [("kiln-4", 0)]);
     }
@@ -505,8 +535,8 @@ mod tests {
             sessions: Vec::new(),
         };
         let g = build(&s, &opts(""));
-        assert_eq!(ids(&g.ready), [("kiln-2", 0), ("kiln-3", 0)]);
-        assert!(g.blocked.is_empty());
+        assert_eq!(ids(&g.todo), [("kiln-2", 0), ("kiln-3", 0)]);
+        assert!(g.todo.iter().all(|r| r.badge() == Some(Badge::Ready)));
     }
 
     #[test]
@@ -561,7 +591,7 @@ mod tests {
         };
         let g = build(&s, &opts(""));
         assert_eq!(
-            ids(&g.ready),
+            ids(&g.todo),
             [
                 ("kiln-3", 0),
                 ("kiln-1", 0),
@@ -586,7 +616,7 @@ mod tests {
         };
         let by = |f: &str| {
             build(&s, &opts(f))
-                .ready
+                .todo
                 .iter()
                 .map(|r| r.id.clone())
                 .collect::<Vec<_>>()
@@ -657,7 +687,7 @@ mod tests {
             ..Snapshot::default()
         };
         let g = build(&s, &opts(""));
-        let collapsed: HashSet<Group> = [Group::Blocked].into();
+        let collapsed: HashSet<Group> = [Group::Todo].into();
         let items = flatten(&g, &collapsed, false);
         let kinds: Vec<String> = items
             .iter()
@@ -671,7 +701,7 @@ mod tests {
                 Item::Row(r) => r.id.clone(),
             })
             .collect();
-        assert_eq!(kinds, ["Ready:1:0", "kiln-1", "Blocked:1:0", "Done:0:1"]);
+        assert_eq!(kinds, ["Todo:2:0", "Done:0:1"]);
     }
 
     #[test]
@@ -772,7 +802,7 @@ mod tests {
         };
         let start = std::time::Instant::now();
         let g = build(&s, &opts(""));
-        assert_eq!(g.ready.len() + g.in_progress.len(), 2000);
+        assert_eq!(g.todo.len() + g.in_progress.len(), 2000);
         assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 }
