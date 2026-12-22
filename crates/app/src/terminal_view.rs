@@ -10,17 +10,18 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun,
-    UnderlineStyle, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    App, Bounds, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable, FontStyle,
+    FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
+    Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions, canvas, div, fill, font,
+    point, prelude::*, px, size,
 };
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{KeyMods, encode_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
-use kiln_core::terminal::scroll::{WheelOutcome, WheelRouter};
+use kiln_core::terminal::scroll::{Thumb, WheelOutcome, WheelRouter};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
@@ -56,6 +57,11 @@ struct Hover {
 pub static PAINTS: AtomicU64 = AtomicU64::new(0);
 
 const FONT_SIZE: f32 = 14.0;
+/// The strip right of the grid that holds the scrollbar; all of it takes clicks. Always kept
+/// free, so that the program's width does not change when scrollback appears.
+pub const GUTTER: f32 = 12.0;
+const THUMB_WIDTH: f32 = 6.0;
+const MIN_THUMB: f32 = 28.0;
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
 
@@ -66,12 +72,18 @@ struct Metrics {
     cell_h: f32,
     cols: usize,
     rows: usize,
+    width: f32,
+    height: f32,
 }
 
 pub struct TerminalView {
     handle: TerminalHandle,
     focus: FocusHandle,
     router: WheelRouter,
+    /// Where the pointer holds the scrollbar thumb (pixels below its top) while dragging it.
+    thumb_grab: Option<f32>,
+    /// The pointer is over the scrollbar gutter.
+    over_bar: bool,
     metrics: Rc<Cell<Metrics>>,
     want_focus: bool,
     pressed: Option<MouseButtonKind>,
@@ -123,6 +135,8 @@ impl TerminalView {
             handle,
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
+            thumb_grab: None,
+            over_bar: false,
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
             pressed: None,
@@ -333,10 +347,79 @@ impl TerminalView {
         }
     }
 
+    /// The scrollbar thumb, when there is scrollback to move through.
+    pub fn thumb(&self) -> Option<Thumb> {
+        let m = self.metrics.get();
+        let (history, offset) = self
+            .handle
+            .with_model(|t| (t.history_size(), t.display_offset()));
+        Thumb::new(history, m.rows, offset, m.height, MIN_THUMB)
+    }
+
+    /// The scrollbar gutter in window coordinates, as of the last frame.
+    pub fn gutter(&self) -> Bounds<Pixels> {
+        let m = self.metrics.get();
+        Bounds::new(
+            point(m.origin.x + px(m.width - GUTTER), m.origin.y),
+            size(px(GUTTER), px(m.height)),
+        )
+    }
+
+    fn scroll_to_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.router.pixel.reset();
+        self.handle.with_model(|t| {
+            let delta = offset as i64 - t.display_offset() as i64;
+            t.scroll_lines(i32::try_from(delta).unwrap_or(0));
+        });
+        self.check_hover();
+        cx.notify();
+    }
+
+    /// A press in the gutter: take hold of the thumb, or page towards the press on the track.
+    fn press_scrollbar(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(thumb) = self.thumb() else { return };
+        let m = self.metrics.get();
+        let y = (pos.y - m.origin.y).as_f32();
+        if (thumb.top..thumb.top + thumb.height).contains(&y) {
+            self.thumb_grab = Some(y - thumb.top);
+            cx.notify();
+        } else {
+            let offset = self.handle.with_model(|t| t.display_offset());
+            let target = if y < thumb.top {
+                offset + m.rows
+            } else {
+                offset.saturating_sub(m.rows)
+            };
+            self.scroll_to_offset(target, cx);
+        }
+    }
+
+    fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(grab) = self.thumb_grab else { return };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            return self.release_scrollbar(cx);
+        }
+        let Some(thumb) = self.thumb() else { return };
+        let top = (ev.position.y - self.metrics.get().origin.y).as_f32() - grab;
+        self.scroll_to_offset(thumb.offset_at(top), cx);
+    }
+
+    fn release_scrollbar(&mut self, cx: &mut Context<Self>) {
+        if self.thumb_grab.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn on_scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let m = self.metrics.get();
         let lh = m.cell_h.max(1.0);
-        let dy = ev.delta.pixel_delta(px(lh)).y.as_f32();
+        let delta = ev.delta.pixel_delta(px(lh));
+        // Windows reports Shift+wheel on the horizontal axis; here Shift means "Kiln's scrollback".
+        let dy = if ev.modifiers.shift && delta.y == px(0.0) {
+            delta.x.as_f32()
+        } else {
+            delta.y.as_f32()
+        };
         let mods = MouseMods {
             shift: ev.modifiers.shift,
             alt: ev.modifiers.alt,
@@ -344,6 +427,7 @@ impl TerminalView {
         };
         let cell = self.cell_at(ev.position);
         let router = &mut self.router;
+        let frac = router.pixel.frac;
         let outcome = self
             .handle
             .with_model(|t| router.route(t, dy, lh, mods, cell));
@@ -353,6 +437,8 @@ impl TerminalView {
                 self.check_hover();
                 cx.notify();
             }
+            // Motion below one line moves the picture too.
+            WheelOutcome::None if self.router.pixel.frac != frac => cx.notify(),
             WheelOutcome::None => {}
         }
     }
@@ -379,6 +465,12 @@ impl TerminalView {
         let Some(button) = Self::button_kind(ev.button) else {
             return;
         };
+        if ev.position.x >= self.gutter().origin.x && self.thumb().is_some() {
+            if button == MouseButtonKind::Left {
+                self.press_scrollbar(ev.position, cx);
+            }
+            return;
+        }
         let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
         if button == MouseButtonKind::Left
             && ev.modifiers.secondary(cx)
@@ -415,6 +507,15 @@ impl TerminalView {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let over_bar = ev.position.x >= self.gutter().origin.x;
+        if self.over_bar != over_bar {
+            self.over_bar = over_bar;
+            cx.notify();
+        }
+        // The drag itself is followed window-wide (see `render`).
+        if self.thumb_grab.is_some() {
+            return;
+        }
         let cell = self.cell_at(ev.position);
         self.pointer = Some(cell);
         if ev.modifiers.secondary(cx) && self.pressed.is_none() {
@@ -446,6 +547,7 @@ struct Prepared {
     cell_w: f32,
     cell_h: f32,
     fg: Rgb,
+    thumb: Option<Thumb>,
 }
 
 impl Render for TerminalView {
@@ -464,6 +566,13 @@ impl Render for TerminalView {
             .as_ref()
             .map(|h| h.cells.clone())
             .unwrap_or_default();
+        let dragging = self.thumb_grab.is_some();
+        let alpha = match (dragging, self.over_bar) {
+            (true, _) => 0.65,
+            (false, true) => 0.5,
+            (false, false) => 0.28,
+        };
+        let view = cx.entity().downgrade();
 
         div()
             .id(SharedString::from(format!(
@@ -487,8 +596,10 @@ impl Render for TerminalView {
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .on_hover(cx.listener(|v, over: &bool, _, cx| {
                 if !*over {
+                    v.over_bar = false;
                     v.pointer = None;
                     v.clear_hover(cx);
+                    cx.notify();
                 }
             }))
             .when(self.hover.is_some(), |d| d.cursor_pointer())
@@ -508,7 +619,8 @@ impl Render for TerminalView {
                             ((ts.ascent(id, fsize) + ts.descent(id, fsize).abs()).as_f32() * 1.1)
                                 .ceil()
                                 .max(FONT_SIZE);
-                        let cols = ((bounds.size.width.as_f32() / cell_w) as usize).max(2);
+                        let cols =
+                            (((bounds.size.width.as_f32() - GUTTER) / cell_w) as usize).max(2);
                         let rows = ((bounds.size.height.as_f32() / cell_h) as usize).max(1);
                         handle.resize(GridSize { cols, lines: rows });
                         metrics.set(Metrics {
@@ -517,26 +629,69 @@ impl Render for TerminalView {
                             cell_h,
                             cols,
                             rows,
+                            width: bounds.size.width.as_f32(),
+                            height: bounds.size.height.as_f32(),
                         });
                         let snap = handle.snapshot(frac > 0.0, &pal);
+                        let thumb = handle.with_model(|t| {
+                            Thumb::new(
+                                t.history_size(),
+                                rows,
+                                t.display_offset(),
+                                bounds.size.height.as_f32(),
+                                MIN_THUMB,
+                            )
+                        });
                         Prepared {
                             snap,
                             cell_w,
                             cell_h,
                             fg: pal.fg,
+                            thumb,
                         }
                     },
                     move |bounds, prep, window, cx| {
                         PAINTS.fetch_add(1, Ordering::Relaxed);
                         let (cw, ch) = (prep.cell_w, prep.cell_h);
                         let color = rgb_to_hsla(prep.fg);
+                        let thumb = prep.thumb;
                         paint_snapshot(bounds, prep, frac, focused, window, cx);
                         paint_underline(bounds, &link, (cw, ch), frac, color, window);
+                        if let Some(thumb) = thumb {
+                            paint_thumb(bounds, thumb, Hsla { a: alpha, ..color }, window);
+                        }
+                        if dragging {
+                            follow_drag(view, window);
+                        }
                     },
                 )
                 .size_full(),
             )
     }
+}
+
+fn paint_thumb(bounds: Bounds<Pixels>, thumb: Thumb, color: Hsla, window: &mut Window) {
+    let x = bounds.origin.x + bounds.size.width - px((GUTTER + THUMB_WIDTH) / 2.0);
+    let b = Bounds::new(
+        point(x, bounds.origin.y + px(thumb.top)),
+        size(px(THUMB_WIDTH), px(thumb.height)),
+    );
+    window.paint_quad(fill(b, color).corner_radii(px(THUMB_WIDTH / 2.0)));
+}
+
+/// Follows a thumb drag anywhere in the window, also once the pointer has left the terminal.
+fn follow_drag(view: WeakEntity<TerminalView>, window: &mut Window) {
+    let moved = view.clone();
+    window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble {
+            let _ = moved.update(cx, |v, cx| v.drag_scrollbar(ev, cx));
+        }
+    });
+    window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+        if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left {
+            let _ = view.update(cx, |v, cx| v.release_scrollbar(cx));
+        }
+    });
 }
 
 /// Underlines the path that a Ctrl+click would open.
@@ -573,6 +728,7 @@ fn paint_snapshot(
         cell_w,
         cell_h,
         fg,
+        thumb: _,
     } = prep;
     let (cw, ch) = (px(cell_w), px(cell_h));
     let fsize = px(FONT_SIZE);

@@ -1,0 +1,224 @@
+//! Terminal scrolling through the real app: wheel and mouse events dispatched at the window, a
+//! real shell (or a stand-in full-screen program) behind the terminal.
+
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
+};
+use kiln_core::layout::TabSpec;
+use kiln_core::terminal::TerminalHandle;
+use kiln_core::windows::MAIN_WINDOW;
+
+use super::Harness;
+use crate::terminal_view::TerminalView;
+
+/// Opens a tab and returns its view and terminal once it has been laid out.
+fn open(h: &mut Harness, spec: Option<TabSpec>) -> (Entity<TerminalView>, TerminalHandle) {
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| match spec {
+            Some(spec) => {
+                a.open_tab(MAIN_WINDOW, spec, cx);
+            }
+            None => a.new_tab(MAIN_WINDOW, cx),
+        })
+    });
+    h.settle();
+    area.read_with(&h.cx, |a, _| {
+        let id = a.active_terminal(MAIN_WINDOW).expect("a tab");
+        (
+            a.terminal_view(id).expect("view"),
+            a.terminal(id).expect("terminal"),
+        )
+    })
+}
+
+fn send(h: &mut Harness, event: PlatformInput) {
+    h.update(|window, cx| window.dispatch_event(event, cx));
+    h.settle();
+}
+
+/// Three lines of a mouse wheel notch, as Windows reports it (Shift moves it to the x axis).
+fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
+    let delta = if shift {
+        point(lines, 0.0)
+    } else {
+        point(0.0, lines)
+    };
+    send(
+        h,
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(delta),
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+            ..ScrollEvent::default()
+        }),
+    );
+}
+
+fn down(h: &mut Harness, position: Point<Pixels>) {
+    send(
+        h,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+}
+
+fn drag_to(h: &mut Harness, position: Point<Pixels>) {
+    send(
+        h,
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            ..MouseMoveEvent::default()
+        }),
+    );
+}
+
+fn up(h: &mut Harness, position: Point<Pixels>) {
+    send(
+        h,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+}
+
+#[test]
+fn shell_scrollback_by_wheel_and_scrollbar() {
+    let mut h = Harness::new("scroll-shell");
+    h.open_workspace();
+    let (view, t) = open(&mut h, None);
+    assert!(
+        view.read_with(&h.cx, |v, _| v.thumb().is_none()),
+        "no history yet"
+    );
+    let print = if cfg!(windows) {
+        "1..200 | % { \"row $_\" }\r"
+    } else {
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+    };
+    t.write(print.as_bytes());
+    h.wait_for("200 lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("row 200"))
+    });
+    let history = t.with_model(|m| m.history_size());
+    let offset = || t.with_model(|m| m.display_offset());
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let over_text = point(gutter.left() - px(100.0), gutter.center().y);
+
+    wheel(&mut h, over_text, 3.0, false);
+    assert_eq!(offset(), 3, "wheel up");
+    wheel(&mut h, over_text, -3.0, false);
+    assert_eq!(offset(), 0, "wheel down");
+
+    // Drag the thumb from the bottom to past the top, leaving the terminal on the way.
+    let thumb = view.read_with(&h.cx, |v, _| v.thumb().expect("a scrollbar"));
+    let grab = point(
+        gutter.center().x,
+        gutter.top() + px(thumb.top + thumb.height / 2.0),
+    );
+    down(&mut h, grab);
+    drag_to(&mut h, point(px(2.0), px(0.0)));
+    assert_eq!(offset(), history, "dragged to the oldest line");
+    assert!(t.with_model(|m| m.screen_has_line("row 1")));
+    up(&mut h, point(px(2.0), px(0.0)));
+    drag_to(&mut h, grab);
+    assert_eq!(offset(), history, "a released thumb does not follow");
+
+    // A click on the track below the thumb pages towards the bottom.
+    let rows = t.with_model(|m| m.size().lines);
+    let below = point(gutter.center().x, gutter.bottom() - px(2.0));
+    down(&mut h, below);
+    up(&mut h, below);
+    assert_eq!(offset(), history - rows);
+}
+
+/// The full path for a full-screen program: its modes come through the pty, the wheel over its
+/// view reaches it as mouse reports, and there is no Kiln scrollbar (it keeps its own history).
+#[cfg(windows)]
+#[cfg_attr(not(target_arch = "x86_64"), ignore = "no vendored ConPTY")]
+#[test]
+fn full_screen_program_gets_wheel_reports() {
+    let mut h = Harness::new("scroll-tui");
+    h.open_workspace();
+    let dir = std::path::absolute(&h.root).expect("scratch path");
+    let (script, log) = (dir.join("tui.ps1"), dir.join("input.log"));
+    std::fs::write(&script, TUI).expect("script");
+    let args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"];
+    let spec = TabSpec {
+        title: "tui".into(),
+        program: Some("powershell.exe".into()),
+        args: args
+            .iter()
+            .map(|a| (*a).to_string())
+            .chain([script.display().to_string(), log.display().to_string()])
+            .collect(),
+        ..TabSpec::default()
+    };
+    let (view, t) = open(&mut h, Some(spec));
+    h.wait_for("the program's modes", |_| {
+        t.with_model(|m| {
+            m.mode().contains(
+                kiln_core::terminal::TermMode::ALT_SCREEN
+                    | kiln_core::terminal::TermMode::SGR_MOUSE,
+            ) && m.has_line_anywhere("TUI-READY")
+        })
+    });
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    wheel(
+        &mut h,
+        point(gutter.left() - px(100.0), gutter.center().y),
+        3.0,
+        false,
+    );
+    h.wait_for("the wheel reports", |_| {
+        std::fs::read_to_string(&log).is_ok_and(|s| s.matches("\x1b[<64;").count() == 3)
+    });
+    assert!(view.read_with(&h.cx, |v, _| v.thumb().is_none()));
+}
+
+/// A program with mouse reporting on the primary screen: Shift+wheel is Kiln's scrollback.
+#[cfg(windows)]
+#[test]
+fn shift_wheel_scrolls_kiln_while_the_program_reads_the_mouse() {
+    let mut h = Harness::new("scroll-shift");
+    h.open_workspace();
+    let (view, t) = open(&mut h, None);
+    t.write(b"1..200 | % { \"row $_\" }\r");
+    h.wait_for("200 lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("row 200"))
+    });
+    t.with_model(|m| m.feed(b"\x1b[?1000h\x1b[?1006h"));
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let over_text = point(gutter.left() - px(100.0), gutter.center().y);
+    wheel(&mut h, over_text, 3.0, true);
+    assert_eq!(t.with_model(|m| m.display_offset()), 3);
+}
+
+#[cfg(windows)]
+const TUI: &str = r#"param($log)
+Add-Type -Namespace K -Name C -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll")] public static extern bool SetConsoleMode(IntPtr h, uint m); [DllImport("kernel32.dll")] public static extern bool ReadFile(IntPtr h, byte[] b, int n, out int r, IntPtr o);'
+$in = [K.C]::GetStdHandle(-10)
+[void][K.C]::SetConsoleMode($in, 0x200)
+$e = [char]27
+[Console]::Write("$e[?1049h$e[?1000h$e[?1006hTUI-READY")
+$b = New-Object byte[] 256
+$n = 0
+while ([K.C]::ReadFile($in, $b, 256, [ref]$n, [IntPtr]::Zero)) {
+    [IO.File]::AppendAllText($log, [Text.Encoding]::ASCII.GetString($b, 0, $n))
+}
+"#;

@@ -1558,6 +1558,11 @@ impl TerminalArea {
         self.service.get(id)
     }
 
+    #[cfg(test)]
+    pub fn terminal_view(&self, id: TerminalId) -> Option<Entity<TerminalView>> {
+        self.views.get(&id).cloned()
+    }
+
     /// Short name of a window for buttons and titles.
     pub fn window_label(id: WindowId) -> String {
         if id == MAIN_WINDOW {

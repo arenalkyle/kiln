@@ -26,6 +26,10 @@ Source: "{#BinDir}\kiln-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The newer ConPTY (vendor/conpty): kiln-desktop loads it from its own folder.
+Source: "{#BinDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\vendor\conpty\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
 ; Licences of the fonts built into kiln-desktop.
 Source: "..\..\assets\fonts\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 

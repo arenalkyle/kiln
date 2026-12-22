@@ -110,6 +110,8 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 6. **Scrolling and mouse.** Repeat 1.1 items 1, 2 and 3 in a split pane (pixel-smooth scroll, wheel, scrollback stable while streaming) and switch tabs and back while `yes` streams: the scroll position of the streaming tab is kept.
 7. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: all terminals closed, none remembered` line.
 
+7. **Scrollbar and full-screen wheel (Windows 10).** In a shell print 200 lines, then run `claude` and do the same inside it. Pass: the shell shows a scrollbar that drags from the newest to the oldest line; in Claude Code's full-screen view the wheel and trackpad scroll its transcript and no Kiln scrollbar shows.
+
 ### 4.1 Results
 
 | Item | Windows | macOS | Linux |

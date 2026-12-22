@@ -69,6 +69,52 @@ impl StepAccumulator {
     }
 }
 
+/// The scrollbar thumb of a terminal with scrollback: where it sits on a track of `track` pixels
+/// (top = oldest line, bottom = the live screen).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Thumb {
+    pub top: f32,
+    pub height: f32,
+    track: f32,
+    history: usize,
+}
+
+impl Thumb {
+    /// `None` without scrollback (always the case on the alternate screen) or without room.
+    pub fn new(
+        history: usize,
+        rows: usize,
+        display_offset: usize,
+        track: f32,
+        min_height: f32,
+    ) -> Option<Self> {
+        if history == 0 || track <= 0.0 {
+            return None;
+        }
+        let height = (track * rows as f32 / (history + rows) as f32)
+            .max(min_height)
+            .min(track);
+        let above = history - display_offset.min(history);
+        let top = (track - height) * above as f32 / history as f32;
+        Some(Self {
+            top,
+            height,
+            track,
+            history,
+        })
+    }
+
+    /// The `display_offset` that puts the thumb's top edge at `top`.
+    pub fn offset_at(&self, top: f32) -> usize {
+        let travel = self.track - self.height;
+        if travel <= 0.0 {
+            return 0;
+        }
+        let above = (top / travel).clamp(0.0, 1.0) * self.history as f32;
+        self.history - above.round() as usize
+    }
+}
+
 /// What a wheel event turned into for a terminal (see [`WheelRouter::route`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WheelOutcome {
@@ -210,6 +256,30 @@ mod tests {
         let mut s = PixelScroll::default();
         assert_eq!(s.apply(100.0, LH, 0, 0), 0);
         assert_eq!(s.frac, 0.0);
+    }
+
+    #[test]
+    fn thumb_spans_the_track_from_oldest_to_live_screen() {
+        let at = |offset| Thumb::new(300, 100, offset, 400.0, 28.0).expect("thumb");
+        assert_eq!((at(0).height, at(0).top), (100.0, 300.0), "at the bottom");
+        assert_eq!(at(300).top, 0.0, "at the oldest line");
+        assert_eq!(at(150).top, 150.0);
+        assert_eq!(at(0).offset_at(0.0), 300);
+        assert_eq!(at(0).offset_at(150.0), 150);
+        assert_eq!(at(0).offset_at(-50.0), 300, "dragged past the top");
+        assert_eq!(at(0).offset_at(900.0), 0, "dragged past the bottom");
+    }
+
+    #[test]
+    fn thumb_keeps_a_usable_height_and_needs_history() {
+        let t = Thumb::new(20_000, 30, 0, 600.0, 28.0).expect("thumb");
+        assert_eq!((t.height, t.top), (28.0, 572.0));
+        assert_eq!(t.offset_at(0.0), 20_000);
+        assert_eq!(Thumb::new(0, 30, 0, 600.0, 28.0), None);
+        assert_eq!(Thumb::new(10, 30, 0, 0.0, 28.0), None);
+        // A track shorter than the minimum: the thumb fills it and dragging does nothing.
+        let t = Thumb::new(10, 1, 0, 20.0, 28.0).expect("thumb");
+        assert_eq!((t.height, t.offset_at(5.0)), (20.0, 0));
     }
 
     #[test]

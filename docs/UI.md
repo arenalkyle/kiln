@@ -28,3 +28,5 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.
 
 Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows) and terminal scrollback.
+
+Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown whenever there is scrollback (a press on the track pages). A full-screen program (alternate screen) keeps its own history, so it gets the wheel and no scrollbar.
