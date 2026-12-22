@@ -42,7 +42,7 @@ use crate::tickets_model::{
 };
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::{Pulses, hit_box, paint_probe};
-use crate::writes::Writes;
+use crate::writes::{QUIT_LIMIT, Writes};
 
 actions!(
     kiln_sidebar,
@@ -182,6 +182,11 @@ impl TicketsSidebar {
                 AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
             },
         ));
+        // Quitting waits for the Ticket writes still queued.
+        subs.push(cx.on_app_quit(|this: &mut Self, _| {
+            this.writes.drain(QUIT_LIMIT);
+            std::future::ready(())
+        }));
         let dirty = Arc::new(AtomicBool::new(false));
         let mut this = Self {
             ws_key: workspace_key_of(&ws),

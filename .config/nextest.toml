@@ -7,3 +7,13 @@ retries = 0
 slow-timeout = { period = "30s", terminate-after = 3, grace-period = "5s" }
 # One run reports every failure.
 fail-fast = false
+
+# Tests that cold-start an installed browser run one at a time: two at once on a loaded runner
+# miss their deadlines. Their waits are 60 s each, so they get longer before being killed.
+[[profile.default.overrides]]
+filter = "test(an_installed_browser) | binary(browser_session)"
+test-group = "real-browser"
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "5s" }
+
+[test-groups]
+real-browser = { max-threads = 1 }

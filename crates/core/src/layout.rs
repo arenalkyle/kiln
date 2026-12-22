@@ -612,6 +612,9 @@ impl Layout {
         if let Some(p) = self.pane_mut(from) {
             if let Some(idx) = p.tabs.iter().position(|t| t.terminal == terminal) {
                 p.tabs.remove(idx);
+                if p.active > idx {
+                    p.active -= 1;
+                }
                 p.active = p.active.min(p.tabs.len().saturating_sub(1));
             }
             if p.tabs.is_empty() {
@@ -905,6 +908,17 @@ mod tests {
         assert_eq!(l.pane(b).unwrap().active, 0);
         l.cycle_tab(-1);
         assert_eq!(l.pane(b).unwrap().active, 1);
+    }
+
+    #[test]
+    fn moving_a_hidden_tab_away_keeps_the_shown_one() {
+        let (mut l, a, b) = two_panes();
+        assert!(l.add_tab(b, tab(3)));
+        assert!(l.add_tab(b, tab(4)));
+        assert!(l.activate(TerminalId(3)));
+        assert!(l.move_tab(TerminalId(2), a));
+        let shown = l.pane(b).and_then(Pane::active_tab).map(|t| t.terminal);
+        assert_eq!(shown, Some(TerminalId(3)));
     }
 
     #[test]

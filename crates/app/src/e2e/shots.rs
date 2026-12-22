@@ -1,9 +1,11 @@
 //! Screenshots of the views with content, over sample data in temp dirs. Everything a picture
 //! shows is fixed (IDs, commit dates, terminal output), so that it can be compared.
 
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use gpui_component::{Theme, ThemeMode};
@@ -29,12 +31,33 @@ fn fixture(name: &str) -> PathBuf {
         // Absolute, as agents name files.
         std::path::absolute(format!("../../target/e2e/{name}-fixture")).expect("path")
     } else {
+        lock_fixture(name);
         PathBuf::from("/tmp/kiln-shots").join(name)
     };
     // Git's object files are read-only, which Windows will not remove; a rerun reuses them.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("fixture dir");
     dir
+}
+
+/// Two runs on one machine (two CI jobs on one runner) would remove each other's folder: each
+/// holds an exclusive lock beside it until its process exits.
+fn lock_fixture(name: &str) {
+    static HELD: Mutex<BTreeMap<String, File>> = Mutex::new(BTreeMap::new());
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if held.contains_key(name) {
+        return;
+    }
+    let root = Path::new("/tmp/kiln-shots");
+    fs::create_dir_all(root).expect("shots dir");
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(root.join(format!("{name}.lock")))
+        .expect("lock file");
+    file.lock().expect("fixture lock");
+    held.insert(name.to_owned(), file);
 }
 
 fn write(path: &Path, text: &str) {
