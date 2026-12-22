@@ -3,6 +3,7 @@
 //! SQLite index keeps a rebuildable copy.
 
 mod launch;
+mod typed;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;

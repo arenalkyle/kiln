@@ -105,8 +105,22 @@ pub fn default_shell() -> ShellSpec {
     }
 }
 
+/// How far the agent typed into a shell got (see [`crate::session::StartOptions::shell`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentPhase {
+    /// No agent was typed: the terminal runs the program it was spawned with.
+    #[default]
+    None,
+    /// Typed, not seen running yet.
+    Starting,
+    Running,
+    /// The agent is gone; the shell is left.
+    Exited,
+}
+
 struct Inner {
     id: TerminalId,
+    agent_phase: Mutex<AgentPhase>,
     spec: SpawnSpec,
     model: Mutex<TermModel>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -249,6 +263,7 @@ impl TerminalHandle {
         let writer = model.writer();
         let inner = Arc::new(Inner {
             id,
+            agent_phase: Mutex::default(),
             spec,
             model: Mutex::new(model),
             master: Mutex::new(Some(pair.master)),
@@ -329,6 +344,14 @@ impl TerminalHandle {
     /// The spec this terminal was started with.
     pub fn spec(&self) -> &SpawnSpec {
         &self.0.spec
+    }
+
+    pub fn agent_phase(&self) -> AgentPhase {
+        *self.0.agent_phase.lock()
+    }
+
+    pub(crate) fn set_agent_phase(&self, phase: AgentPhase) {
+        *self.0.agent_phase.lock() = phase;
     }
 
     /// Bumps whenever new output was processed.
