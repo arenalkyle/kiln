@@ -13,16 +13,18 @@ use gpui::{
     prelude::*, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Editor, EditorState, InputEvent};
+use gpui_component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable};
 use kiln_core::md::Doc;
+use kiln_core::pathref;
 use kiln_core::textfile::{self, Loaded, Saved, TextFile};
 use kiln_core::workdoc::{Stamp, stamp_of};
 use kiln_core::{Dirs, Settings};
 
-use crate::markdown::{DocRender, render_doc};
+use crate::markdown::{DocRender, OnLink, render_doc};
 use crate::motion::{pulse, wipe_in};
+use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{Pulses, paint_probe};
 
@@ -45,6 +47,8 @@ pub enum FileEvent {
     DirtyChanged(bool),
     /// Close the tab now: the edits are saved or were discarded.
     Close,
+    /// A file link in the preview.
+    Open(OpenPath),
 }
 
 /// A choice the tab is waiting for.
@@ -82,6 +86,8 @@ pub struct FileView {
     prompt: Option<Prompt>,
     saving: bool,
     close_after_save: bool,
+    /// Where to put the cursor once the editor has the text.
+    goto: Option<Position>,
     stamp: Option<Stamp>,
     error: Option<String>,
     pulses: Pulses,
@@ -132,6 +138,7 @@ impl FileView {
             saving: false,
             close_after_save: false,
             stamp: None,
+            goto: None,
             error: None,
             pulses: Pulses::default(),
             focus: cx.focus_handle(),
@@ -165,6 +172,18 @@ impl FileView {
         let value = value.to_owned();
         editor.update(cx, |s, cx| s.replace_all(value, window, cx));
         self.refresh_dirty(cx);
+    }
+
+    /// Puts the cursor at `line` and `column` (1-based) once the text is there.
+    pub fn goto(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
+        self.goto = Some(Position::new(
+            line.saturating_sub(1),
+            column.saturating_sub(1),
+        ));
+        // Lines are those of the source, not of a markdown preview.
+        self.preview = None;
+        self.focus_pending = true;
+        cx.notify();
     }
 
     pub fn request_focus(&mut self, cx: &mut Context<Self>) {
@@ -422,6 +441,31 @@ impl FileView {
             editor.update(cx, |s, cx| s.set_value(value, window, cx));
             self.refresh_dirty(cx);
         }
+        if let Some(editor) = self.editor.clone()
+            && let Some(position) = self.goto.take()
+        {
+            editor.update(cx, |s, cx| s.set_cursor_position(position, window, cx));
+        }
+    }
+
+    /// Opens the file a preview link names, when it exists.
+    fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
+        let this = cx.entity();
+        let base = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        Rc::new(move |url: &str, cx: &mut App| {
+            if let Some((path, line)) = pathref::resolve_link(url, &base) {
+                let target = OpenPath {
+                    path,
+                    line,
+                    column: None,
+                };
+                this.update(cx, |_, cx| cx.emit(FileEvent::Open(target)));
+            }
+        })
     }
 
     fn render_prompt(&self, prompt: Prompt, cx: &mut Context<Self>) -> AnyElement {
@@ -626,6 +670,7 @@ impl Render for FileView {
                     id: &id,
                     link_clicked: Rc::new(Cell::new(false)),
                     on_action: None,
+                    on_link: Some(self.link_handler(cx)),
                     editing: None,
                 };
                 div()

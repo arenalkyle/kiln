@@ -1473,6 +1473,7 @@ impl TicketsSidebar {
                 id: "detail-body",
                 link_clicked: Rc::default(),
                 on_action: None,
+                on_link: None,
                 editing: None,
             };
             col = col.child(

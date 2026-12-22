@@ -509,3 +509,10 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 3. On a branch with several commits, click one, then shift-click another. Pass: the range is highlighted and the files match it.
 4. On a branch with an open pull request (and `gh` signed in). Pass: the commit list is measured against the pull request's base.
 5. With a Reviewer CLI chosen, press **Review** on a repository. Pass: findings arrive as cards; with `none` chosen there is no button.
+
+## 18.2 Opening files
+
+1. **Terminal paths.** Print paths (a compiler error `src\x.rs:12:5`, an absolute path, a quoted one with spaces, one long enough to wrap), hold Ctrl (Cmd) over each. Pass: only existing files are underlined, the underline follows the whole path, and a click opens a File tab with the cursor on the line, scrolled into view.
+2. **Mouse programs.** In a TUI that reads the mouse (Claude Code, `htop`, `vim` with `set mouse=a`). Pass: plain clicks behave as before; Ctrl+click opens only on an underlined path.
+3. **Quick-open.** `Ctrl+P` at a shell prompt, type, choose with the arrows, Enter; Esc returns the keyboard to the terminal; `Ctrl+P` twice recalls history; in `vim` or `less` `Ctrl+P` reaches the program and `Ctrl+Shift+P` opens the panel. Also in a detached window, and outside a repository.
+4. **Working Doc.** "Open as file" and a relative link in the doc each open a File tab.

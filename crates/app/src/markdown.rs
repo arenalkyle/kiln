@@ -28,6 +28,8 @@ pub enum DocAction {
 }
 
 pub type OnAction = Rc<dyn Fn(DocAction, &mut Window, &mut App)>;
+/// Takes a clicked link that is not a web or mail link.
+pub type OnLink = Rc<dyn Fn(&str, &mut App)>;
 
 /// Links are opened only when they are web or mail links.
 pub fn safe_url(url: &str) -> bool {
@@ -44,12 +46,20 @@ pub struct DocRender<'a> {
     pub link_clicked: Rc<Cell<bool>>,
     /// `None` renders read-only.
     pub on_action: Option<OnAction>,
+    /// `None` leaves file links inert.
+    pub on_link: Option<OnLink>,
     /// The element shown in place of the part being edited.
     pub editing: Option<(Target, AnyElement)>,
 }
 
 /// Concatenated text, highlights and link ranges for one run of spans.
-fn inline(id: SharedString, spans: &[Span], theme: &Theme, flag: &Rc<Cell<bool>>) -> AnyElement {
+fn inline(
+    id: SharedString,
+    spans: &[Span],
+    theme: &Theme,
+    flag: &Rc<Cell<bool>>,
+    on_link: &Option<OnLink>,
+) -> AnyElement {
     let mut text = String::new();
     let mut hl: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     let mut ranges: Vec<Range<usize>> = Vec::new();
@@ -86,11 +96,18 @@ fn inline(id: SharedString, spans: &[Span], theme: &Theme, flag: &Rc<Cell<bool>>
         return styled.into_any_element();
     }
     let flag = flag.clone();
+    let on_link = on_link.clone();
     InteractiveText::new(id, styled)
         .on_click(ranges, move |ix, _, cx| {
             flag.set(true);
-            if let Some(url) = urls.get(ix).filter(|u| safe_url(u)) {
-                cx.open_url(url);
+            match urls.get(ix) {
+                Some(url) if safe_url(url) => cx.open_url(url),
+                Some(url) => {
+                    if let Some(f) = &on_link {
+                        f(url, cx);
+                    }
+                }
+                None => {}
             }
         })
         .into_any_element()
@@ -161,7 +178,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             let text = div()
                 .text_size(px(heading_size(*level)))
                 .font_weight(FontWeight::BOLD)
-                .child(inline(key.clone().into(), spans, theme, &flag));
+                .child(inline(key.clone().into(), spans, theme, &flag, &r.on_link));
             if top && b.editable {
                 editable(key.into(), r, Target::Block(ix), text)
             } else {
@@ -169,7 +186,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             }
         }
         BlockKind::Paragraph(spans) => {
-            let text = div().child(inline(key.clone().into(), spans, theme, &flag));
+            let text = div().child(inline(key.clone().into(), spans, theme, &flag, &r.on_link));
             if top && b.editable {
                 editable(key.into(), r, Target::Block(ix), text)
             } else {
@@ -204,7 +221,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
                     .border_1()
                     .border_color(theme.border)
                     .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                    .child(inline(k.into(), spans, theme, &flag))
+                    .child(inline(k.into(), spans, theme, &flag, &r.on_link))
             };
             let mut t = div().flex().flex_col();
             t = t.child(
@@ -300,6 +317,7 @@ fn render_list(
                 &item.spans,
                 theme,
                 &r.link_clicked,
+                &r.on_link,
             ));
             if top && item.edit.is_some() {
                 editable(

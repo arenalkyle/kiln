@@ -29,6 +29,14 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 
 "Open file" on a diff, or a read file in the diff panel, opens it in a File tab: syntax colour, line numbers, Ctrl+S (Cmd+S on macOS) to save, and a preview for markdown. A dot marks unsaved changes, and closing the tab or quitting asks first. Line endings, the BOM and the trailing newline are kept. If the file changed on disk, Kiln asks before overwriting. Binary, non-UTF-8 and files over 2 MB are not edited here; "Open in external editor" uses the command in Settings, else the system's default application.
 
+Other ways to open a file:
+
+- **In a terminal**, hold `Ctrl` (macOS `Cmd`) over a path: it is underlined when the file exists, and a click opens it, at its line for `path:line:column` and `path(line,column)`. Relative paths are read from the folder the shell is in. A program that reads the mouse gets the click everywhere else.
+- **In a Working Doc**, "Open as file" shows its source; links to files (also in a File tab's markdown preview) open in File tabs, relative to the document.
+- **Quick-open**, `Ctrl+P` (macOS `Cmd+P`): type to filter the files of the focused terminal's folder, `Up`/`Down` to choose, `Enter` to open, `Esc` to close. In a repository, ignored files are left out; elsewhere `.git`, `node_modules`, `target` and the like are. Very large folders are listed in part, and the panel says so.
+
+On Windows and Linux, `Ctrl+P` stays with full-screen programs (an editor, a pager, anything that reads the mouse): use `Ctrl+Shift+P` there. At a shell prompt, press `Ctrl+P` twice to send it to the shell.
+
 ## Catch up
 
 **Catch up** lists what happened since you last looked. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
@@ -82,6 +90,8 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, revi
 | Ticket sidebar | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
 | Diff sidebar | `Ctrl+Shift+G` | `Cmd+Shift+G` |
+| Quick-open a file | `Ctrl+P` / `Ctrl+Shift+P` | `Cmd+P` |
+| Open the path under the pointer | `Ctrl`+click | `Cmd`+click |
 
 ## The `kiln` command
 

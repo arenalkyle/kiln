@@ -5,18 +5,21 @@
 //! focus, layout metrics); the pty and emulator live in core.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     App, Bounds, Context, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle,
-    Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
+    KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun,
+    UnderlineStyle, Window, actions, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use gpui_component::{ActiveTheme, Theme};
+use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{KeyMods, encode_key};
+use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
 use kiln_core::terminal::scroll::{WheelOutcome, WheelRouter};
 use kiln_core::terminal::snapshot::Snapshot;
@@ -26,6 +29,27 @@ actions!(kiln_terminal, [Paste]);
 
 /// Emitted when something a tab bar shows (title, exit state) changed.
 pub struct TerminalChanged;
+
+/// A file to show in a File tab: a path Ctrl+clicked in a terminal, or a document's link.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPath {
+    pub path: PathBuf,
+    /// 1-based.
+    pub line: Option<u32>,
+    /// 1-based.
+    pub column: Option<u32>,
+}
+
+/// The existing file whose path is under the pointer while the open modifier is held.
+struct Hover {
+    /// The logical line it was found in; the hover ends when the text there changes.
+    text: String,
+    /// Its characters in `text`.
+    start: usize,
+    end: usize,
+    cells: Vec<CharCell>,
+    open: OpenPath,
+}
 
 /// Number of canvas paints so far (used by the smoke test).
 pub static PAINTS: AtomicU64 = AtomicU64::new(0);
@@ -58,10 +82,16 @@ pub struct TerminalView {
     last_cell: Option<MCell>,
     /// Title and exit code last reported through [`TerminalChanged`].
     reported: (Option<String>, Option<u32>),
+    /// The cell under the pointer, while it is over this terminal.
+    pointer: Option<MCell>,
+    hover: Option<Hover>,
+    /// The line and character last looked up, so a still pointer asks the disk once.
+    probed: Option<(String, usize)>,
     _wake: Task<()>,
 }
 
 impl EventEmitter<TerminalChanged> for TerminalView {}
+impl EventEmitter<OpenPath> for TerminalView {}
 
 pub fn rgb_to_hsla(c: Rgb) -> Hsla {
     gpui::rgb((c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32).into()
@@ -136,6 +166,9 @@ impl TerminalView {
             pressed: None,
             last_cell: None,
             reported: (None, None),
+            pointer: None,
+            hover: None,
+            probed: None,
             _wake: wake,
         }
     }
@@ -146,6 +179,7 @@ impl TerminalView {
             self.reported = state;
             cx.emit(TerminalChanged);
         }
+        self.check_hover();
         cx.notify();
     }
 
@@ -166,6 +200,126 @@ impl TerminalView {
 
     fn mode(&self) -> TermMode {
         self.handle.with_model(|m| m.mode())
+    }
+
+    pub fn handle(&self) -> &TerminalHandle {
+        &self.handle
+    }
+
+    fn line_at(&self, cell: MCell) -> Option<LineAt> {
+        self.handle.with_model(|m| line_at(m, cell.row, cell.col))
+    }
+
+    /// Drops the hover when output or scrolling moved its text.
+    fn check_hover(&mut self) {
+        if self.hover.is_none() && self.probed.is_none() {
+            return;
+        }
+        let now = self.pointer.and_then(|c| self.line_at(c));
+        if !matches!((&now, &self.probed), (Some(l), Some((text, _))) if l.text == *text) {
+            self.hover = None;
+            self.probed = None;
+        }
+    }
+
+    fn clear_hover(&mut self, cx: &mut Context<Self>) {
+        self.probed = None;
+        if self.hover.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Looks for a file path under `cell`, off the UI thread. With `open`, opens what it finds
+    /// (a click that came before the hover did).
+    fn probe(&mut self, cell: MCell, open: bool, cx: &mut Context<Self>) {
+        let Some(line) = self.line_at(cell) else {
+            return self.clear_hover(cx);
+        };
+        let key = (line.text.clone(), line.index);
+        if !open && self.probed.as_ref() == Some(&key) {
+            return;
+        }
+        let covered = self
+            .hover
+            .as_ref()
+            .is_some_and(|h| h.text == line.text && (h.start..h.end).contains(&line.index));
+        if !open && covered {
+            self.probed = Some(key);
+            return;
+        }
+        if self.hover.is_some() && !covered {
+            self.hover = None;
+            cx.notify();
+        }
+        self.probed = Some(key.clone());
+        if pathref::candidates_at(&line.text, line.index).is_empty() {
+            return;
+        }
+        let handle = self.handle.clone();
+        cx.spawn(async move |this, cx| {
+            let (text, index) = key.clone();
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let bases: Vec<PathBuf> = handle
+                        .current_folder()
+                        .into_iter()
+                        .chain(handle.spec().cwd.clone())
+                        .collect();
+                    pathref::find(&text, index, &bases)
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                let Some((r, path)) = found else { return };
+                let target = OpenPath {
+                    path,
+                    line: r.line,
+                    column: r.column,
+                };
+                if open {
+                    cx.emit(target);
+                } else if v.probed.as_ref() == Some(&key) {
+                    v.hover = Some(Hover {
+                        cells: line.cells[r.start..r.end].to_vec(),
+                        text: line.text,
+                        start: r.start,
+                        end: r.end,
+                        open: target,
+                    });
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Ctrl+click (Cmd+click on macOS) on a path. True when the click was taken: a program
+    /// reading the mouse still gets it anywhere that is not an existing file.
+    fn open_at(&mut self, cell: MCell, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
+        self.pointer = Some(cell);
+        self.check_hover();
+        let under = self.line_at(cell);
+        let hit = self.hover.as_ref().zip(under).and_then(|(h, l)| {
+            (h.text == l.text && (h.start..h.end).contains(&l.index)).then(|| h.open.clone())
+        });
+        match hit {
+            Some(target) => cx.emit(target),
+            None if mouse_mode => return false,
+            None => self.probe(cell, true, cx),
+        }
+        true
+    }
+
+    fn on_modifiers(
+        &mut self,
+        ev: &ModifiersChangedEvent,
+        _w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.pointer {
+            Some(cell) if ev.modifiers.secondary(cx) => self.probe(cell, false, cx),
+            _ => self.clear_hover(cx),
+        }
     }
 
     fn send_mouse(
@@ -233,7 +387,10 @@ impl TerminalView {
             .with_model(|t| router.route(t, dy, lh, mods, cell));
         match outcome {
             WheelOutcome::Report(bytes) | WheelOutcome::Keys(bytes) => self.handle.write(&bytes),
-            WheelOutcome::Scrolled(_) => cx.notify(),
+            WheelOutcome::Scrolled(_) => {
+                self.check_hover();
+                cx.notify();
+            }
             WheelOutcome::None => {}
         }
     }
@@ -260,7 +417,14 @@ impl TerminalView {
         let Some(button) = Self::button_kind(ev.button) else {
             return;
         };
-        if self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift {
+        let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
+        if button == MouseButtonKind::Left
+            && ev.modifiers.secondary(cx)
+            && self.open_at(self.cell_at(ev.position), mouse_mode, cx)
+        {
+            return;
+        }
+        if mouse_mode {
             let cell = self.cell_at(ev.position);
             self.pressed = Some(button);
             self.last_cell = Some(cell);
@@ -288,7 +452,14 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, _cx: &mut Context<Self>) {
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
+        let cell = self.cell_at(ev.position);
+        self.pointer = Some(cell);
+        if ev.modifiers.secondary(cx) && self.pressed.is_none() {
+            self.probe(cell, false, cx);
+        } else {
+            self.clear_hover(cx);
+        }
         let mode = self.mode();
         let Some(button) = self.pressed else { return };
         if !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
@@ -326,6 +497,11 @@ impl Render for TerminalView {
         let handle = self.handle.clone();
         let metrics = self.metrics.clone();
         let frac = self.router.pixel.frac;
+        let link: Vec<CharCell> = self
+            .hover
+            .as_ref()
+            .map(|h| h.cells.clone())
+            .unwrap_or_default();
 
         div()
             .id(SharedString::from(format!(
@@ -346,6 +522,14 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers))
+            .on_hover(cx.listener(|v, over: &bool, _, cx| {
+                if !*over {
+                    v.pointer = None;
+                    v.clear_hover(cx);
+                }
+            }))
+            .when(self.hover.is_some(), |d| d.cursor_pointer())
             .child(
                 canvas(
                     move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
@@ -382,12 +566,36 @@ impl Render for TerminalView {
                     },
                     move |bounds, prep, window, cx| {
                         PAINTS.fetch_add(1, Ordering::Relaxed);
+                        let (cw, ch) = (prep.cell_w, prep.cell_h);
+                        let color = rgb_to_hsla(prep.fg);
                         paint_snapshot(bounds, prep, frac, focused, window, cx);
+                        paint_underline(bounds, &link, (cw, ch), frac, color, window);
                     },
                 )
                 .size_full(),
             )
     }
+}
+
+/// Underlines the path that a Ctrl+click would open.
+fn paint_underline(
+    bounds: Bounds<Pixels>,
+    cells: &[CharCell],
+    (cell_w, cell_h): (f32, f32),
+    frac: f32,
+    color: Hsla,
+    window: &mut Window,
+) {
+    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+        for c in cells {
+            let origin = point(
+                bounds.origin.x + px(cell_w * c.col as f32),
+                bounds.origin.y + px(cell_h * (c.row + 1) as f32 + frac - 1.0),
+            );
+            let line = size(px(cell_w * c.width as f32), px(1.0));
+            window.paint_quad(fill(Bounds::new(origin, line), color));
+        }
+    });
 }
 
 fn paint_snapshot(
