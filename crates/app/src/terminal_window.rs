@@ -15,12 +15,15 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable};
-use kiln_core::layout::{Axis, Direction, DropZone, Layout, Node, Pane, PaneId};
+use kiln_core::layout::{
+    Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
+};
 use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use crate::activity_feed::ActivityFeed;
+use crate::app::DIVIDER_STRETCH;
 use crate::browser_panel::BrowserPanel;
 use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
@@ -28,8 +31,7 @@ use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
-use crate::motion::grow;
-use crate::motion::wipe_in;
+use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
@@ -45,15 +47,45 @@ use crate::ui::hit_box;
 struct Drag {
     path: Vec<bool>,
     axis: Axis,
+    /// How far, in pixels, the divider is stretched past its limit.
+    over: f32,
 }
 
-/// A tab being dragged, and what follows the pointer.
+/// The ratio to keep for a divider dragged to `pos` of a split `extent` long, and how many
+/// pixels it stretches past that meanwhile.
+fn split_drag(pos: f32, extent: f32) -> (f32, f32) {
+    let ratio = clamp_ratio(pos / extent);
+    let (min, max) = (MIN_RATIO * extent, MAX_RATIO * extent);
+    let over = rubber_clamp(pos, min, max, DIVIDER_STRETCH) - pos.clamp(min, max);
+    (ratio, if over.is_finite() { over } else { 0.0 })
+}
+
+/// A tab (or a Session number) being dragged, and what follows the pointer.
 #[derive(Clone)]
-struct DragTab {
+pub(crate) struct DragTab {
     terminal: TerminalId,
     label: SharedString,
     /// Where the tab was grabbed: the ghost is drawn at the pointer.
     grab: Point<Pixels>,
+}
+
+impl DragTab {
+    pub(crate) fn new(terminal: TerminalId, label: SharedString) -> Self {
+        Self {
+            terminal,
+            label,
+            grab: Point::default(),
+        }
+    }
+
+    /// The `on_drag` constructor.
+    pub(crate) fn ghost(&self, grab: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<Self> {
+        let drag = Self {
+            grab,
+            ..self.clone()
+        };
+        cx.new(|_| drag)
+    }
 }
 
 impl Render for DragTab {
@@ -346,8 +378,11 @@ impl TerminalWindow {
         if extent.as_f32() <= 1.0 {
             return;
         }
-        let ratio = (pos - origin).as_f32() / extent.as_f32();
+        let (ratio, over) = split_drag((pos - origin).as_f32(), extent.as_f32());
         let path = drag.path.clone();
+        if let Some(drag) = &mut self.drag {
+            drag.over = over;
+        }
         self.with_area(cx, |a, id, acx| a.set_ratio(id, &path, ratio, acx));
     }
 
@@ -568,6 +603,7 @@ impl TerminalWindow {
         snap: &Snap,
         node: &Node,
         path: Vec<bool>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         match node {
@@ -603,24 +639,45 @@ impl TerminalWindow {
                             this.drag = Some(Drag {
                                 path: drag_path.clone(),
                                 axis,
+                                over: 0.0,
                             });
                             cx.stop_propagation();
                         }),
                     );
+                // Stretched past its limit while dragged, springing back on release.
+                let target = self
+                    .drag
+                    .as_ref()
+                    .filter(|d| d.path == path)
+                    .map_or(0.0, |d| d.over);
+                let over = settle(
+                    SharedString::from(format!("split-stretch-{path:?}")),
+                    target,
+                    window,
+                    cx,
+                );
+                let extent = self.split_bounds.borrow().get(&path).map_or(0.0, |b| {
+                    if row { b.size.width } else { b.size.height }.as_f32()
+                });
+                let ratio = if extent > 1.0 {
+                    (s.ratio + over / extent).clamp(0.0, 1.0)
+                } else {
+                    s.ratio
+                };
                 let first = div()
                     .flex_none()
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(row, |d| d.w(relative(s.ratio)).h_full())
-                    .when(!row, |d| d.h(relative(s.ratio)).w_full())
-                    .child(self.render_node(snap, &s.first, first_path, cx));
+                    .when(row, |d| d.w(relative(ratio)).h_full())
+                    .when(!row, |d| d.h(relative(ratio)).w_full())
+                    .child(self.render_node(snap, &s.first, first_path, window, cx));
                 let second = div()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.render_node(snap, &s.second, second_path, cx));
+                    .child(self.render_node(snap, &s.second, second_path, window, cx));
                 div()
                     .relative()
                     .size_full()
@@ -856,13 +913,7 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 select.update(cx, |a, acx| a.activate(terminal, acx));
             })
-            .on_drag(drag, |drag, grab, _, cx| {
-                let drag = DragTab {
-                    grab,
-                    ..drag.clone()
-                };
-                cx.new(|_| drag)
-            })
+            .on_drag(drag, DragTab::ghost)
             // Dropped on a tab: it takes the place before this one.
             .drag_over::<DragTab>(move |style, _, _, _| style.border_l_2().border_color(accent))
             .on_drop(move |tab: &DragTab, _, cx| {
@@ -922,7 +973,7 @@ impl Render for TerminalWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), cx);
+        let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), window, cx);
         let (status, under_button) = self.render_status(window, cx);
         let mut col = div()
             .id(SharedString::from(format!("terminal-window-{}", self.id.0)))
@@ -985,6 +1036,7 @@ impl Render for TerminalWindow {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.drag_end(cx);
                     this.tab_drag_end(ev, window, cx);
                 }),
             )
@@ -1041,5 +1093,21 @@ impl Render for TerminalWindow {
                 .into_any_element(),
             None => col.into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_divider_stretches_past_its_limits_and_keeps_the_limit() {
+        assert_eq!(split_drag(500.0, 1000.0), (0.5, 0.0));
+        let (ratio, over) = split_drag(1200.0, 1000.0);
+        assert_eq!(ratio, MAX_RATIO);
+        assert!(over > 0.0 && over < DIVIDER_STRETCH);
+        let (ratio, over) = split_drag(-50.0, 1000.0);
+        assert_eq!(ratio, MIN_RATIO);
+        assert!(over < 0.0 && over > -DIVIDER_STRETCH);
     }
 }

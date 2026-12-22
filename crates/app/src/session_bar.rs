@@ -16,6 +16,7 @@ use kiln_core::windows::WindowId;
 
 use crate::motion::{busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
+use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
 
@@ -288,6 +289,7 @@ impl SessionBar {
         let theme = cx.theme().clone();
         let hover = theme.border;
         let key = format!("bar-number-{number}");
+        let drag = DragTab::new(terminal, format!("{number}  {label}").into());
         let count = self.pulses.count(&key);
         hit_box()
             .id(SharedString::from(key.clone()))
@@ -309,17 +311,20 @@ impl SessionBar {
             .tooltip(move |window, cx| {
                 gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                    this.pulses.fire(key.clone());
-                    let id = this.window;
-                    this.area
-                        .update(cx, |a, acx| a.show_numbered(id, terminal, acx));
-                    // The click must not move the focus to the bar.
-                    cx.stop_propagation();
-                }),
-            )
+            // Draggable like a tab: onto a pane, or out of the window.
+            .on_drag(drag, DragTab::ghost)
+            // The click must not move the focus to the bar.
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            // On release, so that dragging a number does not first move its tab.
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pulses.fire(key.clone());
+                let id = this.window;
+                this.area
+                    .update(cx, |a, acx| a.show_numbered(id, terminal, acx));
+            }))
             .child(number.to_string())
             .children(pulse("bar-pulse-number", count, theme.foreground))
             .into_any_element()

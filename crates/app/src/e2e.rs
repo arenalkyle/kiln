@@ -366,3 +366,73 @@ fn quick_create_a_ticket_by_typing() {
     h.screenshot("quick-create");
     h.finish();
 }
+
+#[test]
+fn browser_button_follows_the_pages_of_the_browser() {
+    use kiln_core::cdp::fake::FakeBrowser;
+    use kiln_core::terminal::TerminalId;
+
+    let mut h = Harness::new("browser-button");
+    h.open_workspace();
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    let fake = FakeBrowser::start().expect("fake browser");
+    let id = TerminalId(1);
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.test_watch_browser(id, fake.endpoint.clone(), cx)
+        });
+    });
+    let shown = |h: &mut Harness| area.read_with(&h.cx, |a, _| a.has_browser(id));
+    assert!(fake.until("Target.setDiscoverTargets").is_some());
+    fake.open_page("a", "about:blank");
+    assert!(!shown(&mut h));
+    fake.open_page("b", "http://localhost/");
+    h.wait_for("the button", shown);
+    fake.close_page("b");
+    h.wait_for("no button", |h| !shown(h));
+}
+
+#[test]
+fn a_lone_detached_tab_let_go_on_the_desktop_takes_its_window_there() {
+    use kiln_core::windows::MAIN_WINDOW;
+
+    use crate::terminal_area::DragSource;
+
+    let mut h = Harness::new("lone-window");
+    h.open_workspace();
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    let terminal = area
+        .read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW))
+        .expect("a terminal");
+    let window =
+        h.cx.update(|cx| area.update(cx, |a, cx| a.detach(terminal, cx)))
+            .expect("detached");
+    h.wait_for("its window", |h| {
+        area.read_with(&h.cx, |a, _| a.window_handle(window).is_some())
+    });
+    let before = area.read_with(&h.cx, |a, _| a.window_handle(window));
+    let drag = |h: &mut Harness, screen: Option<gpui::Point<f32>>| {
+        let source = DragSource { window, screen };
+        h.cx.update(|cx| area.update(cx, |a, cx| a.drag_out(terminal, source, cx)))
+    };
+    // Where window positions are unknown the window stays as it is.
+    assert_eq!(drag(&mut h, None), None);
+    assert_eq!(
+        drag(&mut h, Some(gpui::point(5000.0, 4000.0))),
+        Some(window)
+    );
+    h.wait_for("the window at the new place", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.window_handle(window).is_some_and(|w| Some(w) != before)
+        })
+    });
+    assert_eq!(area.read_with(&h.cx, |a, _| a.summary().windows), 2);
+}

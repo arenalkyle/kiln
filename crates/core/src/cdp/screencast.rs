@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
-use super::{Command, Endpoint, FrameMeta, MAX_MESSAGE, message, parse_frame};
+use super::{Command, Endpoint, FrameMeta, MAX_MESSAGE, is_content, message, parse_frame};
 
 /// The browser sends the next frame only after an ack, so this caps the frame rate (20 fps).
 const ACK_EVERY: Duration = Duration::from_millis(50);
@@ -137,6 +137,28 @@ struct Page {
     attach: u64,
 }
 
+/// The DevTools WebSocket of `endpoint`, with reads that give up after [`TICK`].
+pub(super) fn open_socket(endpoint: &Endpoint) -> Result<WebSocket<TcpStream>, String> {
+    let text = |e: &dyn std::fmt::Display| format!("cannot connect: {e}");
+    let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
+    let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).map_err(|e| text(&e))?;
+    stream
+        .set_read_timeout(Some(IO_TIMEOUT))
+        .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
+        .and_then(|()| stream.set_nodelay(true))
+        .map_err(|e| text(&e))?;
+    let url = format!("ws://{addr}{}", endpoint.path);
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
+    let (ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(config))
+        .map_err(|e| text(&e))?;
+    ws.get_ref()
+        .set_read_timeout(Some(TICK))
+        .map_err(|e| text(&e))?;
+    Ok(ws)
+}
+
 struct Connection<'a> {
     ws: WebSocket<TcpStream>,
     rx: &'a flume::Receiver<Request>,
@@ -160,23 +182,7 @@ impl<'a> Connection<'a> {
         wake: &'a flume::Sender<()>,
         shared: &'a Mutex<Shared>,
     ) -> Result<Self, String> {
-        let text = |e: &dyn std::fmt::Display| format!("cannot connect: {e}");
-        let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
-        let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).map_err(|e| text(&e))?;
-        stream
-            .set_read_timeout(Some(IO_TIMEOUT))
-            .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
-            .and_then(|()| stream.set_nodelay(true))
-            .map_err(|e| text(&e))?;
-        let url = format!("ws://{addr}{}", endpoint.path);
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let (ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(config))
-            .map_err(|e| text(&e))?;
-        ws.get_ref()
-            .set_read_timeout(Some(TICK))
-            .map_err(|e| text(&e))?;
+        let ws = open_socket(endpoint)?;
         Ok(Self {
             ws,
             rx,
@@ -378,9 +384,10 @@ impl<'a> Connection<'a> {
         }
     }
 
-    /// Attaches to the newest page if it is not the one shown.
+    /// Attaches to the newest page with content, else the newest one, if it is not shown.
     fn follow(&mut self) -> Result<(), String> {
-        let Some(target) = self.pages.last().map(|(t, _)| t.clone()) else {
+        let newest = self.pages.iter().rev().find(|(_, url)| is_content(url));
+        let Some(target) = newest.or(self.pages.last()).map(|(t, _)| t.clone()) else {
             return Ok(());
         };
         if self.page.as_ref().is_some_and(|p| p.target == target) {

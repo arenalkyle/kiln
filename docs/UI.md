@@ -25,4 +25,4 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 ## Status
 
-Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows), terminal scrollback and pane splits.
+Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows) and terminal scrollback.

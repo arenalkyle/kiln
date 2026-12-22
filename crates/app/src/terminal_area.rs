@@ -18,14 +18,14 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Pixels, Point,
-    Subscription, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Pixels, Point, Size,
+    Subscription, Task, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore, visible_cards};
-use kiln_core::cdp::Endpoint;
+use kiln_core::cdp::{Endpoint, PageWatch};
 use kiln_core::drift::resolve_card;
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
@@ -164,6 +164,10 @@ struct BrowserLink {
     /// `None` for `--smoke`'s fake browser.
     browser: Option<Weak<Browser>>,
     headed: bool,
+    /// A page with content is open; until then there is no button.
+    content: bool,
+    /// Follows the pages; dropped with the link.
+    _watch: Option<Task<()>>,
 }
 
 impl BrowserLink {
@@ -397,7 +401,7 @@ pub struct TerminalArea {
     /// Detached windows whose OS window is being opened.
     opening: HashSet<WindowId>,
     /// Where to open the OS window of a tab dragged out, in screen units.
-    open_at: HashMap<WindowId, Point<f32>>,
+    open_at: HashMap<WindowId, (Point<f32>, Option<Size<Pixels>>)>,
     /// Windows in the order they were last active: a stand-in for their stacking order.
     recent: Vec<WindowId>,
     pane_bounds: PaneBounds,
@@ -1369,10 +1373,67 @@ impl TerminalArea {
         self.notice.as_deref()
     }
 
-    /// Whether this tab has a Session browser to show (or a panel to close).
+    /// Whether this tab has a Session browser with a page to show (or a panel to close).
     pub fn has_browser(&self, id: TerminalId) -> bool {
         self.browser_panels.contains_key(&id)
-            || self.browsers.get(&id).is_some_and(BrowserLink::alive)
+            || self
+                .browsers
+                .get(&id)
+                .is_some_and(|l| l.content && l.alive())
+    }
+
+    /// Follows the pages of a tab's browser, for [`Self::has_browser`].
+    fn watch_pages(&self, id: TerminalId, endpoint: Endpoint, cx: &mut Context<Self>) -> Task<()> {
+        let watch = PageWatch::connect(endpoint);
+        cx.spawn(async move |this, cx| {
+            let changes = watch.changes();
+            while let Ok(content) = changes.recv_async().await {
+                if this
+                    .update(cx, |a, cx| a.set_browser_content(id, content, cx))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            // Connection lost: no button, but an open panel stays to say why.
+            let _ = this.update(cx, |a, cx| {
+                if let Some(link) = a.browsers.get_mut(&id) {
+                    link.content = false;
+                    cx.notify();
+                }
+            });
+        })
+    }
+
+    /// The last page with content closing takes the open panel with the button.
+    fn set_browser_content(&mut self, id: TerminalId, content: bool, cx: &mut Context<Self>) {
+        let Some(link) = self.browsers.get_mut(&id) else {
+            return;
+        };
+        link.content = content;
+        if !content && self.browser_panels.contains_key(&id) {
+            self.toggle_browser_panel(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Tests only: a tab's browser at `endpoint`, followed like a real one.
+    #[cfg(test)]
+    pub fn test_watch_browser(
+        &mut self,
+        id: TerminalId,
+        endpoint: Endpoint,
+        cx: &mut Context<Self>,
+    ) {
+        let watch = self.watch_pages(id, endpoint.clone(), cx);
+        let link = BrowserLink {
+            endpoint,
+            browser: None,
+            headed: false,
+            content: false,
+            _watch: Some(watch),
+        };
+        self.browsers.insert(id, link);
     }
 
     pub fn browser_panel(&self, id: TerminalId) -> Option<&Entity<BrowserPanel>> {
@@ -1398,6 +1459,9 @@ impl TerminalArea {
             endpoint,
             browser: None,
             headed: false,
+            // The fake serves one client, the panel: nothing watches its pages.
+            content: true,
+            _watch: None,
         };
         self.browsers.insert(id, link);
     }
@@ -1808,11 +1872,34 @@ impl TerminalArea {
             self.raise_window_of(terminal, cx);
             return Some(window);
         }
-        // A tab alone in its detached window stays there.
-        let id = self.windows.detach(terminal)?;
+        let Some(id) = self.windows.detach(terminal) else {
+            return self.move_lone_window(terminal, source.screen?, cx);
+        };
         if let Some(screen) = source.screen {
-            self.open_at.insert(id, screen);
+            self.open_at.insert(id, (screen, None));
         }
+        self.after_change(cx);
+        Some(id)
+    }
+
+    /// A tab alone in its detached window, let go on the desktop: the window goes there. GPUI
+    /// cannot move a window, so it is closed and opened again at that place, same size.
+    fn move_lone_window(
+        &mut self,
+        terminal: TerminalId,
+        to: Point<f32>,
+        cx: &mut Context<Self>,
+    ) -> Option<WindowId> {
+        let id = self
+            .windows
+            .window_of(terminal)
+            .filter(|w| *w != MAIN_WINDOW)?;
+        let handle = self.handles.remove(&id)?;
+        let dims = handle.update(cx, |_, w, _| w.viewport_size()).ok();
+        self.open_at.insert(id, (to, dims));
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        });
         self.after_change(cx);
         Some(id)
     }
@@ -2085,10 +2172,13 @@ impl TerminalArea {
             prepared.attached(&handle);
         }
         if let Some(browser) = &prepared.browser {
+            let watch = self.watch_pages(terminal, browser.cdp_endpoint(), cx);
             let link = BrowserLink {
                 endpoint: browser.cdp_endpoint(),
                 browser: Some(Arc::downgrade(browser)),
                 headed: browser.headed(),
+                content: false,
+                _watch: Some(watch),
             };
             self.browsers.insert(terminal, link);
         }
@@ -2307,10 +2397,13 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         area.update(cx, |a, _| a.window_opened(id, None));
         return;
     }
-    let dims = size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1));
+    let place = area.update(cx, |a, _| a.open_at.remove(&id));
+    let dims = place
+        .and_then(|(_, dims)| dims)
+        .unwrap_or_else(|| size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)));
     let mut bounds = Bounds::centered(None, dims, cx);
     // A dragged-out tab opens where it was let go, its tab bar near the pointer.
-    if let Some(at) = area.update(cx, |a, _| a.open_at.remove(&id)) {
+    if let Some((at, _)) = place {
         let k = cx
             .windows()
             .first()

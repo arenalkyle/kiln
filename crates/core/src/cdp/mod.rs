@@ -4,6 +4,7 @@
 
 pub mod fake;
 pub mod input;
+pub mod pages;
 pub mod screencast;
 #[cfg(test)]
 mod tests;
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub use input::{Button, InputState, Modifiers};
+pub use pages::{PageWatch, is_content};
 pub use screencast::{Frame, Screencast, Status};
 
 /// Largest CDP message (and WebSocket frame) accepted from the browser. A 1280x800 JPEG is a
