@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Hsla, Pixels, px};
-use gpui_component::{Theme, ThemeSet};
+use gpui_component::{Theme, ThemeSet, highlighter::HighlightTheme};
 
 const THEMES: &str = include_str!("theme.json");
 
@@ -130,7 +130,21 @@ pub fn init(cx: &mut App) {
     let _ = cx.text_system().add_fonts(fonts());
     let mode = Theme::global(cx).mode;
     Theme::update(cx, |theme| {
-        for config in themes().themes {
+        for mut config in themes().themes {
+            // Without one the editor keeps the light syntax colours in the dark theme.
+            let syntax = if config.mode.is_dark() {
+                HighlightTheme::default_dark()
+            } else {
+                HighlightTheme::default_light()
+            };
+            let mut style = syntax.style.clone();
+            // Kiln's own.
+            style.editor_background = None;
+            style.editor_foreground = None;
+            style.editor_gutter_background = None;
+            // A grey wash, so that one value suits both themes.
+            style.editor_active_line = Some(gpui::rgba(0x8080_8018).into());
+            config.highlight = Some(style);
             let config = Rc::new(config);
             if config.mode.is_dark() {
                 theme.dark_theme = config;
@@ -163,6 +177,7 @@ mod tests {
                 Theme::change(mode, None, cx);
                 let theme = Theme::global(cx);
                 assert_eq!(theme.theme_name(), name);
+                assert_eq!(theme.highlight_theme.appearance, mode);
                 assert_eq!(theme.font_size, text::BODY);
                 assert_eq!((theme.radius, theme.radius_lg), (radius::MD, radius::LG));
             }
