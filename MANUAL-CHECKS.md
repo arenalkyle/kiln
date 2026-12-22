@@ -515,3 +515,9 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 1. In a Workspace with Tickets and no setting yet, start Kiln. Pass: no Tickets button, sidebar, Ticket chips or Ticket cards; the Ticket shortcuts do nothing.
 2. Turn on **Show Tickets** in Settings and save. Pass: the sidebar appears beside the Session bar with Todo (Ready and Blocked badges), In Progress and Done, each collapsible.
 3. With a Ticket Session running, turn it off and on again. Pass: its chip and tab read Scratch, then the Ticket ID again; the Ticket files are unchanged.
+## 18.2 Opening files
+
+1. **Terminal paths.** Print paths (a compiler error `src\x.rs:12:5`, an absolute path, a quoted one with spaces, one long enough to wrap), hold Ctrl (Cmd) over each. Pass: only existing files are underlined, the underline follows the whole path, and a click opens a File tab with the cursor on the line, scrolled into view.
+2. **Mouse programs.** In a TUI that reads the mouse (Claude Code, `htop`, `vim` with `set mouse=a`). Pass: plain clicks behave as before; Ctrl+click opens only on an underlined path.
+3. **Quick-open.** `Ctrl+P` at a shell prompt, type, choose with the arrows, Enter; Esc returns the keyboard to the terminal; `Ctrl+P` twice recalls history; in `vim` or `less` `Ctrl+P` reaches the program and `Ctrl+Shift+P` opens the panel. Also in a detached window, and outside a repository.
+4. **Working Doc.** "Open as file" and a relative link in the doc each open a File tab.

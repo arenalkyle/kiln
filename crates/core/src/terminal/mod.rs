@@ -6,6 +6,7 @@
 
 pub mod colors;
 pub mod keys;
+pub mod linktext;
 mod model;
 pub mod mouse;
 pub mod scroll;

@@ -160,6 +160,7 @@ pub fn render_card<V: 'static>(
             id: &format!("card-body-{}", v.id),
             link_clicked: Rc::default(),
             on_action: None,
+            on_link: None,
             editing: None,
         };
         let mut body = div().text_size(text::SMALL).child(render_doc(&doc, &mut r));

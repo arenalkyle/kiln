@@ -21,6 +21,7 @@ mod first_run;
 mod frame;
 mod markdown;
 mod motion;
+mod quick_open;
 mod session_bar;
 mod settings_view;
 mod sidebar;
@@ -58,6 +59,7 @@ fn init_app(cx: &mut App) {
     sidebar::bind_keys(cx);
     cards_panel::bind_keys(cx);
     brief_panel::bind_keys(cx);
+    quick_open::bind_keys(cx);
 }
 
 /// A desktop launch has a bare `PATH`; take the login shell's, so `claude` is found. A start

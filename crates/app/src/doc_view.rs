@@ -9,19 +9,21 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, IntoElement, KeyDownEvent,
-    Render, SharedString, Window, div, prelude::*,
+    AnyElement, App, ClickEvent, Context, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeyDownEvent, Render, SharedString, Window, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Textarea, TextareaState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Sizable};
 use kiln_core::md::Doc;
+use kiln_core::pathref;
 use kiln_core::workdoc::{DocFile, stamp_of};
 
-use crate::markdown::{DocAction, DocRender, OnAction, Target, render_doc};
+use crate::markdown::{DocAction, DocRender, OnAction, OnLink, Target, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::sidebar::open_in_default_app;
+use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
 use crate::ui::paint_probe;
@@ -211,6 +213,34 @@ impl DocView {
         cx.notify();
     }
 
+    /// Opens the file a link names, beside the document, when it exists.
+    fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
+        let this = cx.entity();
+        let base = self
+            .path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        Rc::new(move |url: &str, cx: &mut App| {
+            if let Some((path, line)) = pathref::resolve_link(url, &base) {
+                let target = OpenPath {
+                    path,
+                    line,
+                    column: None,
+                };
+                this.update(cx, |_, cx| cx.emit(target));
+            }
+        })
+    }
+
+    fn open_as_file(&mut self, cx: &mut Context<Self>) {
+        cx.emit(OpenPath {
+            path: self.path.clone(),
+            line: None,
+            column: None,
+        });
+    }
+
     fn editor(&self, input: &gpui::Entity<TextareaState>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         div()
@@ -257,6 +287,8 @@ impl DocView {
     }
 }
 
+impl EventEmitter<OpenPath> for DocView {}
+
 impl Focusable for DocView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -301,6 +333,7 @@ impl Render for DocView {
                     id: &id,
                     link_clicked: self.link_clicked.clone(),
                     on_action: Some(on_action),
+                    on_link: Some(self.link_handler(cx)),
                     editing,
                 };
                 render_doc(f.doc(), &mut r).into_any_element()
@@ -371,6 +404,15 @@ impl Render for DocView {
                             .truncate()
                             .text_size(text::SMALL)
                             .child(name),
+                    )
+                    .child(
+                        Button::new("doc-open-file")
+                            .small()
+                            .ghost()
+                            .label("Open as file")
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.open_as_file(cx)),
+                            ),
                     )
                     .child(
                         Button::new("doc-open-editor")

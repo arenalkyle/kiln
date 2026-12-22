@@ -52,7 +52,7 @@ use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::session_bar::{Launch, Numbers, start_folder};
-use crate::terminal_view::{TerminalChanged, TerminalView};
+use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
 
@@ -974,6 +974,20 @@ impl TerminalArea {
             .ok_or_else(|| format!("could not open a tab for {}", path.display()))
     }
 
+    /// [`open_file`](Self::open_file) at the line a path or link named; failures are shown in
+    /// the notice line.
+    pub fn open_at(&mut self, target: &OpenPath, cx: &mut Context<Self>) {
+        if let Err(e) = self.open_file(&target.path, cx) {
+            self.notice = Some(e);
+            cx.notify();
+            return;
+        }
+        let view = self.focused_tab().and_then(|t| self.files.get(&t.terminal));
+        if let (Some(view), Some(line)) = (view.cloned(), target.line) {
+            view.update(cx, |v, cx| v.goto(line, target.column.unwrap_or(1), cx));
+        }
+    }
+
     /// Brings the detached window holding `id` to the front.
     fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
         let handle = self
@@ -1203,6 +1217,11 @@ impl TerminalArea {
         self.windows.main()
     }
 
+    /// Where new shells start when no terminal says otherwise.
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
     pub fn set_cwd(&mut self, cwd: PathBuf) {
         self.cwd = cwd;
     }
@@ -1368,7 +1387,10 @@ impl TerminalArea {
         if let Some(path) = &spec.doc {
             let id = TerminalId(DOC_TAB_BASE + self.next_doc);
             self.next_doc += 1;
-            self.docs.insert(id, cx.new(|cx| DocView::new(path, cx)));
+            let view = cx.new(|cx| DocView::new(path, cx));
+            cx.subscribe(&view, |this, _, ev: &OpenPath, cx| this.open_at(ev, cx))
+                .detach();
+            self.docs.insert(id, view);
             return Some(id);
         }
         if let Some(target) = &spec.diff {
@@ -1396,6 +1418,7 @@ impl TerminalArea {
                     cx.notify();
                 }
                 FileEvent::Close => this.close_tab(id, cx),
+                FileEvent::Open(target) => this.open_at(target, cx),
             });
             self.files.insert(id, view);
             self.subs.insert(id, sub);
@@ -1425,6 +1448,8 @@ impl TerminalArea {
             this.stop_browser_of_ended(id, cx);
             cx.notify();
         });
+        cx.subscribe(&view, |this, _, ev: &OpenPath, cx| this.open_at(ev, cx))
+            .detach();
         self.views.insert(id, view);
         self.subs.insert(id, sub);
         self.numbers.assign(id);

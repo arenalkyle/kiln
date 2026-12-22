@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -16,7 +17,7 @@ use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
-use kiln_core::terminal::TerminalId;
+use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use crate::browser_panel::BrowserPanel;
@@ -26,6 +27,7 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
 use crate::motion::{IconSwap, expand, wipe_in};
+use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
@@ -76,6 +78,8 @@ pub struct TerminalWindow {
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The chip whose details were open last: they stay drawn while they collapse.
     last_expanded: Option<String>,
+    /// The panel, what had the keyboard before it, and its events.
+    quick_open: Option<(Entity<QuickOpenPanel>, Option<FocusHandle>, Subscription)>,
     _subs: Vec<Subscription>,
 }
 
@@ -108,6 +112,7 @@ impl TerminalWindow {
             drag: None,
             split_bounds: Rc::default(),
             last_expanded: None,
+            quick_open: None,
             _subs: subs,
         }
     }
@@ -129,6 +134,73 @@ impl TerminalWindow {
     ) {
         let id = self.id;
         self.area.update(cx, |a, acx| f(a, id, acx));
+    }
+
+    /// Opens quick-open for the tab in front. Unless `anywhere`, a full-screen program that
+    /// has the keyboard keeps the key. A second press while it is open sends Ctrl+P on.
+    fn quick_open(&mut self, anywhere: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((panel, ..)) = &self.quick_open {
+            let terminal = panel.read(cx).terminal.clone();
+            if let Some(t) = terminal {
+                t.write_user(&[0x10]);
+            }
+            self.close_quick_open(true, window, cx);
+            return;
+        }
+        let area = self.area.read(cx);
+        let tab = area
+            .windows()
+            .layout(self.id)
+            .and_then(|l| l.pane(l.focus())?.active_tab().cloned());
+        let view = tab.as_ref().and_then(|t| area.view(t.terminal));
+        let in_terminal = view.is_some_and(|v| v.focus_handle(cx).is_focused(window));
+        let terminal = view.map(|v| v.read(cx).handle().clone());
+        let full_screen = |t: &TerminalHandle| {
+            t.with_model(|m| {
+                m.mode()
+                    .intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE)
+            })
+        };
+        if !anywhere && in_terminal && terminal.as_ref().is_some_and(full_screen) {
+            cx.propagate();
+            return;
+        }
+        // Not a terminal in front: the folder of the file or document shown, else Kiln's.
+        let fallback = tab
+            .as_ref()
+            .and_then(|t| t.spec.file.as_ref().or(t.spec.doc.as_ref()))
+            .and_then(|f| f.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| area.cwd().to_path_buf());
+        let before = window.focused(cx);
+        let panel = cx.new(|cx| QuickOpenPanel::new(terminal, fallback, window, cx));
+        let events = |this: &mut Self,
+                      _: &Entity<QuickOpenPanel>,
+                      ev: &QuickOpenEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| match ev {
+            QuickOpenEvent::Open(target) => {
+                this.close_quick_open(false, window, cx);
+                let id = this.id;
+                this.area.update(cx, |a, acx| {
+                    a.window_activated(id);
+                    a.open_at(target, acx);
+                });
+            }
+            QuickOpenEvent::Dismiss(refocus) => this.close_quick_open(*refocus, window, cx),
+        };
+        let sub = cx.subscribe_in(&panel, window, events);
+        self.quick_open = Some((panel, before, sub));
+        cx.notify();
+    }
+
+    fn close_quick_open(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, before, _)) = self.quick_open.take() else {
+            return;
+        };
+        if refocus && let Some(before) = before {
+            window.focus(&before, cx);
+        }
+        cx.notify();
     }
 
     /// A click/mouse handler that runs `f` on the hub.
@@ -773,6 +845,12 @@ impl Render for TerminalWindow {
             .id(SharedString::from(format!("terminal-window-{}", self.id.0)))
             .key_context("TerminalArea")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                this.quick_open(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOpenAnywhere, window, cx| {
+                this.quick_open(true, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.start(w, Launch::Shell, None, acx));
             }))
@@ -848,6 +926,18 @@ impl Render for TerminalWindow {
                     .top(px(38.0))
                     .right(space::SM)
                     .child(wipe_in("cards-wipe", self.cards_panel.clone())),
+            ));
+        }
+        if let Some((panel, ..)) = &self.quick_open {
+            col = col.child(deferred(
+                div()
+                    .absolute()
+                    .top(space::MD)
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(panel.clone()),
             ));
         }
         match &self.bar {
