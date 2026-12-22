@@ -4,6 +4,10 @@ Decided by the user on 2026-12-21. They apply to all new and changed UI in `app`
 
 The names are the user's. The explanations are a working reading of them; the user can correct them.
 
+## Visual target
+
+Decided by the user on 2026-12-21: the app should look like the window illustration in the [What Kiln is](https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG) artifact (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, source `project/Main.dc.html`). The current UI does not. Scope and details are not yet planned: a grilling session comes first. The illustration uses sample data and is not a spec of behaviour.
+
 ## Motion
 
 - **Pulse to confirm**: when an action succeeds, the element acted on pulses once. Prefer this to a separate toast.
