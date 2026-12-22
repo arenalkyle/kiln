@@ -1,12 +1,12 @@
-//! Token usage of agent Sessions (8.2 Ticker), read from Claude Code transcripts (the
+//! Usage of agent Sessions. What Claude Code reports (plan and spend limits, its cost estimate;
+//! see [`limits`]) comes first; tokens are read from its transcripts (the
 //! `transcript_path` of the hook payloads). Every assistant line carries `message.usage`; its four
 //! token counts are summed, deduplicated by message (a streamed message is written several times).
 //! Transcripts are read incrementally by byte offset and kept as small samples in
 //! `<data>/usage.json` (docs/FORMATS.md, "Usage file"), so startup does not re-read them.
 //!
 //! Totals are for today (UTC), the current 5-hour window (it starts at the first message after
-//! the previous window ended) and the last 7 days. No cost and no plan limits: Kiln does not know
-//! the user's plan.
+//! the previous window ended) and the last 7 days. Kiln does not ask for the user's plan.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -20,6 +20,9 @@ use time::{Duration, OffsetDateTime};
 use crate::attention::SessionAttention;
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
+
+mod limits;
+pub use limits::{Cost, Limit, Limits};
 
 /// Current `usage.json` format version.
 pub const USAGE_VERSION: u64 = 1;
@@ -192,16 +195,54 @@ pub struct UsageReport {
     pub total: Periods,
     /// Sessions with usage in the last 7 days, by Session ID.
     pub sessions: Vec<SessionUsage>,
+    /// The plan or spend limits Claude Code reported that have not reset.
+    pub limits: Limits,
+    pub cost: Cost,
+}
+
+/// "~$3.10": micro-dollars, to the cent.
+pub fn format_cost(micros: u64) -> String {
+    let cents = (micros + 5_000) / 10_000;
+    format!("~${}.{:02}", cents / 100, cents % 100)
 }
 
 impl UsageReport {
-    /// "5h: 1.2M · 7d: 30M".
+    /// Whether there is anything to show.
+    pub fn has_content(&self) -> bool {
+        self.limits != Limits::default() || self.total.week.total() > 0 || self.cost.week > 0
+    }
+
+    /// The one line the Ticker and `kiln usage` show: the reported percentages ("5h 23% · 7d
+    /// 41%"), else tokens and estimated cost for today and 7 days.
     pub fn compact(&self) -> String {
-        format!(
-            "5h: {} \u{b7} 7d: {}",
-            format_tokens(self.total.window.total()),
-            format_tokens(self.total.week.total())
-        )
+        let reported: Vec<String> = [
+            ("5h", self.limits.five_hour),
+            ("7d", self.limits.seven_day),
+            ("spend", self.limits.spend),
+        ]
+        .iter()
+        .filter_map(|(name, l)| Some(format!("{name} {}%", (*l)?.used_percentage)))
+        .collect();
+        if !reported.is_empty() {
+            return reported.join(" \u{b7} ");
+        }
+        let part = |name: &str, tokens: &Tokens, cost: u64| {
+            let mut text = format!("{name} {}", format_tokens(tokens.total()));
+            if self.cost.week > 0 {
+                text.push(' ');
+                text.push_str(&format_cost(cost));
+            }
+            text
+        };
+        let mut text = format!(
+            "{} \u{b7} {}",
+            part("today", &self.total.today, self.cost.today),
+            part("7d", &self.total.week, self.cost.week)
+        );
+        if self.cost.week > 0 {
+            text.push_str(" est.");
+        }
+        text
     }
 }
 
@@ -212,6 +253,8 @@ impl Default for UsageReport {
             window: None,
             total: Periods::default(),
             sessions: Vec::new(),
+            limits: Limits::default(),
+            cost: Cost::default(),
         }
     }
 }
@@ -233,6 +276,7 @@ fn window_of(mut times: Vec<i64>, now: i64) -> Option<(i64, i64)> {
 #[derive(Debug, Clone, Default)]
 pub struct UsageStore {
     transcripts: BTreeMap<String, Transcript>,
+    reported: limits::Reported,
 }
 
 impl UsageStore {
@@ -244,6 +288,9 @@ impl UsageStore {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .filter(|v| v.get("v").and_then(Value::as_u64) == Some(USAGE_VERSION));
         let mut store = Self::default();
+        if let Some(doc) = &parsed {
+            store.reported = limits::Reported::load(doc);
+        }
         let Some(map) = parsed
             .as_ref()
             .and_then(|v| v.get("transcripts"))
@@ -316,7 +363,10 @@ impl UsageStore {
                 )
             })
             .collect();
-        let doc = json!({"v": USAGE_VERSION, "transcripts": transcripts});
+        let (limits, costs) = self.reported.save();
+        let doc = json!({
+            "v": USAGE_VERSION, "transcripts": transcripts, "limits": limits, "costs": costs,
+        });
         let text = serde_json::to_string(&doc).map_err(|e| Error::Session(e.to_string()))?;
         write_atomic(path, text.as_bytes())
     }
@@ -366,6 +416,12 @@ impl UsageStore {
         changed
     }
 
+    /// Reads the statusline snapshots in `dir` ([`crate::Dirs::statusline_dir`]). Returns
+    /// whether anything changed.
+    pub fn refresh_reported(&mut self, dir: &Path, now: OffsetDateTime) -> bool {
+        self.reported.refresh(dir, now)
+    }
+
     /// Drops samples older than [`WEEK_DAYS`] and transcripts that are gone and empty.
     pub fn prune(&mut self, now: OffsetDateTime) {
         let cut = (now - Duration::days(WEEK_DAYS)).unix_timestamp();
@@ -374,6 +430,7 @@ impl UsageStore {
         }
         self.transcripts
             .retain(|p, t| !t.samples.is_empty() || Path::new(p).exists());
+        self.reported.prune(now);
     }
 
     /// Totals and per-Session totals as of `now`.
@@ -423,6 +480,8 @@ impl UsageStore {
                     periods: p,
                 })
                 .collect(),
+            limits: self.reported.limits(now_ts),
+            cost: self.reported.cost(now_ts),
         }
     }
 }

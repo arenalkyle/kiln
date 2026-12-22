@@ -456,6 +456,7 @@ impl TickerState {
             .usage
             .get_or_insert_with(|| UsageStore::load(&dirs.usage_file()));
         self.unsaved |= store.refresh_all(&states);
+        self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
         store.prune(now);
         let due = self
             .saved_at
@@ -769,12 +770,11 @@ impl TerminalArea {
         }
         self.decisions_seen = Some(open);
         // `now` moves on every poll; the rest is what changed.
-        changed |= result.attention != self.attention
-            || (
-                result.usage.total,
-                result.usage.window,
-                &result.usage.sessions,
-            ) != (self.usage.total, self.usage.window, &self.usage.sessions);
+        let usage = UsageReport {
+            now: self.usage.now,
+            ..result.usage.clone()
+        };
+        changed |= result.attention != self.attention || usage != self.usage;
         self.attention = result.attention;
         self.usage = result.usage;
         changed |= result.titles != self.titles;

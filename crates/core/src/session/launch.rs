@@ -1,6 +1,7 @@
 //! Starting a Session: the agent command, the Kiln-generated Claude Code settings that register
 //! `kiln-hook`, the environment the hook relies on, and the Kiln-written log lines.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -10,7 +11,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use super::typed::{AgentWatch, Seen, command_line};
-use super::{Binding, SessionId};
+use super::{Binding, SessionId, statusline};
 use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
@@ -70,9 +71,10 @@ pub fn hook_command(hook: &Path) -> String {
     format!("\"{}\"", hook.to_string_lossy().replace('\\', "/"))
 }
 
-/// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`]. Only
-/// tool events carry a matcher.
-pub fn agent_settings_json(hook: &Path) -> String {
+/// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`] (only
+/// tool events carry a matcher) and as the `statusLine`, with the user's other `statusLine`
+/// `keys`.
+pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -> String {
     let command = hook_command(hook);
     let mut hooks = serde_json::Map::new();
     for event in AGENT_HOOK_EVENTS {
@@ -86,7 +88,8 @@ pub fn agent_settings_json(hook: &Path) -> String {
         );
         hooks.insert(event.into(), Value::Array(vec![Value::Object(group)]));
     }
-    let doc = json!({ "hooks": Value::Object(hooks) });
+    let line = statusline::entry(hook, statusline::powershell_only(), keys);
+    let doc = json!({ "hooks": Value::Object(hooks), "statusLine": line });
     serde_json::to_string_pretty(&doc).unwrap_or_default() + "\n"
 }
 
@@ -290,8 +293,18 @@ pub fn prepare_session_opts(
                 Err(e) => browser_error = Some(e.to_string()),
             }
         }
-        let file = dirs.agent_dir().join("claude-settings.json");
-        let text = agent_settings_json(hook);
+        let keys = statusline::user_keys(cwd, |k| std::env::var_os(k));
+        // One file per distinct content: Sessions in different folders must not overwrite each
+        // other's.
+        let name = if keys.is_empty() {
+            "claude-settings.json".to_owned()
+        } else {
+            let mut hasher = std::hash::DefaultHasher::new();
+            Value::Object(keys.clone()).to_string().hash(&mut hasher);
+            format!("claude-settings-{:016x}.json", hasher.finish())
+        };
+        let file = dirs.agent_dir().join(name);
+        let text = agent_settings_json(hook, &keys);
         if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
             write_atomic(&file, text.as_bytes())?;
         }
@@ -541,7 +554,7 @@ mod tests {
 
     #[test]
     fn agent_settings_register_every_event_once() {
-        let text = agent_settings_json(Path::new("/opt/kiln/kiln-hook"));
+        let text = agent_settings_json(Path::new("/opt/kiln/kiln-hook"), &Default::default());
         let v: Value = serde_json::from_str(&text).unwrap();
         let hooks = v["hooks"].as_object().unwrap();
         assert_eq!(hooks.len(), AGENT_HOOK_EVENTS.len());

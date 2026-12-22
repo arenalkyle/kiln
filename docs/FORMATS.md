@@ -515,7 +515,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ## Usage file
 
-`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads), so startup does not read them again. It is derived: deleting it only costs a re-read of the transcripts of Sessions from the last 7 days. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
+`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
 
 ```json
 {
@@ -526,11 +526,21 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
       "offset": 48213,
       "samples": [[1797847200, 100, 20, 0, 1000, "msg_01|req_01"]]
     }
-  }
+  },
+  "limits": { "five_hour": [1797847200123, 23, 1797860000] },
+  "costs": { "<claude session_id>": { "total": 1250000, "at": 1797847200123, "samples": [[1797847200, 250000]] } }
 }
 ```
 
 - `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty and is replaced by the next write.
 - Key: the transcript path as the hook payload gave it. `session`: the Kiln Session ID it was seen in. `offset`: the byte offset after the last whole line read; the next read resumes there, and a transcript that got shorter is read again from the start.
 - `samples`: one per assistant message of the last 7 days, `[unix seconds, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, key]`. `key` is `message.id`, `|`, `requestId` (either part may be empty) or `null` when the line had neither. A message written more than once (streaming) is one sample holding the largest value of each count. Lines that are not assistant messages with `usage` and a `timestamp` are skipped.
-- Periods: today (since 00:00 UTC), the current 5-hour window (it starts at the first message after the previous window ended and is empty once five hours have passed with no message) and the last 7 days. All four counts are added, so `total` includes cache reads. Kiln shows no cost and no plan limit.
+- Periods: today (since 00:00 UTC), the current 5-hour window (it starts at the first message after the previous window ended and is empty once five hours have passed with no message) and the last 7 days. All four counts are added, so `total` includes cache reads.
+- `limits` (optional): the newest reading of `five_hour`, `seven_day` and `spend_limit`: `[unix milliseconds of the snapshot, percent used (rounded), reset in unix seconds or null]`. A reading is shown until its reset (without one: 5 hours, 7 days, 31 days).
+- `costs` (optional): per Claude Code `session_id`, `total` is its last `cost.total_cost_usd` in millionths of a dollar, `at` that snapshot's time, and `samples` the increases of the last 7 days (`[unix seconds, millionths]`). A total that went down counts from 0. Older files without these keys read as empty.
+
+## Statusline snapshots
+
+`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
+
+The wrapper is the `statusLine` of the generated `--settings` file (`<local app data>/agent/claude-settings.json`, or `claude-settings-<hash>.json` when the user's `statusLine` sets `padding`, `refreshInterval` or `hideVimModeIndicator`, which are copied). It then runs the user's own statusline command (first of `.claude/settings.local.json`, `.claude/settings.json`, `~/.claude/settings.json` or `$CLAUDE_CONFIG_DIR`) with the same stdin and prints its output if it exits 0 within 5 seconds. The user's files are only read.

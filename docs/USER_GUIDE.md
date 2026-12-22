@@ -20,7 +20,7 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 - Drag a tab to arrange terminals and files. Drop it on the edge of a pane to split (again for a grid), in the middle or on the tab bar to add it as a tab, on another tab to put it before that one. Drag the dividers to resize. Drag a tab outside the window for a new window, and back onto a Kiln window to re-dock it; closing that window also re-docks its tabs. On Linux with Wayland a tab cannot be dragged back: close its window, click its number, or use the re-dock key.
 - Closing the main window quits Kiln and ends every terminal. Kiln starts in the last Workspace with no terminals: start one with **Claude** or **Shell**. The window's size and place, which sidebars were open and their widths, and your open document, diff and File tabs return (Working Doc tabs only with Tickets on; tabs whose file is gone are skipped). Terminals and splits do not.
 
-Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
+Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. Its statusline setting goes through Kiln too, to read the usage Claude Code reports; your own statusline command still runs and looks as before. When a Session seems to work on a different Ticket, a Decision card asks you.
 
 ## Cards, diffs, review
 

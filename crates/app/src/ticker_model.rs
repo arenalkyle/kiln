@@ -155,7 +155,7 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             emphasis: false,
         });
     }
-    if input.usage.total.week.total() > 0 {
+    if input.usage.has_content() {
         items.push(TickerItem {
             id: "usage".into(),
             kind: TickerKind::Usage,
@@ -327,7 +327,7 @@ mod tests {
                 (TickerKind::Decisions, "1 decisions"),
                 (TickerKind::Running, "kiln-1 6m \u{b7} Edit b.txt"),
                 (TickerKind::Info, "2 info"),
-                (TickerKind::Usage, "5h: 12k \u{b7} 7d: 4M"),
+                (TickerKind::Usage, "today 12k \u{b7} 7d 4M"),
             ]
         );
         assert!(items[2].emphasis);
