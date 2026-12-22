@@ -28,6 +28,7 @@ pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use model::{DEFAULT_SCROLLBACK, GridSize, Listener, TermModel};
 
 use crate::error::{Error, Result};
+use crate::folders::{Folders, ProcessTable, ReportScanner, is_powershell, powershell_args};
 
 /// Text the user typed or pasted into a terminal at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +122,12 @@ struct Inner {
     generation: AtomicU64,
     /// When the user last typed or pasted into this terminal (see [`TerminalHandle::write_user`]).
     text_inputs: Mutex<Vec<TextInput>>,
+    /// Process ID of the child.
+    pid: Option<u32>,
+    /// The child is PowerShell, whose process folder does not follow `Set-Location`.
+    powershell: bool,
+    /// The last folder the shell reported (`OSC 9;9` or `OSC 7`).
+    reported_cwd: Mutex<Option<PathBuf>>,
 }
 
 impl Inner {
@@ -204,6 +211,8 @@ impl TerminalHandle {
                 (shell.program, args)
             }
         };
+        // PowerShell is asked to report its folder from its prompt (see [`crate::folders`]).
+        let args = powershell_args(&program, &args).unwrap_or(args);
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
         cmd.env("TERM", "xterm-256color");
@@ -252,6 +261,9 @@ impl TerminalHandle {
             pending_wake: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             text_inputs: Mutex::new(Vec::new()),
+            pid: child.process_id(),
+            powershell: is_powershell(&program),
+            reported_cwd: Mutex::new(None),
         });
 
         let weak = Arc::downgrade(&inner);
@@ -262,6 +274,7 @@ impl TerminalHandle {
                 // ConPTY (seen on Windows 10) drops a resize sent while it is still starting and
                 // keeps the old width. Its first output shows it is up: send the size again.
                 let mut resend_size = cfg!(windows);
+                let mut reports = ReportScanner::default();
                 loop {
                     let n = match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
@@ -275,6 +288,9 @@ impl TerminalHandle {
                         break;
                     };
                     inner.model.lock().feed(&buf[..n]);
+                    if let Some(dir) = reports.feed(&buf[..n]) {
+                        *inner.reported_cwd.lock() = Some(dir);
+                    }
                     if std::mem::take(&mut resend_size) {
                         let now = inner.model.lock().size();
                         if now != inner.spec.size {
@@ -328,6 +344,31 @@ impl TerminalHandle {
     /// A GPUI-free description of what to draw (see [`snapshot::Snapshot`]).
     pub fn snapshot(&self, include_above: bool, pal: &colors::Palette) -> snapshot::Snapshot {
         self.with_model(|m| snapshot::snapshot(m, include_above, pal))
+    }
+
+    /// Process ID of the child; `None` once it has exited (the ID may then be reused).
+    pub fn live_pid(&self) -> Option<u32> {
+        self.0.pid.filter(|_| self.is_alive())
+    }
+
+    /// The last folder the shell reported about itself.
+    pub fn reported_cwd(&self) -> Option<PathBuf> {
+        self.0.reported_cwd.lock().clone()
+    }
+
+    /// This terminal's folders in `table`, which must have been read with its
+    /// [`live_pid`](Self::live_pid). Empty once the child has exited.
+    pub fn folders_in(&self, table: &ProcessTable) -> Folders {
+        match self.live_pid() {
+            Some(pid) => table.folders(pid, self.reported_cwd(), self.0.powershell),
+            None => Folders::default(),
+        }
+    }
+
+    /// The folder the shell is in now. Reads the process list: call it off the UI thread.
+    pub fn current_folder(&self) -> Option<PathBuf> {
+        let pids: Vec<u32> = self.live_pid().into_iter().collect();
+        self.folders_in(&ProcessTable::read(&pids)).current
     }
 
     pub fn title(&self) -> Option<String> {

@@ -44,7 +44,7 @@ fn tokens(bytes: &[u8]) -> Vec<String> {
 }
 
 /// `--name-status -z`: `M\0path\0`, `R100\0old\0new\0`.
-fn parse_status(bytes: &[u8]) -> Result<Vec<(char, Option<String>, String)>> {
+pub(crate) fn parse_status(bytes: &[u8]) -> Result<Vec<(char, Option<String>, String)>> {
     let toks = tokens(bytes);
     let mut out = Vec::new();
     let mut it = toks.into_iter();
@@ -74,7 +74,7 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<(char, Option<String>, String)>> {
 type Count = (Option<u64>, Option<u64>);
 
 /// `--numstat -z`: `1\t2\tpath\0`, and for renames `1\t2\t\0old\0new\0`. Keyed by new path.
-fn parse_numstat(bytes: &[u8]) -> Vec<(String, Count)> {
+pub(crate) fn parse_numstat(bytes: &[u8]) -> Vec<(String, Count)> {
     let toks = tokens(bytes);
     let mut out = Vec::new();
     let mut it = toks.into_iter();
