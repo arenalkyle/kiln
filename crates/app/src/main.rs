@@ -8,6 +8,8 @@ mod browser_panel;
 mod cards_model;
 mod cards_panel;
 mod chips;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod console;
 mod diff_panel;
 mod diff_view;
 mod doc_view;
@@ -54,6 +56,30 @@ fn init_app(cx: &mut App) {
     brief_panel::bind_keys(cx);
 }
 
+/// A desktop launch has a bare `PATH`; take the login shell's, so `claude` is found. A start
+/// from a terminal already has the user's, and there an interactive shell in the background would
+/// be stopped by job control until the time limit.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn adopt_shell_path() {
+    use std::time::Duration;
+    // Opens only for a process with a controlling terminal.
+    if std::fs::File::open("/dev/tty").is_ok() {
+        return;
+    }
+    let Some(shell) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let path = kiln_core::shell_path::login_shell_path(&shell, Duration::from_secs(3))
+        .and_then(|p| kiln_core::shell_path::merge(&p, &current));
+    if let Some(path) = path {
+        // SAFETY: still single-threaded in `main`: nothing else reads the environment, and the
+        // probe's reader thread touches none of it.
+        unsafe { std::env::set_var("PATH", path) };
+    }
+}
+
 fn main() {
     // The HTML helper: a webview window in its own process, never reaching GPUI (ADR-0003).
     let args: Vec<String> = std::env::args().collect();
@@ -74,6 +100,8 @@ fn main() {
     if std::env::args().any(|a| a == "--smoke-agent") {
         smoke::agent_child();
     }
+    #[cfg(windows)]
+    console::leave_own_console(&args);
     let scenario = smoke::requested_scenario(&args);
     if scenario.is_none() && args.iter().any(|a| a == "--smoke") {
         smoke::run_all();
@@ -91,6 +119,10 @@ fn main() {
             std::thread::sleep(smoke::SCENARIO_TIMEOUT);
             smoke::fail("overall timeout");
         });
+    }
+    #[cfg(unix)]
+    if scenario.is_none() {
+        adopt_shell_path();
     }
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {

@@ -23,6 +23,7 @@ pub mod review;
 pub mod scripts;
 pub mod session;
 pub mod settings;
+pub mod shell_path;
 pub mod terminal;
 pub mod ticket;
 pub mod ticket_prefs;

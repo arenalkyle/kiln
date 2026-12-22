@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# The other binary, `kiln-launcher`, is only for the Windows installer's shortcuts.
+default-run = "kiln-desktop"
 
 [[bin]]
 name = "kiln-desktop"
@@ -23,6 +25,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"
+
+# Asks whether the app owns its console window (`console`). Already in the tree for gpui.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 # Headless e2e tests (src/e2e.rs). Test builds only.
 [dev-dependencies]

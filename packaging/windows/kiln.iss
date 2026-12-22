@@ -1,5 +1,6 @@
 ; Built by .github/workflows/package.yml: iscc /DAppVersion=x /DBinDir=y /DOutDir=z kiln.iss
-; All three binaries go in one folder: the app finds `kiln-hook` and `kiln` next to itself.
+; All binaries go in one folder: the app finds `kiln-hook` and `kiln` next to itself.
+; Shortcuts start `kiln-launcher`, which starts the app without a console window.
 [Setup]
 AppId={{6F0B6B5E-3C0E-4C7B-9C55-1B7C2D9A4E31}
 AppName=Kiln
@@ -22,13 +23,14 @@ UninstallDisplayIcon={app}\kiln-desktop.exe
 Source: "{#BinDir}\kiln-desktop.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\kiln-hook.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\kiln-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Kiln"; Filename: "{app}\kiln-desktop.exe"
-Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln-desktop.exe"; Tasks: desktopicon
+Name: "{group}\Kiln"; Filename: "{app}\kiln-launcher.exe"
+Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln-launcher.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Run]
-Filename: "{app}\kiln-desktop.exe"; Description: "Start Kiln"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\kiln-launcher.exe"; Description: "Start Kiln"; Flags: nowait postinstall skipifsilent

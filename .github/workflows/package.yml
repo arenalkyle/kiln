@@ -100,7 +100,7 @@ jobs:
           $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
           if ($p.ExitCode) { throw "installer exit $($p.ExitCode)" }
           $dir = "$env:LOCALAPPDATA\Programs\Kiln"
-          foreach ($exe in 'kiln-desktop.exe', 'kiln.exe', 'kiln-hook.exe') {
+          foreach ($exe in 'kiln-desktop.exe', 'kiln.exe', 'kiln-hook.exe', 'kiln-launcher.exe') {
             if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
           }
           & "$dir\kiln.exe" --version
