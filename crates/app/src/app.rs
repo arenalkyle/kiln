@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
-    prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Selectable, Sizable, TitleBar};

@@ -94,6 +94,12 @@ impl Dirs {
         self.data.join("catchup.json")
     }
 
+    /// The latest statusline input of each Session, written by `kiln-hook statusline`: see
+    /// `docs/FORMATS.md`, "Statusline snapshots".
+    pub fn statusline_dir(&self) -> PathBuf {
+        self.data.join("statusline")
+    }
+
     /// Token usage cache: see `docs/FORMATS.md`, "Usage file".
     pub fn usage_file(&self) -> PathBuf {
         self.data.join("usage.json")

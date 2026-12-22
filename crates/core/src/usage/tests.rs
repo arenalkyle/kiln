@@ -226,7 +226,7 @@ fn sessions_are_summed_separately_in_the_shared_window() {
         .map(|s| (s.session.as_str(), s.periods.window.total()))
         .collect();
     assert_eq!(got, [("s1", 5), ("s2", 7)]);
-    assert_eq!(r.compact(), "5h: 12 \u{b7} 7d: 12");
+    assert_eq!(r.compact(), "today 12 \u{b7} 7d 12");
 }
 
 #[test]
@@ -294,4 +294,103 @@ fn the_cache_round_trips_and_ignores_other_versions() {
             .total(),
         0
     );
+}
+
+/// A statusline snapshot as `kiln-hook statusline` writes it.
+fn snapshot(dir: &Path, name: &str, ts: &str, payload: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let line = format!(r#"{{"v":1,"ts":"{ts}","session":"{name}","payload":{payload}}}"#);
+    fs::write(dir.join(format!("{name}.json")), line + "\n").unwrap();
+}
+
+#[test]
+fn reported_percentages_come_first_and_stop_at_their_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = t("2026-12-21T10:00:00Z");
+    let five = now.unix_timestamp() + 3600;
+    let seven = now.unix_timestamp() + 86_400;
+    snapshot(
+        dir.path(),
+        "s1",
+        "2026-12-21T09:00:00.000Z",
+        &format!(
+            r#"{{"session_id":"c1","rate_limits":{{"five_hour":{{"used_percentage":23.5,"resets_at":{five}}},"seven_day":{{"used_percentage":41,"resets_at":{seven}}}}}}}"#
+        ),
+    );
+    let mut store = UsageStore::default();
+    assert!(store.refresh_reported(dir.path(), now));
+    assert!(!store.refresh_reported(dir.path(), now), "nothing new");
+    assert_eq!(store.report(now).compact(), "5h 24% \u{b7} 7d 41%");
+    assert!(store.report(now).has_content());
+    // A newer snapshot before its first API response has no limits: the old ones stand.
+    snapshot(
+        dir.path(),
+        "s1",
+        "2026-12-21T09:30:00.000Z",
+        r#"{"session_id":"c2"}"#,
+    );
+    store.refresh_reported(dir.path(), now);
+    let file = dir.path().join("usage.json");
+    store.save(&file).unwrap();
+    let loaded = UsageStore::load(&file);
+    assert_eq!(loaded.report(now), store.report(now));
+    let later = t("2026-12-21T11:00:00Z");
+    assert_eq!(loaded.report(later).compact(), "7d 41%");
+    assert!(!loaded.report(t("2026-12-23T00:00:00Z")).has_content());
+}
+
+#[test]
+fn a_spend_limit_is_shown_as_its_percentage() {
+    let dir = tempfile::tempdir().unwrap();
+    snapshot(
+        dir.path(),
+        "s1",
+        "2026-12-21T09:00:00.000Z",
+        r#"{"rate_limits":{"spend_limit":{"used_percentage":104.2,"period":"monthly"}}}"#,
+    );
+    let mut store = UsageStore::default();
+    let now = t("2026-12-21T10:00:00Z");
+    store.refresh_reported(dir.path(), now);
+    assert_eq!(store.report(now).compact(), "spend 104%");
+}
+
+#[test]
+fn without_limits_tokens_and_the_reported_cost_are_shown_as_an_estimate() {
+    let dir = tempfile::tempdir().unwrap();
+    let cost = |name: &str, ts: &str, session: &str, usd: f64| {
+        snapshot(
+            dir.path(),
+            name,
+            ts,
+            &format!(r#"{{"session_id":"{session}","cost":{{"total_cost_usd":{usd}}}}}"#),
+        );
+    };
+    let mut store = store_with(&[("2026-12-21T09:00:00Z", 1500)]);
+    let now = t("2026-12-21T12:00:00Z");
+    cost("s1", "2026-12-20T09:00:00.000Z", "c1", 1.0);
+    store.refresh_reported(dir.path(), now);
+    // The same Claude session grows: only the difference is today's.
+    cost("s1", "2026-12-21T09:00:00.000Z", "c1", 1.25);
+    cost("s2", "2026-12-21T10:00:00.000Z", "c9", 2.0);
+    store.refresh_reported(dir.path(), now);
+    store.refresh_reported(dir.path(), now);
+    let report = store.report(now);
+    assert_eq!(
+        (report.cost.today, report.cost.week),
+        (2_250_000, 3_250_000)
+    );
+    assert_eq!(
+        report.compact(),
+        "today 1.5k ~$2.25 \u{b7} 7d 1.5k ~$3.25 est."
+    );
+    // `/clear` starts a new Claude session in the same Kiln Session.
+    cost("s1", "2026-12-21T11:00:00.000Z", "c2", 0.5);
+    store.refresh_reported(dir.path(), now);
+    assert_eq!(store.report(now).cost.week, 3_750_000);
+    // Old snapshot files are removed; their cost leaves the week.
+    let month = t("2027-01-21T00:00:00Z");
+    store.refresh_reported(dir.path(), month);
+    store.prune(month);
+    assert_eq!(store.report(month).cost, Cost::default());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }

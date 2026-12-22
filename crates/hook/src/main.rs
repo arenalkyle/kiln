@@ -7,6 +7,11 @@
 //! At `SessionStart` it also prints the Session's Primer (`<KILN_DATA_DIR>/primers/<session>.md`,
 //! written by Kiln before the agent starts) as Claude Code `additionalContext`. No other event
 //! prints anything, and a missing Primer prints nothing.
+//!
+//! `kiln-hook statusline` is the other use: see [`statusline`].
+
+mod json;
+mod statusline;
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -165,14 +170,17 @@ fn append(dir: &Path, session: &str, line: &str) -> std::io::Result<()> {
     file.write_all(line.as_bytes())
 }
 
+fn now_millis() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
+}
+
 fn record(dir: &Path, session: &str, input: &[u8]) {
     if input.is_empty() {
         return;
     }
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    let line = spool_line(session, millis, input);
+    let line = spool_line(session, now_millis(), input);
     if append(dir, session, &line).is_err() {
         // Best effort only; the hook never fails.
         let _ = append_error(dir, "could not append to the event log");
@@ -185,10 +193,7 @@ fn append_error(dir: &Path, message: &str) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(dir.join("hook-errors.log"))?;
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis());
-    writeln!(file, "{} {message}", rfc3339_utc(millis))
+    writeln!(file, "{} {message}", rfc3339_utc(now_millis()))
 }
 
 /// True when the (compacted) payload is a `SessionStart` event.
@@ -243,7 +248,10 @@ fn run() {
 
 fn main() -> ExitCode {
     panic::set_hook(Box::new(|_| {}));
-    let _ = panic::catch_unwind(run);
+    let statusline = std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "statusline");
+    let _ = panic::catch_unwind(if statusline { statusline::run } else { run });
     ExitCode::SUCCESS
 }
 

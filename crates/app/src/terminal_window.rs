@@ -20,6 +20,7 @@ use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
+use crate::activity_feed::ActivityFeed;
 use crate::browser_panel::BrowserPanel;
 use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
@@ -103,6 +104,7 @@ pub struct TerminalWindow {
     drag: Option<Drag>,
     cards_panel: Entity<CardsPanel>,
     ticker: Entity<Ticker>,
+    feed: Entity<ActivityFeed>,
     /// The Session bar of a detached window; the main window's is at the app's far left.
     bar: Option<Entity<SessionBar>>,
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
@@ -131,6 +133,7 @@ impl TerminalWindow {
         );
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
+        let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
         let bar =
             (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
         Self {
@@ -141,6 +144,7 @@ impl TerminalWindow {
             id,
             cards_panel,
             ticker,
+            feed,
             focus: cx.focus_handle(),
             drag: None,
             split_bounds: Rc::default(),
@@ -991,7 +995,14 @@ impl Render for TerminalWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(div().flex_1().min_h_0().child(tree))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(tree)
+                    .child(self.feed.clone()),
+            )
             .child(status)
             .children(under_button);
         if let Some(n) = &snap.notice {

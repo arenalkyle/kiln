@@ -1,0 +1,249 @@
+//! What Claude Code itself reports, read from the statusline snapshots `kiln-hook statusline`
+//! keeps (docs/FORMATS.md, "Statusline snapshots"): the 5-hour, 7-day and spend-limit
+//! percentages, and its own cost estimate. No plan setting: whatever is reported is shown.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+const DAY: i64 = 86_400;
+const WEEK: i64 = super::WEEK_DAYS * DAY;
+/// The windows of `rate_limits`, with how long a reading stands when no reset time came with it.
+const WINDOWS: [(&str, i64); 3] = [
+    ("five_hour", 5 * 3600),
+    ("seven_day", WEEK),
+    ("spend_limit", 31 * DAY),
+];
+
+/// One reported limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limit {
+    /// Rounded; a spend limit can pass 100.
+    pub used_percentage: u32,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Limits {
+    pub five_hour: Option<Limit>,
+    pub seven_day: Option<Limit>,
+    pub spend: Option<Limit>,
+}
+
+/// Claude Code's cost estimate, in millionths of a US dollar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub today: u64,
+    pub week: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reading {
+    /// Unix milliseconds of the snapshot.
+    at: i64,
+    limit: Limit,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Spend {
+    /// The session's running total at `at`, in micro-dollars.
+    total: u64,
+    at: i64,
+    /// `(unix seconds, micro-dollars spent since the reading before)`.
+    samples: Vec<(i64, u64)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Reported {
+    limits: BTreeMap<String, Reading>,
+    /// By Claude Code session ID: its cost counts up from 0 per session.
+    costs: BTreeMap<String, Spend>,
+}
+
+/// Dollars or percent as reported: finite and not negative.
+fn number(v: Option<&Value>) -> Option<f64> {
+    v?.as_f64().filter(|x| x.is_finite() && *x >= 0.0)
+}
+
+impl Reported {
+    /// Folds in one snapshot line. Returns whether anything changed.
+    fn ingest(&mut self, at: i64, payload: &Value) -> bool {
+        let mut changed = false;
+        for (name, _) in WINDOWS {
+            let Some(window) = payload.get("rate_limits").and_then(|r| r.get(name)) else {
+                continue;
+            };
+            let Some(used) = number(window.get("used_percentage")) else {
+                continue;
+            };
+            // Saturating: display only.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let reading = Reading {
+                at,
+                limit: Limit {
+                    used_percentage: used.round() as u32,
+                    resets_at: window.get("resets_at").and_then(Value::as_i64),
+                },
+            };
+            if self.limits.get(name).is_none_or(|old| at > old.at) {
+                self.limits.insert(name.into(), reading);
+                changed = true;
+            }
+        }
+        let session = payload.get("session_id").and_then(Value::as_str);
+        let cost = number(payload.get("cost").and_then(|c| c.get("total_cost_usd")));
+        if let (Some(session), Some(usd)) = (session, cost) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let total = (usd * 1e6).round() as u64;
+            let spend = self.costs.entry(session.to_owned()).or_default();
+            if at > spend.at {
+                // A smaller total is a count that started over.
+                let delta = total.checked_sub(spend.total).unwrap_or(total);
+                if delta > 0 {
+                    spend.samples.push((at / 1000, delta));
+                }
+                spend.total = total;
+                spend.at = at;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Reads the snapshots in `dir`, oldest first, and removes those older than a week.
+    pub(super) fn refresh(&mut self, dir: &Path, now: OffsetDateTime) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        let cut = (now.unix_timestamp() - WEEK) * 1000;
+        let mut found = Vec::new();
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.extension().is_none_or(|x| x != "json") {
+                continue;
+            }
+            let Some(line) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            else {
+                continue;
+            };
+            let at = line
+                .get("ts")
+                .and_then(Value::as_str)
+                .and_then(|t| OffsetDateTime::parse(t, &Rfc3339).ok())
+                .and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
+            match at {
+                Some(at) if at >= cut => found.push((at, line)),
+                Some(_) => {
+                    let _ = fs::remove_file(&path);
+                }
+                None => {}
+            }
+        }
+        found.sort_by_key(|(at, _)| *at);
+        let mut changed = false;
+        for (at, line) in found {
+            if let Some(payload) = line.get("payload") {
+                changed |= self.ingest(at, payload);
+            }
+        }
+        changed
+    }
+
+    pub(super) fn prune(&mut self, now: OffsetDateTime) {
+        let cut = now.unix_timestamp() - WEEK;
+        for spend in self.costs.values_mut() {
+            spend.samples.retain(|(ts, _)| *ts >= cut);
+        }
+        // Kept a day longer than the snapshots, so that none of them is counted twice.
+        self.costs
+            .retain(|_, s| !s.samples.is_empty() || s.at / 1000 >= cut - DAY);
+    }
+
+    /// The limits that still stand at `now`.
+    pub(super) fn limits(&self, now: i64) -> Limits {
+        let get = |(name, stands): (&str, i64)| {
+            let r = self.limits.get(name)?;
+            let until = r.limit.resets_at.unwrap_or(r.at / 1000 + stands);
+            (now < until).then_some(r.limit)
+        };
+        let [five_hour, seven_day, spend] = WINDOWS.map(get);
+        Limits {
+            five_hour,
+            seven_day,
+            spend,
+        }
+    }
+
+    pub(super) fn cost(&self, now: i64) -> Cost {
+        let today_from = now - now.rem_euclid(DAY);
+        let mut cost = Cost::default();
+        for (ts, usd) in self.costs.values().flat_map(|s| &s.samples) {
+            if *ts < now - WEEK || *ts > now {
+                continue;
+            }
+            cost.week += usd;
+            if *ts >= today_from {
+                cost.today += usd;
+            }
+        }
+        cost
+    }
+
+    /// The `limits` and `costs` keys of `usage.json`.
+    pub(super) fn save(&self) -> (Value, Value) {
+        let limits = self
+            .limits
+            .iter()
+            .map(|(k, r)| {
+                let row = json!([r.at, r.limit.used_percentage, r.limit.resets_at]);
+                (k.clone(), row)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let costs = self
+            .costs
+            .iter()
+            .map(|(k, s)| {
+                let row = json!({"total": s.total, "at": s.at, "samples": s.samples});
+                (k.clone(), row)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        (limits.into(), costs.into())
+    }
+
+    pub(super) fn load(doc: &Value) -> Self {
+        let map = |k: &str| doc.get(k).and_then(Value::as_object).into_iter().flatten();
+        let limits = map("limits")
+            .filter_map(|(k, row)| {
+                let limit = Limit {
+                    used_percentage: u32::try_from(row.get(1)?.as_u64()?).ok()?,
+                    resets_at: row.get(2).and_then(Value::as_i64),
+                };
+                let at = row.get(0)?.as_i64()?;
+                Some((k.clone(), Reading { at, limit }))
+            })
+            .collect();
+        let costs = map("costs")
+            .filter_map(|(k, row)| {
+                let samples = row
+                    .get("samples")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|s| Some((s.get(0)?.as_i64()?, s.get(1)?.as_u64()?)))
+                    .collect();
+                let spend = Spend {
+                    total: row.get("total")?.as_u64()?,
+                    at: row.get("at")?.as_i64()?,
+                    samples,
+                };
+                Some((k.clone(), spend))
+            })
+            .collect();
+        Self { limits, costs }
+    }
+}

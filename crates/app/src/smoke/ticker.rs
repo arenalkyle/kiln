@@ -60,7 +60,7 @@ pub(super) async fn ticker_step(
         (TickerKind::NeedsYou, "Needs you \u{b7} Scratch"),
         (TickerKind::Decisions, "1 decision"),
         // 100 + 20 + 1000 for msg_1 once, 50 + 30 for msg_2.
-        (TickerKind::Usage, "5h: 1.2k \u{b7} 7d: 1.2k"),
+        (TickerKind::Usage, "today 1.2k \u{b7} 7d 1.2k"),
     ];
     if texts != want {
         fail(&format!("unexpected Ticker items: {texts:?}"));
@@ -70,7 +70,7 @@ pub(super) async fn ticker_step(
     }
     wait_for(cx, "the Ticker strip paint", |_| has_painted("ticker")).await;
     println!(
-        "smoke: Ticker shows the Session first as needing you, 1 decision, and usage 5h: 1.2k"
+        "smoke: Ticker shows the Session first as needing you, 1 decision, and usage today 1.2k"
     );
     // Nothing opened by itself.
     if area.read_with(cx, |a, _| a.cards_open()) {
@@ -97,6 +97,10 @@ pub(super) async fn ticker_step(
     fs::write(dir.join("proceed"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the wait to clear", |cx| {
         !items(cx).iter().any(|i| i.kind == TickerKind::NeedsYou)
+    })
+    .await;
+    wait_for(cx, "the activity feed to paint", |_| {
+        has_painted("activity-feed")
     })
     .await;
     println!("smoke: Ticker cleared the wait after PostToolUse");

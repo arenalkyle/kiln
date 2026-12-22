@@ -218,7 +218,7 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             emphasis: false,
         });
     }
-    if input.usage.total.week.total() > 0 {
+    if input.usage.has_content() {
         items.push(TickerItem {
             id: "usage".into(),
             kind: TickerKind::Usage,

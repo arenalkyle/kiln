@@ -78,4 +78,17 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     assert!(dirs.usage_file().is_file());
     // A second run reads the cache and does not count again.
     assert_eq!(run()["total"]["week"]["total"], 2212);
+    assert_eq!(run()["summary"], "today 2.2k \u{b7} 7d 2.2k");
+
+    // What Claude Code reported to the statusline wins, as in the Ticker.
+    std::fs::create_dir_all(dirs.statusline_dir()).unwrap();
+    let snapshot = format!(
+        r#"{{"v":1,"ts":"{}","session":"{id}","payload":{{"rate_limits":{{"seven_day":{{"used_percentage":41.2}}}}}}}}"#,
+        format_ts(now)
+    );
+    std::fs::write(dirs.statusline_dir().join(format!("{id}.json")), snapshot).unwrap();
+    let v = run();
+    assert_eq!(v["summary"], "7d 41%");
+    assert_eq!(v["limits"]["seven_day"]["used_percentage"], 41);
+    assert!(v["limits"]["five_hour"].is_null());
 }
