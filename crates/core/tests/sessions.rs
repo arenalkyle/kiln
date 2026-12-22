@@ -51,7 +51,6 @@ fn start(env: &Env, id: &str, binding: Binding, branch: Option<&str>) {
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
-            worktree: None,
         },
     );
 }
@@ -169,7 +168,6 @@ fn other_workspaces_and_foreign_logs_are_ignored() {
             agent: "claude".into(),
             branch: None,
             pid: None,
-            worktree: None,
         },
     );
     // No started line first: not ours either.

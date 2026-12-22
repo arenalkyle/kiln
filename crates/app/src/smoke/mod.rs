@@ -25,13 +25,14 @@ use gpui::{AsyncWindowContext, Bounds, Entity, Pixels, point, px, size};
 use kiln_core::cards::CardStore;
 use kiln_core::drift::resolve_card;
 use kiln_core::index::Index;
+use kiln_core::layout::Axis;
 use kiln_core::layout::TabSpec;
-use kiln_core::layout::{Axis, LAST_LAYOUT, LayoutStore};
 use kiln_core::session::{Binding, SessionState, default_hook_path, workspace_key_of};
 use kiln_core::terminal::GridSize;
 use kiln_core::ticket::{
     Priority, State, Ticket, create_ticket, create_ticket_with, edit_ticket, now_utc,
 };
+use kiln_core::ui_state::load_open_tabs;
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::{Dirs, Settings, Workspace, dirs::ENV_CONFIG_DIR, dirs::ENV_DATA_DIR};
 
@@ -307,7 +308,7 @@ pub async fn run(
         Scenario::Terminals => terminals::terminals(cx, &view, env).await,
         Scenario::Windows => {
             let area = clean_area(cx, &view).await;
-            windows::detached_windows(cx, &area, env).await;
+            windows::detached_windows(cx, &area).await;
         }
         Scenario::Tickets => {
             clean_area(cx, &view).await;

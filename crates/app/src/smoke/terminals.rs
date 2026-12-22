@@ -1,7 +1,7 @@
 use super::*;
 use kiln_core::terminal::TerminalHandle;
 
-/// 5. Terminal area: shell echo, split, save, close all, load.
+/// 5. Terminal area: shell echo, split, close all.
 pub(super) async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeEnv) {
     let area = view
         .read_with(cx, |v, _| v.terminals().cloned())
@@ -55,32 +55,15 @@ pub(super) async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView
     .await;
     println!("smoke: split right gave two live terminals");
 
-    area.update(cx, |a, cx| a.save_layout("smoke", cx));
-    if !env.dirs.layouts_dir().join("smoke.json").is_file() {
-        fail("layout file was not written");
-    }
     area.update(cx, |a, cx| a.close_all(cx));
     let s = summary(cx, &area);
     if s.terminals != 0 || !area.read_with(cx, |a, _| a.service().is_empty()) {
         fail("close did not remove the terminals");
     }
-    println!("smoke: layout saved, all terminals closed");
-
-    area.update(cx, |a, cx| a.load_layout("smoke", cx));
-    wait_for(cx, "layout restored", |cx| {
-        let s = summary(cx, &area);
-        s.panes == 2 && s.terminals == 2 && s.alive == 2
-    })
-    .await;
-    let last = LayoutStore::new(&env.dirs)
-        .load(LAST_LAYOUT)
-        .unwrap_or_else(|e| fail(&e.to_string()))
-        .unwrap_or_else(|| fail("the last layout was not saved"));
-    if last.pane_count() != 2 {
-        fail("the last layout does not have two panes");
+    if !load_open_tabs(&env.dirs).is_empty() {
+        fail("a terminal was remembered as an open tab");
     }
-    println!("smoke: layout loaded with 2 panes");
-    area.update(cx, |a, cx| a.close_all(cx));
+    println!("smoke: all terminals closed, none remembered");
 }
 
 /// Waits for a screen line that is exactly `text`; a timeout prints the screen.

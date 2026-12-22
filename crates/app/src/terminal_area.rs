@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Subscription, Window,
-    WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
+    WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_component::Root;
 use gpui_component::input::{InputEvent, InputState};
@@ -26,13 +26,9 @@ use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore};
 use kiln_core::cdp::Endpoint;
 use kiln_core::drift::resolve_card;
-use kiln_core::git::{shared, worktree};
 use kiln_core::gitinfo::{GitInfo, probe};
 use kiln_core::index::{Index, SyncOptions};
-use kiln_core::layout::{
-    Axis, DiffTarget, Direction, LAST_LAYOUT, Layout, LayoutStore, PaneId, SavedLayout, Tab,
-    TabSpec, WindowRect,
-};
+use kiln_core::layout::{Axis, DiffTarget, Direction, Layout, PaneId, Tab, TabSpec};
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -42,6 +38,7 @@ use kiln_core::session::{
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
 use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
+use kiln_core::ui_state::{load_open_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -278,7 +275,6 @@ pub struct AreaSummary {
 
 pub struct TerminalArea {
     service: TerminalService,
-    store: LayoutStore,
     windows: Windows,
     views: HashMap<TerminalId, Entity<TerminalView>>,
     /// Document tabs (Working Doc viewers), keyed by their virtual tab ID.
@@ -304,8 +300,6 @@ pub struct TerminalArea {
     context: Option<(Workspace, Settings)>,
     session_input: Entity<InputState>,
     session_prompt: bool,
-    /// "Use worktree" in the New Session prompt.
-    use_worktree: bool,
     /// Snapshot pruning ran once for this Workspace.
     pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
@@ -330,8 +324,6 @@ pub struct TerminalArea {
     delivery_pump: deliver::Pump,
     /// The Decision badge is highlighted until then.
     decision_flash_until: Option<Instant>,
-    name: Entity<InputState>,
-    saved_names: Vec<String>,
     notice: Option<String>,
     /// OS windows of detached windows (the main one is owned by the app root).
     handles: HashMap<WindowId, AnyWindowHandle>,
@@ -525,18 +517,23 @@ impl PollJob {
 const DETACHED_SIZE: (f32, f32) = (800.0, 520.0);
 
 impl TerminalArea {
-    /// Creates the hub and restores the `last` layout (or opens one shell tab). Call
-    /// [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
-    pub fn new(dirs: &Dirs, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let store = LayoutStore::new(dirs);
+    /// Creates the hub, reopens the remembered document and diff tabs and opens one shell tab.
+    /// Call [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
+    pub fn new(
+        dirs: &Dirs,
+        ws: Workspace,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
         let quit = cx.on_app_quit(|this: &mut Self, _| {
-            this.save_last();
+            this.save_tabs();
             this.save_usage();
             this.service.close_all();
             std::future::ready(())
         });
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Layout name"));
         let session_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Ticket ID, or blank for Scratch"));
         let enter = cx.subscribe_in(
@@ -550,8 +547,6 @@ impl TerminalArea {
         );
         let mut this = Self {
             service,
-            saved_names: store.list(),
-            store,
             windows: Windows::new(),
             views: HashMap::new(),
             docs: HashMap::new(),
@@ -566,10 +561,9 @@ impl TerminalArea {
             browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
-            context: None,
+            context: Some((ws, settings)),
             session_input,
             session_prompt: false,
-            use_worktree: false,
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
@@ -584,22 +578,19 @@ impl TerminalArea {
             delivery_verdicts: HashMap::new(),
             delivery_pump: deliver::Pump::default(),
             decision_flash_until: None,
-            name,
             notice: None,
             handles: HashMap::new(),
             opening: HashSet::new(),
             _quit: quit,
             _enter: enter,
         };
-        match this.store.load(LAST_LAYOUT) {
-            Ok(Some(saved)) => this.apply_saved(&saved, cx),
-            Ok(None) => {}
-            Err(e) => this.notice = Some(format!("Could not restore the last layout: {e}")),
+        // Terminals and splits are never restored; only documents and diffs come back.
+        for spec in load_open_tabs(&this.dirs) {
+            if let Some(terminal) = this.spawn_terminal(&spec, cx) {
+                this.windows.add_tab(MAIN_WINDOW, Tab { terminal, spec });
+            }
         }
-        if this.windows.terminal_ids().is_empty() {
-            this.new_tab(MAIN_WINDOW, cx);
-        }
-        this.sync_windows(cx);
+        this.new_tab(MAIN_WINDOW, cx);
         this.start_polling(cx);
         this
     }
@@ -830,7 +821,6 @@ impl TerminalArea {
             &self.windows,
             &self.titles,
             &git,
-            &shared::warned_sessions(&self.cards),
         )
     }
 
@@ -1185,26 +1175,9 @@ impl TerminalArea {
         self.session_prompt
     }
 
-    pub fn use_worktree(&self) -> bool {
-        self.use_worktree
-    }
-
-    pub fn set_use_worktree(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.use_worktree = on;
-        cx.notify();
-    }
-
     pub fn toggle_session_prompt(&mut self, cx: &mut Context<Self>) {
         self.session_prompt = !self.session_prompt;
         cx.notify();
-    }
-
-    pub fn name_input(&self) -> &Entity<InputState> {
-        &self.name
-    }
-
-    pub fn saved_names(&self) -> &[String] {
-        &self.saved_names
     }
 
     pub fn notice(&self) -> Option<&str> {
@@ -1404,19 +1377,22 @@ impl TerminalArea {
         self.service.close(id);
     }
 
-    fn apply_saved(&mut self, saved: &SavedLayout, cx: &mut Context<Self>) {
-        self.windows = Windows::instantiate(saved, |spec| self.spawn_terminal(spec, cx));
-    }
-
-    fn save_last(&mut self) {
-        if let Err(e) = self.store.save(LAST_LAYOUT, &self.windows.to_saved()) {
-            self.notice = Some(format!("Could not save the layout: {e}"));
+    /// Remembers the open document and diff tabs of every window.
+    fn save_tabs(&mut self) {
+        let tabs = self
+            .windows
+            .terminal_ids()
+            .into_iter()
+            .filter_map(|id| self.windows.tab(id))
+            .map(|t| &t.spec);
+        if let Err(e) = save_open_tabs(&self.dirs, tabs) {
+            self.notice = Some(format!("Could not save the open tabs: {e}"));
         }
     }
 
-    /// Persists the `last` layout, syncs OS windows, focuses the active terminal and repaints.
+    /// Persists the open tabs, syncs OS windows, focuses the active terminal and repaints.
     fn after_change(&mut self, cx: &mut Context<Self>) {
-        self.save_last();
+        self.save_tabs();
         self.sync_windows(cx);
         self.sync_browser_panels(cx);
         self.focus_active(cx);
@@ -1458,9 +1434,8 @@ impl TerminalArea {
             if id == MAIN_WINDOW || self.handles.contains_key(&id) || !self.opening.insert(id) {
                 continue;
             }
-            let rect = self.windows.bounds(id);
             let area = cx.entity();
-            cx.defer(move |cx| open_detached_window(area, id, rect, cx));
+            cx.defer(move |cx| open_detached_window(area, id, cx));
         }
     }
 
@@ -1483,11 +1458,6 @@ impl TerminalArea {
             ));
         }
         self.after_change(cx);
-    }
-
-    /// Remembers where a window sits so layouts can restore it.
-    pub fn record_bounds(&mut self, id: WindowId, rect: WindowRect) {
-        self.windows.set_bounds(id, rect);
     }
 
     pub fn window_activated(&mut self, id: WindowId) {
@@ -1525,7 +1495,6 @@ impl TerminalArea {
         let sub = cx.subscribe(&view, |_, _, _: &TerminalChanged, cx| cx.notify());
         self.views.insert(terminal, view);
         self.subs.insert(terminal, sub);
-        // A saved layout reopens a plain shell, never the reviewer.
         let spec = TabSpec {
             title: title.to_owned(),
             program: None,
@@ -1567,15 +1536,16 @@ impl TerminalArea {
         &mut self,
         window: WindowId,
         binding: Binding,
-        use_worktree: bool,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        self.start_session_opts(window, &settings, binding, use_worktree, cx)
+        self.start_session_with(window, &settings, binding, cx)
     }
 
-    /// Like [`TerminalArea::start_session`] with explicit Settings (`--smoke` swaps the agent),
-    /// in the main checkout.
+    /// Like [`TerminalArea::start_session`] with explicit Settings (`--smoke` swaps the agent).
+    /// The ID is returned at once; the slow part (the start snapshot, `git`) runs off the UI
+    /// thread and the tab opens when it is done, before the agent exists. Failures show as a
+    /// notice.
     pub fn start_session_with(
         &mut self,
         window: WindowId,
@@ -1583,27 +1553,8 @@ impl TerminalArea {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
-        self.start_session_opts(window, settings, binding, false, cx)
-    }
-
-    /// Starts a Session. The ID is returned at once; the slow part (the Ticket's worktree and the
-    /// start snapshot, both `git`) runs off the UI thread and the tab opens when it is done,
-    /// before the agent exists. Failures show as a notice.
-    pub fn start_session_opts(
-        &mut self,
-        window: WindowId,
-        settings: &Settings,
-        binding: Binding,
-        use_worktree: bool,
-        cx: &mut Context<Self>,
-    ) -> Result<SessionId, String> {
         let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
-        let worktree_for = match (&binding, use_worktree) {
-            (Binding::Ticket(t), true) => Some(t.clone()),
-            (_, true) => return Err("a worktree needs a Ticket Session".into()),
-            _ => None,
-        };
         let id = SessionId::generate();
         let (dirs, cwd, settings) = (self.dirs.clone(), self.cwd.clone(), settings.clone());
         let session_id = id.clone();
@@ -1611,22 +1562,11 @@ impl TerminalArea {
             let prepared = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut opts = StartOptions {
+                    let opts = StartOptions {
                         id: Some(session_id),
                         ..StartOptions::default()
                     };
-                    let mut run_cwd = cwd;
-                    if let Some(ticket) = worktree_for {
-                        let made = worktree::ensure(&run_cwd, &settings.worktrees_dir, &ticket)
-                            .map_err(|e| format!("worktree: {e}"))?;
-                        opts.worktree = made
-                            .worktree
-                            .path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned());
-                        run_cwd = made.cwd;
-                    }
-                    prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &run_cwd, &opts)
+                    prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                         .map_err(|e| e.to_string())
                 })
                 .await;
@@ -1661,7 +1601,6 @@ impl TerminalArea {
         cx: &mut Context<Self>,
     ) -> Result<TerminalId, String> {
         let terminal = self.spawn_spec(prepared.spawn.clone(), cx)?;
-        // A saved layout reopens a plain shell, never a fresh agent without its Session.
         let spec = TabSpec {
             title: prepared.title.clone(),
             program: None,
@@ -1700,8 +1639,7 @@ impl TerminalArea {
         } else {
             self.resolve_ticket(&text).map(Binding::Ticket)
         };
-        let use_worktree = self.use_worktree;
-        match binding.and_then(|b| self.start_session(window, b, use_worktree, cx)) {
+        match binding.and_then(|b| self.start_session(window, b, cx)) {
             Ok(_) => {
                 self.session_prompt = false;
                 self.notice = None;
@@ -1828,12 +1766,6 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// Persists the layout after a divider drag.
-    pub fn divider_released(&mut self, cx: &mut Context<Self>) {
-        self.save_last();
-        cx.notify();
-    }
-
     /// Moves a tab into a new window.
     pub fn detach(&mut self, terminal: TerminalId, cx: &mut Context<Self>) -> Option<WindowId> {
         let id = self.windows.detach(terminal);
@@ -1866,70 +1798,14 @@ impl TerminalArea {
             self.redock(t, cx);
         }
     }
-
-    /// Returns whether the layout was saved.
-    pub fn save_layout(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
-        let name = name.trim();
-        let saved = self.store.save(name, &self.windows.to_saved());
-        let ok = saved.is_ok();
-        match saved {
-            Ok(()) => {
-                self.notice = Some(format!("Saved layout \"{name}\""));
-                self.saved_names = self.store.list();
-            }
-            Err(e) => self.notice = Some(format!("Could not save the layout: {e}")),
-        }
-        cx.notify();
-        ok
-    }
-
-    /// Closes all terminals and detached windows and spawns the named layout's tabs fresh.
-    pub fn load_layout(&mut self, name: &str, cx: &mut Context<Self>) {
-        let saved = match self.store.load(name) {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                self.notice = Some(format!("No layout named \"{name}\""));
-                cx.notify();
-                return;
-            }
-            Err(e) => {
-                self.notice = Some(format!("Could not load the layout: {e}"));
-                cx.notify();
-                return;
-            }
-        };
-        for id in self.windows.terminal_ids() {
-            self.forget_terminal(id);
-        }
-        self.apply_saved(&saved, cx);
-        self.notice = Some(format!("Loaded layout \"{name}\""));
-        self.after_change(cx);
-    }
 }
 
-/// Where to put a restored window: its saved rectangle if it is still on a display, else
-/// centered on the primary display.
-fn detached_bounds(rect: Option<WindowRect>, cx: &App) -> Bounds<gpui::Pixels> {
-    if let Some(r) = rect.filter(|r| r.w >= 200.0 && r.h >= 120.0) {
-        let origin = point(px(r.x), px(r.y));
-        if cx.displays().iter().any(|d| d.bounds().contains(&origin)) {
-            return Bounds::new(origin, size(px(r.w), px(r.h)));
-        }
-    }
-    Bounds::centered(None, size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)), cx)
-}
-
-fn open_detached_window(
-    area: Entity<TerminalArea>,
-    id: WindowId,
-    rect: Option<WindowRect>,
-    cx: &mut App,
-) {
+fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) {
     if !area.read(cx).windows.contains(id) {
         area.update(cx, |a, _| a.window_opened(id, None));
         return;
     }
-    let bounds = detached_bounds(rect, cx);
+    let bounds = Bounds::centered(None, size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)), cx);
     let title = format!("Kiln - {}", TerminalArea::window_label(id));
     let hub = area.clone();
     let opened = cx.open_window(

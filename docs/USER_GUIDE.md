@@ -10,10 +10,10 @@ The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one
 
 ## Sessions and terminals
 
-- **Start Session** on a Ticket runs the agent in a new terminal. Tick **Use worktree** to give the Ticket its own git worktree.
+- **Start Session** on a Ticket runs the agent in a new terminal.
 - **New Session...** above the terminals takes a Ticket ID, or nothing for a Scratch Session.
 - **New tab** opens a plain shell in the Workspace folder: PowerShell (else `cmd`) on Windows, your login shell elsewhere.
-- Panes split, tabs detach into windows, and layouts can be saved. Closing the main window quits Kiln and ends every terminal.
+- Panes split and tabs detach into windows. Closing the main window quits Kiln and ends every terminal; at the next start your open document and diff tabs return, terminals and splits do not.
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
 
@@ -50,7 +50,7 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, reviewer and its command and time limit, Done retention, worktree folder, Scratch result cards, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, external ticket prefixes.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 

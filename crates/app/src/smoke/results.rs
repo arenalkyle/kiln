@@ -258,7 +258,6 @@ async fn script_card(
         agent: "claude".into(),
         branch: None,
         pid: None,
-        worktree: None,
     };
     let ran = serde_json::json!({"v": 1, "ts": format_ts(now), "session": id.as_str(),
         "payload": {"hook_event_name": "PostToolUse", "tool_name": "Bash",

@@ -1,6 +1,6 @@
 //! Header chips: one per running Session of this Kiln process (pure model, no GPUI).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use kiln_core::gitinfo::GitInfo;
 use kiln_core::session::{Binding, SessionRecord, SessionState};
@@ -25,8 +25,6 @@ pub struct Chip {
     pub repo: Option<String>,
     pub worktree: Option<String>,
     pub branch: Option<String>,
-    /// Another running Session shares this Session's checkout (an open shared-checkout card).
-    pub shared: bool,
 }
 
 /// `text` cut to `max` characters, with an ellipsis when cut.
@@ -46,8 +44,7 @@ pub fn title_key(id: &str) -> String {
 
 /// Chips for the Sessions of workspace `ws_key` that are not ended and whose terminal lives in
 /// this process (`own_pid`) and in one of `windows`; oldest first. `titles` maps
-/// [`title_key`] to a title, `git` maps a Session's `cwd` to what git said about it, and
-/// `shared` holds the Sessions named by an open shared-checkout card.
+/// [`title_key`] to a title and `git` maps a Session's `cwd` to what git said about it.
 pub fn build(
     sessions: &[SessionRecord],
     ws_key: &str,
@@ -55,7 +52,6 @@ pub fn build(
     windows: &Windows,
     titles: &HashMap<String, String>,
     git: &HashMap<String, GitInfo>,
-    shared: &HashSet<String>,
 ) -> Vec<Chip> {
     let mut chips: Vec<Chip> = sessions
         .iter()
@@ -82,7 +78,6 @@ pub fn build(
                 repo: info.repo,
                 worktree: info.worktree,
                 branch: s.branch.clone().or(info.branch),
-                shared: shared.contains(&s.id),
             })
         })
         .collect();
@@ -193,8 +188,7 @@ mod tests {
                 worktree: Some("wt".into()),
             },
         )]);
-        let shared = HashSet::from(["c".to_owned()]);
-        let chips = build(&sessions, "ws", 7, &windows, &titles, &git, &shared);
+        let chips = build(&sessions, "ws", 7, &windows, &titles, &git);
         let got: Vec<(&str, &str, &str)> = chips
             .iter()
             .map(|c| (c.session.as_str(), c.label.as_str(), c.title.as_str()))
@@ -206,10 +200,6 @@ mod tests {
                 ("a", "UX-12", "Login"),
                 ("c", "kiln-2", "Fix the parser properly\u{2026}")
             ]
-        );
-        assert_eq!(
-            chips.iter().map(|c| c.shared).collect::<Vec<_>>(),
-            [false, true]
         );
         assert_eq!(chips[0].repo.as_deref(), Some("repo"));
         assert_eq!(chips[0].worktree.as_deref(), Some("wt"));
@@ -228,15 +218,7 @@ mod tests {
                 ..GitInfo::default()
             },
         )]);
-        let chips = build(
-            &[s],
-            "ws",
-            7,
-            &windows,
-            &HashMap::new(),
-            &git,
-            &HashSet::new(),
-        );
+        let chips = build(&[s], "ws", 7, &windows, &HashMap::new(), &git);
         assert_eq!(chips[0].label, "Scratch");
         assert_eq!(chips[0].title, "");
         assert_eq!(chips[0].branch.as_deref(), Some("ux-1-fix"));

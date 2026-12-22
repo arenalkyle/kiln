@@ -88,7 +88,7 @@ Mostly automated. Spot-check once per OS with a throwaway Workspace (`KILN_CONFI
 | 3 Copy `tickets/kiln-1.md` to `tickets/copy.md`, run `kiln list`: the copy is renumbered (new file name, `id`, comment) | | | |
 | 4 Delete the `index/*.sqlite` file in the data folder; `kiln list` still works | | | |
 
-## 4.1 Terminal panes, tabs and layouts
+## 4.1 Terminal panes and tabs
 
 Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing at empty temp dirs, open a throwaway Workspace, and use the terminal area on the main screen. Keys use `ctrl-shift` on Windows and Linux (plain `ctrl` stays with the shell) and `cmd` on macOS:
 
@@ -105,11 +105,10 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 1. **Splits and dividers.** Split right and down several times (nested), then drag each divider. Pass: the divider follows the pointer, panes resize live, and the shell grids reflow (`stty size` or `$Host.UI.RawUI.WindowSize` matches the visible grid). A pane cannot be dragged smaller than a tenth of its split. Releasing the mouse outside the window ends the drag.
 2. **Tabs.** Open 3 tabs in one pane. Pass: clicking a tab switches to it with its output intact, `x` closes only that tab, a tab whose shell exited (type `exit`) stays readable and is labelled `(exited N)` until closed, and closing the last tab of a split pane collapses the pane so its sibling fills the space. Closing the last tab overall leaves an empty pane with the "No terminals" message and `New tab` still works.
 3. **Keybindings.** Use every key in the table. Pass: each does what the table says, focus moves to the geometrically nearest pane for the arrow keys, the focused pane has the highlighted border, and ordinary shell keys (`ctrl-c`, `ctrl-d`, `ctrl-a`, `ctrl-l`, `alt-b`) still reach the shell.
-4. **Layout save and load.** Start two panes (one with two tabs), type a name in the toolbar field and click "Save layout". Close everything, then click the layout's button. Pass: the same pane tree, ratios, tab order and active tabs return with fresh shells in the Workspace root; the file exists at `<data>/layouts/<name>.json`.
-5. **Last layout restore.** Change the layout, quit and start again. Pass: the previous panes and tabs come back (fresh shells). Delete `<data>/layouts/last.json` and restart: one shell tab opens. A hand-corrupted `last.json` shows a notice at the bottom and still opens one shell tab.
-6. **Claude Code TUI in a split pane.** In one pane of a two-pane split run `claude`. Pass: it draws correctly at the pane's size, resizing the divider redraws it, wheel and click go to the TUI while the pointer is over its pane, and the neighbouring shell keeps working and scrolling independently.
-7. **Scrolling and mouse.** Repeat 1.1 items 1, 2 and 3 in a split pane (pixel-smooth scroll, wheel, scrollback stable while streaming) and switch tabs and back while `yes` streams: the scroll position of the streaming tab is kept.
-8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: layout loaded with 2 panes` line.
+4. **Nothing restored.** Split, open a few tabs and a Working Doc, quit and start again. Pass: one pane with one new shell, and the Working Doc tab again; no other terminal or split returns. A leftover `<data>/layouts/` folder is ignored.
+5. **Claude Code TUI in a split pane.** In one pane of a two-pane split run `claude`. Pass: it draws correctly at the pane's size, resizing the divider redraws it, wheel and click go to the TUI while the pointer is over its pane, and the neighbouring shell keeps working and scrolling independently.
+6. **Scrolling and mouse.** Repeat 1.1 items 1, 2 and 3 in a split pane (pixel-smooth scroll, wheel, scrollback stable while streaming) and switch tabs and back while `yes` streams: the scroll position of the streaming tab is kept.
+7. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: all terminals closed, none remembered` line.
 
 ### 4.1 Results
 
@@ -118,11 +117,10 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 | 1 Splits and dividers | | | |
 | 2 Tabs | | | |
 | 3 Keybindings | | | |
-| 4 Layout save and load | | | |
-| 5 Last layout restore | | | |
-| 6 Claude Code TUI in a split pane | | | |
-| 7 Scrolling and mouse | | | |
-| 8 Smoke | | | |
+| 4 Nothing restored | | | |
+| 5 Claude Code TUI in a split pane | | | |
+| 6 Scrolling and mouse | | | |
+| 7 Smoke | | | |
 
 ## 4.2 Multi-window: detach and re-dock
 
@@ -133,11 +131,9 @@ Setup as for 4.1. New keys (Windows/Linux, macOS): detach the active tab `ctrl-s
 3. **Re-dock via the title-bar X.** Detach a streaming tab and close its window with the title-bar X. Pass: the tab returns to the main window (never disappears), the program is still running, and earlier output is intact.
 4. **Move between windows.** Detach tab A, then detach tab B (second detached window). In window 2 click "Move to Window 1". Pass: B joins A's window and window 2 closes. A detached window is a full terminal area: "New tab", "Split right", "Split down", the pane keys and the tab "x" all work in it.
 5. **Main window close quits.** With a detached window open, close the main window. Pass: the app quits, the detached window goes away, and shells end (check the process list).
-6. **Multi-monitor.** With two displays: detach, drag the new window to the other display, resize it, then quit the app by closing the main window and restart. Pass: the `last` layout reopens the detached window on the same display at its saved position and size. Unplug the second display (or edit `last.json` so `bounds.x` is far off-screen) and restart: the window opens centered on a connected display instead of off-screen. Also check the window follows display scale changes without garbled text.
-7. **Saved layout with windows.** Detach a tab, save the layout under a name, then click that layout. Pass: both windows come back with fresh shells (same tabs and split trees in each), the detached window at its saved bounds; loading while another detached window exists closes it first.
-8. **Old layouts.** Copy a layout saved by 4.1 (`"version": 1`) into `<data>/layouts/` and load it. Pass: it loads as one window; after any change it is rewritten as version 2.
-9. **Scrollback cap.** Scroll to the very top of a terminal that has hit its 20 000 line cap and keep it streaming. Pass: no crash or freeze; the view stays pinned at the oldest retained line (content shifts as the oldest lines are dropped, which is expected at the cap), and wheel scrolling down works again.
-10. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: re-docked via window close` and `smoke: layout with a detached window loaded` lines. The smoke closes the window through the same function as the title-bar X handler (`TerminalArea::window_closed`) and then removes the OS window; only a human can click the real X, hence item 3.
+6. **Multi-monitor.** With two displays: detach, drag the new window to the other display, resize it. Pass: it follows display scale changes without garbled text. After a restart there is one window.
+7. **Scrollback cap.** Scroll to the very top of a terminal that has hit its 20 000 line cap and keep it streaming. Pass: no crash or freeze; the view stays pinned at the oldest retained line (content shifts as the oldest lines are dropped, which is expected at the cap), and wheel scrolling down works again.
+8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the `smoke: re-docked via window close` line. The smoke closes the window through the same function as the title-bar X handler (`TerminalArea::window_closed`) and then removes the OS window; only a human can click the real X, hence item 3.
 
 ### Covered by automated tests
 
@@ -147,7 +143,7 @@ Setup as for 4.1. New keys (Windows/Linux, macOS): detach the active tab `ctrl-s
 | 2 Mouse wheel scroll | `scroll_regression`: whole-line wheel steps reach both ends of history | - |
 | 3 Scrollback stable while streaming | `scroll_regression`: viewport top line fixed across 20 000 streamed lines; behaviour at the cap defined; `--smoke` repeats it in a detached window | feel under a real `yes` stream |
 | 5 Claude Code wheel and click | `scroll_regression`: alt screen plus mouse mode gives SGR wheel reports and no scrollback move; leaving the alt screen restores the position | the real `claude` TUI and clicks |
-| 7 Detach mid-stream and re-dock | `kiln-core` windows model tests (random operation sequences keep every terminal in exactly one tab) and `--smoke` (detach, stream, re-dock via the close path, layout restore) | the real title-bar X, other OS window managers (item 3 above) |
+| 7 Detach mid-stream and re-dock | `kiln-core` windows model tests (random operation sequences keep every terminal in exactly one tab) and `--smoke` (detach, stream, re-dock via the close path) | the real title-bar X, other OS window managers (item 3 above) |
 
 ### 4.2 Results
 
@@ -159,10 +155,8 @@ Setup as for 4.1. New keys (Windows/Linux, macOS): detach the active tab `ctrl-s
 | 4 Move between windows | | | |
 | 5 Main window close quits | | | |
 | 6 Multi-monitor | | | |
-| 7 Saved layout with windows | | | |
-| 8 Old layouts | | | |
-| 9 Scrollback cap | | | |
-| 10 Smoke | | | |
+| 7 Scrollback cap | | | |
+| 8 Smoke | | | |
 
 ## 5.1 Sessions and the hook
 
@@ -249,7 +243,7 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. Keys: `Ctrl+Shif
 Setup: `cargo build --workspace`, then `cargo run -p kiln-app` with a Workspace that has a few Tickets, an `external_prefixes` row (for example `UX` with `https://linear.example/issue/{id}`) in Settings, and the `claude` command (or any agent command) available.
 
 1. **Chips click-through.** Start Sessions from two Tickets and one Scratch (`New Session...`, blank). A chip per running Session appears in a bar under the toolbar, with the ID (or "Scratch") and a short title. Click each chip: that Session's tab is selected and focused (detach one tab to a window and click its chip from the main window: the tab is selected in its window). Click "more": state, repo, worktree and branch show; run the agent in a linked git worktree (`git worktree add`) and check the worktree name appears. "Open ticket" opens the Ticket's detail in the sidebar (and shows the sidebar when hidden). Chips disappear when the agent exits.
-2. **Viewer look.** From a chip or the ticket detail, "Create Working Doc": a tab "<id> doc" opens beside the terminals with the title as a heading. Write headings, emphasis, inline code, bullet, numbered and task lists, a fenced code block, a block quote, a table and an image link in an editor: the viewer follows within about a second and reads well in light and dark themes. The tab survives restart (layout `last`) and "Save layout".
+2. **Viewer look.** From a chip or the ticket detail, "Create Working Doc": a tab "<id> doc" opens beside the terminals with the title as a heading. Write headings, emphasis, inline code, bullet, numbered and task lists, a fenced code block, a block quote, a table and an image link in an editor: the viewer follows within about a second and reads well in light and dark themes. The tab survives a restart.
 3. **Inline edit feel.** Click a paragraph, heading or list item: an editor opens with the source text; Ctrl+Enter or Save writes it, Esc or Cancel leaves the file alone. Click a `[ ]` box: it toggles at once. Check `git diff` on the file: only the touched line changes (also for a CRLF file). Edit the file in another program while the editor is open: the viewer reloads and says the edit was discarded. Links open in the system browser; clicking a link does not start an edit.
 4. **Open in editor.** The viewer's "Open in editor" opens the file with the default application (Windows, macOS, Linux).
 5. **HTML webview per OS.** Put a `doc.html` (and no `doc.md`) next to a Ticket: "Working Doc" opens a separate window with the page (Windows: WebView2; macOS: WKWebView; Linux: WebKitGTK). Closing the window ends the helper process (Task Manager, Activity Monitor or `ps`). With a `doc.md` too, the markdown wins.
@@ -270,17 +264,16 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app` with a Workspace 
 | 7 External stub | | | |
 | 8 Smoke | | | |
 
-## 7.1 Git snapshots, diffs, worktrees, shared-checkout warning
+## 7.1 Git snapshots and diffs
 
 Setup: `cargo build --workspace`, `cargo run -p kiln-app` with a Workspace whose folder is inside a git repository (or set the new tab folder so Sessions start in one), and the `claude` command (or any agent command). Put `target\debug` on PATH or use `cargo run -p kiln-cli --`.
 
 1. **Big-repo snapshot time.** In the largest repository you work in, run `KILN_SNAPSHOT_TIMING_REPO=<repo> cargo test -p kiln-core --test git -- --ignored --nocapture` and note the "cold" and "warm" times (this repository, about 130 files: roughly 0.15 to 0.2 s on Windows). Then start a Ticket Session there from the sidebar: the UI stays responsive while the snapshot runs and the tab opens when it is done. A second start within a minute should be noticeably faster. Check `git status` and `git stash list` before and after: both unchanged, and `git branch -a` shows no `kiln` entries (`git for-each-ref refs/kiln` shows the refs).
 2. **Diff after a Session.** Let the agent edit one file and create one. End the Session (exit the agent). Within a few seconds `kiln session list` shows it ended and `kiln diff <session>` lists one `M` and one `A` with line counts; `kiln diff <session> --patch <file>` prints the patch. `kiln diff <session>` while a Session is still running says "so far" (live). A Session whose answer changed nothing prints "0 file(s) changed". In a folder outside git it prints "not a git repo".
 3. **Whole-Ticket diff.** Run two Sessions on one Ticket in the same repository, one after the other; `kiln diff --ticket <id>` shows both Sessions' changes in one list. Run one in another repository: a second entry.
-4. **Worktree flow.** Open the Ticket detail, tick "Use worktree", Start Session: the chip's "more" shows the worktree name, branch `kiln/<ticket>`, and the repo; the agent's `pwd` is `<repo>.worktrees/<ticket>`. Start another Session on the same Ticket with the box ticked: it reuses that worktree. Set "Worktrees folder" in Settings and start for another Ticket: the worktree appears there. `kiln worktree list` (run inside the repo) lists them; `kiln worktree remove <ticket>` refuses when the worktree has changes and works with `--force` or when clean.
-5. **Warning chip.** Start two Sessions (any bindings, Scratch included) in the same checkout: after a few seconds a warning glyph appears on both header chips ("more" says they share the checkout) and one card "Sessions ... share the checkout ..." appears (the card count badge in the toolbar). Resolve it with `ignore` or `worktree`: the glyph goes away and no second card appears for that pair. A third Session in the same checkout raises two more cards (one per pair). A Session in a worktree raises none. Nothing blocks any Session.
-6. **Prune.** `kiln git prune --older-than 0` removes the refs of ended Sessions (`git for-each-ref refs/kiln` is empty for them); `kiln diff <session>` then says there is no snapshot.
-7. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints the three lines `smoke: Session diff shows 1 M and 1 A`, `smoke: shared-checkout card raised once; both chips carry the warning` and `smoke: worktree Session ... runs in its own worktree`.
+4. **Hand-made worktree.** `git worktree add ../wt -b wt`, then run an agent Session there (let the agent `cd` or start Kiln on a Workspace inside it). Pass: its diff lists the changes made in that worktree only.
+5. **Prune.** `kiln git prune --older-than 0` removes the refs of ended Sessions (`git for-each-ref refs/kiln` is empty for them); `kiln diff <session>` then says there is no snapshot.
+6. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: Session diff shows 1 M and 1 A`.
 
 ### 7.1 Results
 
@@ -289,10 +282,9 @@ Setup: `cargo build --workspace`, `cargo run -p kiln-app` with a Workspace whose
 | 1 Big-repo snapshot time | | | |
 | 2 Diff after a Session | | | |
 | 3 Whole-Ticket diff | | | |
-| 4 Worktree flow | | | |
-| 5 Warning chip | | | |
-| 6 Prune | | | |
-| 7 Smoke | | | |
+| 4 Hand-made worktree | | | |
+| 5 Prune | | | |
+| 6 Smoke | | | |
 
 ## 7.2 Diff panel, diff view, file activity
 
@@ -305,8 +297,8 @@ Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository 
 5. **Big patch scroll.** Generate a patch of at least 10,000 changed lines (for example reformat a large file), open its diff tab and drag the scrollbar, hold Page Down and use the wheel. Pass: scrolling stays smooth and the window never freezes while the patch loads.
 6. **Open file.** In a diff tab click "Open file": a source file opens in the system editor; a markdown file inside the Workspace opens in the Working Doc viewer; a file deleted by the Session shows "no longer exists" in the tab.
 7. **File activity click-through.** In the panel's "Files" tab: the list shows each touched file with read and edit counts (R2 E1) and the last time; "In order" shows every step in time order, repeated steps merged with a count, searches and commands as text rows, sub-agent rows dimmed. Click an edited or created file: its diff tab opens (live for a running Session). Click a file that was only read: it opens in the editor (or the viewer for markdown in the Workspace). `kiln activity <session>` and `--by-file` list the same steps.
-8. **Layout.** Open two diff tabs, save a layout, restart or load it: both diff tabs return and show their patches (a pruned Session shows why it has no diff).
-9. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: activity view-model shows Read a.txt, Edited b.txt, Created c.txt, Searched`, `smoke: diff tab for b.txt has 1 hunk with the edit` and `smoke: a saved layout reloads the diff tab`.
+8. **Restart.** Open two diff tabs and restart: both diff tabs return and show their patches (a pruned Session shows why it has no diff).
+9. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: activity view-model shows Read a.txt, Edited b.txt, Created c.txt, Searched`, `smoke: diff tab for b.txt has 1 hunk with the edit` and `smoke: the diff tab is remembered`.
 
 ### 7.2 Results
 
@@ -319,7 +311,7 @@ Setup: as for 7.1, with a Ticket that has at least two Sessions in a repository 
 | 5 Big patch scroll | | | |
 | 6 Open file | | | |
 | 7 Activity click-through | | | |
-| 8 Layout | | | |
+| 8 Restart | | | |
 | 9 Smoke | | | |
 
 ## 8.1 Cards panel and session results
@@ -441,7 +433,7 @@ Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_com
 ## 9B.2 Motion
 
 1. Open a Ticket, a header chip's chevron, the Cards popover and a first-run step: each is uncovered in place, and the chip details and the close reason collapse back.
-2. Quick-create a Ticket, change its priority, save a layout, attach a result: the element pulses once.
+2. Quick-create a Ticket, change its priority, attach a result: the element pulses once.
 3. Drag the sidebar divider, the diff divider and the Ticker past their limits: they stretch and spring back. Trackpad-scroll the Ticket detail, a document and Settings past the end: they bounce.
 4. Turn on the OS "reduce motion" setting: everything jumps to its end state.
 

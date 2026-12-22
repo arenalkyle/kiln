@@ -130,8 +130,6 @@ pub struct TicketsSidebar {
     notice: Option<String>,
     pulses: Pulses,
     loading: bool,
-    /// "Use worktree" next to Start Session.
-    use_worktree: bool,
     reload: bool,
     loaded_once: bool,
     scroll_to_selected: bool,
@@ -206,7 +204,6 @@ impl TicketsSidebar {
             notice: None,
             pulses: Pulses::default(),
             loading: false,
-            use_worktree: false,
             reload: false,
             loaded_once: false,
             scroll_to_selected: false,
@@ -740,9 +737,8 @@ impl TicketsSidebar {
         let Some(id) = self.detail.as_ref().map(|d| d.id.to_string()) else {
             return;
         };
-        let use_worktree = self.use_worktree;
         let result = self.area.update(cx, |a, acx| {
-            a.start_session(MAIN_WINDOW, Binding::Ticket(id), use_worktree, acx)
+            a.start_session(MAIN_WINDOW, Binding::Ticket(id), acx)
         });
         if let Some(d) = &mut self.detail {
             d.error = result
@@ -1396,15 +1392,6 @@ impl TicketsSidebar {
                         .on_click(
                             cx.listener(|this, _: &ClickEvent, _, cx| this.start_session(cx)),
                         ),
-                )
-                .child(
-                    Checkbox::new("use-worktree")
-                        .label("Use worktree")
-                        .checked(self.use_worktree)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.use_worktree = *checked;
-                            cx.notify();
-                        })),
                 )
                 .child(
                     Button::new("working-doc")

@@ -52,11 +52,6 @@ impl Dirs {
         &self.data
     }
 
-    /// Saved terminal layouts (`<name>.json`), see `docs/FORMATS.md`.
-    pub fn layouts_dir(&self) -> PathBuf {
-        self.data.join("layouts")
-    }
-
     /// Session event spool: one `<session id>.jsonl` per Session, see `docs/FORMATS.md`.
     pub fn events_dir(&self) -> PathBuf {
         self.data.join("events")

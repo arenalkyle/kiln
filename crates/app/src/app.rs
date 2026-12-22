@@ -131,20 +131,15 @@ impl AppView {
     /// Creates the terminal area once a Workspace is open; terminals outlive screen switches.
     fn ensure_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
-        let root = ws.root().to_path_buf();
         let (ws, settings) = (ws.clone(), self.settings.clone());
         match &self.terminals {
             Some(area) => area.update(cx, |a, _| {
-                a.set_cwd(root);
+                a.set_cwd(ws.root().to_path_buf());
                 a.set_context(ws, settings);
             }),
             None => {
                 let dirs = self.dirs.clone();
-                let area = cx.new(|cx| {
-                    let mut a = TerminalArea::new(&dirs, root, window, cx);
-                    a.set_context(ws, settings);
-                    a
-                });
+                let area = cx.new(|cx| TerminalArea::new(&dirs, ws, settings, window, cx));
                 let main = {
                     let area = area.clone();
                     cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))

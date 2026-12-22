@@ -49,7 +49,6 @@ fn start(env: &Env, id: &str, binding: Binding) {
         agent: "claude".into(),
         branch: None,
         pid: None,
-        worktree: None,
     };
     append_line(&log(env, id), &kiln_line(id, ts(0), &event)).unwrap();
 }

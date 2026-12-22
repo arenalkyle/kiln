@@ -270,6 +270,8 @@ impl CardLog {
         }
         match v.get("type").and_then(Value::as_str) {
             Some("card_created") => match v.get("card").and_then(Card::from_json) {
+                // Cards of the removed worktree feature stay in the file but are not shown.
+                Some(card) if card.meta["type"] == "shared_checkout" => true,
                 Some(card) => {
                     if !self.cards.iter().any(|c| c.id == card.id) {
                         self.cards.push(card);
@@ -355,6 +357,18 @@ mod tests {
             })
         );
         assert!(store.open_for("/w").unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_shared_checkout_cards_are_ignored() {
+        let (_t, s) = store();
+        let mut old = sample();
+        old.meta = json!({"type": "shared_checkout", "sessions": ["a", "b"]});
+        s.append_created(&old).unwrap();
+        s.append_resolved(&old.id, "ignore", old.created).unwrap();
+        let log = s.load().unwrap();
+        assert!(log.cards.is_empty());
+        assert_eq!(log.skipped, 0);
     }
 
     #[test]

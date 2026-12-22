@@ -7,9 +7,7 @@
 //!
 //! Pure logic: no window, no pty. The app maps these windows to OS windows.
 
-use crate::layout::{
-    LAYOUT_VERSION, Layout, PaneId, SavedLayout, SavedWindow, Tab, TabSpec, WindowRect,
-};
+use crate::layout::{Layout, PaneId, Tab};
 use crate::terminal::TerminalId;
 
 /// Handle for a window within one process. [`MAIN_WINDOW`] always exists.
@@ -23,8 +21,6 @@ pub const MAIN_WINDOW: WindowId = WindowId(0);
 pub struct DetachedWindow {
     pub id: WindowId,
     pub layout: Layout,
-    /// Last known position and size.
-    pub bounds: Option<WindowRect>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -96,20 +92,6 @@ impl Windows {
 
     pub fn contains(&self, id: WindowId) -> bool {
         self.layout(id).is_some()
-    }
-
-    pub fn bounds(&self, id: WindowId) -> Option<WindowRect> {
-        self.detached
-            .iter()
-            .find(|w| w.id == id)
-            .and_then(|w| w.bounds)
-    }
-
-    /// Records where a detached window sits. Ignored for the main window and unknown IDs.
-    pub fn set_bounds(&mut self, id: WindowId, rect: WindowRect) {
-        if let Some(w) = self.detached.iter_mut().find(|w| w.id == id) {
-            w.bounds = Some(rect);
-        }
     }
 
     /// Every terminal in every window: main first, then pane and tab order.
@@ -203,11 +185,7 @@ impl Windows {
         let mut layout = Layout::new();
         let pane = layout.focus();
         layout.add_tab(pane, tab);
-        self.detached.push(DetachedWindow {
-            id,
-            layout,
-            bounds: None,
-        });
+        self.detached.push(DetachedWindow { id, layout });
         self.focus = id;
         self.prune();
         Some(id)
@@ -271,59 +249,12 @@ impl Windows {
         ids
     }
 
-    /// Replaces the main layout, keeping detached windows (used when the main tree changes
-    /// wholesale).
     fn prune(&mut self) {
         self.detached
             .retain(|w| !w.layout.terminal_ids().is_empty());
         if !self.contains(self.focus) {
             self.focus = MAIN_WINDOW;
         }
-    }
-
-    // ---- saved form ----
-
-    pub fn to_saved(&self) -> SavedLayout {
-        let mut saved = self.main.to_saved();
-        saved.version = LAYOUT_VERSION;
-        saved.windows = self
-            .detached
-            .iter()
-            .map(|w| {
-                let (root, focus) = w.layout.saved_tree();
-                SavedWindow {
-                    root,
-                    focus,
-                    bounds: w.bounds,
-                }
-            })
-            .collect();
-        saved
-    }
-
-    /// Builds live windows from a saved layout, calling `spawn` once per saved tab: the main
-    /// window's tabs first, then each detached window's. Detached windows left with no tabs
-    /// are dropped.
-    pub fn instantiate(
-        saved: &SavedLayout,
-        mut spawn: impl FnMut(&TabSpec) -> Option<TerminalId>,
-    ) -> Self {
-        let main = Layout::instantiate_tree(&saved.root, saved.focus, &mut spawn);
-        let mut out = Self::with_main(main);
-        for w in &saved.windows {
-            let layout = Layout::instantiate_tree(&w.root, w.focus, &mut spawn);
-            if layout.terminal_ids().is_empty() {
-                continue;
-            }
-            let id = WindowId(out.next_window);
-            out.next_window += 1;
-            out.detached.push(DetachedWindow {
-                id,
-                layout,
-                bounds: w.bounds,
-            });
-        }
-        out
     }
 }
 
@@ -333,7 +264,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
-    use crate::layout::{Axis, SavedNode};
+    use crate::layout::{Axis, TabSpec};
 
     fn tab(n: u64) -> Tab {
         Tab {
@@ -588,77 +519,5 @@ mod tests {
                 assert_invariant(&w, &live, &ctx);
             }
         }
-    }
-
-    #[test]
-    fn saved_round_trip_keeps_detached_windows_and_bounds() {
-        let mut w = windows_with(3);
-        let a = w.detach(TerminalId(2)).unwrap();
-        let rect = WindowRect {
-            x: 10.0,
-            y: 20.0,
-            w: 800.0,
-            h: 500.0,
-        };
-        w.set_bounds(a, rect);
-        let saved = w.to_saved();
-        assert_eq!(saved.version, LAYOUT_VERSION);
-        assert_eq!(saved.window_count(), 2);
-        assert_eq!(saved.spawn_specs().len(), 3);
-        let json = saved.to_json().unwrap();
-        let back = SavedLayout::from_json(&json).unwrap();
-        assert_eq!(back, saved);
-
-        let mut spawned = 0u64;
-        let w2 = Windows::instantiate(&back, |_| {
-            spawned += 1;
-            Some(TerminalId(100 + spawned))
-        });
-        assert_eq!(spawned, 3);
-        assert_eq!(w2.window_count(), 2);
-        assert_eq!(w2.main().terminal_ids().len(), 2);
-        let d = &w2.detached()[0];
-        assert_eq!(d.bounds, Some(rect));
-        assert_eq!(d.layout.terminal_ids().len(), 1);
-        assert_eq!(
-            d.layout.tab(d.layout.terminal_ids()[0]).unwrap().spec.title,
-            "t2"
-        );
-    }
-
-    #[test]
-    fn detached_windows_with_failed_spawns_are_dropped() {
-        let mut w = windows_with(2);
-        w.detach(TerminalId(2)).unwrap();
-        let saved = w.to_saved();
-        let mut n = 0;
-        let w2 = Windows::instantiate(&saved, |_| {
-            n += 1;
-            (n == 1).then_some(TerminalId(n))
-        });
-        assert_eq!(w2.window_count(), 1);
-        assert_eq!(w2.terminal_ids().len(), 1);
-    }
-
-    #[test]
-    fn version_1_files_still_load_and_upgrade() {
-        let v1 = r#"{"version":1,"root":{"type":"split","axis":"row","ratio":0.5,
-            "first":{"type":"pane","tabs":[{"title":"a"}],"active":0},
-            "second":{"type":"pane","tabs":[{"title":"b"},{"title":"c"}],"active":1}},"focus":1}"#;
-        let saved = SavedLayout::from_json(v1).unwrap();
-        assert_eq!(saved.version, LAYOUT_VERSION);
-        assert!(saved.windows.is_empty());
-        assert_eq!(saved.window_count(), 1);
-        assert_eq!(saved.spawn_specs().len(), 3);
-        assert!(matches!(saved.root, SavedNode::Split { .. }));
-        let w = Windows::instantiate(&saved, |_| Some(TerminalId(1)));
-        assert_eq!(w.window_count(), 1);
-        // Saving writes the new version and no empty `windows` key.
-        let out = saved.to_json().unwrap();
-        assert!(out.contains("\"version\": 4"));
-        assert!(!out.contains("windows"));
-        assert!(
-            SavedLayout::from_json(r#"{"version":0,"root":{"type":"pane","tabs":[]}}"#).is_err()
-        );
     }
 }

@@ -210,8 +210,6 @@ fn start_browser(dirs: &Dirs, id: &SessionId, mcp: &[String]) -> Result<(Arc<Bro
 pub struct StartOptions {
     /// Use this ID instead of generating one (the app hands out the ID before the slow part runs).
     pub id: Option<SessionId>,
-    /// Folder name of the Ticket worktree `cwd` is in; recorded in `session_started`.
-    pub worktree: Option<String>,
     /// Take the start snapshot (default). It can take a while in a big repository, so call
     /// [`prepare_session_opts`] off the UI thread.
     pub snapshot: bool,
@@ -221,7 +219,6 @@ impl Default for StartOptions {
     fn default() -> Self {
         Self {
             id: None,
-            worktree: None,
             snapshot: true,
         }
     }
@@ -299,7 +296,6 @@ pub fn prepare_session_opts(
         agent: settings.agent_command.clone(),
         branch: current_branch(cwd),
         pid: Some(std::process::id()),
-        worktree: opts.worktree.clone(),
     };
     // Best effort: a Session still starts without a Primer.
     crate::primer::write_primer_for(ws, dirs, &id, &binding);

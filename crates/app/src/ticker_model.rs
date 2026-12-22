@@ -205,7 +205,6 @@ mod tests {
             repo: None,
             worktree: None,
             branch: None,
-            shared: false,
         }
     }
 

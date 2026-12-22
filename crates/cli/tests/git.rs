@@ -1,4 +1,4 @@
-//! `kiln diff`, `kiln git prune` and `kiln worktree` against real temp repositories.
+//! `kiln diff`, `kiln git prune` against real temp repositories.
 #![allow(clippy::unwrap_used)]
 
 use std::fs;
@@ -178,32 +178,6 @@ fn a_session_outside_git_reports_it() {
     assert!(v["diff"].is_null());
     let text = kiln(&e, &["diff", &id]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("not a git repo"));
-}
-
-#[test]
-fn worktree_list_and_remove() {
-    let e = env();
-    let made = kiln_core::git::worktree::ensure(&e.repo, "", "kiln-9").unwrap();
-    let repo = e.repo.to_str().unwrap();
-    let v = json(&kiln(&e, &["worktree", "list", "--repo", repo, "--json"]));
-    let list = v["worktrees"].as_array().unwrap();
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0]["ticket"], "kiln-9");
-    assert_eq!(list[0]["dirty"], false);
-
-    fs::write(made.worktree.path.join("wip.txt"), "x\n").unwrap();
-    let refused = kiln(&e, &["worktree", "remove", "kiln-9", "--repo", repo]);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("uncommitted"));
-    assert!(made.worktree.path.is_dir());
-    let forced = kiln(
-        &e,
-        &["worktree", "remove", "kiln-9", "--force", "--repo", repo],
-    );
-    assert!(forced.status.success());
-    assert!(!made.worktree.path.exists());
-    let v = json(&kiln(&e, &["worktree", "list", "--repo", repo, "--json"]));
-    assert!(v["worktrees"].as_array().unwrap().is_empty());
 }
 
 /// A hook line as `kiln-hook` writes it.

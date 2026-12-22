@@ -12,21 +12,20 @@ use gpui::{
     Subscription, Window, canvas, deferred, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::cards::{Card, CardKind};
-use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId, WindowRect};
+use kiln_core::layout::{Axis, Direction, Layout, Node, Pane, PaneId};
 use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::TerminalId;
-use kiln_core::windows::{MAIN_WINDOW, WindowId};
+use kiln_core::windows::WindowId;
 
 use crate::browser_panel::BrowserPanel;
 use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
-use crate::motion::{IconSwap, expand, pulse, wipe_in};
+use crate::motion::{IconSwap, expand, wipe_in};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
     PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
@@ -34,7 +33,7 @@ use crate::terminal_area::{
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
 use crate::tokens::{HIT_TARGET, radius, space, text};
-use crate::ui::{Pulses, hit_box};
+use crate::ui::hit_box;
 
 struct Drag {
     path: Vec<bool>,
@@ -57,11 +56,8 @@ struct Snap {
     expanded_has_doc: bool,
     focused_window: bool,
     others: Vec<(WindowId, String)>,
-    saved_names: Vec<String>,
-    name: Entity<InputState>,
     session_input: Entity<InputState>,
     session_prompt: bool,
-    use_worktree: bool,
     cards: Vec<Card>,
     cards_open: bool,
     notice: Option<String>,
@@ -77,7 +73,6 @@ pub struct TerminalWindow {
     split_bounds: Rc<RefCell<HashMap<Vec<bool>, Bounds<Pixels>>>>,
     /// The chip whose details were open last: they stay drawn while they collapse.
     last_expanded: Option<String>,
-    pulses: Pulses,
     _subs: Vec<Subscription>,
 }
 
@@ -96,12 +91,9 @@ impl TerminalWindow {
                 }
             }),
         );
-        subs.push(cx.observe_window_bounds(window, move |this, window, cx| {
-            this.record_bounds(window, cx);
-        }));
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
-        let mut this = Self {
+        Self {
             area,
             id,
             cards_panel,
@@ -110,11 +102,8 @@ impl TerminalWindow {
             drag: None,
             split_bounds: Rc::default(),
             last_expanded: None,
-            pulses: Pulses::default(),
             _subs: subs,
-        };
-        this.record_bounds(window, cx);
-        this
+        }
     }
 
     /// The Ticker strip of this window.
@@ -125,21 +114,6 @@ impl TerminalWindow {
     /// The cards popover of this window.
     pub fn cards_panel(&self) -> &Entity<CardsPanel> {
         &self.cards_panel
-    }
-
-    fn record_bounds(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.id == MAIN_WINDOW {
-            return;
-        }
-        let b = window.bounds();
-        let rect = WindowRect {
-            x: b.origin.x.as_f32(),
-            y: b.origin.y.as_f32(),
-            w: b.size.width.as_f32(),
-            h: b.size.height.as_f32(),
-        };
-        let id = self.id;
-        self.area.update(cx, |a, _| a.record_bounds(id, rect));
     }
 
     fn with_area(
@@ -205,11 +179,8 @@ impl TerminalWindow {
                 .filter(|w| *w != self.id)
                 .map(|w| (w, TerminalArea::window_label(w)))
                 .collect(),
-            saved_names: a.saved_names().to_vec(),
-            name: a.name_input().clone(),
             session_input: a.session_input().clone(),
             session_prompt: a.session_prompt_open(),
-            use_worktree: a.use_worktree(),
             cards: a.cards().to_vec(),
             cards_open: a.cards_open(),
             chips: a.chips(),
@@ -251,14 +222,13 @@ impl TerminalWindow {
 
     fn drag_end(&mut self, cx: &mut Context<Self>) {
         if self.drag.take().is_some() {
-            self.area.update(cx, |a, acx| a.divider_released(acx));
+            cx.notify();
         }
     }
 
     // ---- rendering ----
 
     fn render_toolbar(&self, snap: &Snap, cx: &mut Context<Self>) -> AnyElement {
-        let main = self.id == MAIN_WINDOW;
         let mut bar = div()
             .flex()
             .flex_none()
@@ -315,15 +285,6 @@ impl TerminalWindow {
                         .child(Input::new(&snap.session_input)),
                 ))
                 .child(
-                    Checkbox::new("term-use-worktree")
-                        .label("Use worktree")
-                        .checked(snap.use_worktree)
-                        .on_click(self.on::<bool>(|a, _, acx| {
-                            let on = !a.use_worktree();
-                            a.set_use_worktree(on, acx);
-                        })),
-                )
-                .child(
                     Button::new("term-start-session")
                         .small()
                         .label("Start")
@@ -351,51 +312,6 @@ impl TerminalWindow {
                         }
                     })),
             );
-        }
-        if main {
-            let mut saved = div().flex().flex_wrap().items_center().gap_1();
-            for name in snap.saved_names.iter().take(8) {
-                let n = name.clone();
-                saved = saved.child(
-                    Button::new(SharedString::from(format!("layout-{name}")))
-                        .small()
-                        .ghost()
-                        .label(name.clone())
-                        .on_click(self.on::<ClickEvent>(move |a, _, acx| a.load_layout(&n, acx))),
-                );
-            }
-            let name_input = snap.name.clone();
-            bar = bar
-                .child(div().flex_1().child(saved))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(112.0))
-                        .max_w(px(150.0))
-                        .child(Input::new(&snap.name)),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .child(
-                            Button::new("term-save-layout")
-                                .small()
-                                .ghost()
-                                .label("Save layout")
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    let name = name_input.read(cx).value().to_string();
-                                    if this.area.update(cx, |a, acx| a.save_layout(&name, acx)) {
-                                        this.pulses.fire("save-layout");
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                        .children(pulse(
-                            "save-layout-pulse",
-                            self.pulses.count("save-layout"),
-                            cx.theme().success,
-                        )),
-                );
         }
         let open: Vec<&Card> = snap.cards.iter().filter(|c| c.is_open()).collect();
         let decisions = open.iter().filter(|c| c.kind == CardKind::Decision).count();
@@ -485,14 +401,6 @@ impl TerminalWindow {
             .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
                 focus.update(cx, |a, acx| a.focus_chip(&c, acx));
             })
-            .when(chip.shared, |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("chip-warn-{}", chip.session)))
-                        .text_color(theme.warning)
-                        .child("\u{26A0}"),
-                )
-            })
             .child(
                 div()
                     .flex_none()
@@ -548,9 +456,6 @@ impl TerminalWindow {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let mut facts = vec![format!("state: {}", chip.state.as_str())];
-        if chip.shared {
-            facts.push("shares its checkout with another Session".to_owned());
-        }
         facts.extend(chip.repo.as_ref().map(|r| format!("repo: {r}")));
         facts.extend(chip.worktree.as_ref().map(|w| format!("worktree: {w}")));
         facts.extend(chip.branch.as_ref().map(|b| format!("branch: {b}")));

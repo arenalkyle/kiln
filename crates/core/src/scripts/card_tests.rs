@@ -46,7 +46,6 @@ impl Env {
             agent: "claude".into(),
             branch: None,
             pid: None,
-            worktree: None,
         };
         append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
         for c in commands {
