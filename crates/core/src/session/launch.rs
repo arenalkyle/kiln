@@ -16,12 +16,15 @@ use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
 use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
-use crate::folders::child_processes;
+use crate::folders::ProcessTable;
 use crate::settings::{Settings, write_atomic};
 use crate::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
 use crate::workspace::Workspace;
+
+/// How long a typed agent may take to show up before its shell counts as a plain shell.
+const NEVER_STARTED: Duration = Duration::from_secs(30);
 
 /// Claude Code hook events registered for every Session.
 pub const AGENT_HOOK_EVENTS: [&str; 8] = [
@@ -186,6 +189,8 @@ pub struct PreparedSession {
     pub browser_error: Option<String>,
     /// The agent command line to type into [`Self::spawn`]'s shell ([`StartOptions::shell`]).
     pub typed: Option<String>,
+    /// The agent is Claude Code (by its program name).
+    claude: bool,
     log: PathBuf,
 }
 
@@ -281,9 +286,10 @@ pub fn prepare_session_opts(
         ));
     }
     let program = words.remove(0);
+    let claude = is_claude(&program);
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
     let (mut browser, mut browser_error) = (None, None);
-    if is_claude(&program) {
+    if claude {
         let mcp = split_command(&settings.playwright_mcp_command);
         if !mcp.is_empty() {
             match start_browser(dirs, &id, &mcp) {
@@ -370,6 +376,7 @@ pub fn prepare_session_opts(
         browser,
         browser_error,
         typed,
+        claude,
         spawn: SpawnSpec {
             program: Some(program),
             args: words,
@@ -403,12 +410,14 @@ impl PreparedSession {
             terminal.set_agent_phase(AgentPhase::Starting);
             type_line(terminal.clone(), line.clone());
         }
+        let claude = self.claude;
         let (terminal, this) = (terminal.clone(), self.clone());
         let _ = std::thread::Builder::new()
             .name(format!("session-exit-{}", self.id))
             .spawn(move || {
                 // Polling: waiting on the handle would need a lock path of its own.
-                let mut watch = this.typed.as_ref().map(|_| AgentWatch::default());
+                let mut watch = this.typed.as_ref().map(|_| AgentWatch::new(claude));
+                let started = Instant::now();
                 let mut ticks = 0u32;
                 let code = loop {
                     if let Some(code) = terminal.exit_status() {
@@ -416,13 +425,22 @@ impl PreparedSession {
                     }
                     std::thread::sleep(Duration::from_millis(200));
                     ticks = ticks.wrapping_add(1);
-                    // The process list, once a second.
-                    if ticks.is_multiple_of(5)
+                    // The process list: once a second, and on every tick until the agent is seen,
+                    // so that one that exits right away is noticed too.
+                    if (ticks.is_multiple_of(5) || terminal.agent_phase() == AgentPhase::Starting)
                         && let Some(w) = &mut watch
                         && let Some(pid) = terminal.live_pid()
                     {
-                        match w.observe(&child_processes(pid), Instant::now()) {
-                            Seen::NotYet => {}
+                        let table = ProcessTable::read(&[pid]);
+                        let children = table.children(pid);
+                        match w.observe(&children, table.has_claude(pid), Instant::now()) {
+                            // Typed, and nothing ever ran (not found, or gone at once): the
+                            // shell must not look like an agent forever.
+                            Seen::NotYet => {
+                                if children.is_empty() && started.elapsed() > NEVER_STARTED {
+                                    terminal.set_agent_phase(AgentPhase::Exited);
+                                }
+                            }
                             Seen::Running => terminal.set_agent_phase(AgentPhase::Running),
                             Seen::Exited => {
                                 this.agent_exited(&terminal);

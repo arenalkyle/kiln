@@ -30,6 +30,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 use crate::app::{AppView, ScreenKind};
 
 mod scroll;
+mod sessions;
 mod shots;
 
 /// Real time a condition may take (watcher threads and shells are real).

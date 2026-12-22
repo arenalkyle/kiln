@@ -1,0 +1,231 @@
+//! Claude or shell, and the darkened panes of a split, through the real app: real shells and a
+//! stand-in program named `claude`.
+
+use std::path::PathBuf;
+
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, point, px,
+};
+use kiln_core::Settings;
+use kiln_core::layout::Axis;
+use kiln_core::terminal::{AgentPhase, TerminalHandle, TerminalId};
+use kiln_core::windows::MAIN_WINDOW;
+
+use super::Harness;
+use crate::session_bar::Launch;
+use crate::terminal_area::TerminalArea;
+
+fn area(h: &mut Harness) -> Entity<TerminalArea> {
+    h.view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area")
+}
+
+fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, TerminalHandle) {
+    area.read_with(&h.cx, |a, _| {
+        let id = a.active_terminal(MAIN_WINDOW).expect("a tab");
+        (id, a.terminal(id).expect("terminal"))
+    })
+}
+
+/// A program the process list shows as `claude`, running until it reads `exit` and Enter. On
+/// Windows a copy of `cmd.exe`; elsewhere a script.
+fn fake_claude(h: &Harness) -> PathBuf {
+    let dir = std::path::absolute(h.root.join("bin")).expect("scratch path");
+    std::fs::create_dir_all(&dir).expect("bin dir");
+    #[cfg(windows)]
+    {
+        let exe = dir.join("claude.exe");
+        let cmd = std::env::var_os("ComSpec").expect("ComSpec");
+        std::fs::copy(cmd, &exe).expect("copy cmd.exe");
+        exe
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("claude");
+        std::fs::write(&script, "#!/bin/sh\necho FAKE-CLAUDE\nread line\n").expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        script
+    }
+}
+
+/// Kiln looks for `kiln-hook` beside the running program, and a test binary may sit deeper in
+/// Cargo's folders: put the built one (the stand-in never runs it) beside this one.
+fn hook_beside_this_test() {
+    let exe = std::env::current_exe().expect("test binary");
+    let name = format!("kiln-hook{}", std::env::consts::EXE_SUFFIX);
+    let beside = exe.with_file_name(&name);
+    if beside.is_file() {
+        return;
+    }
+    let built = exe.ancestors().map(|d| d.join(&name)).find(|p| p.is_file());
+    match built {
+        Some(built) => std::fs::copy(built, &beside).map(drop),
+        None => std::fs::write(&beside, b""),
+    }
+    .expect("place kiln-hook");
+}
+
+fn wait_kind(h: &mut Harness, area: &Entity<TerminalArea>, id: TerminalId, kind: Launch) {
+    h.wait_for(&format!("{kind:?}"), |h| {
+        area.read_with(&h.cx, |a, _| a.kind(id)) == kind
+    });
+}
+
+#[test]
+fn claude_typed_into_a_shell_marks_it_until_it_exits() {
+    let mut h = Harness::new("kind-typed");
+    h.open_workspace();
+    let fake = fake_claude(&h);
+    let area = area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    let (id, t) = active(&mut h, &area);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.kind(id)), Launch::Shell);
+
+    let path = fake.display();
+    let line = if cfg!(windows) {
+        format!("& '{path}'\r")
+    } else {
+        format!("'{path}'\r")
+    };
+    t.write(line.as_bytes());
+    wait_kind(&mut h, &area, id, Launch::Claude);
+    t.write(b"exit\r");
+    wait_kind(&mut h, &area, id, Launch::Shell);
+    assert!(t.is_alive(), "the shell is gone");
+}
+
+#[test]
+fn a_claude_session_that_exits_leaves_a_usable_shell() {
+    hook_beside_this_test();
+    let mut h = Harness::new("kind-session");
+    h.open_workspace();
+    let fake = fake_claude(&h);
+    let area = area(&mut h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        // No browser for the Session.
+        playwright_mcp_command: String::new(),
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    let ws = h.root.join("ws");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            let ws = kiln_core::Workspace::open(&ws).expect("Workspace");
+            a.set_context(ws, settings);
+            a.start(MAIN_WINDOW, Launch::Claude, None, cx);
+        });
+    });
+    h.wait_for("the Session's tab", |h| {
+        if let Some(n) = area.read_with(&h.cx, |a, _| a.notice().map(str::to_owned)) {
+            panic!("{n}");
+        }
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW).is_some())
+    });
+    let (id, t) = active(&mut h, &area);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.kind(id)), Launch::Claude);
+    h.wait_for("the agent's process", |_| {
+        t.agent_phase() == AgentPhase::Running
+    });
+
+    t.write(b"exit\r");
+    wait_kind(&mut h, &area, id, Launch::Shell);
+    assert!(t.is_alive(), "the shell is gone");
+    // The answer differs from the typed line in every shell.
+    let ask = if cfg!(windows) {
+        "echo \"still-$(40+2)\"\r"
+    } else {
+        "echo still-$((40+2))\r"
+    };
+    t.write(ask.as_bytes());
+    h.wait_for("the shell to answer", |_| {
+        t.with_model(|m| m.has_line_anywhere("still-42"))
+    });
+}
+
+fn send(h: &mut Harness, event: PlatformInput) {
+    h.update(|window, cx| window.dispatch_event(event, cx));
+    h.settle();
+}
+
+fn click(h: &mut Harness, position: Point<Pixels>) {
+    send(
+        h,
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+    send(
+        h,
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+}
+
+#[test]
+fn only_the_unfocused_pane_is_darkened_and_it_still_takes_the_mouse() {
+    let mut h = Harness::new("dim");
+    h.open_workspace();
+    let area = area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    let (_, left) = active(&mut h, &area);
+    let focused = |h: &mut Harness| area.read_with(&h.cx, |a, _| a.layout().focus());
+    let dimmed = |h: &mut Harness| {
+        let mut panes: Vec<_> = area.read_with(&h.cx, |a, _| {
+            a.dimmed_panes().borrow().iter().map(|k| k.1).collect()
+        });
+        panes.sort_by_key(|p| p.0);
+        panes
+    };
+    let first = focused(&mut h);
+    assert_eq!(dimmed(&mut h), [], "a single pane is never darkened");
+
+    let print = if cfg!(windows) {
+        "1..200 | % { \"row $_\" }\r"
+    } else {
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+    };
+    left.write(print.as_bytes());
+    h.wait_for("200 lines", |_| {
+        left.with_model(|m| m.has_line_anywhere("row 200"))
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
+    h.wait_for("the second pane", |h| focused(h) != first);
+    let second = focused(&mut h);
+    assert_eq!(dimmed(&mut h), [first]);
+
+    let bounds = area.read_with(&h.cx, |a, _| {
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, first)]
+    });
+    let over_first = point(bounds.center().x, bounds.center().y);
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: over_first,
+            delta: ScrollDelta::Lines(point(0.0, 3.0)),
+            modifiers: Modifiers::default(),
+            ..ScrollEvent::default()
+        }),
+    );
+    assert_eq!(
+        left.with_model(|m| m.display_offset()),
+        3,
+        "the wheel goes through the shade"
+    );
+    assert_eq!(focused(&mut h), second, "scrolling does not move the focus");
+
+    click(&mut h, point(over_first.x, bounds.bottom() - px(20.0)));
+    assert_eq!(focused(&mut h), first, "a click goes through the shade");
+    assert_eq!(dimmed(&mut h), [second]);
+}

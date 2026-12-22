@@ -33,10 +33,11 @@ use crate::doc_view::DocView;
 use crate::file_view::FileView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
-use crate::session_bar::{Launch, SessionBar};
+use crate::session_bar::{Launch, SessionBar, kind_icon};
 use crate::terminal_area::{
-    ClosePane, CloseTab, DetachTab, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab, NextTab,
-    PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target, drag_source,
+    ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab,
+    NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
+    drag_source,
 };
 use crate::terminal_header::{Header, short_folder};
 use crate::terminal_view::TerminalView;
@@ -126,6 +127,7 @@ struct Snap {
     /// The pane and zone a dragged tab would land in.
     drop: Option<(PaneId, DropZone)>,
     numbers: HashMap<TerminalId, u32>,
+    kinds: HashMap<TerminalId, Launch>,
     notice: Option<String>,
 }
 
@@ -340,6 +342,11 @@ impl TerminalWindow {
                 .drop_preview()
                 .filter(|(w, ..)| *w == self.id && cx.has_active_drag())
                 .map(|(_, pane, zone)| (pane, zone)),
+            kinds: layout
+                .terminal_ids()
+                .into_iter()
+                .map(|t| (t, a.kind(t)))
+                .collect(),
             numbers: a
                 .numbers()
                 .list()
@@ -471,6 +478,11 @@ impl TerminalWindow {
             .border_color(theme.border)
             .text_size(text::SMALL)
             .text_color(theme.muted_foreground)
+            .children(
+                snap.numbers
+                    .contains_key(&id)
+                    .then(|| kind_icon(id, "header-kind", snap.kinds[&id], &theme)),
+            )
             .children(snap.numbers.get(&id).map(|n| {
                 div()
                     .flex_none()
@@ -741,7 +753,7 @@ impl TerminalWindow {
             bar = bar.child(self.render_tab(
                 pane_id,
                 terminal,
-                number,
+                number.map(|n| (n, snap.kinds[&terminal])),
                 label,
                 (active, surface),
                 &theme,
@@ -827,8 +839,11 @@ impl TerminalWindow {
         let wid = self.id;
         let area = self.area.clone();
         let bounds = self.pane_bounds.clone();
+        let dimmed = self.area.read(cx).dimmed_panes();
+        let undim = dimmed.clone();
         let measure = canvas(
             move |b, _, _| {
+                undim.borrow_mut().remove(&(wid, pane_id));
                 bounds.borrow_mut().insert((wid, pane_id), b);
             },
             |_, _, _, _| {},
@@ -853,6 +868,9 @@ impl TerminalWindow {
                     .bg(theme.primary.opacity(0.15)),
             )
         });
+        // A pane being dropped onto shows its preview undimmed.
+        let dim = preview.is_none()
+            && is_dimmed(snap.layout.panes().len(), snap.layout.focus() == pane_id);
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -890,6 +908,7 @@ impl TerminalWindow {
                     .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
             )
+            .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
             .into_any_element()
     }
 
@@ -897,7 +916,7 @@ impl TerminalWindow {
         &self,
         pane: PaneId,
         terminal: TerminalId,
-        number: Option<u32>,
+        number: Option<(u32, Launch)>,
         label: String,
         (active, (surface, ink)): (bool, (Hsla, Hsla)),
         theme: &gpui_component::Theme,
@@ -908,7 +927,7 @@ impl TerminalWindow {
         let drag = DragTab {
             terminal,
             label: match number {
-                Some(n) => format!("{n}  {label}").into(),
+                Some((n, _)) => format!("{n}  {label}").into(),
                 None => label.clone().into(),
             },
             grab: Point::default(),
@@ -940,7 +959,13 @@ impl TerminalWindow {
                     a.drop_tab(dragged, target, Some(terminal), acx);
                 });
             })
-            .children(number.map(|n| {
+            .children(number.map(|(_, kind)| {
+                div()
+                    .flex_none()
+                    .pr(space::XS)
+                    .child(kind_icon(terminal, "tab-kind", kind, theme))
+            }))
+            .children(number.map(|(n, _)| {
                 div()
                     .flex_none()
                     .pr(space::XS)
@@ -964,6 +989,34 @@ impl TerminalWindow {
             )
             .into_any_element()
     }
+}
+
+/// How much a pane without the focus is darkened.
+const DIM: f32 = 0.4;
+
+/// A pane is darkened when it shares its window with others and does not have the focus.
+fn is_dimmed(panes: usize, focused: bool) -> bool {
+    panes > 1 && !focused
+}
+
+/// The shade over an unfocused pane. No handlers and no `occlude`: clicks and the wheel go
+/// through to what it covers.
+fn dim_overlay(dimmed: DimmedPanes, key: (WindowId, PaneId)) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .bg(gpui::black().opacity(DIM))
+        .child(
+            canvas(
+                move |_, _, _| {
+                    dimmed.borrow_mut().insert(key);
+                },
+                |_, _, _, _| {},
+            )
+            .size_full(),
+        )
 }
 
 /// The dark surface around a terminal's cells.
@@ -1116,6 +1169,14 @@ impl Render for TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_unfocused_panes_of_a_split_are_darkened() {
+        assert!(!is_dimmed(1, true));
+        assert!(!is_dimmed(1, false), "a single pane never is");
+        assert!(!is_dimmed(2, true));
+        assert!(is_dimmed(2, false));
+    }
 
     #[test]
     fn a_divider_stretches_past_its_limits_and_keeps_the_limit() {

@@ -55,7 +55,7 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
-use crate::session_bar::{Launch, Numbers, start_folder};
+use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
@@ -68,6 +68,9 @@ pub type DropTarget = (WindowId, PaneId, DropZone);
 
 /// Where each pane was last painted, in its window's coordinates.
 pub type PaneBounds = Rc<RefCell<HashMap<(WindowId, PaneId), Bounds<Pixels>>>>;
+
+/// The panes whose last paint was darkened.
+pub type DimmedPanes = Rc<RefCell<HashSet<(WindowId, PaneId)>>>;
 
 /// The window a drag comes from, as far as other windows' positions need it.
 #[derive(Clone, Copy)]
@@ -371,6 +374,7 @@ pub struct TerminalArea {
     starting_for: Vec<(Binding, SessionId)>,
     /// The bar's Claude button is still starting one.
     claude_starting: bool,
+    dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
     card_writes: Writes,
     /// Snapshot pruning ran once for this Workspace.
@@ -624,6 +628,7 @@ impl TerminalArea {
             starting: 0,
             starting_for: Vec::new(),
             claude_starting: false,
+            dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
             pruned: false,
             session_labels: HashMap::new(),
@@ -1957,6 +1962,20 @@ impl TerminalArea {
         &self.numbers
     }
 
+    /// Whether a terminal is Claude or a shell now.
+    pub fn kind(&self, id: TerminalId) -> Launch {
+        let Some(t) = self.service.get(id) else {
+            return Launch::Shell;
+        };
+        let detected = self.headers.get(&id).is_some_and(|h| h.claude);
+        kind_of(t.is_alive(), t.agent_phase(), detected)
+    }
+
+    /// The panes drawn darkened: the unfocused ones of a split.
+    pub fn dimmed_panes(&self) -> DimmedPanes {
+        self.dimmed.clone()
+    }
+
     /// Sessions being started right now.
     pub fn starting(&self) -> usize {
         self.starting
@@ -2120,7 +2139,9 @@ impl TerminalArea {
             return Ok(id.clone());
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        let id = self.start_session_with(window, &settings, binding.clone(), cx)?;
+        // Typed into a shell, as from the bar: the terminal is still usable when Claude exits.
+        let (cwd, shell) = (self.cwd.clone(), Some(default_shell()));
+        let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, cx)?;
         self.starting_for.push((binding, id.clone()));
         Ok(id)
     }
@@ -2154,7 +2175,8 @@ impl TerminalArea {
         let id = SessionId::generate();
         let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
-        let (started, from_bar) = (id.clone(), shell.is_some());
+        let from_bar = shell.is_some() && binding == Binding::Scratch;
+        let started = id.clone();
         self.starting += 1;
         cx.notify();
         cx.spawn(async move |this, cx| {

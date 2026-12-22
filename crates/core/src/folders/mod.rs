@@ -30,9 +30,41 @@ fn is_shell(name: &str) -> bool {
     SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
 }
 
+/// Programs that run Claude Code from a script: the script, not the program, names it.
+const INTERPRETERS: [&str; 6] = ["bash", "bun", "cmd", "dash", "node", "sh"];
+
+/// The file name of a path (either separator) up to its first dot, lower case.
+fn stem(path: &str) -> String {
+    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    file.split('.').next().unwrap_or(file).to_ascii_lowercase()
+}
+
+/// Whether a process is Claude Code, from its name and command line: the native program (also
+/// when the file it runs from is a version number, as on macOS), or a script run by `node` or
+/// a shell (the npm package).
+fn is_claude_process(name: &str, cmd: &[String]) -> bool {
+    let program = cmd.first().map(String::as_str).unwrap_or_default();
+    if stem(name) == "claude" || stem(program) == "claude" {
+        return true;
+    }
+    if !INTERPRETERS.contains(&stem(name).as_str()) {
+        return false;
+    }
+    // The first argument that is not an option (`-x`, or `/c` of cmd.exe).
+    let script = cmd
+        .iter()
+        .skip(1)
+        .find(|a| !(a.starts_with('-') || (a.len() == 2 && a.starts_with('/'))));
+    script.is_some_and(|s| {
+        stem(s) == "claude" || s.replace('\\', "/").contains("/@anthropic-ai/claude-code/")
+    })
+}
+
 /// One process of a terminal's tree, the shell itself first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Proc {
+    pid: u32,
+    claude: bool,
     shell: bool,
     /// Index of the parent within the tree.
     parent: Option<usize>,
@@ -77,24 +109,6 @@ fn folders_of(tree: &[Proc], reported: Option<PathBuf>, powershell: bool) -> Fol
         }
     }
     Folders { current, all }
-}
-
-/// The direct children of `parent`. Reads the process list: call it off the UI thread.
-pub fn child_processes(parent: u32) -> Vec<u32> {
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
-    let parent = Pid::from_u32(parent);
-    let Some(started) = system.process(parent).map(|p| p.start_time()) else {
-        return Vec::new();
-    };
-    system
-        .processes()
-        .iter()
-        .filter(|(_, p)| {
-            p.parent() == Some(parent) && p.thread_kind().is_none() && started <= p.start_time()
-        })
-        .map(|(pid, _)| pid.as_u32())
-        .collect()
 }
 
 /// The processes of one tree, each with its parent's index.
@@ -153,7 +167,9 @@ impl ProcessTable {
             .collect();
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&wanted),
-            ProcessRefreshKind::new().with_cwd(UpdateKind::Always),
+            ProcessRefreshKind::new()
+                .with_cwd(UpdateKind::Always)
+                .with_cmd(UpdateKind::Always),
         );
         let trees = members
             .into_iter()
@@ -162,7 +178,17 @@ impl ProcessTable {
                     .into_iter()
                     .map(|(pid, parent)| {
                         let p = system.process(pid);
+                        let cmd: Vec<String> = p
+                            .map(|p| p.cmd())
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|a| a.to_string_lossy().into_owned())
+                            .collect();
                         Proc {
+                            pid: pid.as_u32(),
+                            claude: p.is_some_and(|p| {
+                                is_claude_process(&p.name().to_string_lossy(), &cmd)
+                            }),
                             shell: p.is_some_and(|p| is_shell(&p.name().to_string_lossy())),
                             parent,
                             cwd: p.and_then(|p| p.cwd()).map(Path::to_path_buf),
@@ -173,6 +199,22 @@ impl ProcessTable {
             })
             .collect();
         Self { trees }
+    }
+
+    /// Whether Claude Code runs in the terminal whose process is `root`, at any depth.
+    pub fn has_claude(&self, root: u32) -> bool {
+        self.trees
+            .get(&root)
+            .is_some_and(|tree| tree.iter().any(|p| p.claude))
+    }
+
+    /// The direct children of `root`.
+    pub fn children(&self, root: u32) -> Vec<u32> {
+        let tree = self.trees.get(&root).map_or(&[][..], Vec::as_slice);
+        tree.iter()
+            .filter(|p| p.parent == Some(0))
+            .map(|p| p.pid)
+            .collect()
     }
 
     /// The folders of the terminal whose shell is `root`. `reported` is the shell's last
@@ -210,10 +252,38 @@ mod tests {
 
     fn proc(shell: bool, parent: Option<usize>, cwd: &str) -> Proc {
         Proc {
+            pid: 0,
+            claude: false,
             shell,
             parent,
             cwd: Some(cwd.into()),
         }
+    }
+
+    #[test]
+    fn claude_is_known_by_its_process_not_by_a_title() {
+        let is = |name: &str, cmd: &[&str]| {
+            let cmd: Vec<String> = cmd.iter().map(|a| (*a).to_owned()).collect();
+            is_claude_process(name, &cmd)
+        };
+        // Native: Windows, Linux, and macOS where the program file is a version number.
+        assert!(is("claude.exe", &[r"C:\Users\a\.local\bin\claude.exe"]));
+        assert!(is("claude", &["claude", "--settings", "x"]));
+        assert!(is("2.1.7", &["claude"]));
+        // The npm package, and a script run by a shell.
+        let cli = r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js";
+        assert!(is("node.exe", &["node", cli]));
+        assert!(is(
+            "node",
+            &["node", "--no-warnings", "/usr/local/bin/claude"]
+        ));
+        assert!(is("sh", &["/bin/sh", "/tmp/x/claude"]));
+        assert!(is("cmd.exe", &["cmd.exe", "/c", r"C:\npm\claude.cmd"]));
+        // Not Claude: a mention of it is not running it.
+        assert!(!is("node", &["node", "server.js", "claude"]));
+        assert!(!is("vim", &["vim", "claude"]));
+        assert!(!is("claude-fake", &["claude-fake"]));
+        assert!(!is("pwsh.exe", &["pwsh.exe", "-NoLogo"]));
     }
 
     #[test]

@@ -79,6 +79,10 @@ pub(super) fn command_line(shell: &str, program: &str, args: &[String]) -> Resul
 /// Follows the shell's child processes to tell whether the typed agent runs.
 #[derive(Debug, Default)]
 pub(super) struct AgentWatch {
+    /// The typed command is Claude Code: once its process was seen, only that process counts
+    /// (a shell's own long-lived helpers, such as `gitstatusd`, do not keep the Session open).
+    claude: bool,
+    claude_seen: bool,
     first_seen: HashMap<u32, Instant>,
     agent: HashSet<u32>,
 }
@@ -91,7 +95,23 @@ pub(super) enum Seen {
 }
 
 impl AgentWatch {
-    pub(super) fn observe(&mut self, children: &[u32], now: Instant) -> Seen {
+    /// `claude`: whether the typed command is Claude Code.
+    pub(super) fn new(claude: bool) -> Self {
+        Self {
+            claude,
+            ..Self::default()
+        }
+    }
+
+    /// `children` of the shell, and whether a Claude Code process is anywhere below it.
+    pub(super) fn observe(&mut self, children: &[u32], running: bool, now: Instant) -> Seen {
+        if self.claude && running {
+            self.claude_seen = true;
+            return Seen::Running;
+        }
+        if self.claude_seen {
+            return Seen::Exited;
+        }
         self.first_seen.retain(|p, _| children.contains(p));
         for &pid in children {
             let since = *self.first_seen.entry(pid).or_insert(now);
@@ -164,11 +184,23 @@ mod tests {
         let at = |s| t + Duration::from_secs(s);
         let mut w = AgentWatch::default();
         // A profile helper that comes and goes is not the agent.
-        assert_eq!(w.observe(&[1], at(0)), Seen::NotYet);
-        assert_eq!(w.observe(&[], at(1)), Seen::NotYet);
-        assert_eq!(w.observe(&[2], at(2)), Seen::NotYet);
-        assert_eq!(w.observe(&[2], at(5)), Seen::Running);
-        assert_eq!(w.observe(&[2, 3], at(6)), Seen::Running);
-        assert_eq!(w.observe(&[3], at(7)), Seen::Exited);
+        assert_eq!(w.observe(&[1], false, at(0)), Seen::NotYet);
+        assert_eq!(w.observe(&[], false, at(1)), Seen::NotYet);
+        assert_eq!(w.observe(&[2], false, at(2)), Seen::NotYet);
+        assert_eq!(w.observe(&[2], false, at(5)), Seen::Running);
+        assert_eq!(w.observe(&[2, 3], false, at(6)), Seen::Running);
+        assert_eq!(w.observe(&[3], false, at(7)), Seen::Exited);
+    }
+
+    #[test]
+    fn a_claude_that_was_seen_is_over_as_soon_as_its_process_is_gone() {
+        let t = Instant::now();
+        let mut w = AgentWatch::new(true);
+        // Seen at once, however short it lives; the shell's helper (7) does not keep it open.
+        assert_eq!(w.observe(&[7, 2], true, t), Seen::Running);
+        assert_eq!(w.observe(&[7], false, t), Seen::Exited);
+        // Another agent goes by the shell's children alone.
+        let mut w = AgentWatch::new(false);
+        assert_eq!(w.observe(&[2], true, t), Seen::NotYet);
     }
 }

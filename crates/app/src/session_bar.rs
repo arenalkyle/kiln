@@ -10,11 +10,11 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, Sizable};
-use kiln_core::terminal::TerminalId;
+use gpui_component::{ActiveTheme, IconName, Sizable};
+use kiln_core::terminal::{AgentPhase, TerminalId};
 use kiln_core::windows::WindowId;
 
-use crate::motion::{busy_after, pulse, wipe_in};
+use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -55,7 +55,7 @@ impl Numbers {
     }
 }
 
-/// What a button of the bar starts.
+/// What a button of the bar starts, and what a terminal is at the moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Launch {
     /// A shell with the agent command typed into it.
@@ -70,6 +70,31 @@ impl Launch {
             Self::Shell => "Shell",
         }
     }
+}
+
+/// What a terminal is right now, however it got there: Claude while Claude Code runs in it
+/// (`detected`, from its process tree) or is being typed into it, else a shell.
+pub fn kind_of(alive: bool, phase: AgentPhase, detected: bool) -> Launch {
+    let typed = matches!(phase, AgentPhase::Starting | AgentPhase::Running);
+    if alive && (detected || typed) {
+        Launch::Claude
+    } else {
+        Launch::Shell
+    }
+}
+
+/// The mark that tells Claude from a shell: a spark in the accent colour, or a prompt in grey.
+pub fn kind_icon(
+    terminal: TerminalId,
+    place: &'static str,
+    kind: Launch,
+    theme: &gpui_component::Theme,
+) -> IconSwap {
+    let (icon, color) = match kind {
+        Launch::Claude => (IconName::Asterisk, theme.primary),
+        Launch::Shell => (IconName::SquareTerminal, theme.muted_foreground),
+    };
+    IconSwap::new(SharedString::from(format!("{place}-{}", terminal.0)), icon).color(color)
 }
 
 /// Where a new Session starts: the focused terminal's folder while it exists, else the
@@ -96,6 +121,16 @@ enum Popover {
     Menu(Launch),
     /// The path is typed: there is no system folder picker.
     Typed(Launch),
+}
+
+/// One numbered button of the bar.
+struct Numbered {
+    number: u32,
+    terminal: TerminalId,
+    focused: bool,
+    exited: bool,
+    kind: Launch,
+    label: String,
 }
 
 pub struct SessionBar {
@@ -279,25 +314,32 @@ impl SessionBar {
         slot.into_any_element()
     }
 
-    fn render_number(
-        &self,
-        number: u32,
-        terminal: TerminalId,
-        focused: bool,
-        exited: bool,
-        label: String,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_number(&self, shown: Numbered, cx: &mut Context<Self>) -> AnyElement {
+        let Numbered {
+            number,
+            terminal,
+            focused,
+            exited,
+            kind,
+            label,
+        } = shown;
         let theme = cx.theme().clone();
         let hover = theme.border;
         let key = format!("bar-number-{number}");
         let drag = DragTab::new(terminal, format!("{number}  {label}").into());
         let count = self.pulses.count(&key);
+        let tip = SharedString::from(format!("{}: {label}", kind.name()));
         hit_box()
             .id(SharedString::from(key.clone()))
             .relative()
             .w_full()
-            .rounded(radius::MD)
+            .flex()
+            .gap(space::XS)
+            // Claude is round, a shell square: told apart without colour too.
+            .map(|d| match kind {
+                Launch::Claude => d.rounded_full(),
+                Launch::Shell => d.rounded(radius::SM),
+            })
             .border_1()
             .border_color(if focused { theme.primary } else { theme.border })
             .bg(if focused {
@@ -311,7 +353,7 @@ impl SessionBar {
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
             .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(label.clone()).build(window, cx)
+                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             // Draggable like a tab: onto a pane, or out of the window.
             .on_drag(drag, DragTab::ghost)
@@ -327,6 +369,7 @@ impl SessionBar {
                 this.area
                     .update(cx, |a, acx| a.show_numbered(id, terminal, acx));
             }))
+            .child(kind_icon(terminal, "bar-kind", kind, &theme))
             .child(number.to_string())
             .children(pulse("bar-pulse-number", count, theme.foreground))
             .into_any_element()
@@ -342,10 +385,16 @@ impl Render for SessionBar {
             .numbers()
             .list()
             .into_iter()
-            .map(|(n, t)| {
-                let exited = area.terminal(t).is_some_and(|h| !h.is_alive());
+            .map(|(number, t)| {
                 let label = area.windows().tab(t).map(|tab| area.tab_label(tab));
-                (n, t, exited, label.unwrap_or_default())
+                Numbered {
+                    number,
+                    terminal: t,
+                    focused: focused == Some(t),
+                    exited: area.terminal(t).is_some_and(|h| !h.is_alive()),
+                    kind: area.kind(t),
+                    label: label.unwrap_or_default(),
+                }
             })
             .collect();
         let mut list = div()
@@ -357,8 +406,8 @@ impl Render for SessionBar {
             .w_full()
             .gap(space::XS)
             .overflow_y_scroll();
-        for (n, t, exited, label) in sessions {
-            list = list.child(self.render_number(n, t, focused == Some(t), exited, label, cx));
+        for shown in sessions {
+            list = list.child(self.render_number(shown, cx));
         }
         if starting > 0 {
             list = list.child(busy_after(
@@ -403,6 +452,22 @@ mod tests {
         assert_eq!(n.get(b), None);
         assert_eq!(n.assign(c), 3);
         assert_eq!(n.list(), [(1, a), (3, c)]);
+    }
+
+    #[test]
+    fn a_terminal_is_claude_only_while_claude_runs_or_is_being_typed() {
+        use AgentPhase::{Exited, Running, Starting};
+        let shell = AgentPhase::None;
+        // `claude` typed into a shell, and gone again.
+        assert_eq!(kind_of(true, shell, false), Launch::Shell);
+        assert_eq!(kind_of(true, shell, true), Launch::Claude);
+        // Started by Kiln: marked at once, a shell when it exits, Claude when typed again.
+        assert_eq!(kind_of(true, Starting, false), Launch::Claude);
+        assert_eq!(kind_of(true, Running, false), Launch::Claude);
+        assert_eq!(kind_of(true, Exited, false), Launch::Shell);
+        assert_eq!(kind_of(true, Exited, true), Launch::Claude);
+        // A dead terminal runs nothing.
+        assert_eq!(kind_of(false, Running, true), Launch::Shell);
     }
 
     #[test]

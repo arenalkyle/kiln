@@ -18,6 +18,17 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &str)] = &[
+    // The Session kinds: a spark for Claude, a prompt in a window for a shell.
+    (
+        "icons/asterisk.svg",
+        icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
+    ),
+    (
+        "icons/square-terminal.svg",
+        icon!(
+            r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#
+        ),
+    ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
     ("icons/minus.svg", icon!(r#"<path d="M5 12h14"/>"#)),
     (

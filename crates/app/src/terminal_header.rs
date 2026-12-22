@@ -30,6 +30,8 @@ pub struct Header {
     pub has_doc: bool,
     /// The Working Doc when it is HTML: it opens rendered, so its source is offered too.
     pub html_doc: Option<PathBuf>,
+    /// Claude Code runs in the terminal, however it was started.
+    pub claude: bool,
 }
 
 /// The branch of each folder asked about, and when.
@@ -74,6 +76,7 @@ impl HeaderJob {
             headers.insert(
                 *id,
                 Header {
+                    claude: terminal.live_pid().is_some_and(|p| table.has_claude(p)),
                     folder,
                     branch,
                     has_doc: doc.is_some(),
