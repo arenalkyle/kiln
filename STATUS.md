@@ -17,8 +17,9 @@ Plan: [docs/PLAN.md](docs/PLAN.md) Â· Phases: [docs/PHASES.md](docs/PHASES.md) Â
 - **Landed on `main` (2026-12-21)**: 9A.1, 9A.2, 9B.1, 9B.2 (design tokens, restyle per docs/UI.md), 10.1, 10.2 (Catch-up brief), 11.1, 12.1 (Playwright MCP off by default), 13.1. CI: Linux runs on three self-hosted WSL runners (label `kiln-linux`, push only, fork PRs stay hosted).
 - **Done locally, not yet through CI**: 11.2 (Script cards, `scripts/` files, generated `kiln-scripts` skill, [ADR-0009](docs/adr/0009-scripts-and-generated-skill.md)); 12.2 (branch `phase-12.2`: "Browser" screencast panel beside a Session's terminal with take-over input; headed fallback, [ADR-0008](docs/adr/0008-session-browser.md)).
 - **Approved by the user**: the 9B.2 and Catch up screenshots; `claude -p` summaries stay on by default (`summary_command = "off"` disables).
-- **In progress**: 11.2 and 12.2 awaiting CI.
-- **Next**: 13.2.
+- **Done locally, not yet through CI (13.2, branch `phase-13.2`)**: [README](README.md) and [user guide](docs/USER_GUIDE.md); Windows console window fixed (`kiln-launcher` shortcuts, hidden-console restart); macOS/Linux desktop launches take the login shell's `PATH`.
+- **In progress**: 11.2, 12.2 and 13.2 awaiting CI.
+- **Next**: nothing planned after Phase 13 (see "Later" in docs/PHASES.md). No LICENSE file (Cargo.toml says `MIT OR Apache-2.0`), no app icon.
 - **UI gaps vs docs/UI.md**: some hit targets under 28 px; Ticket writes, attach result and Session start still on the UI thread; some motion effects missing (GPUI 0.3.0 limits or not done). Catch-up popover never rendered or tested; live `claude -p` call untested.
-- **Watch**: WSL clock steps backwards, which fails Linux tests at random (likely `systemd-timesyncd`); rare `windows` smoke failure (`detach moved the scrolled-up viewport`); installed Windows app opens a console that kills Kiln when closed; GUI apps on macOS/Linux may not find `claude` on PATH. Repo is still public.
+- **Watch**: WSL clock steps backwards, which fails Linux tests at random (likely `systemd-timesyncd`); rare `windows` smoke failure (`detach moved the scrolled-up viewport`); a taskbar pin of the running Windows window (not the Start menu shortcut) starts `kiln-desktop.exe` and can flash a console. Repo is still public.
 - **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).

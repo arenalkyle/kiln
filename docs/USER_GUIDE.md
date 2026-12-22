@@ -1,0 +1,88 @@
+# Kiln user guide
+
+Terms are defined in [GLOSSARY.md](../GLOSSARY.md). The installers and requirements are in the [README](../README.md).
+
+## Workspace and Tickets
+
+A Workspace is a folder of markdown files: `tickets/`, `external/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. The files are the truth; Kiln's index can be rebuilt from them.
+
+The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window. **Open in editor** uses your system's default application.
+
+## Sessions and terminals
+
+- **Start Session** on a Ticket runs the agent in a new terminal. Tick **Use worktree** to give the Ticket its own git worktree.
+- **New Session...** above the terminals takes a Ticket ID, or nothing for a Scratch Session.
+- **New tab** opens a plain shell in the Workspace folder: PowerShell (else `cmd`) on Windows, your login shell elsewhere.
+- Panes split, tabs detach into windows, and layouts can be saved. Closing the main window quits Kiln and ends every terminal.
+
+Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. When a Session seems to work on a different Ticket, a Decision card asks you.
+
+## Cards, diffs, review
+
+- The strip along the window shows what needs you and what is running; click a badge to open its cards.
+- **Diff** shows what a Session or a Ticket changed, from git snapshots, and which files the agent read and ran.
+- **Review** there runs a Reviewer CLI (Codex or Copilot, chosen in Settings) and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
+- With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
+
+## Catch up
+
+**Catch up** lists what happened since you last looked. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
+
+## Scripts
+
+When a Session ends, Kiln looks for long or repeated commands and multi-step lookups in its log and raises at most 3 Script cards per Workspace. A card shows the whole command; **Save Script** appears once it is drawn, and **Dismiss** stops Kiln asking. Nothing is saved without that approval. Commands that look like they hold a secret get no card, but the check is a heuristic: read before you save.
+
+A saved Script is `scripts/<name>.md` in the Workspace. **Kiln never runs it.** Agents learn of Scripts from the generated `.claude/skills/kiln-scripts` skill (Sessions started in the Workspace) and from the Session's Primer. Once you edit that skill file, Kiln stops rewriting it.
+
+From a terminal: `kiln scripts candidates`, and `kiln cards resolve <card> save` (asks to confirm, interactive terminals only).
+
+## Session browser (off by default)
+
+Set `playwright_mcp_command` in `settings.toml`, for example:
+
+```toml
+playwright_mcp_command = "npx @playwright/mcp@latest"
+```
+
+Each Claude Code Session then gets its own headless Chrome, Edge or Chromium (installed already; `KILN_CHROME` names another), which the agent drives through Playwright MCP. The profile is temporary, so it has none of your logins. The **Browser** button on the Session's pane shows the page beside the terminal. It is view only until **Take over**; keys reach the page only while the panel has focus; **Release** hands it back. If no headless browser starts, the browser gets a window of its own and Kiln says so. It closes when the Session's terminal exits.
+
+The browser's debug port is on your machine only but has no password: another program on the machine could drive that browser.
+
+## Settings
+
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, agent command, reviewer and its command and time limit, Done retention, worktree folder, Scratch result cards, external ticket prefixes.
+
+`playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
+
+| OS | Folder |
+| --- | --- |
+| Windows | `%APPDATA%\Kiln\config` |
+| macOS | `~/Library/Application Support/Kiln` |
+| Linux | `~/.config/kiln` |
+
+`KILN_CONFIG_DIR` and `KILN_DATA_DIR` override the Settings and local data folders.
+
+## Keys
+
+| Action | Windows, Linux | macOS |
+| --- | --- | --- |
+| New tab | `Ctrl+Shift+T` | `Cmd+T` |
+| Close tab | `Ctrl+Shift+W` | `Cmd+W` |
+| Close pane | `Ctrl+Shift+Q` | `Cmd+Shift+W` |
+| Split right / down | `Ctrl+Shift+D` / `E` | `Cmd+D` / `Cmd+Shift+D` |
+| Focus pane | `Alt+Shift+arrows` | `Cmd+Alt+arrows` |
+| Next / previous tab | `Ctrl+PageDown` / `PageUp` | `Cmd+Shift+]` / `[` |
+| Paste in terminal | `Ctrl+Shift+V` | `Cmd+V` |
+| Detach / re-dock tab | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
+| Ticket sidebar | `Ctrl+Shift+B` | `Cmd+B` |
+| New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
+| Diff panel | `Ctrl+Shift+G` | `Cmd+Shift+G` |
+
+## The `kiln` command
+
+Inside a Session, `kiln` is on the agent's `PATH`. Elsewhere: the Linux `.deb` installs `/usr/bin/kiln`; on Windows it is `%LOCALAPPDATA%\Programs\Kiln\kiln.exe`; on macOS `/Applications/Kiln.app/Contents/MacOS/kiln`. See [CLI.md](CLI.md).
+
+## Troubleshooting
+
+- **The agent is not found (macOS, Linux).** Opened from Finder or a desktop menu, Kiln asks your login shell (`$SHELL -i -l`, at most 3 seconds) for its `PATH`. If your profile is slow or sets `PATH` some other way, put the agent's full path in the agent command.
+- **A console window flashes (Windows).** The installer's shortcuts start `kiln-launcher.exe`, which opens none. Starting `kiln-desktop.exe` yourself, or from a taskbar pin of the running window, can flash one briefly; pin Kiln from the Start menu instead.

@@ -488,3 +488,21 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 | 3 No leaks | | | |
 | 4 Lifecycle | | | |
 | 5 Cost | | | |
+
+## 13.2 Installed app and first run
+
+1. **Windows, Start menu and desktop shortcuts.** Install, start each way, and from the installer's "Start Kiln": no console window appears, not even a flash. Task Manager shows `kiln-desktop.exe` after the launcher has gone.
+2. **Windows, direct start.** Double-click `kiln-desktop.exe`: a console may flash, then closes; Kiln stays running.
+3. **Windows, no pop-ups.** Start a Session, open a diff, run Review, open Catch up, open an HTML Working Doc, "Open in editor", turn on the Session browser: no console window at any step.
+4. **macOS.** The Gatekeeper steps in README.md work on a freshly downloaded `.dmg`.
+5. **macOS and Linux, desktop launch.** Start from Finder / the app menu with `claude` installed by a shell profile (for example nvm or `~/.local/bin`): Start Session finds it.
+
+### 13.2 Results
+
+| Item | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| 1 Shortcuts | | n/a | n/a |
+| 2 Direct start | | n/a | n/a |
+| 3 No pop-ups | | n/a | n/a |
+| 4 Gatekeeper | n/a | | n/a |
+| 5 PATH | n/a | | |
