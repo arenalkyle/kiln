@@ -1,0 +1,58 @@
+# UI overhaul: decisions
+
+Decided by the user in a grilling session on 2026-12-21. Phases: [PHASES.md](PHASES.md) 14 to 19. Not started. Where this disagrees with [PLAN.md](PLAN.md), the glossary or an ADR, this is newer: 14.1 records it in a new ADR and updates them.
+
+Visual target and motion rules: [UI.md](UI.md). Light and dark follow the OS.
+
+## Sessions
+
+- A Session is any numbered terminal, running Claude or a shell. A Ticket is an optional link.
+- A narrow far-left bar holds two buttons: **Claude** (opens a shell and types `claude`) and **Shell**. No prompts, no Ticket input, no "Use worktree".
+- Numbers 1, 2, 3... count up and are not reused until Kiln restarts. One number is one terminal: clicking it focuses it, or puts it in the current pane if hidden. Closing the terminal removes the number.
+- A new Session starts in the focused terminal's folder, else the Workspace root. Right-click a button: "Choose folder…".
+- Kiln's worktree feature is removed (checkbox, core code, `kiln worktree`, shared-checkout card). A worktree the user's agent makes shows like any other repo path.
+
+## Panes and launch
+
+- No Detach button. Drag to a pane edge to split (grids included), to the middle to tab, dividers to resize, outside the window for a new window, and back to re-dock.
+- Named layouts and layout restore are removed. Terminals and split arrangement are never restored after a full quit.
+- Launch: last Workspace, no terminals, just the two buttons. Remembered: window size, which sidebars are open and their widths, open ticket and file tabs.
+- Header above each terminal, small: Session number, folder, branch. Ticket chip and Working Doc only when Tickets are on.
+
+## Tickets
+
+- Off by default, switched in Settings. Off hides the sidebar, Ticket chips and Ticket cards.
+- On: collapsible sidebar beside the Session bar, grouped Todo, In Progress, Done. Ready and Blocked are badges inside Todo. These are display names; ticket files keep their states.
+
+## Diff sidebar
+
+- Collapsible, on the right. Follows the folders each Session works in (e.g. the agent `cd`s into one), shell Sessions included.
+- One group per repo, files separated by path, untracked files included. Nothing outside a git repo appears.
+- Per repo selector: **Uncommitted** (default), **All** (every listed commit plus uncommitted), or single commits (click, shift-click a range).
+- Commit list: branch commits not on the base. Base is the open PR's base (via `gh`), else the default branch. No PR review comments.
+- No "only since this Session started" filter. Label a repo "shared" when another Session was active in it.
+- `+N −N` on every row. Clicking a file unfolds its changes in place (panel widens), with open-as-tab.
+- **Review** button (second agent, findings become Decision cards) shows only when a reviewer is selected in Settings.
+
+## Files
+
+- Any file (diff row, Working Doc, path in a terminal) opens in a Kiln tab: syntax colour, save, markdown preview, "Open in external editor".
+- Ctrl+P quick-open for the current folder. No file tree, not an IDE.
+
+## Status bar, cards, activity
+
+- Bar keeps Needs you, decisions, info, Tickets awaiting, usage.
+- A chip grows one card panel out of itself, filtered to that chip, in the artifact's card style. Catch-up ("Since you last looked") is a view in it; its separate panel goes. Nothing pops up by itself; new items pulse their chip.
+- A card's Session number focuses that terminal.
+- Script cards and the Browser panel stay, invisible until they have content.
+- Usage: show what Claude Code reports (5h and 7d percentages, or spend-limit percentage), else tokens and estimated cost for today and 7 days, marked as an estimate. Works for Pro, Max, Team and Enterprise with no plan setting.
+- Activity has no section: a small bottom-right feed for the focused Session that fades when idle and expands on click.
+
+## Logo
+
+Dark gray rounded square, red-orange dome kiln with a glowing opening. Draft three SVGs and show all to the user; then Windows, macOS and Linux icons.
+
+## To verify before building on it
+
+- Reading a shell's current folder on Windows, macOS and Linux (17.1).
+- Percentages reach only a statusline script, only for Pro, Max and gateway spend limits, per current docs; none found for Enterprise seats (19.2). The script must keep the user's own statusline working. A `claude` typed by hand may report none.

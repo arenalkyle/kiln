@@ -62,5 +62,29 @@ Each phase splits into two sub-phases (N.1, N.2), each about half a context, one
 - **13.1** Installers for Windows, macOS, Linux via GitHub Actions releases.
 - **13.2** README, first-run polish, user docs.
 
+## Phase 14: Sessions (14 to 19: [UI-OVERHAUL.md](UI-OVERHAUL.md), read it first)
+- **14.1** ADR and glossary for the new Session meaning and the removals. Remove worktrees (with the shared-checkout card) and saved or restored layouts.
+- **14.2** Far-left Session bar: Claude and Shell buttons, numbering, start folder.
+
+## Phase 15: Panes and launch
+- **15.1** Remove Detach. Drag to split, tab, grid, resize, new window and re-dock.
+- **15.2** Launch with no terminals in the last Workspace, remembered window and sidebar state, small terminal header.
+
+## Phase 16: Tickets and look
+- **16.1** Tickets off by default; grouped collapsible sidebar, header chip, Working Doc.
+- **16.2** Restyle to the artifact. Three logo SVGs for the user to pick (stop and ask), then app icons.
+
+## Phase 17: Diff sidebar
+- **17.1** Verify shell folder reading. Track repos per Session; group by repo and path.
+- **17.2** Commit selector, PR base via `gh`, unfold in place, open as tab, Review only with a reviewer.
+
+## Phase 18: Files
+- **18.1** File tabs: syntax colour, save, markdown preview, external editor.
+- **18.2** Open from diff rows, Working Doc and terminal paths; Ctrl+P quick-open.
+
+## Phase 19: Status bar, cards, activity
+- **19.1** One card panel grown from the chip, Catch-up inside it, empty features hidden.
+- **19.2** Usage via statusline with cost fallback; activity feed.
+
 ## Later
 Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

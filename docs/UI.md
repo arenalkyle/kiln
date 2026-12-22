@@ -6,7 +6,7 @@ The names are the user's. The explanations are a working reading of them; the us
 
 ## Visual target
 
-Decided by the user on 2026-12-21: the app should look like the window illustration in the [What Kiln is](https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG) artifact (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, source `project/Main.dc.html`). The current UI does not. Scope and details are not yet planned: a grilling session comes first. The illustration uses sample data and is not a spec of behaviour.
+Decided by the user on 2026-12-21: the app should look like the window illustration in the [What Kiln is](https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG) artifact (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, source `project/Main.dc.html`). The current UI does not. Scope and details: [UI-OVERHAUL.md](UI-OVERHAUL.md). The illustration uses sample data and is not a spec of behaviour.
 
 ## Motion
 
