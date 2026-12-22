@@ -1,6 +1,6 @@
 # Kiln
 
-A lightweight desktop app for agentic work: CLI agents run in Kiln's terminals, each working on one ticket, and Kiln shows what they did and what needs your call.
+A lightweight desktop app for agentic work: CLI agents run in Kiln's terminals and Kiln shows what they did and what needs your call.
 
 ## Work
 
@@ -26,14 +26,14 @@ A ticket that lives in another tracker (e.g. Linear `UX-692`), which Kiln recogn
 _Avoid_: Linear ticket, synced ticket
 
 **Session**:
-One agent run in one terminal, started on one Ticket. Its result may be a diff, an answer, or research for another Session.
+One numbered terminal, running an agent or a plain shell, optionally linked to one Ticket. An agent's result may be a diff, an answer, or research for another Session.
 _Avoid_: Run, chat
 
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
 
 **Scratch session**:
-A Session started without a Ticket, for ad-hoc questions.
+An agent Session with no Ticket, for ad-hoc questions.
 
 **Working Doc**:
 The document a Ticket's agent works from, shown from the header bar; a local file by default, optionally an external link.
