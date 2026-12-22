@@ -536,6 +536,8 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 
 1. **Empty launch.** Quit with terminals open and start again. Pass: the last Workspace, no terminal, an empty pane that says how to start; `Ctrl+Shift+T` (`Cmd+T`) starts a shell without clicking first.
 2. **Window.** Move and resize the window, restart: same size and place. Maximise, restart: maximised, and restoring gives the earlier size. Repeat on a second display, then unplug it and start. Pass: the window opens wholly visible on the remaining display. Check mixed scales on Windows and a second display on macOS; on Wayland only the size returns.
+
+- [ ] **macOS second display.** Place the window off-centre on a second display (try one above or left of the primary, with a different resolution), quit and start. Pass: same display, same place, no offset. Unplug that display and start: wholly visible on the primary. (The fix is from reading GPUI's source; not yet run on a Mac.)
 3. **Sidebars and tabs.** Open both sidebars, set widths, open a File tab and (Tickets on) a Working Doc, restart. Pass: all return. Delete the file behind a tab, restart: that tab is absent.
 4. **Header.** `cd` into another repository and switch branch in PowerShell, cmd, bash and zsh. Pass: folder and branch follow within a few seconds; long paths are shortened and the header stays one line in a narrow split. With Tickets off there is no Ticket or Working Doc.
 5. **Drag with header.** Drag tabs onto the header and the edges. Pass: the drop highlight and splits behave as in 15.1.

@@ -5,7 +5,7 @@ use gpui::{
     App, Bounds, DisplayId, Pixels, PlatformDisplay, Window, WindowBounds, point, px, size,
 };
 use kiln_core::Dirs;
-use kiln_core::ui_state::{Display, WindowState};
+use kiln_core::ui_state::{Coordinates, Display, WindowState};
 use std::rc::Rc;
 
 /// Size of a main window that was never saved.
@@ -41,7 +41,7 @@ pub fn restore(dirs: &Dirs, cx: &App) -> (WindowBounds, Option<DisplayId>) {
             }
         })
         .collect();
-    let (w, index) = saved.fit(&displays);
+    let (w, index) = saved.fit(&displays, Coordinates::native());
     let bounds: Bounds<Pixels> =
         Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height)));
     let bounds = if w.maximized {
