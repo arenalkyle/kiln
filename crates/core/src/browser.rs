@@ -1,4 +1,5 @@
-//! The Session's browser (ADR-0008): an installed Chromium-family browser, headless, with a
+//! The Session's browser (ADR-0008): an installed Chromium-family browser, headless (headed
+//! only if headless does not start), with a
 //! DevTools port on loopback and a throwaway profile, plus the MCP config that points the
 //! agent's Playwright MCP server at it.
 //!
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
+use crate::cdp::Endpoint;
 use crate::error::{Error, Result};
 
 /// Overrides browser discovery with the path of a Chromium-family executable.
@@ -74,10 +76,9 @@ fn candidate_paths() -> Vec<PathBuf> {
 }
 
 /// Port `0` lets the browser pick a free one; it reports it in `DevToolsActivePort`.
-fn browser_args(profile: &Path, no_sandbox: bool) -> Vec<String> {
+fn browser_args(profile: &Path, headed: bool, no_sandbox: bool) -> Vec<String> {
     let mut args = vec![
-        "--headless=new".to_owned(),
-        "--remote-debugging-address=127.0.0.1".into(),
+        "--remote-debugging-address=127.0.0.1".to_owned(),
         "--remote-debugging-port=0".into(),
         format!("--user-data-dir={}", profile.display()),
         "--no-first-run".into(),
@@ -89,6 +90,9 @@ fn browser_args(profile: &Path, no_sandbox: bool) -> Vec<String> {
         "--password-store=basic".into(),
         "--window-size=1280,800".into(),
     ];
+    if !headed {
+        args.push("--headless=new".into());
+    }
     if no_sandbox {
         args.push("--no-sandbox".into());
     }
@@ -96,11 +100,14 @@ fn browser_args(profile: &Path, no_sandbox: bool) -> Vec<String> {
     args
 }
 
-fn parse_active_port(text: &str) -> Option<u16> {
+/// The port and the browser WebSocket path from the `DevToolsActivePort` file.
+fn parse_active_port(text: &str) -> Option<(u16, String)> {
     let mut lines = text.lines();
     let port = lines.next()?.trim().parse().ok().filter(|p| *p != 0)?;
     // The second line (the WebSocket path) marks a completely written file.
-    lines.next()?.starts_with('/').then_some(port)
+    let path = lines.next()?.trim();
+    path.starts_with("/devtools/")
+        .then(|| (port, path.to_owned()))
 }
 
 /// The `--mcp-config` file: a `playwright` server running `words` plus `--cdp-endpoint`. On
@@ -202,18 +209,28 @@ pub struct Browser {
     processes: Mutex<Option<Processes>>,
     dir: PathBuf,
     port: u16,
+    ws_path: String,
+    headed: bool,
 }
 
 impl Browser {
-    /// Launches `exe` headless with its profile under `dir`, which this call creates and the
-    /// Browser owns. Blocks until the debug port is up (call off the UI thread).
-    pub fn launch(exe: &Path, dir: &Path) -> Result<Arc<Self>> {
+    /// [`Browser::launch`] headless; if that brings no debug port, once more with a window.
+    pub fn launch_with_fallback(exe: &Path, dir: &Path) -> Result<Arc<Self>> {
+        Self::launch(exe, dir, false).or_else(|headless| {
+            Self::launch(exe, dir, true)
+                .map_err(|headed| Error::Session(format!("{headless} (with a window: {headed})")))
+        })
+    }
+
+    /// Launches `exe` with its profile under `dir`, which this call creates and the Browser
+    /// owns. Blocks until the debug port is up (call off the UI thread).
+    pub fn launch(exe: &Path, dir: &Path, headed: bool) -> Result<Arc<Self>> {
         let fail = |what: String| Error::Session(format!("browser: {what}"));
         let profile = dir.join("profile");
         std::fs::create_dir_all(&profile).map_err(|e| Error::io("create", &profile, e))?;
         let no_sandbox = std::env::var_os(ENV_NO_SANDBOX).is_some_and(|v| !v.is_empty());
         let mut browser = command(exe)
-            .args(browser_args(&profile, no_sandbox))
+            .args(browser_args(&profile, headed, no_sandbox))
             .stdin(Stdio::null())
             .spawn()
             .map_err(|e| {
@@ -233,15 +250,17 @@ impl Browser {
             processes: Mutex::new(Some(Processes { browser, watchdog })),
             dir: dir.to_path_buf(),
             port: 0,
+            ws_path: String::new(),
+            headed,
         };
         let file = profile.join("DevToolsActivePort");
         let start = Instant::now();
-        this.port = loop {
-            if let Some(port) = std::fs::read_to_string(&file)
+        (this.port, this.ws_path) = loop {
+            if let Some(found) = std::fs::read_to_string(&file)
                 .ok()
                 .and_then(|t| parse_active_port(&t))
             {
-                break port;
+                break found;
             }
             if !this.is_running() {
                 return Err(fail(format!("{} exited at once", exe.display())));
@@ -258,6 +277,19 @@ impl Browser {
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// Where the screencast connects; loopback by construction.
+    pub fn cdp_endpoint(&self) -> Endpoint {
+        Endpoint {
+            port: self.port,
+            path: self.ws_path.clone(),
+        }
+    }
+
+    /// True when headless did not start and the browser has a window of its own.
+    pub fn headed(&self) -> bool {
+        self.headed
     }
 
     pub fn endpoint(&self) -> String {
@@ -373,7 +405,7 @@ mod tests {
 
     #[test]
     fn browser_args_are_headless_loopback_with_a_random_port_and_own_profile() {
-        let args = browser_args(Path::new("p"), false);
+        let args = browser_args(Path::new("p"), false, false);
         for wanted in [
             "--headless=new",
             "--remote-debugging-address=127.0.0.1",
@@ -384,12 +416,29 @@ mod tests {
         }
         assert!(!args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert!(!args.iter().any(|a| a == "--no-sandbox"));
+        let headed = browser_args(Path::new("p"), true, false);
+        assert!(!headed.iter().any(|a| a.starts_with("--headless")));
+        assert!(
+            headed
+                .iter()
+                .any(|a| a == "--remote-debugging-address=127.0.0.1")
+        );
     }
 
     #[test]
     fn active_port_needs_a_complete_file() {
-        assert_eq!(parse_active_port("5123\n/devtools/browser/x"), Some(5123));
-        for bad in ["", "5123", "5123\n", "0\n/x", "x\n/x"] {
+        assert_eq!(
+            parse_active_port("5123\n/devtools/browser/x"),
+            Some((5123, "/devtools/browser/x".to_owned()))
+        );
+        for bad in [
+            "",
+            "5123",
+            "5123\n",
+            "0\n/devtools/x",
+            "x\n/devtools/x",
+            "1\n/x",
+        ] {
             assert_eq!(parse_active_port(bad), None, "{bad:?}");
         }
     }
@@ -460,7 +509,7 @@ mod tests {
         };
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("browser");
-        let browser = Browser::launch(&exe, &dir).unwrap();
+        let browser = Browser::launch(&exe, &dir, false).unwrap();
         assert!(browser.is_running());
         assert!(dir.join("profile").join("DevToolsActivePort").is_file());
         assert!(get(browser.port(), "/json/version").contains("webSocketDebuggerUrl"));
@@ -487,7 +536,8 @@ mod tests {
         let dir = tmp.path().join("browser");
         let exe = std::env::current_exe().unwrap();
         // The test binary rejects the browser's flags and exits.
-        assert!(Browser::launch(&exe, &dir).is_err());
+        assert!(Browser::launch(&exe, &dir, false).is_err());
+        assert!(Browser::launch_with_fallback(&exe, &dir).is_err());
         assert!(!dir.exists());
     }
 }

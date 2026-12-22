@@ -6,6 +6,7 @@ pub mod attention;
 pub mod browser;
 pub mod cards;
 pub mod catchup;
+pub mod cdp;
 pub mod dirs;
 pub mod drift;
 pub mod error;

@@ -25,6 +25,10 @@ pulldown-cmark = { version = "0.13", default-features = false }
 sha2 = "0.11"
 gethostname = "1.1"
 yaml-rust2 = "0.13.2"
+# CDP is WebSocket-only (12.2 screencast); client and the test fake, no TLS (loopback).
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Screencast frames arrive as base64; already in the dependency tree.
+base64 = "0.22"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -199,7 +199,8 @@ fn start_browser(dirs: &Dirs, id: &SessionId, mcp: &[String]) -> Result<(Arc<Bro
     let exe = browser::find_browser().ok_or_else(|| {
         Error::Session("browser: no Chrome, Edge or Chromium found (set KILN_CHROME)".into())
     })?;
-    let browser = Browser::launch(&exe, &dirs.data_dir().join("browser").join(id.as_str()))?;
+    let browser =
+        Browser::launch_with_fallback(&exe, &dirs.data_dir().join("browser").join(id.as_str()))?;
     let config = browser.write_mcp_config(mcp)?;
     Ok((browser, config))
 }
