@@ -33,7 +33,7 @@ actions!(kiln, [OpenSettings]);
 /// The window is written this long after it last moved or was resized.
 const WINDOW_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 /// Room a divider stretches into past its least or greatest width.
-const DIVIDER_STRETCH: f32 = 96.0;
+pub(crate) const DIVIDER_STRETCH: f32 = 96.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScreenKind {

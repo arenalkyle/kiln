@@ -245,3 +245,43 @@ fn an_installed_browser_streams_a_frame() {
         matches!(cast.status(), Status::Ended(_))
     });
 }
+
+#[test]
+fn blank_and_new_tab_pages_are_not_content() {
+    for url in [
+        "",
+        "about:blank",
+        "about:newtab",
+        "chrome://newtab/",
+        "chrome://new-tab-page/",
+        "edge://newtab/",
+        "devtools://devtools/x",
+    ] {
+        assert!(!is_content(url), "{url}");
+    }
+    for url in [
+        "http://localhost:3000/",
+        "https://a/",
+        "file:///x.html",
+        "data:text/html,x",
+    ] {
+        assert!(is_content(url), "{url}");
+    }
+}
+
+#[test]
+fn a_page_watch_reports_content_coming_and_going() {
+    let fake = FakeBrowser::start().unwrap();
+    let watch = PageWatch::connect(fake.endpoint.clone());
+    let changes = watch.changes();
+    let next = || changes.recv_timeout(Duration::from_secs(10)).unwrap();
+    fake.until("Target.setDiscoverTargets").unwrap();
+    fake.open_page("a", "about:blank");
+    fake.open_page("b", "http://b/");
+    assert!(next());
+    fake.open_page("c", "http://c/");
+    fake.close_page("b");
+    fake.close_page("c");
+    assert!(!next());
+    assert!(changes.is_empty());
+}

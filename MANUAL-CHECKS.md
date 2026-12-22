@@ -464,7 +464,7 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 
 ## 12.2 Screencast panel
 
-Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and click "Browser" at the right of its tab bar.
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click "Browser" at the right of its tab bar (no button before a page is open).
 
 1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
 2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
@@ -530,7 +530,9 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 3. **Out and back.** Drag a streaming, scrolled-up terminal tab outside the window. Pass: a new window opens near the pointer, the text does not move and the program keeps running. Drag it back onto an edge of the main window. Pass: the highlight shows in the main window, it splits there, and the empty window closes.
 4. **File tabs.** Repeat 1 to 3 with a File, document and diff tab; unsaved edits survive the moves.
 5. **Cancel.** Release a tab over the sidebar or the Session bar. Pass: nothing changes and no highlight stays.
-6. **Displays.** With two displays at different scales (Windows) and on macOS and X11, repeat 3 across displays. On Wayland, pass: release outside opens a new window; closing it re-docks.
+6. **Displays.** With two displays at different scales (Windows) and on macOS and X11, repeat 3 across displays. On Wayland, pass: release outside opens a new window; closing it re-docks. Dragging back into another window is not possible there (GPUI 0.3.0 gives no window positions and only drags files between windows).
+7. **Numbers and lone window.** Drag a Session number onto a pane edge: it splits there. Drag the only tab of a detached window to an empty part of the desktop: the window moves there, same size, program still running (not on Wayland).
+8. **Divider limits.** Drag a divider far past either end. Pass: it stretches a little with resistance and springs back on release.
 
 ## 15.2 Launch and terminal header
 
