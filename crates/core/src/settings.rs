@@ -75,6 +75,10 @@ pub struct Settings {
     pub external_prefixes: Vec<ExternalPrefix>,
     /// Raise a result Info card when a Scratch Session ends (off by default).
     pub scratch_result_cards: bool,
+    /// Desktop notifications when a Claude Session needs the user (on by default).
+    pub notifications: bool,
+    /// Also when a Claude Session finishes its turn; only while `notifications` is on.
+    pub notify_when_finished: bool,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -96,6 +100,8 @@ impl Default for Settings {
             done_retention_days: 30,
             external_prefixes: Vec::new(),
             scratch_result_cards: false,
+            notifications: true,
+            notify_when_finished: true,
             extra: toml::Table::new(),
         }
     }
@@ -189,6 +195,21 @@ mod tests {
         s.tickets_enabled = true;
         s.save(&path).unwrap();
         assert!(Settings::load(&path).unwrap().tickets_enabled);
+    }
+
+    #[test]
+    fn notifications_are_on_until_switched_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        // A file written before the keys existed.
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(s.notifications && s.notify_when_finished);
+        s.notifications = false;
+        s.notify_when_finished = false;
+        s.save(&path).unwrap();
+        let again = Settings::load(&path).unwrap();
+        assert!(!again.notifications && !again.notify_when_finished);
     }
 
     #[test]

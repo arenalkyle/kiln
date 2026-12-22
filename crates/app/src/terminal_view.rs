@@ -151,7 +151,7 @@ impl TerminalView {
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let state = (self.handle.title(), self.handle.exit_status());
-        if state != self.reported {
+        if state != self.reported || self.handle.has_signals() {
             self.reported = state;
             cx.emit(TerminalChanged);
         }

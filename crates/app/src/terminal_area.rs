@@ -55,6 +55,7 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
+use crate::notifications::Notifications;
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
@@ -401,6 +402,9 @@ pub struct TerminalArea {
     /// A poll has come in, so what the chips hold is real.
     polled: bool,
     notice: Option<String>,
+    pub(crate) notifications: Notifications,
+    /// Where a clicked notification reports its terminal.
+    clicked: flume::Sender<TerminalId>,
     /// OS windows of detached windows (the main one is owned by the app root).
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
@@ -598,6 +602,15 @@ impl TerminalArea {
     ) -> Self {
         let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
+        let (clicked, clicks) = flume::unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Ok(id) = clicks.recv_async().await {
+                if this.update(cx, |a, acx| a.open_clicked(id, acx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let quit = cx.on_app_quit(|this: &mut Self, cx| {
             this.keep_unsaved(cx);
             this.card_writes.drain(QUIT_LIMIT);
@@ -645,6 +658,8 @@ impl TerminalArea {
             delivery_verdicts: HashMap::new(),
             delivery_pump: deliver::Pump::default(),
             notice: None,
+            notifications: Notifications::default(),
+            clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
             open_at: HashMap::new(),
@@ -767,6 +782,7 @@ impl TerminalArea {
         let Some(result) = result else { return };
         let tickets = self.tickets_enabled();
         let cards = visible_cards(result.cards, tickets);
+        let attention_before = self.attention.clone();
         let mut changed = cards != self.cards;
         self.cards = cards;
         if result.sessions != self.sessions {
@@ -785,6 +801,9 @@ impl TerminalArea {
         };
         changed |= result.attention != self.attention || usage != self.usage;
         self.attention = result.attention;
+        self.session_signals(&attention_before, cx);
+        let cards = self.cards.clone();
+        self.decision_signals(&cards, cx);
         self.usage = result.usage;
         changed |= result.titles != self.titles;
         self.titles = result.titles;
@@ -1089,6 +1108,21 @@ impl TerminalArea {
         if let (Some(view), Some(line)) = (view.cloned(), target.line) {
             view.update(cx, |v, cx| v.goto(line, target.column.unwrap_or(1), cx));
         }
+    }
+
+    /// A clicked notification: its terminal, in front. Nothing when it was closed meanwhile.
+    fn open_clicked(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if let Some(window) = self.windows.window_of(id) {
+            self.show_numbered(window, id, cx);
+        }
+    }
+
+    pub(crate) fn attention(&self) -> &HashMap<String, SessionAttention> {
+        &self.attention
+    }
+
+    pub(crate) fn clicked(&self) -> &flume::Sender<TerminalId> {
+        &self.clicked
     }
 
     /// Brings the window holding `id` to the front.
@@ -1684,6 +1718,7 @@ impl TerminalArea {
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));
         let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
+            this.terminal_signals(id, cx);
             this.stop_browser_of_ended(id, cx);
             cx.notify();
         });
@@ -1697,6 +1732,7 @@ impl TerminalArea {
 
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.notifications.forget(id);
         self.numbers.remove(id);
         self.headers.remove(&id);
         self.docs.remove(&id);
@@ -1786,6 +1822,7 @@ impl TerminalArea {
     /// window. Terminals are never killed.
     pub fn window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         self.handles.remove(&id);
+        self.set_window_active(id, false);
         self.recent.retain(|w| *w != id);
         self.pane_bounds.borrow_mut().retain(|k, _| k.0 != id);
         let moved = self.windows.close_window(id);
@@ -2075,7 +2112,10 @@ impl TerminalArea {
             return true;
         }
         let view = cx.new(|cx| TerminalView::new(handle, cx));
-        let sub = cx.subscribe(&view, |_, _, _: &TerminalChanged, cx| cx.notify());
+        let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
+            this.terminal_signals(terminal, cx);
+            cx.notify();
+        });
         self.views.insert(terminal, view);
         self.subs.insert(terminal, sub);
         let spec = TabSpec {

@@ -1,0 +1,174 @@
+//! Which terminal wants the user, and whether to say so: feeds what each terminal signals, the
+//! hook events of Kiln's own Sessions and new Decision cards through [`kiln_core::notify`].
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use gpui::Context;
+use kiln_core::attention::SessionAttention;
+use kiln_core::cards::{Card, CardKind};
+use kiln_core::notify::{Gate, Reason, hook_signals, message};
+use kiln_core::session::SessionState;
+use kiln_core::terminal::{Signal, TerminalId};
+use kiln_core::time::OffsetDateTime;
+use kiln_core::windows::WindowId;
+
+use crate::notifier::{Desktop, Notice};
+use crate::session_bar::Launch;
+use crate::terminal_area::TerminalArea;
+
+/// What [`TerminalArea`] keeps for this.
+#[derive(Default)]
+pub struct Notifications {
+    gates: HashMap<TerminalId, Gate>,
+    /// The Kiln window that has the keyboard; `None` while another program has it.
+    active: Option<WindowId>,
+    /// Open Decision cards already seen; `None` before the first read, whose cards are old.
+    decisions: Option<HashSet<String>>,
+}
+
+impl Notifications {
+    pub fn forget(&mut self, id: TerminalId) {
+        self.gates.remove(&id);
+    }
+}
+
+/// When the user last typed into a terminal, on the monotonic clock.
+fn instant_of(at: OffsetDateTime) -> Option<Instant> {
+    let ago = std::time::Duration::try_from(OffsetDateTime::now_utc() - at).unwrap_or_default();
+    Instant::now().checked_sub(ago)
+}
+
+impl TerminalArea {
+    /// A Kiln window got or lost the keyboard.
+    pub fn set_window_active(&mut self, window: WindowId, active: bool) {
+        if active {
+            self.notifications.active = Some(window);
+        } else if self.notifications.active == Some(window) {
+            self.notifications.active = None;
+        }
+    }
+
+    /// Whether the user has `id` in front of them: the focused pane's tab of the active window.
+    fn looking_at(&self, id: TerminalId) -> bool {
+        self.notifications
+            .active
+            .is_some_and(|w| self.active_terminal(w) == Some(id))
+    }
+
+    /// Takes what terminal `id` signalled since the last call.
+    pub fn terminal_signals(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        let Some(t) = self.service().get(id) else {
+            return;
+        };
+        for signal in t.take_signals() {
+            // Only Claude's bells: a shell rings on a failed completion. None from a program
+            // that reports its status, which would say the same twice.
+            if signal == Signal::Bell && (t.reports_status() || self.kind(id) != Launch::Claude) {
+                continue;
+            }
+            self.signal(id, signal, cx);
+        }
+    }
+
+    fn signal(&mut self, id: TerminalId, signal: Signal, cx: &mut Context<Self>) {
+        let looking = self.looking_at(id);
+        let typed = self
+            .service()
+            .get(id)
+            .and_then(|t| t.text_inputs().last().and_then(|i| instant_of(i.at)));
+        let gate = self.notifications.gates.entry(id).or_default();
+        let Some(reason) = Reason::of(signal) else {
+            gate.busy();
+            return;
+        };
+        if gate.attention(reason, looking, typed, Instant::now()) {
+            self.notify_user(id, reason, cx);
+        }
+    }
+
+    /// The hook events of Kiln's own Sessions, after a poll; `before` is the previous one.
+    pub fn session_signals(
+        &mut self,
+        before: &HashMap<String, SessionAttention>,
+        cx: &mut Context<Self>,
+    ) {
+        let none = SessionAttention::default();
+        let mut due = Vec::new();
+        for s in self.sessions() {
+            // An ended Session's last event is its exit, not a finished turn.
+            if s.state == SessionState::Ended {
+                continue;
+            }
+            let Some(now) = self.attention().get(&s.id) else {
+                continue;
+            };
+            let signal = hook_signals(before.get(&s.id).unwrap_or(&none), now);
+            if let (Some(signal), Some((_, id))) = (signal, self.session_terminal(&s.id)) {
+                due.push((id, signal));
+            }
+        }
+        for (id, signal) in due {
+            // A status report is prompter and already came.
+            if !self.service().get(id).is_some_and(|t| t.reports_status()) {
+                self.signal(id, signal, cx);
+            }
+        }
+    }
+
+    /// Decision cards raised since the last poll.
+    pub fn decision_signals(&mut self, cards: &[Card], cx: &mut Context<Self>) {
+        let open: Vec<&Card> = cards
+            .iter()
+            .filter(|c| c.is_open() && c.kind == CardKind::Decision)
+            .collect();
+        let ids = open.iter().map(|c| c.id.clone()).collect();
+        let Some(seen) = self.notifications.decisions.replace(ids) else {
+            return;
+        };
+        let due: Vec<TerminalId> = open
+            .iter()
+            .filter(|c| !seen.contains(&c.id))
+            .filter_map(|c| {
+                let session = c.session.as_ref()?.to_string();
+                Some(self.session_terminal(&session)?.1)
+            })
+            .collect();
+        for id in due {
+            if !self.looking_at(id) {
+                self.notify_user(id, Reason::Decision, cx);
+            }
+        }
+    }
+
+    fn notify_user(&mut self, id: TerminalId, reason: Reason, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        if !settings.notifications || (reason.is_finish() && !settings.notify_when_finished) {
+            return;
+        }
+        let Some(number) = self
+            .numbers()
+            .list()
+            .into_iter()
+            .find_map(|(n, t)| (t == id).then_some(n))
+        else {
+            return;
+        };
+        let folder = self
+            .header(id)
+            .and_then(|h| h.folder.clone())
+            .unwrap_or_else(|| self.cwd().to_path_buf());
+        let folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
+        let (title, body) = message(reason, number, folder.as_deref());
+        if let Some(desktop) = cx.try_global::<Desktop>() {
+            let notice = Notice {
+                terminal: id,
+                title,
+                body,
+            };
+            desktop.0.clone().show(notice, self.clicked().clone());
+        }
+    }
+}

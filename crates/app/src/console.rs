@@ -49,6 +49,18 @@ pub fn leave_own_console(args: &[String]) {
     }
 }
 
+/// Puts this process under the identity of the installer's Start menu shortcut, so that its
+/// taskbar button, pins and notifications are Kiln's.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn adopt_app_id(id: &str) {
+    let wide: Vec<u16> = id.encode_utf16().chain([0]).collect();
+    // SAFETY: a NUL-terminated UTF-16 string that outlives the call, which copies it.
+    unsafe {
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide.as_ptr());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

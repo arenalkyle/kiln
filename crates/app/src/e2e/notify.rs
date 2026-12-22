@@ -1,0 +1,296 @@
+//! Desktop notifications through the real app with a fake notifier: what real terminals print,
+//! hook events and Decision cards in, notices out. Nothing is ever shown on screen.
+
+use std::sync::{Arc, Mutex};
+
+use gpui::Entity;
+use kiln_core::Settings;
+use kiln_core::cards::{Card, CardKind, CardStore};
+use kiln_core::events::append_line;
+use kiln_core::terminal::{AgentPhase, TerminalHandle, TerminalId};
+use kiln_core::windows::MAIN_WINDOW;
+
+use super::Harness;
+use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_kind};
+use crate::notifier::{Desktop, Notice, Notifier};
+use crate::session_bar::Launch;
+use crate::terminal_area::TerminalArea;
+
+#[derive(Default)]
+struct Fake {
+    shown: Mutex<Vec<Notice>>,
+    clicked: Mutex<Option<flume::Sender<TerminalId>>>,
+}
+
+impl Notifier for Fake {
+    fn show(&self, notice: Notice, clicked: flume::Sender<TerminalId>) {
+        self.shown.lock().expect("notices").push(notice);
+        *self.clicked.lock().expect("sender") = Some(clicked);
+    }
+}
+
+impl Fake {
+    fn bodies(&self) -> Vec<String> {
+        let shown = self.shown.lock().expect("notices");
+        shown.iter().map(|n| n.body.clone()).collect()
+    }
+}
+
+const PERMISSION: &str = "Claude needs your permission.";
+const FINISHED: &str = "Claude finished its turn.";
+
+struct Setup {
+    h: Harness,
+    area: Entity<TerminalArea>,
+    fake: Arc<Fake>,
+}
+
+fn setup(name: &str) -> Setup {
+    let mut h = Harness::new(name);
+    h.open_workspace();
+    let fake = Arc::new(Fake::default());
+    let desktop = Desktop(fake.clone());
+    h.cx.update(|cx| cx.set_global(desktop));
+    let area = area(&mut h);
+    Setup { h, area, fake }
+}
+
+impl Setup {
+    fn new_tab(&mut self) -> (TerminalId, TerminalHandle) {
+        let area = self.area.clone();
+        self.h
+            .cx
+            .update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+        self.h.settle();
+        active(&mut self.h, &area)
+    }
+
+    fn set_active(&mut self, active: bool) {
+        let area = self.area.clone();
+        self.h
+            .cx
+            .update(|cx| area.update(cx, |a, _| a.set_window_active(MAIN_WINDOW, active)));
+    }
+
+    /// Has the shell in `t` print the escape sequences `parts` (`\\u{1}` is ESC, `\\u{2}` is BEL), then
+    /// waits until the app has read them.
+    fn print(&mut self, t: &TerminalHandle, parts: &[&str]) {
+        static MARK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = MARK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut line = String::new();
+        for part in parts {
+            line.push_str(&if cfg!(windows) {
+                let text = part
+                    .replace('\u{1}', "$([char]27)")
+                    .replace('\u{2}', "$([char]7)");
+                format!("[Console]::Write(\"{text}\"); Start-Sleep -Milliseconds 100; ")
+            } else {
+                let text = part.replace('\u{1}', "\\033").replace('\u{2}', "\\007");
+                format!("printf '{text}'; sleep 0.1; ")
+            });
+        }
+        // The answer differs from the typed line in every shell.
+        line.push_str(&if cfg!(windows) {
+            format!("\"mark-$(1000+{n})\"\r")
+        } else {
+            format!("echo mark-$((1000+{n}))\r")
+        });
+        t.write(line.as_bytes());
+        let mark = format!("mark-{}", 1000 + n);
+        self.h.wait_for(&mark, |_| {
+            t.with_model(|m| m.has_line_anywhere(&mark)) && !t.has_signals()
+        });
+    }
+}
+
+/// `OSC 7501` with `body`, in the notation of [`Setup::print`].
+fn report(body: &str) -> String {
+    format!("\u{1}]7501;{body}\u{2}")
+}
+
+#[test]
+fn status_reports_notify_once_per_transition_and_only_when_not_looking() {
+    let mut s = setup("notify-status");
+    let (first, t) = s.new_tab();
+    let working = report("state=working");
+    let blocked = report("state=blocked:kind=permission");
+    let done = report("state=done");
+
+    s.print(&t, &[&working, &blocked, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+    let title = s.fake.shown.lock().expect("notices")[0].title.clone();
+    assert_eq!(title, "Session 1 \u{b7} ws");
+
+    s.print(&t, &[&working, &done]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+
+    // In front of the user: nothing.
+    s.set_active(true);
+    s.print(&t, &[&working, &blocked, &working, &done]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+
+    // Another terminal has the focus.
+    let (second, _) = s.new_tab();
+    assert_ne!(first, second);
+    s.print(&t, &[&working, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED, PERMISSION]);
+
+    // A click on it brings its terminal in front.
+    let clicked = s.fake.clicked.lock().expect("sender").clone();
+    clicked.expect("sender").send(first).expect("area listens");
+    let area = s.area.clone();
+    s.h.wait_for("the clicked terminal", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW)) == Some(first)
+    });
+}
+
+#[test]
+fn the_settings_switches_silence_notifications() {
+    let mut s = setup("notify-settings");
+    let (_, t) = s.new_tab();
+    let save = |s: &mut Setup, on: bool, finished: bool| {
+        let view = s.h.view.clone();
+        s.h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+        let settings =
+            s.h.view
+                .read_with(&s.h.cx, |v, _| v.settings_view().cloned())
+                .expect("settings view");
+        s.h.cx.update(|cx| {
+            settings.update(cx, |v, cx| {
+                v.set_notifications(on, finished, cx);
+                v.save(cx);
+            });
+        });
+        s.h.settle();
+    };
+    let working = report("state=working");
+    let blocked = report("state=blocked:kind=permission");
+    let done = report("state=done");
+
+    save(&mut s, true, false);
+    s.print(&t, &[&working, &done]);
+    assert_eq!(s.fake.bodies(), [] as [&str; 0], "finished is switched off");
+    s.print(&t, &[&working, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+
+    save(&mut s, false, true);
+    s.print(&t, &[&working, &done, &working, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+    let stored = Settings::load_from(&s.h.dirs).expect("settings");
+    assert!(!stored.notifications && stored.notify_when_finished);
+}
+
+#[test]
+fn a_shell_that_rings_is_not_claude() {
+    let mut s = setup("notify-bell-shell");
+    let (_, t) = s.new_tab();
+    s.print(&t, &["\u{2}", "\u{1}]9;hello\u{2}"]);
+    assert_eq!(s.fake.bodies(), [] as [&str; 0]);
+}
+
+/// A `claude` typed into a shell has no hooks; its bell still counts.
+#[test]
+fn a_typed_claude_that_rings_notifies_once() {
+    let mut s = setup("notify-bell-claude");
+    let fake = fake_claude(&s.h);
+    let (id, t) = s.new_tab();
+    let path = fake.display();
+    t.write(
+        if cfg!(windows) {
+            format!("& '{path}'\r")
+        } else {
+            format!("'{path}'\r")
+        }
+        .as_bytes(),
+    );
+    let area = s.area.clone();
+    wait_kind(&mut s.h, &area, id, Launch::Claude);
+    // The stand-in rings for each line it is given (`cmd.exe` echoes the BEL).
+    let ring: &[u8] = if cfg!(windows) {
+        b"echo \x07\r"
+    } else {
+        b"ring\r"
+    };
+    t.write(ring);
+    s.h.wait_for("the notice", |_| !s.fake.bodies().is_empty());
+    let before = t.generation();
+    t.write(ring);
+    s.h.wait_for("the second ring", |_| {
+        t.generation() > before && !t.has_signals()
+    });
+    assert_eq!(s.fake.bodies(), ["Claude wants your attention."]);
+}
+
+/// Kiln's own Session with a stand-in `claude`: its hook events, its bell and a Decision card.
+#[test]
+fn a_session_notifies_from_its_hook_events_and_decision_cards() {
+    hook_beside_this_test();
+    let mut s = setup("notify-session");
+    let fake = fake_claude(&s.h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        playwright_mcp_command: String::new(),
+        ..Settings::load_from(&s.h.dirs).expect("settings")
+    };
+    let ws = kiln_core::Workspace::open(s.h.root.join("ws")).expect("Workspace");
+    let area = s.area.clone();
+    let context = ws.clone();
+    s.h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_context(context, settings);
+            a.start(MAIN_WINDOW, Launch::Claude, None, cx);
+        });
+    });
+    s.h.wait_for("the Session", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.active_terminal(MAIN_WINDOW).is_some() && !a.sessions().is_empty()
+        })
+    });
+    let (id, t) = active(&mut s.h, &area);
+    s.h.wait_for("the agent's process", |_| {
+        t.agent_phase() == AgentPhase::Running
+    });
+    wait_kind(&mut s.h, &area, id, Launch::Claude);
+    let session = area.read_with(&s.h.cx, |a, _| a.sessions()[0].clone());
+    let log = s.h.dirs.events_dir().join(format!("{}.jsonl", session.id));
+    let hook = |payload: &str| {
+        let now = kiln_core::time::OffsetDateTime::now_utc()
+            .format(&kiln_core::time::format_description::well_known::Rfc3339)
+            .expect("time");
+        let line = format!(
+            r#"{{"v":1,"ts":"{now}","session":"{}","payload":{payload}}}"#,
+            session.id
+        );
+        append_line(&log, &format!("{line}\n")).expect("event log");
+    };
+
+    hook(r#"{"hook_event_name":"UserPromptSubmit","prompt":"secret words"}"#);
+    hook(
+        r#"{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}"#,
+    );
+    s.h.wait_for("the permission notice", |_| !s.fake.bodies().is_empty());
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+
+    hook(r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#);
+    hook(r#"{"hook_event_name":"Stop"}"#);
+    s.h.wait_for("the finished notice", |_| s.fake.bodies().len() > 1);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+
+    let mut card = Card::new(
+        CardKind::Decision,
+        "secret title",
+        kiln_core::session::workspace_key_of(&ws),
+    );
+    card.session = Some(kiln_core::session::SessionId::parse(&session.id).expect("session ID"));
+    CardStore::new(s.h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    s.h.wait_for("the decision notice", |_| s.fake.bodies().len() > 2);
+    assert_eq!(s.fake.bodies()[2], "Claude has a decision for you.");
+    let shown = s.fake.shown.lock().expect("notices").clone();
+    assert!(
+        shown
+            .iter()
+            .all(|n| n.terminal == id && !n.title.contains("secret") && !n.body.contains("secret"))
+    );
+}

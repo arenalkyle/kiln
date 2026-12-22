@@ -30,12 +30,21 @@ Source: "{#BinDir}\kiln-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\conpty\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
+; The icon on a notification.
+Source: "..\..\assets\icons\hicolor\128x128\apps\kiln.png"; DestDir: "{app}"; Flags: ignoreversion
 ; Licences of the fonts built into kiln-desktop.
 Source: "..\..\assets\fonts\*.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Kiln"; Filename: "{app}\kiln-launcher.exe"
-Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln-launcher.exe"; Tasks: desktopicon
+; The AppUserModelID is what Windows files Kiln's notifications (and its taskbar button) under;
+; kiln-desktop uses the same one.
+Name: "{group}\Kiln"; Filename: "{app}\kiln-launcher.exe"; AppUserModelID: "dev.kiln.app"
+Name: "{autodesktop}\Kiln"; Filename: "{app}\kiln-launcher.exe"; Tasks: desktopicon; AppUserModelID: "dev.kiln.app"
+
+[Registry]
+; Names that ID for toasts from a program that is not a packaged app.
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\dev.kiln.app"; ValueType: string; ValueName: "DisplayName"; ValueData: "Kiln"; Flags: uninsdeletekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\dev.kiln.app"; ValueType: string; ValueName: "IconUri"; ValueData: "{app}\kiln.png"
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked

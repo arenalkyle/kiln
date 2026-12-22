@@ -18,6 +18,8 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
 | `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
+| `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
+| `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
 
 ## Workspace layout
 

@@ -22,6 +22,15 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. Its statusline setting goes through Kiln too, to read the usage Claude Code reports; your own statusline command still runs and looks as before. When a Session seems to work on a different Ticket, a Decision card asks you.
 
+## Notifications
+
+Kiln shows a desktop notification when a Claude Session you are not looking at (no Kiln window active, or another pane or tab focused) needs you: a permission prompt, a question, an error, a new Decision card, or a finished turn. It names the Session's number and folder, never your prompt or files. Each change is reported once. Settings has two switches: all notifications, and finished turns.
+
+- This works for `claude` you type into a shell too, from Claude Code 2.1.295: it asks the terminal whether it reads status reports (OSC 7501) and Kiln answers. An older Claude Code notifies from a Session started with Kiln (through its hooks). Typed by hand, it notifies only if it rings the bell: set `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`.
+- Claude Code inside tmux or over SSH may not get its status to Kiln.
+- Clicking the notification shows that Session on Windows and Linux. On macOS it brings Kiln forward only.
+- Windows shows them only for the installed app (the installer registers Kiln as their sender); a build run from the source tree shows none unless an installed Kiln is present. Check Windows notification settings and Focus assist if none appear. Linux needs a notification service (every common desktop has one).
+
 ## Cards, diffs, review
 
 - The strip along the bottom of the window has a chip for what needs you, open decisions and info cards, Tickets awaiting you, and usage; it is absent while there is nothing to show. Click a chip and its panel unfolds above it; **Session N** on a card goes to that terminal. A chip pulses when something new arrives; nothing opens by itself.
@@ -67,7 +76,7 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, external ticket prefixes.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 

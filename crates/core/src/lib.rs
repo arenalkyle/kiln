@@ -17,6 +17,7 @@ pub mod gitinfo;
 pub mod index;
 pub mod layout;
 pub mod md;
+pub mod notify;
 pub mod pathref;
 pub mod primer;
 pub mod proc;

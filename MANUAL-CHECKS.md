@@ -552,3 +552,14 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 - [ ] **Percentages.** On a Pro or Max plan, after the first answer the usage chip reads `5h N% - 7d N%`, matching `/usage`; `kiln usage` prints the same first line.
 - [ ] **Estimate.** Without plan limits (API key, or before any report) the chip reads today and 7d tokens with `~$` amounts and `est.`.
 - [ ] **Activity feed.** While Claude works, the feed sits at the bottom right, fades after a few seconds idle, grows on click, and follows the focused terminal. A shell Session shows none.
+
+## Notifications
+
+Needs the installed app (on Windows the installer registers the sender) and a signed-in Claude Code 2.1.295 or later.
+
+- [ ] **Needs you.** Start Claude from Kiln, give it a task that asks for permission, switch to another program. Pass: one notification with the Session number and folder, no prompt or file text; none while that pane is focused.
+- [ ] **Typed claude.** Type `claude` in a shell pane and repeat, focusing the other pane of a split instead. Pass: the same.
+- [ ] **Finished.** A short task with Kiln in the background. Pass: one "finished" notification and no second one a minute later.
+- [ ] **Click.** Click a notification with Kiln behind another window, and again with it minimised. Pass (Windows, Linux): Kiln comes forward on that Session. macOS: Kiln comes forward. On Windows and Wayland the taskbar may only flash.
+- [ ] **Switches.** Turn each Settings switch off. Pass: that kind stops.
+- [ ] **macOS.** Pass: macOS asks or lists Kiln under Notifications, and a notification appears from the installed `Kiln.app`.

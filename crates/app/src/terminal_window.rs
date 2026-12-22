@@ -160,11 +160,19 @@ impl TerminalWindow {
         let mut subs = vec![cx.observe(&area, |_, _, cx| cx.notify())];
         subs.push(
             cx.observe_window_activation(window, move |this, window, cx| {
-                if window.is_window_active() {
-                    this.area.update(cx, |a, _| a.window_activated(this.id));
-                }
+                let active = window.is_window_active();
+                this.area.update(cx, |a, _| {
+                    a.set_window_active(this.id, active);
+                    if active {
+                        a.window_activated(this.id);
+                    }
+                });
             }),
         );
+        // A window that opens with the keyboard sees no change.
+        if window.is_window_active() {
+            area.update(cx, |a, _| a.set_window_active(id, true));
+        }
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));

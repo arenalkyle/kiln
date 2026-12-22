@@ -13,6 +13,7 @@ pub mod scroll;
 #[cfg(test)]
 mod scroll_regression;
 pub mod snapshot;
+mod status;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -27,6 +28,8 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 pub use alacritty_terminal::term::TermMode;
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use model::{DEFAULT_SCROLLBACK, GridSize, Listener, TermModel};
+pub use status::Signal;
+use status::{Found, STATUS_QUERY_REPLY, StatusScanner};
 
 use crate::error::{Error, Result};
 use crate::folders::{Folders, ProcessTable, ReportScanner, is_powershell, powershell_args};
@@ -143,9 +146,47 @@ struct Inner {
     powershell: bool,
     /// The last folder the shell reported (`OSC 9;9` or `OSC 7`).
     reported_cwd: Mutex<Option<PathBuf>>,
+    /// What the program's output said about needing the user, until taken.
+    signals: Mutex<Vec<Signal>>,
+    /// The program sends status reports, so its bells add nothing.
+    reports_status: AtomicBool,
 }
 
+/// Signals kept until [`TerminalHandle::take_signals`]; older ones are dropped.
+const MAX_SIGNALS: usize = 32;
+
 impl Inner {
+    /// Feeds output to the emulator, noting what it says about needing the user. A status
+    /// query is answered where it stands, so the answer precedes the reply to whatever query
+    /// follows it (programs send one to learn that no answer is coming).
+    fn feed(&self, scanner: &mut StatusScanner, bytes: &[u8]) {
+        let found = scanner.feed(bytes);
+        self.reports_status
+            .store(scanner.reports_status(), Ordering::Release);
+        let mut model = self.model.lock();
+        let mut fed = 0;
+        for (end, what) in found {
+            match what {
+                Found::Query => {
+                    model.feed(&bytes[fed..end]);
+                    fed = end;
+                    if let Some(w) = self.writer.lock().as_mut() {
+                        let _ = w.write_all(STATUS_QUERY_REPLY);
+                        let _ = w.flush();
+                    }
+                }
+                Found::Signal(signal) => {
+                    let mut signals = self.signals.lock();
+                    signals.push(signal);
+                    if signals.len() > MAX_SIGNALS {
+                        signals.remove(0);
+                    }
+                }
+            }
+        }
+        model.feed(&bytes[fed..]);
+    }
+
     fn wake(&self) {
         if !self.pending_wake.swap(true, Ordering::AcqRel) {
             self.subscribers.lock().retain(|tx| tx.send(()).is_ok());
@@ -280,6 +321,8 @@ impl TerminalHandle {
             pid: child.process_id(),
             powershell: is_powershell(&program),
             reported_cwd: Mutex::new(None),
+            signals: Mutex::default(),
+            reports_status: AtomicBool::new(false),
         });
 
         let weak = Arc::downgrade(&inner);
@@ -291,6 +334,7 @@ impl TerminalHandle {
                 // keeps the old width. Its first output shows it is up: send the size again.
                 let mut resend_size = cfg!(windows);
                 let mut reports = ReportScanner::default();
+                let mut status = StatusScanner::default();
                 loop {
                     let n = match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
@@ -303,7 +347,7 @@ impl TerminalHandle {
                         }
                         break;
                     };
-                    inner.model.lock().feed(&buf[..n]);
+                    inner.feed(&mut status, &buf[..n]);
                     if let Some(dir) = reports.feed(&buf[..n]) {
                         *inner.reported_cwd.lock() = Some(dir);
                     }
@@ -393,6 +437,22 @@ impl TerminalHandle {
     pub fn current_folder(&self) -> Option<PathBuf> {
         let pids: Vec<u32> = self.live_pid().into_iter().collect();
         self.folders_in(&ProcessTable::read(&pids)).current
+    }
+
+    /// Whether signals wait to be taken.
+    pub fn has_signals(&self) -> bool {
+        !self.0.signals.lock().is_empty()
+    }
+
+    /// What the program said about needing the user since the last call, oldest first.
+    pub fn take_signals(&self) -> Vec<Signal> {
+        std::mem::take(&mut *self.0.signals.lock())
+    }
+
+    /// The program sends status reports (`OSC 7501`), so its bells and its hook events add
+    /// nothing.
+    pub fn reports_status(&self) -> bool {
+        self.0.reports_status.load(Ordering::Acquire)
     }
 
     pub fn title(&self) -> Option<String> {

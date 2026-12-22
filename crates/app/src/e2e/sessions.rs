@@ -16,13 +16,13 @@ use super::Harness;
 use crate::session_bar::Launch;
 use crate::terminal_area::TerminalArea;
 
-fn area(h: &mut Harness) -> Entity<TerminalArea> {
+pub(super) fn area(h: &mut Harness) -> Entity<TerminalArea> {
     h.view
         .read_with(&h.cx, |v, _| v.terminals().cloned())
         .expect("terminal area")
 }
 
-fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, TerminalHandle) {
+pub(super) fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, TerminalHandle) {
     area.read_with(&h.cx, |a, _| {
         let id = a.active_terminal(MAIN_WINDOW).expect("a tab");
         (id, a.terminal(id).expect("terminal"))
@@ -31,7 +31,7 @@ fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, Terminal
 
 /// A program the process list shows as `claude`, running until it reads `exit` and Enter. On
 /// Windows a copy of `cmd.exe`; elsewhere a script.
-fn fake_claude(h: &Harness) -> PathBuf {
+pub(super) fn fake_claude(h: &Harness) -> PathBuf {
     let dir = std::path::absolute(h.root.join("bin")).expect("scratch path");
     std::fs::create_dir_all(&dir).expect("bin dir");
     #[cfg(windows)]
@@ -45,7 +45,7 @@ fn fake_claude(h: &Harness) -> PathBuf {
     {
         use std::os::unix::fs::PermissionsExt;
         let script = dir.join("claude");
-        std::fs::write(&script, "#!/bin/sh\necho FAKE-CLAUDE\nread line\n").expect("script");
+        std::fs::write(&script, "#!/bin/sh\necho FAKE-CLAUDE\nwhile read -r line; do [ \"$line\" = exit ] && break; printf '\\a'; done\n").expect("script");
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         script
     }
@@ -53,7 +53,7 @@ fn fake_claude(h: &Harness) -> PathBuf {
 
 /// Kiln looks for `kiln-hook` beside the running program, and a test binary may sit deeper in
 /// Cargo's folders: put the built one (the stand-in never runs it) beside this one.
-fn hook_beside_this_test() {
+pub(super) fn hook_beside_this_test() {
     let exe = std::env::current_exe().expect("test binary");
     let name = format!("kiln-hook{}", std::env::consts::EXE_SUFFIX);
     let beside = exe.with_file_name(&name);
@@ -68,7 +68,12 @@ fn hook_beside_this_test() {
     .expect("place kiln-hook");
 }
 
-fn wait_kind(h: &mut Harness, area: &Entity<TerminalArea>, id: TerminalId, kind: Launch) {
+pub(super) fn wait_kind(
+    h: &mut Harness,
+    area: &Entity<TerminalArea>,
+    id: TerminalId,
+    kind: Launch,
+) {
     h.wait_for(&format!("{kind:?}"), |h| {
         area.read_with(&h.cx, |a, _| a.kind(id)) == kind
     });

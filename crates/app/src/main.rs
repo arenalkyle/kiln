@@ -22,6 +22,8 @@ mod first_run;
 mod frame;
 mod markdown;
 mod motion;
+mod notifications;
+mod notifier;
 mod quick_open;
 mod session_bar;
 mod settings_view;
@@ -134,6 +136,12 @@ fn main() {
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         init_app(cx);
+        // Smoke runs show none.
+        if scenario.is_none() {
+            #[cfg(windows)]
+            console::adopt_app_id(notifier::WINDOWS_APP_ID);
+            cx.set_global(notifier::Desktop(std::sync::Arc::new(notifier::OsNotifier)));
+        }
         // A smoke scenario has its own place on screen; the user's window is where it was.
         let (bounds, display_id) = if scenario.is_some() {
             (WindowBounds::Windowed(smoke::window_bounds(&args)), None)

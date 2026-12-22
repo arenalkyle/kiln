@@ -7,11 +7,11 @@ use gpui::{
     Context, Entity, EventEmitter, FontWeight, IntoElement, PathPromptOptions, Render,
     SharedString, Window, div, prelude::*, px,
 };
-use gpui_component::Selectable;
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::{Disableable, Selectable};
 use kiln_core::validate::{check_external_prefixes, parse_retention_days, validate_settings};
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
 
@@ -44,6 +44,8 @@ pub struct SettingsView {
     reviewer: ReviewerCli,
     scratch_result_cards: bool,
     tickets_enabled: bool,
+    notifications: bool,
+    notify_when_finished: bool,
     rows: Vec<Row>,
     errors: HashMap<String, String>,
     banner: Option<String>,
@@ -82,6 +84,8 @@ impl SettingsView {
             reviewer: settings.reviewer_cli,
             scratch_result_cards: settings.scratch_result_cards,
             tickets_enabled: settings.tickets_enabled,
+            notifications: settings.notifications,
+            notify_when_finished: settings.notify_when_finished,
             rows: Vec::new(),
             errors: HashMap::new(),
             banner: None,
@@ -100,6 +104,12 @@ impl SettingsView {
 
     pub fn set_tickets_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
         self.tickets_enabled = on;
+        cx.notify();
+    }
+
+    pub fn set_notifications(&mut self, on: bool, when_finished: bool, cx: &mut Context<Self>) {
+        self.notifications = on;
+        self.notify_when_finished = when_finished;
         cx.notify();
     }
 
@@ -214,6 +224,8 @@ impl SettingsView {
         }
         s.scratch_result_cards = self.scratch_result_cards;
         s.tickets_enabled = self.tickets_enabled;
+        s.notifications = self.notifications;
+        s.notify_when_finished = self.notify_when_finished;
         s.editor_command = self.editor_command.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
@@ -425,6 +437,38 @@ impl Render for SettingsView {
                             this.set_scratch_result_cards(*checked, cx);
                         })),
                     Some("Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail."),
+                    None,
+                    cx,
+                ))
+                .child(field(
+                    "Notifications",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            Checkbox::new("notifications")
+                                .min_h(HIT_TARGET)
+                                .py(space::XS)
+                                .label("When Claude needs me")
+                                .checked(self.notifications)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    let finished = this.notify_when_finished;
+                                    this.set_notifications(*checked, finished, cx);
+                                })),
+                        )
+                        .child(
+                            Checkbox::new("notify-when-finished")
+                                .min_h(HIT_TARGET)
+                                .py(space::XS)
+                                .label("Also when Claude finishes a turn")
+                                .checked(self.notifications && self.notify_when_finished)
+                                .disabled(!self.notifications)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    let on = this.notifications;
+                                    this.set_notifications(on, *checked, cx);
+                                })),
+                        ),
+                    Some("Desktop notifications for a Claude Session you are not looking at. They name its number and folder only."),
                     None,
                     cx,
                 ))
