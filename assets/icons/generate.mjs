@@ -2,8 +2,6 @@
 //
 //   npm i @resvg/resvg-js@2.6.2   (anywhere; point NODE_PATH or run from there)
 //   node generate.mjs <path to the @resvg/resvg-js package>
-//
-// Sizes up to 32 px come from kiln-small.svg, larger ones from kiln.svg.
 import { mkdirSync, readFileSync, writeFileSync, copyFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
@@ -11,15 +9,12 @@ import { fileURLToPath } from "node:url";
 
 const { Resvg } = createRequire(import.meta.url)(process.argv[2] ?? "@resvg/resvg-js");
 const here = dirname(fileURLToPath(import.meta.url));
-const logo = (name) => readFileSync(join(here, "..", "logo", name), "utf8");
-const full = logo("kiln.svg");
-const small = logo("kiln-small.svg");
+const logo = readFileSync(join(here, "..", "logo", "kiln.svg"), "utf8");
 
 // `margin` is empty space on each side, in the logo's 1024 units (macOS icons are inset).
 function render(size, margin = 0) {
-  let svg = size - (2 * margin * size) / 1024 <= 32 ? small : full;
   const box = 1024 + 2 * margin;
-  svg = svg.replace('viewBox="0 0 1024 1024"', `viewBox="${-margin} ${-margin} ${box} ${box}"`);
+  const svg = logo.replace('viewBox="0 0 1024 1024"', `viewBox="${-margin} ${-margin} ${box} ${box}"`);
   return new Resvg(svg, { fitTo: { mode: "width", value: size } }).render();
 }
 
