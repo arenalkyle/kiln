@@ -16,7 +16,7 @@ path = "src/main.rs"
 kiln-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component = "=1.1.0"
+gpui-component = { version = "=1.1.0", features = ["syntect"] }
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
 serde_json.workspace = true

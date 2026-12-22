@@ -24,6 +24,7 @@ use crate::cards_panel::CardsPanel;
 use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::file_view::FileView;
 use crate::motion::{IconSwap, expand, wipe_in};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
@@ -48,6 +49,7 @@ struct Snap {
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    files: HashMap<TerminalId, Entity<FileView>>,
     /// Tabs with a Session browser, and the panels that are open.
     browsers: HashSet<TerminalId>,
     panels: HashMap<TerminalId, Entity<BrowserPanel>>,
@@ -152,6 +154,7 @@ impl TerminalWindow {
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
         let mut diffs = HashMap::new();
+        let mut files = HashMap::new();
         let mut browsers = HashSet::new();
         let mut panels = HashMap::new();
         for t in layout.terminal_ids() {
@@ -172,6 +175,9 @@ impl TerminalWindow {
             }
             if let Some(d) = a.diff_view(t) {
                 diffs.insert(t, d.clone());
+            }
+            if let Some(f) = a.file_view(t) {
+                files.insert(t, f.clone());
             }
         }
         Snap {
@@ -200,6 +206,7 @@ impl TerminalWindow {
             views,
             docs,
             diffs,
+            files,
             browsers,
             panels,
         }
@@ -626,6 +633,9 @@ impl TerminalWindow {
         }
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
+            Some(t) if snap.files.contains_key(&t) => {
+                div().size_full().child(snap.files[&t].clone())
+            }
             Some(t) if snap.diffs.contains_key(&t) => {
                 div().size_full().child(snap.diffs[&t].clone())
             }

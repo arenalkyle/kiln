@@ -10,6 +10,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `id_prefix` | string | `"kiln"` | Prefix for new Ticket IDs. ASCII letters and digits, starting with a letter; case preserved. |
 | `agent_command` | string | `"claude"` | Command run in a Session's terminal. |
 | `playwright_mcp_command` | string | `""` | Command of the Playwright MCP server, e.g. `"npx @playwright/mcp@latest"`. When set, a Claude Session gets its own browser (see "Session browser"); empty means off. |
+| `editor_command` | string, optional | absent | Command for "Open in external editor", e.g. `"code -w"`. `{path}` is replaced by the file, else the path is appended. Blank means the system default application. |
 | `reviewer_cli` | `"codex"`, `"copilot"` or `"none"` | `"none"` | Which reviewer CLI "Review" runs. |
 | `reviewer_command` | string, optional | absent | Overrides the reviewer's built-in command; blank means the default. See "Reviewer commands". |
 | `review_timeout_secs` | integer | `600` | A review running longer is killed and recorded as `timeout`. |
@@ -492,21 +493,22 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ```json
 {
-  "version": 3,
+  "version": 4,
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_panel": { "collapsed": true, "width": 360.0 },
   "tabs": [
     { "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" },
-    { "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } }
+    { "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } },
+    { "title": "main.rs", "file": "/code/app/src/main.rs" }
   ]
 }
 ```
 
-- `version`: format version, currently `3` (7.2 added `diff_panel`, 14.1 `tabs`). Version `1` and `2` files are still read (missing entries have their defaults) and are written back as version `3` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `4` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs). Version `1` to `3` files are still read (missing entries have their defaults) and are written back as version `4` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
 - `diff_panel.collapsed` and `diff_panel.width`: the same for the right-hand diff panel. Defaults `true` and `360`; the same clamp.
-- `tabs`: the document and diff tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
+- `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A file or snapshot that is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Usage file
 

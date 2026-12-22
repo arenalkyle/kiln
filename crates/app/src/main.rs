@@ -16,6 +16,7 @@ mod diff_view;
 mod doc_view;
 #[cfg(test)]
 mod e2e;
+mod file_view;
 mod first_run;
 mod frame;
 mod markdown;
@@ -141,13 +142,18 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                // Closing the main window quits the app (and so ends every terminal).
-                window.on_window_should_close(cx, |_, cx| {
-                    cx.quit();
-                    true
-                });
                 Theme::sync_system_appearance(Some(window), cx);
                 let view = cx.new(|cx| AppView::new(dirs, window, cx));
+                // Closing the main window quits the app (and so ends every terminal), unless
+                // a File tab has unsaved changes.
+                let closing = view.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let quit = closing.update(cx, |v, cx| v.confirm_quit(cx));
+                    if quit {
+                        cx.quit();
+                    }
+                    quit
+                });
                 if let Some((scenario, env)) = smoke_env {
                     let v = view.clone();
                     window
@@ -157,7 +163,14 @@ fn main() {
                         })
                         .detach();
                 }
-                let frame = cx.new(|_| frame::Frame::new(view, "Kiln", |_, cx| cx.quit()));
+                let closing = view.clone();
+                let frame = cx.new(|_| {
+                    frame::Frame::new(view, "Kiln", move |_, cx| {
+                        if closing.update(cx, |v, cx| v.confirm_quit(cx)) {
+                            cx.quit();
+                        }
+                    })
+                });
                 cx.new(|cx| Root::new(frame, window, cx))
             },
         )

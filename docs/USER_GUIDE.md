@@ -25,6 +25,10 @@ Kiln passes Claude Code its hooks with `--settings` for each Session; your own C
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
+## Files
+
+"Open file" on a diff, or a read file in the diff panel, opens it in a File tab: syntax colour, line numbers, Ctrl+S (Cmd+S on macOS) to save, and a preview for markdown. A dot marks unsaved changes, and closing the tab or quitting asks first. Line endings, the BOM and the trailing newline are kept. If the file changed on disk, Kiln asks before overwriting. Binary, non-UTF-8 and files over 2 MB are not edited here; "Open in external editor" uses the command in Settings, else the system's default application.
+
 ## Catch up
 
 **Catch up** lists what happened since you last looked. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.

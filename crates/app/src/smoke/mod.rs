@@ -6,6 +6,7 @@ mod browser;
 mod children;
 mod docs;
 mod drift;
+mod files;
 mod git;
 mod results;
 mod review;
@@ -60,13 +61,14 @@ const SLOT_FLAG: &str = "--smoke-slot";
 
 /// Every scenario, longest first so the parallel run finishes sooner. Each one starts from the
 /// common setup (first run, a new Workspace, saved Settings).
-const SCENARIOS: [Scenario; 11] = [
+const SCENARIOS: [Scenario; 12] = [
     Scenario::Review,
     Scenario::Results,
     Scenario::Git,
     Scenario::Windows,
     Scenario::Ticker,
     Scenario::Docs,
+    Scenario::Files,
     Scenario::Drift,
     Scenario::Tickets,
     Scenario::Sessions,
@@ -82,6 +84,7 @@ pub enum Scenario {
     Sessions,
     Drift,
     Docs,
+    Files,
     Git,
     Review,
     Results,
@@ -98,6 +101,7 @@ impl Scenario {
             Self::Sessions => "sessions",
             Self::Drift => "drift",
             Self::Docs => "docs",
+            Self::Files => "files",
             Self::Git => "git",
             Self::Review => "review",
             Self::Results => "results",
@@ -325,6 +329,10 @@ pub async fn run(
         Scenario::Docs => {
             let area = clean_area(cx, &view).await;
             docs::working_docs(cx, &area, env, &ws_root).await;
+        }
+        Scenario::Files => {
+            let area = clean_area(cx, &view).await;
+            files::file_tabs(cx, &area, env).await;
         }
         Scenario::Git => {
             let area = clean_area(cx, &view).await;

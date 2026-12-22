@@ -39,6 +39,7 @@ pub struct SettingsView {
     agent: Entity<InputState>,
     retention: Entity<InputState>,
     reviewer_command: Entity<InputState>,
+    editor_command: Entity<InputState>,
     review_timeout: Entity<InputState>,
     reviewer: ReviewerCli,
     scratch_result_cards: bool,
@@ -59,6 +60,7 @@ impl SettingsView {
         let days = settings.done_retention_days.to_string();
         let reviewer_command_value = settings.reviewer_command.clone().unwrap_or_default();
         let timeout_value = settings.review_timeout_secs.to_string();
+        let editor_value = settings.editor_command.clone();
         let mut view = Self {
             dirs,
             workspace_path: settings.workspace_path.clone(),
@@ -69,6 +71,11 @@ impl SettingsView {
                 InputState::new(window, cx)
                     .default_value(reviewer_command_value)
                     .placeholder("Default: the built-in command of the chosen reviewer")
+            }),
+            editor_command: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(editor_value)
+                    .placeholder("Default: the system's application for the file")
             }),
             review_timeout: cx.new(|cx| InputState::new(window, cx).default_value(timeout_value)),
             reviewer: settings.reviewer_cli,
@@ -199,6 +206,7 @@ impl SettingsView {
             }
         }
         s.scratch_result_cards = self.scratch_result_cards;
+        s.editor_command = self.editor_command.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
             Err(e) => {
@@ -348,6 +356,13 @@ impl Render for SettingsView {
                     Input::new(&self.agent),
                     Some("Command Kiln runs in a terminal for each Session."),
                     self.err("agent_command"),
+                    cx,
+                ))
+                .child(field(
+                    "External editor command",
+                    Input::new(&self.editor_command),
+                    Some("Used by \"Open in external editor\", e.g. code -w. {path} is the file; without it the path goes last."),
+                    None,
                     cx,
                 ))
                 .child(field("Reviewer CLI", reviewer_btns, None, None, cx))

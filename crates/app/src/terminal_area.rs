@@ -49,6 +49,7 @@ use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::session_bar::{Launch, Numbers, start_folder};
 use crate::terminal_view::{TerminalChanged, TerminalView};
@@ -235,6 +236,7 @@ pub const KEYMAP: &[KeyRow] = &[
 
 /// Registers the terminal key bindings. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
+    crate::file_view::bind_keys(cx);
     let k = |row: usize| {
         let r = &KEYMAP[row];
         if MAC { r.mac } else { r.other }
@@ -283,6 +285,10 @@ pub struct TerminalArea {
     docs: HashMap<TerminalId, Entity<DocView>>,
     /// Diff tabs, keyed by their virtual tab ID (same ID space as `docs`).
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    /// File tabs, keyed by their virtual tab ID (same ID space as `docs`).
+    files: HashMap<TerminalId, Entity<FileView>>,
+    /// The File tabs with unsaved changes.
+    unsaved: HashSet<TerminalId>,
     next_doc: u64,
     /// Titles of the Tickets and External tickets that running Sessions are bound to.
     titles: HashMap<String, String>,
@@ -543,6 +549,8 @@ impl TerminalArea {
             views: HashMap::new(),
             docs: HashMap::new(),
             diffs: HashMap::new(),
+            files: HashMap::new(),
+            unsaved: HashSet::new(),
             next_doc: 0,
             titles: HashMap::new(),
             git: HashMap::new(),
@@ -922,29 +930,65 @@ impl TerminalArea {
         self.open_tab(window, TabSpec::diff_tab(target), cx)
     }
 
-    /// Opens a file of the working tree: markdown inside the Workspace in the Working Doc
-    /// viewer, anything else in the system editor.
+    pub fn file_view(&self, id: TerminalId) -> Option<&Entity<FileView>> {
+        self.files.get(&id)
+    }
+
+    /// Shows a text file in a File tab of the focused window, or selects the tab that already
+    /// shows it.
     pub fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
+        let existing = self.windows.terminal_ids().into_iter().find(|id| {
+            self.windows
+                .tab(*id)
+                .and_then(|t| t.spec.file.as_deref())
+                // Inside each other: the same file, however it is spelled.
+                .is_some_and(|f| path_inside(f, path) && path_inside(path, f))
+        });
+        if let Some(id) = existing {
+            self.activate(id, cx);
+            self.raise_window_of(id, cx);
+            return Ok(());
+        }
         if !path.is_file() {
             return Err(format!("{} no longer exists", path.display()));
         }
-        let markdown = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"));
-        let inside = self
-            .context
-            .as_ref()
-            .is_some_and(|(ws, _)| path_inside(path, ws.root()));
-        if markdown && inside {
-            let title = path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            let window = self.windows.focused();
-            self.open_doc_tab(window, path, &title, cx);
-            return Ok(());
+        let window = self.windows.focused();
+        self.open_tab(window, TabSpec::file_tab(path), cx)
+            .map(|_| ())
+            .ok_or_else(|| format!("could not open a tab for {}", path.display()))
+    }
+
+    /// Brings the detached window holding `id` to the front.
+    fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
+        let handle = self
+            .windows
+            .ids()
+            .into_iter()
+            .find(|w| self.windows.layout(*w).is_some_and(|l| l.tab(id).is_some()))
+            .and_then(|w| self.handles.get(&w).copied());
+        if let Some(handle) = handle {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            });
         }
-        crate::sidebar::open_in_default_app(path)
+    }
+
+    /// Selects the tab `id` and asks what to do with its unsaved changes.
+    fn ask_unsaved(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if let Some(view) = self.files.get(&id).cloned() {
+            self.activate(id, cx);
+            self.raise_window_of(id, cx);
+            view.update(cx, |v, cx| v.ask_close(cx));
+        }
+    }
+
+    /// Whether the app may quit. With unsaved File tabs it may not: each of them asks.
+    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved: Vec<TerminalId> = self.unsaved.iter().copied().collect();
+        for id in &unsaved {
+            self.ask_unsaved(*id, cx);
+        }
+        unsaved.is_empty()
     }
 
     fn ticket_path(&self, ws: &Workspace, id: &str) -> Result<PathBuf, String> {
@@ -1239,7 +1283,11 @@ impl TerminalArea {
             .windows
             .terminal_ids()
             .into_iter()
-            .filter(|id| !self.docs.contains_key(id) && !self.diffs.contains_key(id))
+            .filter(|id| {
+                !self.docs.contains_key(id)
+                    && !self.diffs.contains_key(id)
+                    && !self.files.contains_key(id)
+            })
             .collect();
         AreaSummary {
             panes: self.windows.main().pane_count(),
@@ -1277,6 +1325,7 @@ impl TerminalArea {
         };
         match handle.and_then(|h| h.exit_status()) {
             Some(code) => format!("{title} (exited {code})"),
+            None if self.unsaved.contains(&tab.terminal) => format!("\u{25cf} {title}"),
             None => title,
         }
     }
@@ -1295,6 +1344,7 @@ impl TerminalArea {
             cwd: Some(self.cwd.clone()),
             doc: None,
             diff: None,
+            file: None,
         }
     }
 
@@ -1313,6 +1363,26 @@ impl TerminalArea {
             let target = target.clone();
             self.diffs
                 .insert(id, cx.new(|cx| DiffView::new(target, ws, dirs, area, cx)));
+            return Some(id);
+        }
+        if let Some(path) = &spec.file {
+            let id = TerminalId(DOC_TAB_BASE + self.next_doc);
+            self.next_doc += 1;
+            let dirs = self.dirs.clone();
+            let view = cx.new(|cx| FileView::new(path, dirs, cx));
+            let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| match ev {
+                FileEvent::DirtyChanged(dirty) => {
+                    if *dirty {
+                        this.unsaved.insert(id);
+                    } else {
+                        this.unsaved.remove(&id);
+                    }
+                    cx.notify();
+                }
+                FileEvent::Close => this.close_tab(id, cx),
+            });
+            self.files.insert(id, view);
+            self.subs.insert(id, sub);
             return Some(id);
         }
         let sp = SpawnSpec {
@@ -1350,6 +1420,8 @@ impl TerminalArea {
         self.numbers.remove(id);
         self.docs.remove(&id);
         self.diffs.remove(&id);
+        self.files.remove(&id);
+        self.unsaved.remove(&id);
         self.views.remove(&id);
         self.subs.remove(&id);
         self.browsers.remove(&id);
@@ -1387,6 +1459,9 @@ impl TerminalArea {
                 .map(|t| t.terminal)
         });
         if let Some(view) = active.and_then(|id| self.views.get(&id)) {
+            view.update(cx, |v, cx| v.request_focus(cx));
+        }
+        if let Some(view) = active.and_then(|id| self.files.get(&id)) {
             view.update(cx, |v, cx| v.request_focus(cx));
         }
     }
@@ -1582,6 +1657,7 @@ impl TerminalArea {
             cwd: None,
             doc: None,
             diff: None,
+            file: None,
         };
         self.numbers.assign(terminal);
         let window = self.windows.focused();
@@ -1708,6 +1784,7 @@ impl TerminalArea {
             cwd: prepared.spawn.cwd.clone(),
             doc: None,
             diff: None,
+            file: None,
         };
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.forget_terminal(terminal);
@@ -1745,7 +1822,12 @@ impl TerminalArea {
         }
     }
 
+    /// Closes a tab; a File tab with unsaved changes asks first.
     pub fn close_tab(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+        if self.unsaved.contains(&id) {
+            self.ask_unsaved(id, cx);
+            return;
+        }
         if self.windows.close_tab(id) {
             self.forget_terminal(id);
             self.after_change(cx);
@@ -1770,6 +1852,17 @@ impl TerminalArea {
         let Some(pane) = self.windows.layout(window).map(Layout::focus) else {
             return;
         };
+        let unsaved = self.windows.layout(window).and_then(|l| {
+            l.pane(pane)?
+                .tabs
+                .iter()
+                .map(|t| t.terminal)
+                .find(|t| self.unsaved.contains(t))
+        });
+        if let Some(id) = unsaved {
+            self.ask_unsaved(id, cx);
+            return;
+        }
         for id in self.windows.close_pane(window, pane) {
             self.forget_terminal(id);
         }

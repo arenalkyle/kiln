@@ -1,6 +1,6 @@
 //! `ui.json`: small UI state kept in local app data (docs/FORMATS.md, "UI state file").
-//! The ticket sidebar's and the diff panel's width and collapsed flag, and the open document and
-//! diff tabs. Never holds anything that only lives here and matters: losing the file resets the
+//! The ticket sidebar's and the diff panel's width and collapsed flag, and the open document,
+//! diff and File tabs. Never holds anything that only lives here and matters: losing the file resets the
 //! panels to their defaults and opens no tabs.
 
 use std::fs;
@@ -12,8 +12,8 @@ use crate::error::{Error, Result};
 use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
-/// Current `ui.json` format version (2 added the diff panel, 3 the open tabs).
-pub const UI_STATE_VERSION: u64 = 3;
+/// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs).
+pub const UI_STATE_VERSION: u64 = 4;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_PANEL_DEFAULT_WIDTH: f32 = 360.0;
@@ -107,12 +107,12 @@ fn write_panel(dirs: &Dirs, key: &str, collapsed: bool, width: f32) -> Result<()
     write_key(dirs, key, value)
 }
 
-/// Only a document or diff tab is remembered: terminals are never restored.
+/// Only a document, diff or File tab is remembered: terminals are never restored.
 fn is_remembered(spec: &TabSpec) -> bool {
-    spec.doc.is_some() || spec.diff.is_some()
+    spec.doc.is_some() || spec.diff.is_some() || spec.file.is_some()
 }
 
-/// The document and diff tabs that were open, in order. Unreadable entries are skipped.
+/// The document, diff and File tabs that were open, in order. Unreadable entries are skipped.
 pub fn load_open_tabs(dirs: &Dirs) -> Vec<TabSpec> {
     let Some(Value::Array(tabs)) = read_doc(dirs).and_then(|v| v.get("tabs").cloned()) else {
         return Vec::new();
@@ -123,7 +123,7 @@ pub fn load_open_tabs(dirs: &Dirs) -> Vec<TabSpec> {
         .collect()
 }
 
-/// Remembers the open document and diff tabs among `tabs`.
+/// Remembers the open document, diff and File tabs among `tabs`.
 pub fn save_open_tabs<'a>(dirs: &Dirs, tabs: impl IntoIterator<Item = &'a TabSpec>) -> Result<()> {
     let tabs: Vec<&TabSpec> = tabs.into_iter().filter(|t| is_remembered(t)).collect();
     let value = serde_json::to_value(tabs).map_err(|e| Error::Serialize {
@@ -237,7 +237,7 @@ mod tests {
         .unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
-        assert_eq!(v["version"], 3);
+        assert_eq!(v["version"], UI_STATE_VERSION);
         // The sidebar entry survives the upgrade.
         assert_eq!(v["sidebar"]["width"], 410.0);
         assert_eq!(SidebarState::load(&d).width, 410.0);
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn only_document_and_diff_tabs_are_remembered() {
+    fn only_document_diff_and_file_tabs_are_remembered() {
         let (_t, d) = dirs();
         assert!(load_open_tabs(&d).is_empty());
         let shell = TabSpec {
@@ -275,11 +275,13 @@ mod tests {
         };
         let doc = TabSpec::document("/ws/doc.md", "doc");
         let diff = TabSpec::diff_tab(crate::layout::DiffTarget::session("s1", "a.txt"));
-        save_open_tabs(&d, [&shell, &doc, &diff]).unwrap();
-        assert_eq!(load_open_tabs(&d), [doc.clone(), diff]);
+        let file = TabSpec::file_tab("/code/main.rs");
+        assert_eq!(file.title, "main.rs");
+        save_open_tabs(&d, [&shell, &doc, &diff, &file]).unwrap();
+        assert_eq!(load_open_tabs(&d), [doc.clone(), diff, file]);
         // The panels' entries and the tabs do not disturb each other.
         SidebarState::default().save(&d).unwrap();
-        assert_eq!(load_open_tabs(&d).len(), 2);
+        assert_eq!(load_open_tabs(&d).len(), 3);
         // Bad entries are skipped one by one.
         fs::write(
             d.ui_state_file(),

@@ -16,6 +16,7 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
         cwd: None,
         doc: None,
         diff: None,
+        file: None,
     };
     let id = area
         .update(cx, |a, cx| a.open_tab(MAIN_WINDOW, spec, cx))
