@@ -352,7 +352,7 @@ Setup: a Workspace with a Ticket and a real Claude Code Session on it (Settings 
 2. **Running Session.** Start a Session: an item `<ID> <elapsed> - <last tool>` appears with a dot (green working, grey idle). Elapsed time counts up every second; the last tool follows the agent (`Edit b.txt`). Click it: the Session's tab is selected, also from another window.
 3. **Needs you.** Make Claude Code ask for permission (e.g. a `Bash` command not on the allow list). Within about five seconds the strip leads with `! <ID> needs you: Claude needs your permission to use Bash` and a warning-coloured dot. Approve in the terminal: the item turns back into the running item (with `1 blocked`). Leave the Session idle at the prompt for a minute: `... needs you: Claude is waiting for your input`. Pass: the item never stays after the agent moved on, and a sub-agent's activity does not clear it or create one.
 4. **Badges.** An open Decision card shows `N decisions`, open Info cards `N info`. A new Decision highlights its badge for about five seconds (no sound). Click a badge: the cards popover opens with the Decisions (or Info) filter on.
-5. **Usage.** `5h: <tokens> - 7d: <tokens>` is last and grows after the agent answers (within a poll or two). Compare with `kiln usage` (same numbers; cache reads included). Restart Kiln: the numbers are there at once (`usage.json`).
+5. **Usage.** Usage is last (percentages, or `today <tokens> - 7d <tokens>`; see 19.2) and updates after the agent answers (within a poll or two). Compare with `kiln usage` (same text as its first line). Restart Kiln: the numbers are there at once (`usage.json`).
 6. **Horizontal scroll.** Start enough Sessions (or narrow the window) that the items overflow. Two-finger swipe left and right scrolls the strip; a vertical wheel or vertical swipe scrolls it sideways too; dragging with the mouse scrolls it. The strip never scrolls by itself. A drag that ends over an item does not click it. Pass: smooth, no jumps, no effect on terminals.
 7. **Click-through.** Items with an action (Sessions, badges) show a hand cursor and highlight on hover; the usage item does not.
 8. **Smoke.** `cargo run -p kiln-app -- --smoke` exits 0 and prints `smoke: Ticker shows the Session first as needing you`, `smoke: Ticker cleared the wait after PostToolUse` and `smoke: the decisions badge opened the cards popover with the Decisions filter`.
@@ -539,3 +539,10 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 3. **Sidebars and tabs.** Open both sidebars, set widths, open a File tab and (Tickets on) a Working Doc, restart. Pass: all return. Delete the file behind a tab, restart: that tab is absent.
 4. **Header.** `cd` into another repository and switch branch in PowerShell, cmd, bash and zsh. Pass: folder and branch follow within a few seconds; long paths are shortened and the header stays one line in a narrow split. With Tickets off there is no Ticket or Working Doc.
 5. **Drag with header.** Drag tabs onto the header and the edges. Pass: the drop highlight and splits behave as in 15.1.
+
+## 19.2 Usage and activity feed
+
+- [ ] **Own statusline.** With a `statusLine` in `~/.claude/settings.json`, start Claude from Kiln. Pass: it looks as it does outside Kiln (on Windows also with `padding`), and the settings file is unchanged.
+- [ ] **Percentages.** On a Pro or Max plan, after the first answer the usage chip reads `5h N% - 7d N%`, matching `/usage`; `kiln usage` prints the same first line.
+- [ ] **Estimate.** Without plan limits (API key, or before any report) the chip reads today and 7d tokens with `~$` amounts and `est.`.
+- [ ] **Activity feed.** While Claude works, the feed sits at the bottom right, fades after a few seconds idle, grows on click, and follows the focused terminal. A shell Session shows none.

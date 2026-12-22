@@ -63,7 +63,7 @@ pub(super) async fn ticker_step(
         ),
         (TickerKind::Decisions, "1 decisions"),
         // 100 + 20 + 1000 for msg_1 once, 50 + 30 for msg_2.
-        (TickerKind::Usage, "5h: 1.2k \u{b7} 7d: 1.2k"),
+        (TickerKind::Usage, "today 1.2k \u{b7} 7d 1.2k"),
     ];
     if texts != want {
         fail(&format!("unexpected Ticker items: {texts:?}"));
@@ -73,7 +73,7 @@ pub(super) async fn ticker_step(
     }
     wait_for(cx, "the Ticker strip paint", |_| has_painted("ticker")).await;
     println!(
-        "smoke: Ticker shows the Session first as needing you, 1 decisions, and usage 5h: 1.2k"
+        "smoke: Ticker shows the Session first as needing you, 1 decisions, and usage today 1.2k"
     );
 
     // Completing the tool call clears the wait; the Session shows as running its last tool.
@@ -91,6 +91,10 @@ pub(super) async fn ticker_step(
     }) {
         fail(&format!("unexpected running item: {running:?}"));
     }
+    wait_for(cx, "the activity feed to paint", |_| {
+        has_painted("activity-feed")
+    })
+    .await;
     println!(
         "smoke: Ticker cleared the wait after PostToolUse, Session running with Bash ls, 1 blocked call"
     );
