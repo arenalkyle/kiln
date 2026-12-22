@@ -52,11 +52,24 @@ fn follows_cd(program: &str, args: &[&str]) -> TerminalHandle {
     } else {
         b"cd 'moved here'\r"
     };
-    // Wait for PowerShell's first prompt report: pwsh on macOS can lose keys typed while it
-    // is still starting.
+    // Wait for PowerShell's first prompt report, then for the terminal to go quiet. pwsh sends
+    // the folder report from its prompt function, before PSReadLine takes over the tty. Keys
+    // typed then are echoed in cooked mode and Enter is lost, so type only once output stops.
     if kiln_core::folders::is_powershell(program) {
         let start = Instant::now();
         while term.reported_cwd().is_none() && start.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let start = Instant::now();
+        let mut seen = term.generation();
+        let mut since = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            let now = term.generation();
+            if now != seen {
+                (seen, since) = (now, Instant::now());
+            } else if since.elapsed() >= Duration::from_secs(1) {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
