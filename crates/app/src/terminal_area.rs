@@ -20,7 +20,6 @@ use gpui::{
     WindowBounds, WindowOptions, actions, prelude::*, px, size,
 };
 use gpui_component::Root;
-use gpui_component::input::{InputEvent, InputState};
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
 use kiln_core::cards::{Card, CardStore};
@@ -35,7 +34,9 @@ use kiln_core::session::{
     Binding, PreparedSession, SessionId, SessionRecord, StartOptions, default_hook_path,
     prepare_session_opts, workspace_key_of,
 };
-use kiln_core::terminal::{GridSize, SpawnSpec, TerminalId, TerminalService, default_shell};
+use kiln_core::terminal::{
+    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService, default_shell,
+};
 use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, save_open_tabs};
@@ -49,6 +50,7 @@ use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::frame::Frame;
+use crate::session_bar::{Launch, Numbers, start_folder};
 use crate::terminal_view::{TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, TickerInput, TickerItem};
@@ -140,7 +142,7 @@ pub struct KeyRow {
 /// The terminal keymap (also documented in `crates/app/README.md` and `MANUAL-CHECKS.md`).
 pub const KEYMAP: &[KeyRow] = &[
     KeyRow {
-        action: "New tab (shell in the Workspace root)",
+        action: "New shell (in the focused terminal's folder)",
         other: "ctrl-shift-t",
         mac: "cmd-t",
     },
@@ -298,8 +300,10 @@ pub struct TerminalArea {
     dirs: Dirs,
     /// Open Workspace and Settings, for starting Sessions.
     context: Option<(Workspace, Settings)>,
-    session_input: Entity<InputState>,
-    session_prompt: bool,
+    /// The Session number of every terminal (see [`Numbers`]).
+    numbers: Numbers,
+    /// Sessions being started, for the bar's busy sign.
+    starting: usize,
     /// Snapshot pruning ran once for this Workspace.
     pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
@@ -330,7 +334,6 @@ pub struct TerminalArea {
     /// Detached windows whose OS window is being opened.
     opening: HashSet<WindowId>,
     _quit: Subscription,
-    _enter: Subscription,
 }
 
 /// Resolved cards kept for the panel's "show resolved" list.
@@ -523,7 +526,7 @@ impl TerminalArea {
         dirs: &Dirs,
         ws: Workspace,
         settings: Settings,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let cwd = ws.root().to_path_buf();
@@ -534,17 +537,6 @@ impl TerminalArea {
             this.service.close_all();
             std::future::ready(())
         });
-        let session_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Ticket ID, or blank for Scratch"));
-        let enter = cx.subscribe_in(
-            &session_input,
-            window,
-            |this: &mut Self, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_session_prompt(MAIN_WINDOW, cx);
-                }
-            },
-        );
         let mut this = Self {
             service,
             windows: Windows::new(),
@@ -562,8 +554,8 @@ impl TerminalArea {
             cwd,
             dirs: dirs.clone(),
             context: Some((ws, settings)),
-            session_input,
-            session_prompt: false,
+            numbers: Numbers::default(),
+            starting: 0,
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
@@ -582,7 +574,6 @@ impl TerminalArea {
             handles: HashMap::new(),
             opening: HashSet::new(),
             _quit: quit,
-            _enter: enter,
         };
         // Terminals and splits are never restored; only documents and diffs come back.
         for spec in load_open_tabs(&this.dirs) {
@@ -1167,19 +1158,6 @@ impl TerminalArea {
         self.context = Some((ws, settings));
     }
 
-    pub fn session_input(&self) -> &Entity<InputState> {
-        &self.session_input
-    }
-
-    pub fn session_prompt_open(&self) -> bool {
-        self.session_prompt
-    }
-
-    pub fn toggle_session_prompt(&mut self, cx: &mut Context<Self>) {
-        self.session_prompt = !self.session_prompt;
-        cx.notify();
-    }
-
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -1221,7 +1199,7 @@ impl TerminalArea {
         if self
             .service
             .get(id)
-            .is_some_and(|t| t.exit_status().is_some())
+            .is_some_and(|t| t.exit_status().is_some() || t.agent_phase() == AgentPhase::Exited)
         {
             self.browsers.remove(&id);
             if let Some(panel) = self.browser_panels.get(&id) {
@@ -1363,11 +1341,13 @@ impl TerminalArea {
         });
         self.views.insert(id, view);
         self.subs.insert(id, sub);
+        self.numbers.assign(id);
         Ok(id)
     }
 
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.numbers.remove(id);
         self.docs.remove(&id);
         self.diffs.remove(&id);
         self.views.remove(&id);
@@ -1471,6 +1451,106 @@ impl TerminalArea {
         self.open_tab(window, spec, cx);
     }
 
+    pub fn numbers(&self) -> &Numbers {
+        &self.numbers
+    }
+
+    /// Sessions being started right now.
+    pub fn starting(&self) -> usize {
+        self.starting
+    }
+
+    /// Starts a Session from the bar in `window`: in `folder`, else in the focused terminal's
+    /// current folder, else in the Workspace root. Finding that folder reads the process list,
+    /// off the UI thread.
+    pub fn start(
+        &mut self,
+        window: WindowId,
+        launch: Launch,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = self
+            .active_terminal(window)
+            .and_then(|t| self.service.get(t));
+        let root = self.cwd.clone();
+        self.starting += 1;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let folder = cx
+                .background_executor()
+                .spawn(async move {
+                    folder.unwrap_or_else(|| {
+                        start_folder(focused.and_then(|t| t.current_folder()), &root)
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.starting -= 1;
+                match launch {
+                    Launch::Shell => {
+                        let spec = TabSpec {
+                            cwd: Some(folder),
+                            ..a.default_spec()
+                        };
+                        a.open_tab(window, spec, acx);
+                    }
+                    Launch::Claude => {
+                        let result = a.context.clone().ok_or("no Workspace is open".to_owned());
+                        let result = result.and_then(|(_, settings)| {
+                            let shell = Some(default_shell());
+                            let binding = Binding::Scratch;
+                            a.launch_session(window, &settings, binding, folder, shell, acx)
+                        });
+                        if let Err(e) = result {
+                            a.set_notice(format!("Could not start Claude: {e}"), acx);
+                        }
+                    }
+                }
+                acx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A number of the bar was clicked: focuses its terminal where it is shown, else brings it
+    /// into the current pane of `window`.
+    pub fn show_numbered(&mut self, window: WindowId, id: TerminalId, cx: &mut Context<Self>) {
+        let Some((at, pane)) = self.windows.pane_of(id) else {
+            return;
+        };
+        let shown = self
+            .windows
+            .layout(at)
+            .and_then(|l| l.pane(pane))
+            .and_then(kiln_core::layout::Pane::active_tab)
+            .is_some_and(|t| t.terminal == id);
+        if !shown {
+            if at == window {
+                if let Some(l) = self.windows.layout_mut(window) {
+                    l.move_tab(id, l.focus());
+                }
+            } else {
+                self.windows.move_to_window(id, window);
+            }
+        }
+        self.activate(id, cx);
+        // The terminal may be in another OS window. The main one is the only one not held here.
+        let shown_in = self.windows.window_of(id);
+        let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
+        let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
+        cx.defer(move |cx| {
+            let handle = handle.or_else(|| {
+                (shown_in == Some(MAIN_WINDOW))
+                    .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
+                    .flatten()
+            });
+            if let Some(handle) = handle {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
+        });
+    }
+
     /// The Settings the app runs with, once a Workspace is open.
     pub fn settings(&self) -> Option<Settings> {
         self.context.as_ref().map(|(_, s)| s.clone())
@@ -1503,8 +1583,10 @@ impl TerminalArea {
             doc: None,
             diff: None,
         };
+        self.numbers.assign(terminal);
         let window = self.windows.focused();
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
+            self.numbers.remove(terminal);
             self.views.remove(&terminal);
             self.subs.remove(&terminal);
             return false;
@@ -1553,17 +1635,33 @@ impl TerminalArea {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
+        self.launch_session(window, settings, binding, self.cwd.clone(), None, cx)
+    }
+
+    /// Starts a Session in `cwd`; with a `shell`, the agent command is typed into it.
+    fn launch_session(
+        &mut self,
+        window: WindowId,
+        settings: &Settings,
+        binding: Binding,
+        cwd: PathBuf,
+        shell: Option<ShellSpec>,
+        cx: &mut Context<Self>,
+    ) -> Result<SessionId, String> {
         let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
         let id = SessionId::generate();
-        let (dirs, cwd, settings) = (self.dirs.clone(), self.cwd.clone(), settings.clone());
+        let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
+        self.starting += 1;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_executor()
                 .spawn(async move {
                     let opts = StartOptions {
                         id: Some(session_id),
+                        shell,
                         ..StartOptions::default()
                     };
                     prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
@@ -1571,6 +1669,8 @@ impl TerminalArea {
                 })
                 .await;
             let _ = this.update(cx, |a, acx| {
+                a.starting -= 1;
+                acx.notify();
                 let result = prepared.and_then(|p| {
                     a.open_session_tab(window, &p, acx)
                         .inspect_err(|e| p.failed(e))
@@ -1630,33 +1730,6 @@ impl TerminalArea {
         Ok(terminal)
     }
 
-    /// Starts the Session named in the prompt: a Ticket ID (checked against the index) or
-    /// blank for Scratch.
-    pub fn submit_session_prompt(&mut self, window: WindowId, cx: &mut Context<Self>) {
-        let text = self.session_input.read(cx).value().trim().to_string();
-        let binding = if text.is_empty() {
-            Ok(Binding::Scratch)
-        } else {
-            self.resolve_ticket(&text).map(Binding::Ticket)
-        };
-        match binding.and_then(|b| self.start_session(window, b, cx)) {
-            Ok(_) => {
-                self.session_prompt = false;
-                self.notice = None;
-            }
-            Err(e) => self.notice = Some(format!("Could not start a Session: {e}")),
-        }
-        cx.notify();
-    }
-
-    fn resolve_ticket(&self, text: &str) -> Result<String, String> {
-        let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
-        let mut index = Index::open(ws, &self.dirs).map_err(|e| e.to_string())?;
-        index.sync().map_err(|e| e.to_string())?;
-        let ticket = index.resolve(text).map_err(|e| e.to_string())?;
-        Ok(ticket.id.to_string())
-    }
-
     pub fn split(&mut self, window: WindowId, axis: Axis, cx: &mut Context<Self>) {
         let spec = self.default_spec();
         if let Some(terminal) = self.spawn_terminal(&spec, cx) {
@@ -1679,7 +1752,8 @@ impl TerminalArea {
         }
     }
 
-    fn active_terminal(&self, window: WindowId) -> Option<TerminalId> {
+    /// The terminal or document tab shown in the focused pane of `window`.
+    pub fn active_terminal(&self, window: WindowId) -> Option<TerminalId> {
         let l = self.windows.layout(window)?;
         l.pane(l.focus())
             .and_then(kiln_core::layout::Pane::active_tab)

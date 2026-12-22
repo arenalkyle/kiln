@@ -9,13 +9,17 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use super::typed::{AgentWatch, Seen, command_line};
 use super::{Binding, SessionId};
 use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
 use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
+use crate::folders::child_processes;
 use crate::settings::{Settings, write_atomic};
-use crate::terminal::{GridSize, SpawnSpec, TerminalHandle, TerminalId, TerminalService};
+use crate::terminal::{
+    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
+};
 use crate::workspace::Workspace;
 
 /// Claude Code hook events registered for every Session.
@@ -174,6 +178,8 @@ pub struct PreparedSession {
     pub browser: Option<Arc<Browser>>,
     /// Why there is no browser although Settings asks for one. The Session starts anyway.
     pub browser_error: Option<String>,
+    /// The agent command line to type into [`Self::spawn`]'s shell ([`StartOptions::shell`]).
+    pub typed: Option<String>,
     log: PathBuf,
 }
 
@@ -213,6 +219,9 @@ pub struct StartOptions {
     /// Take the start snapshot (default). It can take a while in a big repository, so call
     /// [`prepare_session_opts`] off the UI thread.
     pub snapshot: bool,
+    /// Spawn this shell and type the agent command into it, so that the shell stays when the
+    /// agent exits. `None` spawns the agent itself.
+    pub shell: Option<ShellSpec>,
 }
 
 impl Default for StartOptions {
@@ -220,6 +229,7 @@ impl Default for StartOptions {
         Self {
             id: None,
             snapshot: true,
+            shell: None,
         }
     }
 }
@@ -288,6 +298,14 @@ pub fn prepare_session_opts(
         words.push("--settings".into());
         words.push(file.to_string_lossy().into_owned());
     }
+    // Before anything is written, so that a command that cannot be typed leaves no record.
+    let (program, words, typed) = match &opts.shell {
+        Some(shell) => {
+            let line = command_line(&shell.program, &program, &words)?;
+            (shell.program.clone(), shell.args.clone(), Some(line))
+        }
+        None => (program, words, None),
+    };
     let log = log_path(dirs, &id);
     let started = KilnEvent::SessionStarted {
         binding: binding.clone(),
@@ -335,6 +353,7 @@ pub fn prepare_session_opts(
         binding,
         browser,
         browser_error,
+        typed,
         spawn: SpawnSpec {
             program: Some(program),
             args: words,
@@ -355,7 +374,8 @@ impl PreparedSession {
         );
     }
 
-    /// Records the terminal and, in the background, its exit.
+    /// Records the terminal, types [`Self::typed`] and watches, in the background, the typed
+    /// agent and the terminal's exit.
     pub fn attached(&self, terminal: &TerminalHandle) {
         self.record(&KilnEvent::TerminalAttached {
             terminal: terminal.id().0,
@@ -363,24 +383,57 @@ impl PreparedSession {
         // Written before the kill, on the closing thread: it is on disk even when Kiln is quitting.
         let closing = self.clone();
         terminal.on_kill(move || closing.record(&KilnEvent::TerminalClosed));
+        if let Some(line) = &self.typed {
+            terminal.set_agent_phase(AgentPhase::Starting);
+            type_line(terminal.clone(), line.clone());
+        }
         let (terminal, this) = (terminal.clone(), self.clone());
         let _ = std::thread::Builder::new()
             .name(format!("session-exit-{}", self.id))
             .spawn(move || {
                 // Polling: waiting on the handle would need a lock path of its own.
+                let mut watch = this.typed.as_ref().map(|_| AgentWatch::default());
+                let mut ticks = 0u32;
                 let code = loop {
                     if let Some(code) = terminal.exit_status() {
                         break code;
                     }
                     std::thread::sleep(Duration::from_millis(200));
+                    ticks = ticks.wrapping_add(1);
+                    // The process list, once a second.
+                    if ticks.is_multiple_of(5)
+                        && let Some(w) = &mut watch
+                        && let Some(pid) = terminal.live_pid()
+                    {
+                        match w.observe(&child_processes(pid), Instant::now()) {
+                            Seen::NotYet => {}
+                            Seen::Running => terminal.set_agent_phase(AgentPhase::Running),
+                            Seen::Exited => {
+                                this.agent_exited(&terminal);
+                                watch = None;
+                            }
+                        }
+                    }
                 };
                 if let Some(browser) = &this.browser {
                     browser.kill();
                 }
                 // The status of a process Kiln killed is not the Session's outcome.
-                let code = (!terminal.killed_by_kiln()).then_some(code);
+                // Nor is a shell's status that of the agent typed into it.
+                let code = (this.typed.is_none() && !terminal.killed_by_kiln()).then_some(code);
                 this.record(&KilnEvent::TerminalExited { code });
             });
+    }
+
+    /// The typed agent is gone and its shell is left: the Session is over.
+    fn agent_exited(&self, terminal: &TerminalHandle) {
+        terminal.set_agent_phase(AgentPhase::Exited);
+        if let Some(browser) = &self.browser {
+            browser.kill();
+        }
+        self.record(&KilnEvent::SessionEnded {
+            reason: "agent exited".into(),
+        });
     }
 
     /// Records that the terminal could not be started.
@@ -389,6 +442,27 @@ impl PreparedSession {
             error: error.to_owned(),
         });
     }
+}
+
+/// Types `line` once the shell has printed something and gone quiet (or after five seconds).
+/// Not [`TerminalHandle::write_user`]: it is not the user's draft.
+fn type_line(terminal: TerminalHandle, line: String) {
+    let _ = std::thread::Builder::new()
+        .name("session-type".into())
+        .spawn(move || {
+            let start = Instant::now();
+            let (mut seen, mut since) = (0, start);
+            while start.elapsed() < Duration::from_secs(5) && terminal.is_alive() {
+                let now = terminal.generation();
+                if now != seen {
+                    (seen, since) = (now, Instant::now());
+                } else if seen > 0 && since.elapsed() >= Duration::from_millis(300) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            terminal.write(format!("{line}\r").as_bytes());
+        });
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -33,7 +33,7 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
 use crate::session::{Binding, SessionRecord, SessionState};
-use crate::terminal::{TermMode, TerminalId, TerminalService, TextInput};
+use crate::terminal::{AgentPhase, TermMode, TerminalId, TerminalService, TextInput};
 
 pub const DELIVERIES_VERSION: u64 = 1;
 
@@ -433,7 +433,9 @@ impl Terminals for TerminalService {
         let spec = h.spec();
         Some(TermFacts {
             alive: h.is_alive(),
-            agent: spec.program.is_some()
+            // A shell the agent was typed into counts only while the agent is seen in it.
+            agent: matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
+                && spec.program.is_some()
                 && spec
                     .env
                     .iter()

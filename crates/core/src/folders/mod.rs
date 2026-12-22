@@ -79,6 +79,24 @@ fn folders_of(tree: &[Proc], reported: Option<PathBuf>, powershell: bool) -> Fol
     Folders { current, all }
 }
 
+/// The direct children of `parent`. Reads the process list: call it off the UI thread.
+pub fn child_processes(parent: u32) -> Vec<u32> {
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let parent = Pid::from_u32(parent);
+    let Some(started) = system.process(parent).map(|p| p.start_time()) else {
+        return Vec::new();
+    };
+    system
+        .processes()
+        .iter()
+        .filter(|(_, p)| {
+            p.parent() == Some(parent) && p.thread_kind().is_none() && started <= p.start_time()
+        })
+        .map(|(pid, _)| pid.as_u32())
+        .collect()
+}
+
 /// The processes of one tree, each with its parent's index.
 type Members = Vec<(Pid, Option<usize>)>;
 
