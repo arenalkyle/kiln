@@ -23,6 +23,7 @@ use crate::session_bar::SessionBar;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
+use crate::terminal_view::TerminalFontSize;
 use crate::terminal_window::TerminalWindow;
 use crate::todo_panel::{self, CloseTodo, TodoPanel};
 use crate::tokens::{space, text};
@@ -96,6 +97,7 @@ impl AppView {
                 Some(format!("Could not read settings: {e}")),
             ),
         };
+        cx.set_global(TerminalFontSize(settings.terminal_font_size));
         let mut workspace = None;
         if let Some(path) = &settings.workspace_path {
             match Workspace::open(path) {
@@ -494,6 +496,9 @@ impl AppView {
         if stale {
             self.save_muted(cx);
         }
+        // Every open terminal measures its cells again on its next paint; scrollback stays.
+        cx.set_global(TerminalFontSize(self.settings.terminal_font_size));
+        cx.refresh_windows();
         self.ensure_sidebar(window, cx);
         if let Some(s) = &self.sidebar {
             let days = self.settings.done_retention_days;

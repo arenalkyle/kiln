@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, EventEmitter,
-    FocusHandle, Focusable, FontStyle, FontWeight, Hsla, Image, ImageFormat, KeyDownEvent,
+    FocusHandle, Focusable, FontStyle, FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle,
     WeakEntity, Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*,
@@ -19,6 +19,9 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use kiln_core::pasted;
 use kiln_core::pathref;
+use kiln_core::settings::{
+    DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
+};
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
@@ -63,7 +66,18 @@ struct Hover {
 /// Number of canvas paints so far (used by the smoke test).
 pub static PAINTS: AtomicU64 = AtomicU64::new(0);
 
-const FONT_SIZE: f32 = 14.0;
+/// Settings `terminal_font_size` for every terminal. Set by the app at start and on every save.
+#[derive(Clone, Copy)]
+pub struct TerminalFontSize(pub u32);
+
+impl Global for TerminalFontSize {}
+
+/// The text size of the terminals now, in points, kept within the Settings range.
+pub fn font_size(cx: &App) -> f32 {
+    cx.try_global::<TerminalFontSize>()
+        .map_or(DEFAULT_TERMINAL_FONT_SIZE, |g| g.0)
+        .clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX) as f32
+}
 /// The strip right of the grid that holds the scrollbar; all of it takes clicks. Always kept
 /// free, so that the program's width does not change when scrollback appears.
 pub const GUTTER: f32 = 12.0;
@@ -968,20 +982,21 @@ impl Render for TerminalView {
             .when(self.hover.is_some(), |d| d.cursor_pointer())
             .child(
                 canvas(
-                    move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
+                    move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
                         let fnt = font(SharedString::from(FONT_FAMILY));
-                        let fsize = px(FONT_SIZE);
+                        let size = font_size(cx);
+                        let fsize = px(size);
                         let ts = window.text_system();
                         let id = ts.resolve_font(&fnt);
                         let cell_w = ts
                             .advance(id, fsize, 'm')
                             .map(|s| s.width.as_f32())
-                            .unwrap_or(FONT_SIZE * 0.6)
+                            .unwrap_or(size * 0.6)
                             .max(1.0);
                         let cell_h =
                             ((ts.ascent(id, fsize) + ts.descent(id, fsize).abs()).as_f32() * 1.1)
                                 .ceil()
-                                .max(FONT_SIZE);
+                                .max(size);
                         let cols =
                             (((bounds.size.width.as_f32() - GUTTER) / cell_w) as usize).max(2);
                         let rows = ((bounds.size.height.as_f32() / cell_h) as usize).max(1);
@@ -1139,7 +1154,7 @@ fn paint_snapshot(
         thumb: _,
     } = prep;
     let (cw, ch) = (px(cell_w), px(cell_h));
-    let fsize = px(FONT_SIZE);
+    let fsize = px(font_size(cx));
     let mask = gpui::ContentMask { bounds };
     window.with_content_mask(Some(mask), |window| {
         let y_of = |row: i32| bounds.origin.y + ch * row as f32 + px(frac);

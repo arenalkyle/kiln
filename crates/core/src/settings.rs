@@ -38,6 +38,14 @@ impl ReviewerCli {
 /// Default for Settings `idle_alert_minutes`.
 pub const DEFAULT_IDLE_ALERT_MINUTES: u32 = 50;
 
+/// Default for Settings `terminal_font_size`, in points.
+pub const DEFAULT_TERMINAL_FONT_SIZE: u32 = 14;
+/// The allowed range of Settings `terminal_font_size`, both ends included.
+pub const TERMINAL_FONT_SIZE_MIN: u32 = 9;
+pub const TERMINAL_FONT_SIZE_MAX: u32 = 28;
+pub const TERMINAL_FONT_SIZE_RANGE: std::ops::RangeInclusive<u32> =
+    TERMINAL_FONT_SIZE_MIN..=TERMINAL_FONT_SIZE_MAX;
+
 /// An External ticket prefix (e.g. `UX`) and the URL template for its tickets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalPrefix {
@@ -103,6 +111,8 @@ pub struct Settings {
     /// Main checkouts of repositories where Claude writes no code comments (see the Primer).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_comment_repos: Vec<PathBuf>,
+    /// Text size of Kiln's terminals, in points; `TERMINAL_FONT_SIZE_MIN` to `_MAX`.
+    pub terminal_font_size: u32,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -122,6 +132,7 @@ impl Default for Settings {
             summary_command: None,
             editor_command: String::new(),
             done_retention_days: 30,
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             external_prefixes: Vec::new(),
             scratch_result_cards: false,
             notifications: true,
@@ -247,6 +258,19 @@ mod tests {
         }
         s.claude_scrollback = false;
         assert!(s.terminal_env(|_| false).is_empty());
+    }
+
+    #[test]
+    fn terminal_font_size_round_trips_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        // A file written before the key existed keeps working at the default size.
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert_eq!(s.terminal_font_size, DEFAULT_TERMINAL_FONT_SIZE);
+        s.terminal_font_size = 18;
+        s.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().terminal_font_size, 18);
     }
 
     #[test]

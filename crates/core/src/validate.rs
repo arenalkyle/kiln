@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use crate::settings::{ExternalPrefix, Settings};
+use crate::settings::{ExternalPrefix, Settings, TERMINAL_FONT_SIZE_RANGE};
 use crate::workspace::validate_prefix;
 
 /// Most folders the no-code-comments rule can name (see `no_comment_repos`).
@@ -98,6 +98,12 @@ pub fn validate_settings(settings: &Settings) -> Vec<FieldError> {
             "must be at least 1 day",
         ));
     }
+    if !TERMINAL_FONT_SIZE_RANGE.contains(&settings.terminal_font_size) {
+        errors.push(FieldError::new(
+            "terminal_font_size",
+            "enter a whole number from 9 to 28",
+        ));
+    }
     errors.extend(
         check_external_prefixes(&settings.external_prefixes)
             .into_iter()
@@ -152,6 +158,23 @@ mod tests {
         assert_eq!(parse_retention_days("1").unwrap(), 1);
         for bad in ["", "0", "-3", "1.5", "abc", "99999999999"] {
             assert!(parse_retention_days(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn terminal_font_size_limits() {
+        let mut s = Settings::default();
+        for ok in [9, 18, 28] {
+            s.terminal_font_size = ok;
+            assert!(validate_settings(&s).is_empty(), "{ok}");
+        }
+        for bad in [0, 8, 29] {
+            s.terminal_font_size = bad;
+            assert_eq!(
+                validate_settings(&s)[0].field,
+                "terminal_font_size",
+                "{bad}"
+            );
         }
     }
 
