@@ -7,26 +7,31 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    App, Bounds, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable, FontStyle,
-    FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
-    Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions, canvas, div, fill, font,
-    point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
+    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions,
+    anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
+use gpui_component::ActiveTheme;
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
-use kiln_core::terminal::keys::{KeyMods, encode_terminal_key};
+use kiln_core::terminal::keys::{
+    ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key, image_paste_key,
+};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
 use kiln_core::terminal::scroll::{
     RelativeDrag, RelativeThumb, Thumb, WheelOutcome, WheelRouter, wheel_reports,
 };
+use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
-use crate::tokens::term;
+use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
-actions!(kiln_terminal, [Paste]);
+// Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
+actions!(kiln_terminal, [Paste, SendTab, SendBackTab]);
 
 /// Emitted when something a tab bar shows (title, exit state) changed.
 pub struct TerminalChanged;
@@ -64,12 +69,13 @@ const MIN_THUMB: f32 = 28.0;
 /// Height of the thumb of a full-screen program, which has no position to show.
 const RELATIVE_THUMB: f32 = 56.0;
 
-/// A scrollbar drag in progress.
+/// A drag in progress: the scrollbar thumb, or a selection.
 #[derive(Clone, Copy)]
 enum Drag {
     /// Where the pointer holds the thumb, in pixels below its top.
     History(f32),
     Relative(RelativeDrag),
+    Select,
 }
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
@@ -90,6 +96,8 @@ pub struct TerminalView {
     focus: FocusHandle,
     router: WheelRouter,
     drag: Option<Drag>,
+    /// Where the right-click menu is open.
+    menu: Option<Point<Pixels>>,
     /// The pointer is over the scrollbar gutter.
     over_bar: bool,
     metrics: Rc<Cell<Metrics>>,
@@ -144,6 +152,7 @@ impl TerminalView {
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
             drag: None,
+            menu: None,
             over_bar: false,
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
@@ -322,6 +331,19 @@ impl TerminalView {
     fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
+        self.menu = None;
+        let mods = KeyMods {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+        };
+        let selected = self.selection_text().is_some();
+        let mac = cfg!(target_os = "macos");
+        match clipboard_key(&ks.key, mods, m.platform, mac, selected) {
+            Some(ClipKey::Copy) => return self.copy(cx),
+            Some(ClipKey::Paste) => return self.paste(cx),
+            None => {}
+        }
         if m.platform || m.function {
             return;
         }
@@ -330,30 +352,183 @@ impl TerminalView {
         let bytes = if m.control && m.alt && key_char.is_some_and(|s| !s.is_empty()) {
             key_char.map(|s| s.as_bytes().to_vec())
         } else {
-            let mods = KeyMods {
-                ctrl: m.control,
-                alt: m.alt,
-                shift: m.shift,
-            };
-            let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
-            let claude = self.handle.runs_claude();
-            encode_terminal_key(&ks.key, key_char, mods, app_cursor, claude)
+            self.encode(&ks.key, key_char, mods)
         };
         if let Some(bytes) = bytes {
-            self.handle.with_model(|t| t.scroll_to_bottom());
-            self.router.pixel.reset();
-            self.handle.write_user(&bytes);
+            self.send(&bytes, cx);
+        }
+    }
+
+    fn encode(&self, key: &str, key_char: Option<&str>, mods: KeyMods) -> Option<Vec<u8>> {
+        let mode = self.mode();
+        let ctx = KeyContext {
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            alt_screen: mode.contains(TermMode::ALT_SCREEN),
+            claude: self.handle.runs_claude(),
+            windows: cfg!(windows),
+        };
+        encode_terminal_key(key, key_char, mods, ctx)
+    }
+
+    /// What the user typed: the view goes to the live screen and the selection goes.
+    fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.handle.with_model(|t| {
+            t.clear_selection();
+            t.scroll_to_bottom();
+        });
+        self.router.pixel.reset();
+        self.handle.write_user(bytes);
+        cx.notify();
+    }
+
+    fn send_tab(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let mods = KeyMods {
+            shift,
+            ..KeyMods::default()
+        };
+        if let Some(bytes) = self.encode("tab", None, mods) {
+            self.send(&bytes, cx);
+        }
+    }
+
+    /// Left edge of the grid in window coordinates, as of the last frame.
+    #[cfg(test)]
+    pub fn origin_x(&self) -> Pixels {
+        self.metrics.get().origin.x
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.handle.with_model(|t| t.selection_text())
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.handle.with_model(|t| t.clear_selection());
             cx.notify();
         }
     }
 
-    fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-            self.handle.with_model(|t| t.scroll_to_bottom());
-            self.router.pixel.reset();
-            self.handle.paste(&text);
-            cx.notify();
+    /// Pastes the clipboard's text. Without text, Claude Code is asked to take the image: it
+    /// reads the clipboard itself.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        match text.filter(|t| !t.is_empty()) {
+            Some(text) => {
+                self.handle.with_model(|t| {
+                    t.clear_selection();
+                    t.scroll_to_bottom();
+                });
+                self.router.pixel.reset();
+                self.handle.paste(&text);
+                cx.notify();
+            }
+            None if self.handle.runs_claude() => self.send(image_paste_key(cfg!(windows)), cx),
+            None => {}
         }
+    }
+
+    fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
+        self.paste(cx);
+    }
+
+    /// The cell and half under `pos`, clamped to the screen.
+    fn select_at(&self, pos: Point<Pixels>) -> SelectAt {
+        let m = self.metrics.get();
+        let x = (pos.x - m.origin.x).as_f32().max(0.0) / m.cell_w.max(1.0);
+        let cell = self.cell_at(pos);
+        SelectAt {
+            row: cell.row,
+            col: cell.col,
+            right_half: x.fract() >= 0.5 || x >= m.cols as f32,
+        }
+    }
+
+    /// A press that selects: Shift extends what is there, else a new selection starts.
+    fn press_selection(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = self.select_at(ev.position);
+        let by = SelectBy::clicks(ev.click_count);
+        self.handle.with_model(|t| {
+            if !(ev.modifiers.shift && ev.click_count < 2 && t.extend_selection(at)) {
+                t.start_selection(at, by);
+            }
+        });
+        self.drag = Some(Drag::Select);
+        cx.notify();
+    }
+
+    /// Extends the selection to `pos`, scrolling when it is above or below the terminal.
+    fn drag_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let m = self.metrics.get();
+        let lh = m.cell_h.max(1.0);
+        let y = (pos.y - m.origin.y).as_f32();
+        // A display-sized count of lines.
+        #[allow(clippy::cast_possible_truncation)]
+        let lines = if y < 0.0 {
+            (-y / lh).ceil() as i32
+        } else if y > m.height {
+            -(((y - m.height) / lh).ceil() as i32)
+        } else {
+            0
+        };
+        if lines != 0 {
+            self.router.pixel.reset();
+            self.handle.with_model(|t| t.scroll_lines(lines));
+        }
+        let at = self.select_at(pos);
+        self.handle.with_model(|t| t.extend_selection(at));
+        cx.notify();
+    }
+
+    fn render_menu(&self, pos: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected = self.selection_text().is_some();
+        let row = |name: &'static str, on: bool, action: ClipKey, cx: &mut Context<Self>| {
+            div()
+                .id(name)
+                .flex()
+                .items_center()
+                .min_h(HIT_TARGET)
+                .px(space::MD)
+                .rounded(radius::MD)
+                .text_size(text::SMALL)
+                .text_color(if on {
+                    theme.popover_foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .when(on, |d| d.cursor_pointer().hover(|d| d.bg(theme.border)))
+                .child(name)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        v.menu = None;
+                        match action {
+                            ClipKey::Copy => v.copy(cx),
+                            ClipKey::Paste => v.paste(cx),
+                        }
+                        cx.notify();
+                    }),
+                )
+        };
+        let menu = div()
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(120.0))
+            .p(space::XS)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .on_mouse_down_out(cx.listener(|v, _: &MouseDownEvent, _, cx| {
+                v.menu = None;
+                cx.notify();
+            }))
+            .child(row("Copy", selected, ClipKey::Copy, cx))
+            .child(row("Paste", true, ClipKey::Paste, cx));
+        deferred(anchored().position(pos).snap_to_window().child(menu)).into_any_element()
     }
 
     /// The scrollbar thumb, when there is scrollback to move through.
@@ -446,6 +621,9 @@ impl TerminalView {
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);
         }
+        if let Drag::Select = drag {
+            return self.drag_selection(ev.position, cx);
+        }
         let y = (ev.position.y - self.metrics.get().origin.y).as_f32();
         match drag {
             Drag::History(grab) => {
@@ -462,6 +640,7 @@ impl TerminalView {
                 self.turn_wheel(steps);
                 cx.notify();
             }
+            Drag::Select => {}
         }
     }
 
@@ -486,6 +665,7 @@ impl TerminalView {
             alt: ev.modifiers.alt,
             ctrl: ev.modifiers.control,
         };
+        self.menu = None;
         let cell = self.cell_at(ev.position);
         let router = &mut self.router;
         let frac = router.pixel.frac;
@@ -495,6 +675,10 @@ impl TerminalView {
         match outcome {
             WheelOutcome::Report(bytes) | WheelOutcome::Keys(bytes) => self.handle.write(&bytes),
             WheelOutcome::Scrolled(_) => {
+                // The wheel during a drag selects on into the scrollback.
+                if let Some(Drag::Select) = self.drag {
+                    self.drag_selection(ev.position, cx);
+                }
                 self.check_hover();
                 cx.notify();
             }
@@ -541,7 +725,18 @@ impl TerminalView {
         {
             return;
         }
+        match button {
+            MouseButtonKind::Left if !mouse_mode => return self.press_selection(ev, cx),
+            MouseButtonKind::Right if !mouse_mode => {
+                self.menu = Some(ev.position);
+                return cx.notify();
+            }
+            _ => {}
+        }
         if mouse_mode {
+            // The program has the mouse now; Kiln's selection would only be stale.
+            self.handle.with_model(|t| t.clear_selection());
+            cx.notify();
             let cell = self.cell_at(ev.position);
             self.pressed = Some(button);
             self.last_cell = Some(cell);
@@ -652,6 +847,8 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(|v, _: &SendTab, _, cx| v.send_tab(false, cx)))
+            .on_action(cx.listener(|v, _: &SendBackTab, _, cx| v.send_tab(true, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -741,6 +938,7 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(self.menu.map(|pos| self.render_menu(pos, cx)))
     }
 }
 
@@ -829,6 +1027,16 @@ fn paint_snapshot(
                     size(cw * bg.cells as f32, ch),
                 );
                 window.paint_quad(fill(b, rgb_to_hsla(bg.color)));
+            }
+        }
+        for row in &snap.rows {
+            if let Some((col, cells)) = row.selected {
+                let b = Bounds::new(point(x_of(col), y_of(row.row)), size(cw * cells as f32, ch));
+                let tint = Hsla {
+                    a: 0.3,
+                    ..rgb_to_hsla(fg)
+                };
+                window.paint_quad(fill(b, tint));
             }
         }
         if let Some(cur) = snap.cursor {

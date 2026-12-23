@@ -12,6 +12,7 @@ pub mod mouse;
 pub mod scroll;
 #[cfg(test)]
 mod scroll_regression;
+pub mod select;
 pub mod snapshot;
 mod status;
 
@@ -525,13 +526,7 @@ impl TerminalHandle {
     pub fn paste(&self, text: &str) {
         self.note_text_input(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
         let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
-        if bracketed {
-            self.write(b"\x1b[200~");
-        }
-        self.write(text.replace("\r\n", "\r").replace('\n', "\r").as_bytes());
-        if bracketed {
-            self.write(b"\x1b[201~");
-        }
+        self.write(&keys::paste_bytes(text, bracketed, self.runs_claude()));
     }
 
     pub fn resize(&self, size: GridSize) {

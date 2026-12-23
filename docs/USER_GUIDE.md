@@ -15,6 +15,7 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 - The bar at the far left has **Claude** and **Shell**. Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
 - Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
 - **Shift+Enter** puts a new line in Claude Code's prompt. In a plain shell it is an ordinary Enter.
+- **Copy and paste** work as usual (see Keys). A selection can reach into the scrollback: drag past the top or bottom, turn the wheel while dragging, or `Shift`+click. A paste of several lines arrives as one paste and does not submit to Claude. In a full-screen program the selection covers only its screen. A program that uses `Ctrl+V` itself on Windows or Linux (Vim's visual block) needs its other key (`Ctrl+Q`).
 - Kiln starts Claude Code with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in the terminal's scrollback and has a real scrollbar. Turn this off under **Claude scrollback** in Settings; it applies to terminals opened afterwards. A `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` or `CLAUDE_CODE_NO_FLICKER` variable you set yourself is left alone; while the Setting is on it wins over Claude Code's saved `/tui` choice.
 - A full-screen program that reads the mouse keeps its own history. Its scrollbar is relative: the thumb rests in the middle, dragging it turns the wheel, and it springs back. A press above or below it moves a few notches.
 - The status bar shows the focused terminal's folder and git branch. With Tickets on, a Ticket Session also has the Ticket and **Working Doc** (or **Create Working Doc**) there.
@@ -102,7 +103,15 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 | Split right / down | `Ctrl+Shift+D` / `E` | `Cmd+D` / `Cmd+Shift+D` |
 | Focus pane | `Alt+Shift+arrows` | `Cmd+Alt+arrows` |
 | Next / previous tab | `Ctrl+PageDown` / `PageUp` | `Cmd+Shift+]` / `[` |
-| Paste in terminal | `Ctrl+Shift+V` | `Cmd+V` |
+| Copy in a terminal (with a selection) | `Ctrl+C`, `Ctrl+Shift+C`, `Ctrl+Insert` | `Cmd+C` |
+| Interrupt the program | `Ctrl+C` (nothing selected) | `Ctrl+C` |
+| Paste text, or an image into Claude | `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert` | `Cmd+V` |
+| Select | drag; `Shift`+drag while a program reads the mouse | the same |
+| Select a word / line | double / triple click | the same |
+| Extend the selection | `Shift`+click | the same |
+| Copy / Paste menu | right-click (`Shift`+right-click while a program reads the mouse) | the same |
+| New line in Claude's prompt | `Shift+Enter` | `Shift+Enter` |
+| Move / delete by word | `Ctrl+Left`, `Ctrl+Right`, `Ctrl+Backspace`, `Ctrl+Delete` | the same |
 | Tab to new window / re-dock | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
 | Ticket sidebar (Tickets on) | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |

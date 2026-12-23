@@ -324,6 +324,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
+        KeyBinding::new(
+            "shift-tab",
+            crate::terminal_view::SendBackTab,
+            Some("Terminal"),
+        ),
     ]);
 }
 
