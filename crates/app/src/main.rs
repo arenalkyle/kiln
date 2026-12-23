@@ -53,10 +53,11 @@ mod webview;
 mod window_state;
 mod writes;
 
-use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions, prelude::*};
+use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions};
 use gpui_component::{Root, Theme, TitleBar};
 use gpui_platform::application;
 use kiln_core::Dirs;
+use kiln_core::instance::{self, Claim};
 
 use crate::app::{AppView, OpenSettings};
 
@@ -141,10 +142,38 @@ fn main() {
             smoke::fail("overall timeout");
         });
     }
+    // One Kiln per data folder (ADR-0016). Helpers have left above; smoke runs take no part.
+    let primary = match scenario {
+        None => match instance::claim(&dirs, instance::ANSWER_TIMEOUT, |_first| {
+            // Without this Windows only flashes the first one's taskbar button.
+            #[cfg(windows)]
+            console::allow_foreground(_first);
+        }) {
+            Claim::Primary(primary) => Some(primary),
+            Claim::Shown => return,
+            Claim::Unavailable(why) => {
+                eprintln!("kiln: {why}");
+                None
+            }
+        },
+        Some(_) => None,
+    };
     #[cfg(unix)]
     if scenario.is_none() {
         adopt_shell_path();
     }
+    // After `adopt_shell_path`: its `set_var` needs a process without other threads.
+    // Each request carries the sender that confirms it.
+    let (show, shows) = flume::unbounded::<flume::Sender<()>>();
+    let _held = primary.and_then(|primary| {
+        primary
+            .serve(move || {
+                let (shown, done) = flume::bounded(1);
+                show.send(shown).is_ok() && done.recv_timeout(instance::ANSWER_TIMEOUT).is_ok()
+            })
+            .map_err(|e| eprintln!("kiln: instance channel: {e}"))
+            .ok()
+    });
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         init_app(cx);
@@ -163,7 +192,7 @@ fn main() {
         } else {
             window_state::restore(&dirs, cx)
         };
-        cx.open_window(
+        let main_window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(bounds),
                 display_id,
@@ -196,8 +225,25 @@ fn main() {
                 }
                 cx.new(|cx| Root::new(view, window, cx))
             },
-        )
-        .detach_and_log_err(cx);
+        );
+        cx.spawn(async move |cx| {
+            let window = match main_window.await {
+                Ok(window) => window,
+                Err(e) => return eprintln!("kiln: {e:#}"),
+            };
+            // A second start asks for the window.
+            while let Ok(shown) = shows.recv_async().await {
+                let front = window.update(cx, |_, window, cx| {
+                    window.activate_window();
+                    cx.activate(true);
+                });
+                if front.is_ok() {
+                    // The asker may have given up.
+                    let _ = shown.send(());
+                }
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

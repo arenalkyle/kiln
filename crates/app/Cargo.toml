@@ -31,7 +31,7 @@ tao = "0.38"
 
 # Asks whether the app owns its console window (`console`). Already in the tree for gpui.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Toasts with a click callback, which `notify-rust` does not offer on Windows; already in the
 # tree for gpui.
 tauri-winrt-notification = "0.8"

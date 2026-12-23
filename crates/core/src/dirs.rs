@@ -130,6 +130,16 @@ impl Dirs {
         self.data.join("agent")
     }
 
+    /// Held by the one Kiln of this data folder: see `docs/FORMATS.md`, "Instance file".
+    pub fn instance_lock_file(&self) -> PathBuf {
+        self.data.join("instance.lock")
+    }
+
+    /// Where a second start finds the first: see `docs/FORMATS.md`, "Instance file".
+    pub fn instance_file(&self) -> PathBuf {
+        self.data.join("instance.json")
+    }
+
     pub fn settings_file(&self) -> PathBuf {
         self.config.join("settings.toml")
     }
