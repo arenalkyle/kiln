@@ -1,6 +1,6 @@
 # STATUS
 
-_Last updated: 2026-12-22_
+_Last updated: 2026-12-23_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Formats: [docs/FORMATS.md](docs/FORMATS.md) · CLI: [docs/CLI.md](docs/CLI.md) · UI decisions: [docs/UI.md](docs/UI.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
@@ -26,10 +26,10 @@ Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) �
   - Session bar, tabs and headers mark each terminal as Claude or shell; unfocused panes of a split are darkened.
   - `.kiln/` is git-ignored; muted, simpler logo.
   - Desktop notifications when a Claude Session you are not looking at needs you or finishes (OSC 7501 status reports, hook events, bell; verified with Claude Code 2.1.355 that the reports arrive through ConPTY). Two Settings switches.
-- **In review**: Phase 20 (20.1 and 20.2) on `ci/feedback-2`: Session bar is the only tab list, icon-only Claude and shell buttons, new toolbar buttons, Todo list ([ADR-0012](docs/adr/0012-todo-list.md)), 50-minute idle alert and permission sound, Shift+Enter, copy and paste keys, Claude scrollback, fuller status bar. Not yet tried by hand: sounds, the blink, dragging, and anything with a real Claude. [PR #1](https://github.com/arenalkyle/kiln/pull/1) is open; `main` requires an approving review. Pull requests run the Linux tests on GitHub-hosted runners, pushes on the WSL ones.
-- **Also in progress**: faster CI on `ci/faster`.
-- **Next**, once Phase 20 is on `main`, in a separate session: [docs/next-round.md](docs/next-round.md) (Phases 21 and 22; usage per Ticket and Session search; fixes and features the user added, P2.3 to P3.23). Nothing there is built.
+- **Phase 20 done** (20.1 and 20.2; [PR #1](https://github.com/arenalkyle/kiln/pull/1), on `main` 2026-12-23, CI green on all three OSes): Session bar is the only tab list, icon-only Claude and shell buttons, new toolbar buttons, Todo list ([ADR-0012](docs/adr/0012-todo-list.md)), 50-minute idle alert and permission sound, Shift+Enter, copy and paste keys, Claude scrollback, fuller status bar; README and artifact redone. Not yet tried by hand: sounds, the blink, dragging, and anything with a real Claude.
+- **In progress**: faster CI on `ci/faster` (3 commits, not merged).
+- **Next**, in a separate session: [docs/next-round.md](docs/next-round.md) (Phases 21 and 22; usage per Ticket and Session search; fixes and features the user added, P2.3 to P3.23). Nothing there is built.
 - **Known limits**: split, sidebar and diff dividers keep a narrow grab area; no rubber band on virtualised lists or terminal scrollback; some motion effects missing (GPUI 0.3.0); no drag back into another window under Wayland; a kill or crash keeps no unsaved text; Team/Enterprise usage percentages unavailable.
 - **Unverified**: nothing on screen seen by a human; no notification seen on screen (Windows toast click, the installer's sender registration, Linux and macOS delivery); macOS window restore on a real second display; Browser panel and Script card visuals; live `claude -p` call; Windows has no screenshot baselines (hosted runner has no GPU renderer).
-- **Watch**: `systemd-timesyncd` disabled in WSL to stop the clock stepping backwards; rare `windows` smoke failure (`detach moved the scrolled-up viewport`); Changing Workspace from Settings still needs a system folder picker; WSL's `~/.local/bin/cc` shim breaks release builds (use `CC=/usr/bin/gcc`); a taskbar pin of the running Windows window (not the Start menu shortcut) starts `kiln-desktop.exe` and can flash a console. Repo is still public.
+- **Watch**: `cdp::tests::the_newest_page_is_followed` failed once during Phase 20, cause unknown; pull requests run the Linux tests on GitHub-hosted runners, pushes on the WSL ones; `systemd-timesyncd` disabled in WSL to stop the clock stepping backwards; rare `windows` smoke failure (`detach moved the scrolled-up viewport`); Changing Workspace from Settings still needs a system folder picker; WSL's `~/.local/bin/cc` shim breaks release builds (use `CC=/usr/bin/gcc`); a taskbar pin of the running Windows window (not the Start menu shortcut) starts `kiln-desktop.exe` and can flash a console. Repo is still public.
 - **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).
