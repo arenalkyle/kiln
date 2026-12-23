@@ -1,6 +1,3 @@
-//! GPUI view onto a [`TerminalHandle`]. Owns only view state (sub-line scroll,
-//! focus, layout metrics); the pty and emulator live in the handle.
-
 //! GPUI view onto a terminal in `kiln-core`'s service. Owns only view state (sub-line scroll,
 //! focus, layout metrics); the pty and emulator live in core.
 
@@ -21,7 +18,9 @@ use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{KeyMods, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
-use kiln_core::terminal::scroll::{Thumb, WheelOutcome, WheelRouter};
+use kiln_core::terminal::scroll::{
+    RelativeDrag, RelativeThumb, Thumb, WheelOutcome, WheelRouter, wheel_reports,
+};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
@@ -62,6 +61,16 @@ const FONT_SIZE: f32 = 14.0;
 pub const GUTTER: f32 = 12.0;
 const THUMB_WIDTH: f32 = 6.0;
 const MIN_THUMB: f32 = 28.0;
+/// Height of the thumb of a full-screen program, which has no position to show.
+const RELATIVE_THUMB: f32 = 56.0;
+
+/// A scrollbar drag in progress.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Where the pointer holds the thumb, in pixels below its top.
+    History(f32),
+    Relative(RelativeDrag),
+}
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
 
@@ -80,8 +89,7 @@ pub struct TerminalView {
     handle: TerminalHandle,
     focus: FocusHandle,
     router: WheelRouter,
-    /// Where the pointer holds the scrollbar thumb (pixels below its top) while dragging it.
-    thumb_grab: Option<f32>,
+    drag: Option<Drag>,
     /// The pointer is over the scrollbar gutter.
     over_bar: bool,
     metrics: Rc<Cell<Metrics>>,
@@ -135,7 +143,7 @@ impl TerminalView {
             handle,
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
-            thumb_grab: None,
+            drag: None,
             over_bar: false,
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
@@ -357,6 +365,31 @@ impl TerminalView {
         Thumb::new(history, m.rows, offset, m.height, MIN_THUMB)
     }
 
+    /// The thumb of a full-screen program that reads the mouse, which has no scrollback here:
+    /// dragging it turns the wheel.
+    pub fn relative_thumb(&self) -> Option<RelativeThumb> {
+        let offset = match self.drag {
+            Some(Drag::Relative(d)) => d.offset,
+            _ => 0.0,
+        };
+        relative_thumb(self.mode(), self.metrics.get().height, offset)
+    }
+
+    /// Sends `steps` wheel notches (positive = up) at the middle of the screen.
+    fn turn_wheel(&mut self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        let m = self.metrics.get();
+        let cell = MCell {
+            col: m.cols / 2,
+            row: m.rows / 2,
+        };
+        let sgr = self.mode().contains(TermMode::SGR_MOUSE);
+        self.handle
+            .write(&wheel_reports(sgr, steps, MouseMods::default(), cell));
+    }
+
     /// The scrollbar gutter in window coordinates, as of the last frame.
     pub fn gutter(&self) -> Bounds<Pixels> {
         let m = self.metrics.get();
@@ -378,11 +411,24 @@ impl TerminalView {
 
     /// A press in the gutter: take hold of the thumb, or page towards the press on the track.
     fn press_scrollbar(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(thumb) = self.thumb() else { return };
         let m = self.metrics.get();
         let y = (pos.y - m.origin.y).as_f32();
+        let Some(thumb) = self.thumb() else {
+            let Some(thumb) = self.relative_thumb() else {
+                return;
+            };
+            if (thumb.top..thumb.top + thumb.height).contains(&y) {
+                self.drag = Some(Drag::Relative(RelativeDrag::new(y)));
+                cx.notify();
+            } else {
+                // A press on the track turns a few notches that way.
+                let notches = i32::try_from(m.rows / 4).unwrap_or(0).max(3);
+                self.turn_wheel(if y < thumb.top { notches } else { -notches });
+            }
+            return;
+        };
         if (thumb.top..thumb.top + thumb.height).contains(&y) {
-            self.thumb_grab = Some(y - thumb.top);
+            self.drag = Some(Drag::History(y - thumb.top));
             cx.notify();
         } else {
             let offset = self.handle.with_model(|t| t.display_offset());
@@ -396,17 +442,31 @@ impl TerminalView {
     }
 
     fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(grab) = self.thumb_grab else { return };
+        let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);
         }
-        let Some(thumb) = self.thumb() else { return };
-        let top = (ev.position.y - self.metrics.get().origin.y).as_f32() - grab;
-        self.scroll_to_offset(thumb.offset_at(top), cx);
+        let y = (ev.position.y - self.metrics.get().origin.y).as_f32();
+        match drag {
+            Drag::History(grab) => {
+                let Some(thumb) = self.thumb() else { return };
+                self.scroll_to_offset(thumb.offset_at(y - grab), cx);
+            }
+            Drag::Relative(mut d) => {
+                // The program may have left the full screen while the thumb was held.
+                if self.relative_thumb().is_none() {
+                    return self.release_scrollbar(cx);
+                }
+                let steps = d.drag_to(y);
+                self.drag = Some(Drag::Relative(d));
+                self.turn_wheel(steps);
+                cx.notify();
+            }
+        }
     }
 
     fn release_scrollbar(&mut self, cx: &mut Context<Self>) {
-        if self.thumb_grab.take().is_some() {
+        if self.drag.take().is_some() {
             cx.notify();
         }
     }
@@ -466,7 +526,9 @@ impl TerminalView {
         let Some(button) = Self::button_kind(ev.button) else {
             return;
         };
-        if ev.position.x >= self.gutter().origin.x && self.thumb().is_some() {
+        if ev.position.x >= self.gutter().origin.x
+            && (self.thumb().is_some() || self.relative_thumb().is_some())
+        {
             if button == MouseButtonKind::Left {
                 self.press_scrollbar(ev.position, cx);
             }
@@ -514,7 +576,7 @@ impl TerminalView {
             cx.notify();
         }
         // The drag itself is followed window-wide (see `render`).
-        if self.thumb_grab.is_some() {
+        if self.drag.is_some() {
             return;
         }
         let cell = self.cell_at(ev.position);
@@ -548,7 +610,8 @@ struct Prepared {
     cell_w: f32,
     cell_h: f32,
     fg: Rgb,
-    thumb: Option<Thumb>,
+    /// Top and height of the scrollbar thumb.
+    thumb: Option<(f32, f32)>,
 }
 
 impl Render for TerminalView {
@@ -567,7 +630,11 @@ impl Render for TerminalView {
             .as_ref()
             .map(|h| h.cells.clone())
             .unwrap_or_default();
-        let dragging = self.thumb_grab.is_some();
+        let dragging = self.drag.is_some();
+        let relative_drag = match self.drag {
+            Some(Drag::Relative(d)) => d.offset,
+            _ => 0.0,
+        };
         let alpha = match (dragging, self.over_bar) {
             (true, _) => 0.65,
             (false, true) => 0.5,
@@ -634,14 +701,20 @@ impl Render for TerminalView {
                             height: bounds.size.height.as_f32(),
                         });
                         let snap = handle.snapshot(frac > 0.0, &pal);
+                        let height = bounds.size.height.as_f32();
                         let thumb = handle.with_model(|t| {
                             Thumb::new(
                                 t.history_size(),
                                 rows,
                                 t.display_offset(),
-                                bounds.size.height.as_f32(),
+                                height,
                                 MIN_THUMB,
                             )
+                            .map(|t| (t.top, t.height))
+                            .or_else(|| {
+                                relative_thumb(t.mode(), height, relative_drag)
+                                    .map(|t| (t.top, t.height))
+                            })
                         });
                         Prepared {
                             snap,
@@ -671,11 +744,23 @@ impl Render for TerminalView {
     }
 }
 
-fn paint_thumb(bounds: Bounds<Pixels>, thumb: Thumb, color: Hsla, window: &mut Window) {
+/// See [`TerminalView::relative_thumb`].
+fn relative_thumb(mode: TermMode, track: f32, drag: f32) -> Option<RelativeThumb> {
+    (mode.contains(TermMode::ALT_SCREEN) && mode.intersects(TermMode::MOUSE_MODE))
+        .then(|| RelativeThumb::new(track, RELATIVE_THUMB, drag))
+        .flatten()
+}
+
+fn paint_thumb(
+    bounds: Bounds<Pixels>,
+    (top, height): (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
     let x = bounds.origin.x + bounds.size.width - px((GUTTER + THUMB_WIDTH) / 2.0);
     let b = Bounds::new(
-        point(x, bounds.origin.y + px(thumb.top)),
-        size(px(THUMB_WIDTH), px(thumb.height)),
+        point(x, bounds.origin.y + px(top)),
+        size(px(THUMB_WIDTH), px(height)),
     );
     window.paint_quad(fill(b, color).corner_radii(px(THUMB_WIDTH / 2.0)));
 }

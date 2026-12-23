@@ -1718,7 +1718,15 @@ impl TerminalArea {
         }
     }
 
-    fn spawn_spec(&mut self, sp: SpawnSpec, cx: &mut Context<Self>) -> Result<TerminalId, String> {
+    fn spawn_spec(
+        &mut self,
+        mut sp: SpawnSpec,
+        cx: &mut Context<Self>,
+    ) -> Result<TerminalId, String> {
+        if let Some((_, settings)) = &self.context {
+            sp.env
+                .extend(settings.terminal_env(|k| std::env::var_os(k).is_some()));
+        }
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));

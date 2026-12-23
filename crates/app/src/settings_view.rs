@@ -46,6 +46,7 @@ pub struct SettingsView {
     tickets_enabled: bool,
     notifications: bool,
     notify_when_finished: bool,
+    claude_scrollback: bool,
     rows: Vec<Row>,
     errors: HashMap<String, String>,
     banner: Option<String>,
@@ -86,6 +87,7 @@ impl SettingsView {
             tickets_enabled: settings.tickets_enabled,
             notifications: settings.notifications,
             notify_when_finished: settings.notify_when_finished,
+            claude_scrollback: settings.claude_scrollback,
             rows: Vec::new(),
             errors: HashMap::new(),
             banner: None,
@@ -110,6 +112,11 @@ impl SettingsView {
     pub fn set_notifications(&mut self, on: bool, when_finished: bool, cx: &mut Context<Self>) {
         self.notifications = on;
         self.notify_when_finished = when_finished;
+        cx.notify();
+    }
+
+    pub fn set_claude_scrollback(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.claude_scrollback = on;
         cx.notify();
     }
 
@@ -226,6 +233,7 @@ impl SettingsView {
         s.tickets_enabled = self.tickets_enabled;
         s.notifications = self.notifications;
         s.notify_when_finished = self.notify_when_finished;
+        s.claude_scrollback = self.claude_scrollback;
         s.editor_command = self.editor_command.read(cx).value().trim().to_string();
         match parse_retention_days(&self.retention.read(cx).value()) {
             Ok(n) => s.done_retention_days = n,
@@ -469,6 +477,20 @@ impl Render for SettingsView {
                                 })),
                         ),
                     Some("Desktop notifications for a Claude Session you are not looking at. They name its number and folder only."),
+                    None,
+                    cx,
+                ))
+                .child(field(
+                    "Claude scrollback",
+                    Checkbox::new("claude-scrollback")
+                        .min_h(HIT_TARGET)
+                        .py(space::XS)
+                        .label("Keep Claude's conversation in the terminal's scrollback")
+                        .checked(self.claude_scrollback)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_claude_scrollback(*checked, cx);
+                        })),
+                    Some("Starts Claude Code with its classic renderer, so the scrollbar works. Applies to terminals opened from now on."),
                     None,
                     cx,
                 ))
