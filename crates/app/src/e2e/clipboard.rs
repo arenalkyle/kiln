@@ -1,7 +1,10 @@
 //! Selecting, copying, pasting and Tab in a terminal of the real app: events dispatched at the
 //! window, a real shell behind them.
 
-use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, point, px};
+use gpui::{
+    ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, PlatformInput, point, px,
+};
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
@@ -83,6 +86,58 @@ fn double_click_copy_paste_and_tab() {
     h.wait_for("the completion", |_| {
         t.with_model(|m| screen(m).contains("zzzunique_file.txt"))
     });
+}
+
+#[test]
+fn a_picture_is_saved_and_its_path_pasted_unless_there_is_text() {
+    let mut h = Harness::new("paste-picture");
+    h.open_workspace();
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    let (t, pasted) = area.read_with(&h.cx, |a, _| {
+        let id = a.active_terminal(MAIN_WINDOW).expect("a tab");
+        (a.terminal(id).expect("terminal"), a.dirs().pasted_dir())
+    });
+    t.write(b"echo ready\r");
+    h.wait_for("the shell", |_| {
+        t.with_model(|m| m.has_line_anywhere("ready"))
+    });
+    let paste = if cfg!(target_os = "macos") {
+        "cmd-v"
+    } else {
+        "ctrl-v"
+    };
+    let picture = || ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+    let saved = || std::fs::read_dir(&pasted).map_or(0, Iterator::count);
+
+    h.cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(ClipboardString::new("echo words".into())),
+                picture(),
+            ],
+        });
+    });
+    h.press(paste);
+    h.wait_for("the text", |_| {
+        t.with_model(|m| screen(m).contains("echo words"))
+    });
+    assert_eq!(saved(), 0);
+
+    h.cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![picture()],
+        });
+    });
+    h.press(paste);
+    h.wait_for("the path", |_| {
+        t.with_model(|m| screen(m).contains("-1.png"))
+    });
+    assert_eq!(saved(), 1);
 }
 
 /// The screen as one string: a wrapped line reads as one.

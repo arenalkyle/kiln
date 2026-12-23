@@ -47,6 +47,12 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "icons/id-card.svg",
+        icon!(
+            r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h10"/><path d="M7 14h6"/>"#
+        ),
+    ),
+    (
         "icons/globe.svg",
         icon!(
             r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#
@@ -59,6 +65,10 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     // The title bar.
+    (
+        "icons/search.svg",
+        icon!(r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#),
+    ),
     (
         "icons/history.svg",
         icon!(
@@ -87,6 +97,26 @@ const ICONS: &[(&str, &str)] = &[
         "icons/settings.svg",
         icon!(
             r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
+        ),
+    ),
+    // The title bar's mute button.
+    (
+        "icons/bell.svg",
+        icon!(
+            r#"<path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M3.26 15.33A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.67C19.41 13.96 18 12.5 18 8A6 6 0 0 0 6 8c0 4.5-1.41 5.96-2.74 7.33"/>"#
+        ),
+    ),
+    (
+        "icons/bell-off.svg",
+        icon!(
+            r#"<path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.67C4.59 13.96 6 12.5 6 8a6 6 0 0 1 .26-1.74"/><path d="m2 2 20 20"/><path d="M8.67 3.01A6 6 0 0 1 18 8c0 2.69.77 4.65 1.71 6.05"/>"#
+        ),
+    ),
+    // A Session that waits on the user, in the Session bar.
+    (
+        "icons/hand.svg",
+        icon!(
+            r#"<path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>"#
         ),
     ),
     // The Todo panel's rows.
@@ -193,7 +223,15 @@ mod tests {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
-        for path in ["file", "diff", "book-open", "globe", "clock"] {
+        for path in [
+            "file",
+            "diff",
+            "book-open",
+            "globe",
+            "clock",
+            "bell",
+            "bell-off",
+        ] {
             let path = format!("icons/{path}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }

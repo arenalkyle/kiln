@@ -24,14 +24,14 @@ serde_json.workspace = true
 flume = "0.12"
 # Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree
 # for gpui.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"
 
-# Asks whether the app owns its console window (`console`). Already in the tree for gpui.
+# Asks whether the app owns its console window (`console`), keeps the PC awake (`awake`). Already in the tree for gpui.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_Media_Audio", "Win32_System_Console", "Win32_System_Power", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # Toasts with a click callback, which `notify-rust` does not offer on Windows; already in the
 # tree for gpui.
 tauri-winrt-notification = "0.8"

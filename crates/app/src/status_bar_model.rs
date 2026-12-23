@@ -26,6 +26,44 @@ pub fn level(percentage: u32) -> Level {
     }
 }
 
+/// Which theme colour a piece of the bar is written in: one per section, so they can be told
+/// apart. Context goes by its level and a model by its family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    /// The chips that count cards and Tickets.
+    Status,
+    FiveHour,
+    SevenDay,
+    Spend,
+    /// Cost today and the Session's cost.
+    Cost,
+    Tokens,
+    Cache,
+    Lines,
+    Fable,
+    Opus,
+    Sonnet,
+    Haiku,
+    /// Any other model, and the "+n" of those not named.
+    OtherModel,
+    /// Green, amber and red: context by its meter, the others when they warn.
+    Level(Level),
+}
+
+/// The family of a model ID or name.
+pub fn model_tone(model: &str) -> Tone {
+    let model = model.to_ascii_lowercase();
+    [
+        ("fable", Tone::Fable),
+        ("opus", Tone::Opus),
+        ("sonnet", Tone::Sonnet),
+        ("haiku", Tone::Haiku),
+    ]
+    .into_iter()
+    .find_map(|(family, tone)| model.contains(family).then_some(tone))
+    .unwrap_or(Tone::OtherModel)
+}
+
 /// In display order. [`SegmentKey::group`] says which belong together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentKey {
@@ -81,6 +119,24 @@ impl SegmentKey {
         }
     }
 
+    /// The colour of its text at `level`. A model has its family's instead ([`Part::model`]).
+    pub fn tone(self, level: Level) -> Tone {
+        if self == Self::Context || level != Level::Normal {
+            return Tone::Level(level);
+        }
+        match self {
+            Self::FiveHour => Tone::FiveHour,
+            Self::SevenDay => Tone::SevenDay,
+            Self::Spend => Tone::Spend,
+            Self::CostToday | Self::SessionCost => Tone::Cost,
+            Self::TokensToday => Tone::Tokens,
+            Self::Models => Tone::OtherModel,
+            Self::Cache => Tone::Cache,
+            Self::Lines => Tone::Lines,
+            Self::Context => Tone::Level(level),
+        }
+    }
+
     /// Drawn with a border round its label, meter, percentage and reset time.
     pub fn boxed(self) -> bool {
         matches!(self, Self::FiveHour | Self::SevenDay | Self::Spend)
@@ -94,6 +150,8 @@ pub struct Part {
     pub tooltip: Option<String>,
     /// The focused Session's model.
     pub marked: bool,
+    /// A model's family colour, over its segment's.
+    pub model: Option<Tone>,
 }
 
 fn part(text: impl Into<String>) -> Part {
@@ -101,6 +159,7 @@ fn part(text: impl Into<String>) -> Part {
         text: text.into(),
         tooltip: None,
         marked: false,
+        model: None,
     }
 }
 
@@ -111,7 +170,7 @@ pub struct Segment {
     pub parts: Vec<Part>,
     /// Draw a meter filled this far (percent; over 100 is full), after a box's label.
     pub meter: Option<u32>,
-    /// Colour of the text when it is a warning by itself (a meter has its own).
+    /// How full the context is, or a warning the text is by itself (a limit's meter has its own).
     pub level: Level,
     /// A box's time until reset, dropped before the box is.
     pub reset: Option<String>,
@@ -220,6 +279,7 @@ fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Par
                     (*id).to_owned()
                 }),
                 marked,
+                model: Some(model_tone(id)),
             }
         })
         .collect();
@@ -232,6 +292,7 @@ fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Par
             text: name.to_owned(),
             tooltip: Some("The focused Session's model".to_owned()),
             marked: true,
+            model: Some(model_tone(name)),
         });
     }
     let named = parts.iter().filter(|p| !p.marked).count()
@@ -327,6 +388,7 @@ pub fn segments(
     if let Some(p) = s.context_percentage {
         out.push(Segment {
             meter: Some(p),
+            level: level(p),
             ..Segment::new(SegmentKey::Context, vec![part(format!("context {p}%"))])
         });
     }
@@ -395,6 +457,42 @@ mod tests {
         assert_eq!(level(89), Level::Warning);
         assert_eq!(level(90), Level::Danger);
         assert_eq!(level(130), Level::Danger);
+    }
+
+    #[test]
+    fn every_section_has_its_own_colour() {
+        use SegmentKey as K;
+        let keys = [
+            K::FiveHour,
+            K::SevenDay,
+            K::Spend,
+            K::CostToday,
+            K::TokensToday,
+            K::Cache,
+            K::Lines,
+        ];
+        let tones: Vec<Tone> = keys.iter().map(|k| k.tone(Level::Normal)).collect();
+        for (i, tone) in tones.iter().enumerate() {
+            assert!(
+                *tone != Tone::Status && !tones[i + 1..].contains(tone),
+                "{tone:?}"
+            );
+        }
+        assert_eq!(K::SessionCost.tone(Level::Normal), Tone::Cost);
+        assert_eq!(K::Cache.tone(Level::Warning), Tone::Level(Level::Warning));
+        // Context is green until its meter warns.
+        assert_eq!(K::Context.tone(level(50)), Tone::Level(Level::Normal));
+        assert_eq!(K::Context.tone(level(75)), Tone::Level(Level::Warning));
+        assert_eq!(K::Context.tone(level(90)), Tone::Level(Level::Danger));
+    }
+
+    #[test]
+    fn a_model_is_coloured_by_family() {
+        assert_eq!(model_tone("claude-fable-5-2"), Tone::Fable);
+        assert_eq!(model_tone("claude-opus-5-6"), Tone::Opus);
+        assert_eq!(model_tone("Sonnet 5.6"), Tone::Sonnet);
+        assert_eq!(model_tone("claude-haiku-5-5"), Tone::Haiku);
+        assert_eq!(model_tone("gpt-9"), Tone::OtherModel);
     }
 
     #[test]

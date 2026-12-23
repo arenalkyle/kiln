@@ -182,7 +182,7 @@ pub struct SessionRecord {
     pub ended_at: Option<OffsetDateTime>,
     pub end_reason: Option<String>,
     pub exit_code: Option<u32>,
-    /// The agent's own session ID (`session_id` in hook payloads).
+    /// The agent's current session ID (`session_id` in main-agent hook payloads).
     pub agent_session: Option<String>,
     /// Hook events, sub-agent ones included.
     pub events: u64,
@@ -314,7 +314,7 @@ impl SessionRecord {
     }
 
     /// Folds one record into the Session. Lifecycle: Starting, Running at the first hook
-    /// event, Ended at `SessionEnd`, a failed start or the terminal's exit (whichever comes
+    /// event, Ended at `SessionEnd` (not of `/clear` or `/resume`), a failed start or the terminal's exit (whichever comes
     /// first; the exit code is still recorded when it arrives later). A Scratch Session binds
     /// to an External ticket found in its first prompt, else in the branch name.
     pub fn apply(&mut self, rec: &Record, detector: &Detector) {
@@ -345,16 +345,13 @@ impl SessionRecord {
                 }
                 self.events += 1;
                 self.last_event_at = Some(rec.ts);
-                if self.agent_session.is_none() {
-                    self.agent_session = hook
-                        .raw
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                }
                 if hook.subagent {
                     self.subagent_events += 1;
                     return;
+                }
+                // The current conversation: `/clear` and `/resume` change it.
+                if let Some(id) = hook.raw.get("session_id").and_then(Value::as_str) {
+                    self.agent_session = Some(id.to_owned());
                 }
                 match &hook.kind {
                     HookKind::UserPrompt { text } => {
@@ -369,7 +366,10 @@ impl SessionRecord {
                         self.prompts += 1;
                     }
                     HookKind::PreTool { .. } => self.tools += 1,
-                    HookKind::SessionEnd { reason } => {
+                    // `/clear` and `/resume` end a conversation, not the Session.
+                    HookKind::SessionEnd { reason }
+                        if !matches!(reason.as_deref(), Some("clear" | "resume")) =>
+                    {
                         let reason = reason.clone().unwrap_or_else(|| "session end".into());
                         self.end(rec.ts, reason);
                     }

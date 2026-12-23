@@ -2,24 +2,25 @@
 //! focus, layout metrics); the pty and emulator live in core.
 
 use std::cell::Cell;
+use std::io::Cursor;
 use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle,
-    Focusable, FontStyle, FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
-    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions,
-    anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, EventEmitter,
+    FocusHandle, Focusable, FontStyle, FontWeight, Hsla, Image, ImageFormat, KeyDownEvent,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle,
+    WeakEntity, Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*,
+    px, size,
 };
 use gpui_component::ActiveTheme;
+use kiln_core::pasted;
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
-use kiln_core::terminal::keys::{
-    ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key, image_paste_key,
-};
+use kiln_core::terminal::keys::{ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
 use kiln_core::terminal::scroll::{
@@ -29,6 +30,7 @@ use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
+use crate::motion;
 use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
 // Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
@@ -94,6 +96,8 @@ struct Metrics {
 
 pub struct TerminalView {
     handle: TerminalHandle,
+    /// Where a pasted picture is saved.
+    pasted_dir: PathBuf,
     focus: FocusHandle,
     router: WheelRouter,
     drag: Option<Drag>,
@@ -119,6 +123,36 @@ pub struct TerminalView {
 
 impl EventEmitter<TerminalChanged> for TerminalView {}
 impl EventEmitter<OpenPath> for TerminalView {}
+impl EventEmitter<TerminalNotice> for TerminalView {}
+
+/// Something to tell the user in the notice line.
+pub struct TerminalNotice(pub String);
+
+/// The bytes and extension of a pasted picture's file: its own format, but BMP, which Windows
+/// gives for a screenshot and Claude Code does not read, becomes PNG.
+fn picture_file(image: Image) -> Result<(Vec<u8>, &'static str), String> {
+    let extension = match image.format {
+        ImageFormat::Png => "png",
+        ImageFormat::Jpeg => "jpg",
+        ImageFormat::Webp => "webp",
+        ImageFormat::Gif => "gif",
+        ImageFormat::Svg => "svg",
+        ImageFormat::Tiff => "tif",
+        ImageFormat::Ico => "ico",
+        ImageFormat::Pnm => "pnm",
+        ImageFormat::Bmp => {
+            let decoded =
+                image::load_from_memory_with_format(&image.bytes, image::ImageFormat::Bmp)
+                    .map_err(|e| e.to_string())?;
+            let mut png = Cursor::new(Vec::new());
+            decoded
+                .write_to(&mut png, image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            return Ok((png.into_inner(), "png"));
+        }
+    };
+    Ok((image.bytes, extension))
+}
 
 pub fn rgb_to_hsla(c: Rgb) -> Hsla {
     gpui::rgb((c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32).into()
@@ -139,7 +173,7 @@ pub fn terminal_palette() -> Palette {
 
 impl TerminalView {
     /// The wake-up task is app-level (not tied to a window) so the view can move between windows.
-    pub fn new(handle: TerminalHandle, cx: &mut Context<Self>) -> Self {
+    pub fn new(handle: TerminalHandle, pasted_dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let rx = handle.subscribe();
         let h2 = handle.clone();
         let wake = cx.spawn(async move |this, cx| {
@@ -153,6 +187,7 @@ impl TerminalView {
         let handle_epoch = handle.with_model(|m| m.screen_epoch());
         Self {
             handle,
+            pasted_dir,
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
             drag: None,
@@ -435,23 +470,58 @@ impl TerminalView {
         }
     }
 
-    /// Pastes the clipboard's text. Without text, Claude Code is asked to take the image: it
-    /// reads the clipboard itself.
+    /// Pastes the clipboard's text. A picture without text is saved, and its path is pasted.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|c| c.text());
-        match text.filter(|t| !t.is_empty()) {
-            Some(text) => {
-                self.handle.with_model(|t| {
-                    t.clear_selection();
-                    t.scroll_to_bottom();
-                });
-                self.router.pixel.reset();
-                self.handle.paste(&text);
-                cx.notify();
-            }
-            None if self.handle.runs_claude() => self.send(image_paste_key(cfg!(windows)), cx),
-            None => {}
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let text = item.text().filter(|t| !t.is_empty());
+        let image = item.into_entries().find_map(|e| match e {
+            ClipboardEntry::Image(image) => Some(image),
+            _ => None,
+        });
+        if text.is_none() && image.is_none() {
+            return;
         }
+        self.handle.with_model(|t| {
+            t.clear_selection();
+            t.scroll_to_bottom();
+        });
+        self.router.pixel.reset();
+        match (text, image) {
+            (Some(text), _) => self.handle.paste(&text),
+            (None, Some(image)) => self.paste_image(image, cx),
+            (None, None) => {}
+        }
+        cx.notify();
+    }
+
+    /// Saves `image` off the UI thread. What is typed meanwhile goes in after its path.
+    fn paste_image(&mut self, image: Image, cx: &mut Context<Self>) {
+        let held = self.handle.hold_paste();
+        let dir = self.pasted_dir.clone();
+        let save = cx.background_executor().spawn(async move {
+            let (bytes, extension) = picture_file(image)?;
+            let path = pasted::save(
+                &dir,
+                &bytes,
+                extension,
+                kiln_core::time::OffsetDateTime::now_utc(),
+            )
+            .map_err(|e| e.to_string())?;
+            if held.paste_path(&path) {
+                Ok(())
+            } else {
+                Err("its path cannot be typed".to_owned())
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = save.await {
+                let notice = TerminalNotice(format!("Could not paste the picture: {e}"));
+                let _ = this.update(cx, |_, cx| cx.emit(notice));
+            }
+        })
+        .detach();
     }
 
     fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
@@ -966,8 +1036,34 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(self.handle.with_model(|m| m.held()).then(|| held_chip(cx)))
             .children(self.menu.map(|pos| self.render_menu(pos, cx)))
     }
+}
+
+/// Says that a selection whose highlight a repaint took can still be copied. It takes no input.
+fn held_chip(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let key = if cfg!(target_os = "macos") {
+        "Cmd+C"
+    } else {
+        "Ctrl+C"
+    };
+    let chip = div()
+        .px(space::SM)
+        .py(space::XS)
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_size(text::CAPTION)
+        .text_color(theme.muted_foreground)
+        .child(format!("Selection kept · {key} copies"));
+    div()
+        .absolute()
+        .right(px(GUTTER))
+        .bottom(space::XS)
+        .child(motion::wipe_in("selection-kept", chip))
 }
 
 /// See [`TerminalView::relative_thumb`].

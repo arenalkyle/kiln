@@ -1,12 +1,10 @@
 //! The idle alert (see [`kiln_core::idle`]): which Claude Sessions have had no message for the
-//! time set in Settings, and how their entry in the Session bar blinks. Checked on every poll of
-//! the Session events.
+//! time set in Settings. A conversation emptied by `/clear` has none to wait for. Checked on
+//! every poll of the Session events.
 
 use std::collections::HashMap;
-use std::time::Duration;
 
-use gpui::{AnyElement, Context, Task, div, prelude::*, px};
-use gpui_component::Theme;
+use gpui::Context;
 use kiln_core::idle::{IdleState, IdleWatch, cache_minutes_left, is_working, latest};
 use kiln_core::notify::idle_message;
 use kiln_core::session::SessionState;
@@ -16,11 +14,6 @@ use kiln_core::time::OffsetDateTime;
 use crate::session_bar::Launch;
 use crate::sound::{self, Sound};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::alert_red;
-use crate::tokens::radius;
-
-/// Half of the blink's period: about 1 Hz.
-const BLINK: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct Entry {
@@ -35,10 +28,6 @@ struct Entry {
 #[derive(Default)]
 pub struct IdleAlerts {
     entries: HashMap<TerminalId, Entry>,
-    /// Steps the blink while something is alerted.
-    blink: Option<Task<()>>,
-    /// The blink's dark half.
-    dark: bool,
 }
 
 impl IdleAlerts {
@@ -51,8 +40,9 @@ impl IdleAlerts {
         self.entries.entry(id).or_default().signal = Some((signal, OffsetDateTime::now_utc()));
     }
 
-    fn any(&self) -> bool {
-        self.entries.values().any(|e| e.watch.alerted())
+    /// The last status signal terminal `id` gave.
+    pub fn last_signal(&self, id: TerminalId) -> Option<Signal> {
+        self.entries.get(&id)?.signal.map(|(signal, _)| signal)
     }
 }
 
@@ -123,6 +113,7 @@ impl TerminalArea {
             );
             let working = is_working(reported.map(|(s, _)| s), hooks);
             let before = entry.watch.alerted();
+            let after = after.filter(|_| !hooks.is_some_and(|a| a.cleared));
             if entry.watch.check(activity, working, after, now) == IdleState::Due {
                 due.push((id, session.map(|(s, _)| s)));
             }
@@ -143,78 +134,12 @@ impl TerminalArea {
                 idle_message(minutes, cache_left, number, folder)
             });
         }
-        self.start_blink(cx);
         if changed {
             cx.notify();
         }
-    }
-
-    fn start_blink(&mut self, cx: &mut Context<Self>) {
-        if !self.idle.any() || self.idle.blink.is_some() || cx.reduce_motion() {
-            return;
-        }
-        self.idle.blink = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(BLINK).await;
-                let on = this.update(cx, |a, cx| {
-                    let on = a.idle.any() && !cx.reduce_motion();
-                    a.idle.dark = on && !a.idle.dark;
-                    if !on {
-                        a.idle.blink = None;
-                    }
-                    cx.notify();
-                    on
-                });
-                if !on.unwrap_or(false) {
-                    break;
-                }
-            }
-        }));
     }
 }
 
 fn time_of(minutes: u32) -> kiln_core::time::Duration {
     kiln_core::time::Duration::minutes(i64::from(minutes))
-}
-
-/// The red ring and left edge over an alerted terminal's entry in the Session bar; `None` while
-/// it is not alerted or the blink is in its dark half. Takes no input.
-pub fn overlay(
-    area: &TerminalArea,
-    id: TerminalId,
-    kind: Launch,
-    theme: &Theme,
-) -> Option<AnyElement> {
-    if !area.idle_alerting(id) || area.idle.dark {
-        return None;
-    }
-    let ring = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .border_2()
-        .border_color(alert_red(theme.is_dark()))
-        .map(|d| match kind {
-            Launch::Claude => d.rounded_full(),
-            Launch::Shell => d.rounded(radius::SM),
-        });
-    let edge = div()
-        .absolute()
-        .top_0()
-        .bottom_0()
-        .left_0()
-        .w(px(4.0))
-        .bg(alert_red(theme.is_dark()))
-        .rounded(radius::SM);
-    Some(
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .child(ring)
-            .child(edge)
-            .into_any_element(),
-    )
 }

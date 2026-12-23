@@ -321,8 +321,10 @@ fn a_claude_run_swaps_the_scrollback() {
     h.wait_for("the run's screen", |_| {
         t.with_model(|m| m.has_line_anywhere("ready"))
     });
+    let selected = view.read_with(&h.cx, |v, _| v.selection_text());
     drag_to(&mut h, point(px(2.0), px(0.0)));
-    assert!(view.read_with(&h.cx, |v, _| v.selection_text().is_none()));
+    assert!(t.with_model(|m| m.held()), "held, without a highlight");
+    assert_eq!(view.read_with(&h.cx, |v, _| v.selection_text()), selected);
     assert!(thumb(&h).is_none(), "nothing to scroll at the start");
     up(&mut h, point(px(2.0), px(0.0)));
 

@@ -67,6 +67,7 @@ pub struct SettingsView {
     notifications: bool,
     notify_when_finished: bool,
     claude_scrollback: bool,
+    keep_awake: bool,
     idle_minutes: Entity<InputState>,
     sounds: bool,
     sound_permission: bool,
@@ -117,6 +118,7 @@ impl SettingsView {
             notifications: settings.notifications,
             notify_when_finished: settings.notify_when_finished,
             claude_scrollback: settings.claude_scrollback,
+            keep_awake: settings.keep_awake,
             idle_minutes: cx.new(|cx| InputState::new(window, cx).default_value(idle_value)),
             sounds: settings.sounds,
             sound_permission: settings.sound_permission,
@@ -153,6 +155,11 @@ impl SettingsView {
 
     pub fn set_claude_scrollback(&mut self, on: bool, cx: &mut Context<Self>) {
         self.claude_scrollback = on;
+        cx.notify();
+    }
+
+    pub fn set_keep_awake(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.keep_awake = on;
         cx.notify();
     }
 
@@ -449,6 +456,7 @@ impl SettingsView {
         s.notifications = self.notifications;
         s.notify_when_finished = self.notify_when_finished;
         s.claude_scrollback = self.claude_scrollback;
+        s.keep_awake = self.keep_awake;
         s.sounds = self.sounds;
         s.sound_permission = self.sound_permission;
         s.sound_idle = self.sound_idle;
@@ -724,9 +732,23 @@ impl Render for SettingsView {
                     cx,
                 ))
                 .child(field(
+                    "Power",
+                    Checkbox::new("keep-awake")
+                        .min_h(HIT_TARGET)
+                        .py(space::XS)
+                        .label("Keep the computer awake while Claude works")
+                        .checked(self.keep_awake)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.set_keep_awake(*checked, cx);
+                        })),
+                    Some("The screen may still turn off."),
+                    None,
+                    cx,
+                ))
+                .child(field(
                     "Idle alert (minutes)",
                     div().w(px(120.0)).child(Input::new(&self.idle_minutes)),
-                    Some("A Claude Session with no message for this long blinks in the Session bar, with a notification and a sound. 0 turns it off."),
+                    Some("A Claude Session with no message for this long is marked in the Session bar, with a notification and a sound. 0 turns it off."),
                     self.err("idle_alert_minutes"),
                     cx,
                 ))

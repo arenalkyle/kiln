@@ -15,7 +15,7 @@ Kiln is a desktop app for running several [Claude Code](https://claude.com/claud
 ## What you get
 
 - **One list of tabs.** Claude sessions, shells and files on the left. Drag one onto a pane to split, or out of the window.
-- **It calls you.** A sound when Claude needs permission. After 50 idle minutes a session blinks red, with a notification and a sound. All of it can be changed or turned off.
+- **It calls you.** A sound when Claude needs permission. After 50 idle minutes a session gets a quiet clock mark, with a notification and a sound. All of it can be changed or turned off.
 - **Usage at a glance.** Context, 5-hour and 7-day limits with reset times, estimated cost, and how long the prompt cache still lasts.
 - **What changed.** A diff for every git repository your sessions work in. Codex or Copilot can review it, and each finding becomes a card you accept or dismiss.
 - **A todo list.** Ordered by priority, drag to reorder, and send an item to Claude when you are ready. It is a plain `todo.md`.

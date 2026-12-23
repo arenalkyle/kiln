@@ -121,6 +121,11 @@ async fn session_bar(
         ));
     }
     area.update(cx, |a, acx| a.close_tab(second, acx));
+    // An empty shell's processes are read before it closes.
+    wait_for(cx, "the second shell to close", |cx| {
+        area.read_with(cx, |a, _| a.terminal(second).is_none())
+    })
+    .await;
     let (_, n3) = start(cx, area, Launch::Shell, None).await;
     if n3 != n2 + 1 {
         fail(&format!("number {n3} after closing {n2}"));

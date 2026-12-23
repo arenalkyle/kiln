@@ -34,14 +34,20 @@ mod bar;
 mod cards;
 mod checks;
 mod clipboard;
+mod closing;
+mod files;
+mod live_card;
 mod no_comments;
 mod notify;
 mod restore;
 mod scroll;
+mod search;
 mod sessions;
 mod shots;
+mod split_diff;
 mod status_bar;
 mod todo;
+mod waiting;
 mod warnings;
 
 /// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
@@ -90,7 +96,9 @@ pub(crate) fn neutral_spawn(spec: &mut SpawnSpec) {
 }
 
 /// Real time a condition may take (watcher threads and shells are real).
-const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one wait may take. A shell and an agent that start in a second on an idle machine
+/// take tens of seconds beside other builds and test runs; nextest kills a test at 90 s.
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[cfg(target_os = "macos")]
 fn text_system() -> Arc<dyn PlatformTextSystem> {
@@ -201,14 +209,28 @@ impl Harness {
         self.cx.run_until_parked();
     }
 
-    fn wait_for(&mut self, what: &str, mut ok: impl FnMut(&mut Self) -> bool) {
+    fn wait_for(&mut self, what: &str, ok: impl FnMut(&mut Self) -> bool) {
+        self.wait_for_or(what, ok, String::new);
+    }
+
+    /// [`Self::wait_for`], with what to say beside `what` when the time is up.
+    fn wait_for_or(
+        &mut self,
+        what: &str,
+        mut ok: impl FnMut(&mut Self) -> bool,
+        detail: impl Fn() -> String,
+    ) {
         let end = Instant::now() + TIMEOUT;
         loop {
             self.settle();
             if ok(self) {
                 return;
             }
-            assert!(Instant::now() < end, "timed out waiting for {what}");
+            assert!(
+                Instant::now() < end,
+                "timed out waiting for {what}{}",
+                detail()
+            );
             self.cx.advance_clock(Duration::from_millis(50));
             std::thread::sleep(Duration::from_millis(5));
         }

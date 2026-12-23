@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use gpui::{MouseMoveEvent, Pixels, PlatformInput, Point, point, px};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::{Card, CardKind, CardOption, CardStore};
@@ -22,6 +23,7 @@ use kiln_core::windows::MAIN_WINDOW;
 use serde_json::json;
 
 use super::Harness;
+use super::scroll::{down, up};
 use crate::terminal_area::TerminalArea;
 
 /// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
@@ -128,7 +130,7 @@ A small storefront. Run it with `cargo run`.
 ";
 
 /// A repository on a branch with two commits and three uncommitted files.
-fn sample_repo(dir: &Path) {
+pub(super) fn sample_repo(dir: &Path) {
     write(&dir.join("src/main.rs"), MAIN_RS);
     write(&dir.join("README.md"), README);
     git(dir, &["init", "-q", "-b", "main"]);
@@ -160,7 +162,7 @@ fn sample_repo(dir: &Path) {
 }
 
 impl Harness {
-    fn area(&mut self) -> gpui::Entity<TerminalArea> {
+    pub(super) fn area(&mut self) -> gpui::Entity<TerminalArea> {
         self.view
             .read_with(&self.cx, |v, _| v.terminals().cloned())
             .expect("terminal area")
@@ -383,13 +385,105 @@ fn activity_feed_of_a_running_session() {
     h.wait_for("the Session", |h| {
         area.read_with(&h.cx, |a, _| a.sessions().iter().any(|s| s.id == session))
     });
-    // The feed reads the log on its own timer.
-    for _ in 0..20 {
-        h.cx.advance_clock(Duration::from_millis(100));
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let (feed, ticker) = window.read_with(&h.cx, |w, _| (w.feed().clone(), w.ticker().clone()));
+    let is_open = |h: &Harness| feed.read_with(&h.cx, |f, _| f.is_open());
+    // The log is read on a timer of its own.
+    let pass = |h: &mut Harness, millis: u64| {
+        for _ in 0..millis / 100 {
+            h.cx.advance_clock(Duration::from_millis(100));
+            h.settle();
+        }
+    };
+    pass(&mut h, 2000);
+    assert!(!is_open(&h), "closed at first");
+    let line = json!({"v": 1, "ts": ts, "session": session, "payload": {
+        "hook_event_name": "PostToolUse", "tool_name": "Read", "tool_input": file("Cargo.toml"),
+    }});
+    append_line(&log, &format!("{line}\n")).expect("event");
+    pass(&mut h, 1000);
+    assert!(!is_open(&h), "a new step does not bring it up");
+
+    // The fake shell stands in for Claude Code.
+    area.read_with(&h.cx, |a, _| a.terminal(terminal))
+        .expect("the terminal")
+        .set_claude_seen(true);
+    feed.update(&mut h.cx, |_, cx| cx.notify());
+    pass(&mut h, 500);
+
+    let button = ticker
+        .read_with(&h.cx, |t, _| t.painted("activity"))
+        .expect("the Activity button");
+    let press = |h: &mut Harness| {
+        down(h, button.center());
+        up(h, button.center());
         h.settle();
-    }
+    };
+    press(&mut h);
+    assert!(is_open(&h), "the button opens it");
+    pass(&mut h, 1000);
     h.screenshot_pending("activity-feed");
+    h.focus_app();
+    press(&mut h);
+    assert!(!is_open(&h), "a second press closes it");
+    press(&mut h);
+    h.press("escape");
+    assert!(!is_open(&h), "Esc closes it");
+
+    // The log and the card panel take each other's place.
+    let cards_open = |h: &Harness| area.read_with(&h.cx, |a, _| a.cards_open());
+    press(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.settle();
+    assert!(!is_open(&h), "the card panel closes the log");
+    press(&mut h);
+    assert!(
+        is_open(&h) && !cards_open(&h),
+        "the log closes the card panel"
+    );
+    press(&mut h);
+
+    press(&mut h);
+    pass(&mut h, 7000);
+    assert!(is_open(&h), "still up short of 8 s");
+    pass(&mut h, 2000);
+    assert!(!is_open(&h), "it goes away by itself");
+
+    // Over the card, at the bottom right above the status bar.
+    press(&mut h);
+    pass(&mut h, 500);
+    let strip = ticker
+        .read_with(&h.cx, |t, _| t.painted("strip"))
+        .expect("the strip");
+    let over = point(strip.right() - px(60.0), strip.top() - px(30.0));
+    hover(&mut h, over);
+    pass(&mut h, 10_000);
+    assert!(is_open(&h), "the pointer keeps it");
+    hover(&mut h, point(px(10.0), px(10.0)));
+    pass(&mut h, 9000);
+    assert!(!is_open(&h), "and it goes 8 s after the pointer left");
+
+    press(&mut h);
+    h.fake_shell(&repo, &["another terminal"]);
+    h.settle();
+    assert!(!is_open(&h), "another terminal takes the focus");
     h.finish();
+}
+
+fn hover(h: &mut Harness, position: Point<Pixels>) {
+    h.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                ..MouseMoveEvent::default()
+            }),
+            cx,
+        );
+    });
+    h.settle();
 }
 
 #[test]
@@ -457,9 +551,7 @@ fn file_tabs_edit_and_preview() {
     };
     open(&mut h, &source);
     h.screenshot_pending("file-editor");
-    let preview = open(&mut h, &readme);
-    h.cx.update(|cx| preview.update(cx, |v, cx| v.toggle_preview(cx)));
-    h.settle();
+    open(&mut h, &readme);
     h.screenshot_pending("file-preview");
     h.finish();
 }

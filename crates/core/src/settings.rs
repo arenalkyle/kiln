@@ -87,6 +87,8 @@ pub struct Settings {
     pub claude_scrollback: bool,
     /// Alert when a Claude Session has had no message for this long; 0 turns it off.
     pub idle_alert_minutes: u32,
+    /// Keep the computer awake while a Claude works.
+    pub keep_awake: bool,
     /// Kiln's own sounds; the switches below only count while this is on.
     pub sounds: bool,
     /// When Claude needs permission or an answer.
@@ -95,6 +97,9 @@ pub struct Settings {
     pub sound_idle: bool,
     /// When Claude finishes a turn (off by default).
     pub sound_finished: bool,
+    /// No sound and no desktop notification, whatever the switches above say; the title bar's
+    /// bell sets it.
+    pub muted: bool,
     /// Main checkouts of repositories where Claude writes no code comments (see the Primer).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_comment_repos: Vec<PathBuf>,
@@ -123,10 +128,12 @@ impl Default for Settings {
             notify_when_finished: true,
             claude_scrollback: true,
             idle_alert_minutes: DEFAULT_IDLE_ALERT_MINUTES,
+            keep_awake: true,
             sounds: true,
             sound_permission: true,
             sound_idle: true,
             sound_finished: false,
+            muted: false,
             no_comment_repos: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -283,6 +290,30 @@ mod tests {
         s.save(&path).unwrap();
         let again = Settings::load(&path).unwrap();
         assert!(again.idle_alert_minutes == 0 && !again.sounds);
+    }
+
+    #[test]
+    fn keep_awake_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(s.keep_awake);
+        s.keep_awake = false;
+        s.save(&path).unwrap();
+        assert!(!Settings::load(&path).unwrap().keep_awake);
+    }
+
+    #[test]
+    fn muted_is_off_until_set_and_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(!s.muted);
+        s.muted = true;
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().muted);
     }
 
     #[test]

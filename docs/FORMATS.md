@@ -21,11 +21,13 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
 | `claude_scrollback` | boolean | `true` | Terminals Kiln opens get `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (Claude Code's classic renderer, so Kiln has the scrollback; each run's scrollback holds only that run), unless that variable or `CLAUDE_CODE_NO_FLICKER` is already set. |
-| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long blinks in the Session bar, with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long is marked in the Session bar (not after `/clear` until a prompt), with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `keep_awake` | boolean | `true` | Keeps the computer awake, the screen free to turn off, while a Claude works, and 30 s longer. |
 | `sounds` | boolean | `true` | Kiln's own sounds. The three keys below count only while it is on. A desktop notification for an event Kiln plays a sound for is silent. |
 | `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
 | `sound_idle` | boolean | `true` | With the idle alert. |
 | `sound_finished` | boolean | `false` | When Claude finishes a turn. |
+| `muted` | boolean | `false` | No sound and no desktop notification, whatever the keys above say. Set by the bell in the title bar. |
 | `no_comment_repos` | array of strings | `[]` (absent) | Absolute folders of main checkouts where Claude writes no code comments; linked worktrees are covered. Up to 10 (more is a validation error); absolute paths only. Folders that are gone are left out of the Primer. Written only when non-empty. Files without the key read as empty. |
 
 On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
@@ -45,9 +47,29 @@ todo.md         Your todo list (Todo list, below); made on the first add
   config.toml   Workspace config (below)
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
   lock          Exclusive advisory lock file (empty); held while writing shared state
+  usage/        One usage record per Claude Session (Usage record, below); made with the first
 ```
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
+
+## Usage record
+
+`.kiln/usage/<session id>.json` (ADR-0018) is what one Claude Session used, counted from its whole transcripts, sub-agents included:
+
+```json
+{
+  "v": 1,
+  "session": "01a297f1437c943970f2",
+  "ticket": "kiln-12",
+  "updated": "2026-12-23T10:00:00Z",
+  "models": { "claude-opus-5-6": { "input": 1200, "output": 5400, "cache_write": 80000, "cache_read": 910000 } }
+}
+```
+
+- Token counts only. `ticket` is the binding when written (an External ticket ID too), and is left out for a Scratch Session; where the Session's event log is at hand, its binding wins.
+- Repeats of a message count once, with their largest values. A message belongs to the newest Session that names its transcript and had started by its time.
+- Written by the Kiln that runs the Session, atomically: at most every 5 minutes while it runs, when it ends and at quit. Ended Sessions without one get it at a later start, if their transcripts still exist.
+- No count ever goes down. Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is "not recorded".
 
 ## .kiln/config.toml
 
@@ -242,6 +264,16 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
 - `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.
 
+## Search index
+
+`<local app data>/search/<hash>.sqlite`, with the same `<hash>` and `.lock` file as the ticket index. It is a separate file, because it is much larger. It is derived data: deleting it (with no Kiln running) loses nothing, and `kiln search --rebuild` empties and refills it.
+
+- **Schema version 1.** Tables: `meta` (`schema_version`, `complete`), `sessions` (one row per Session of the Workspace: ID, Ticket, Ticket as logged, title, folder, start and end in Unix milliseconds), `files` (per Session and file read: path, source = event log or transcript, byte offset, whether the log belongs to another Workspace), `pieces` (Session, source file, kind, time, text) and the FTS5 table `pieces_fts` over `pieces.text` (`unicode61 remove_diacritics 2`, `secure-delete`).
+- **Versions.** A corrupt file or one with an older version is emptied in place and refilled. A file with a newer version is never touched: that Kiln refuses to search and says to update. Kiln versions without search do not open the file at all.
+- **What is in it**, at most 8 KiB a row: from the event logs, main-agent prompts (`prompt`), shell commands (`command`), the files a Session read or changed (`file`), each turn's `last_assistant_message` (`reply`) and the Session's Ticket ID and title (`ticket`); from the transcripts the main agent's other text blocks (`reply`), taken only within a minute of the Session's own start and end. No thinking, tool output or file contents.
+- **Nothing is kept longer than its source.** A removed event log takes its Session with it. A removed transcript (Claude Code's `cleanupPeriodDays`) takes its rows with it at the next sync.
+- **Sync** runs when a search starts, newest files first, from the stored offset of each file, one transaction per log or per 4 MiB of transcript, so it can be stopped. `complete` is `0` until everything there was is in.
+
 ## Session browser
 
 Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.
@@ -307,7 +339,7 @@ A Session is one agent run in one terminal, bound to exactly one of a Ticket, an
 | --- | --- |
 | `starting` | `session_started` is logged. |
 | `running` | the first hook event arrives. |
-| `ended` | the main agent's `SessionEnd` event, `start_failed`, `terminal_closed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
+| `ended` | the main agent's `SessionEnd` event (not one with reason `clear` or `resume`: the Session goes on), `start_failed`, `terminal_closed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
 
 Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. A `session_rebound` line changes the binding at that point in the log. Later prompts never rebind a Scratch Session that already has one; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
 
@@ -388,6 +420,8 @@ What the live card of a Session says. Derived from the event log (the same read 
 - `changed`: files with added and removed lines from the Session's git snapshots, and the other live Sessions that edited them. Read only for a card on screen: at most every 5 s while running, once after the end.
 - `checks` (the latest of each kind) and `warnings`, as above.
 - `state`: `starting`, `working`, `waiting` (a permission is shown), `idle` (the turn is over) or `ended`; start, end, Ticket, and `resumed_from`.
+- `clock`: `phase` (`working` since the last prompt or the end of the last wait when later, `waiting` since the permission or question, `done` since the turn ended: `Stop`, an interrupt, or the `idle_prompt` reminder; an ended Session is always `done`) and `since`, from the event log. Left out without a prompt of the user's, and after `/clear` until the next one. The text, such as "working 12 min" or "done 2 h ago", is what `kiln session card` prints; it is never stored.
+- `context_percentage`: how full the context window is, as the statusline input of Claude Code reports it (`context_window.used_percentage`). Left out when not reported, and after `/clear` until the next prompt; never estimated from tokens.
 - Without a prompt of the user's there is no `why`. A main-agent call that was interrupted ends the turn. `/clear` and `/resume` drop `asked`, `why`, `plan` and `finished`.
 
 ## Script candidates
@@ -517,7 +551,7 @@ Checked in this order; the first that applies wins:
 | Session ended, terminal closed or gone, terminal not the Session's agent (no `KILN_SESSION` match, or a shell), Session started by another Kiln process, no such Session | never written; stays pending with the reason |
 | `starting` (no hook event yet) | waits |
 | permission prompt open (`Notification` of that type, not cleared by a later tool/stop event), or the agent asked a question (input wait while a turn is running) | never written, not even by Send now; pending until it clears |
-| a main-agent tool call with a `PreToolUse` and no `PostToolUse` yet (`open_tools`; the permission notification can arrive after the prompt is on screen) | never written, not even by Send now. Parallel calls are tracked one by one. Cleared by the call's `PostToolUse`, a `Stop`, a `UserPromptSubmit`, `SessionStart`/`SessionEnd`, or an `idle_prompt` notification, so a denied, failed or interrupted call cannot block forever (Kiln does not subscribe to `PostToolUseFailure`, so those wait for the turn to end or the next prompt). A tool that simply runs long is indistinguishable and also waits |
+| a main-agent tool call with a `PreToolUse` and no `PostToolUse` yet (`open_tools`; the permission notification can arrive after the prompt is on screen) | never written, not even by Send now. Parallel calls are tracked one by one. Cleared by the call's `PostToolUse`, `PostToolUseFailure`, a `Stop`, a `UserPromptSubmit`, `SessionStart` (not `compact`)/`SessionEnd`, or an `idle_prompt` notification, so a denied, failed or interrupted call cannot block forever. A tool that simply runs long is indistinguishable and also waits |
 | text written within 10 s and no event since | waits |
 | mid-turn (a turn started and no `Stop`) | waits for idle; Send now writes anyway |
 | draft: the user typed or pasted text after the last `UserPromptSubmit` (or typed and the agent never got a prompt) | waits ("you have unsent text in the terminal"); the button "Send after my text" writes anyway, after the user's text. The rule is `deliver::has_draft`: only keys that can put text in the input box count (printable characters and pastes; not Enter, Tab, Esc, arrows, Backspace, Ctrl/Alt combinations, mouse, focus or wheel reports, terminal replies or Kiln's own writes), kept with their time by the terminal service (`TerminalHandle::text_inputs`, not persisted). Text typed during a tool call that showed a permission prompt or question (its `answer_windows` span, from the call's `PreToolUse` to its `PostToolUse`, `Stop` or next prompt) is an answer, not a draft, when it totals at most one character (`1`, `y`); fast answers given before the notification arrived fall inside the span. Anything else after the last prompt is a draft. Known misjudgements: a one-character draft typed while a prompt is open counts as an answer (text is sent over it); a longer typed answer (feedback for a rejected call) counts as a draft and holds until the next prompt (Send after my text overrides); an erased draft, an open menu that took no typing, and slash commands that fire no prompt event keep counting as a draft until the next prompt |
@@ -595,6 +629,18 @@ Written atomically, only when the brief is marked viewed (`kiln catchup --mark-v
 
 Settings key `summary_command` (`settings.toml`, optional): the command that writes the Catch-up brief's card summaries. It gets the prompt on stdin and must print `{"cards":[{"n":1,"summary":"..."}]}` (other text around the object is ignored). Blank or absent means the agent command's program when it is Claude, else `claude`, with `-p --tools "" --strict-mcp-config --no-session-persistence --output-format=text` (no tools, no MCP servers, nothing saved). `off` turns summaries off. It runs in an empty folder under the local app data, removed afterwards, without the `KILN_SESSION` variables, and is killed after 90 seconds. Summaries are never stored on disk.
 
+## Instance file
+
+One Kiln runs per data folder ([ADR-0016](adr/0016-closing-the-window-keeps-sessions.md)). It holds an exclusive lock on `<local app data>/instance.lock` (an empty file; the operating system releases the lock when the process ends, however it ends) and listens on `127.0.0.1`, on a port the system picks. `<local app data>/instance.json` says where:
+
+```json
+{ "version": 1, "pid": 4242, "port": 50213, "token": "9f2c0e…" }
+```
+
+`token` is 128 random bits as 32 hex digits, new at every start. The file is written atomically, readable by its user only (mode `0600` on Unix; on Windows it takes the access list of the user's local app data). It stays after Kiln ends and means nothing while the lock is free.
+
+A second start that finds the lock held sends `show <token>\n` to the port and waits for `ok\n`, then exits 0; the first brings its window to the front. Any other line or a wrong token closes the connection. There is no other command. Without an answer within 5 s the second starts as if it were alone. Helper processes and smoke runs take no part.
+
 ## UI state file
 
 `<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.
@@ -602,6 +648,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 ```json
 {
   "version": 5,
+  "split_diff": false,
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_sidebar": { "collapsed": true, "width": 360.0 },
@@ -613,8 +660,9 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 }
 ```
 
-- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
 - `window`: the main window when last moved or resized: its restored (not maximised) bounds in logical pixels, whether it was maximised, and the stable ID of its display (`null` where there is none). Absent: 1100 by 760, centred. At start it is kept to its display (else the one showing most of it): no larger than it, wholly inside it, at least 480 by 320; a window that would barely show anywhere is centred on the primary display. Full screen is not restored, and Wayland ignores the position. On macOS the position is relative to the top left of the window's own display (as GPUI 0.3.0 reports it), so it is applied to that display only, or to the primary one when that display is gone.
+- `split_diff`: whether diff tabs show two columns. Default `false`.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
 - `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp.
@@ -681,6 +729,10 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
 
 - `<unix millis>-<n>-<file name>`: the unsaved text as UTF-8. For a File tab, the whole file as the editor held it (no BOM; the file's line endings are not applied). For a Working Doc, only the source of the paragraph, heading or list item being edited.
 - the same name plus `.source.txt`: the full path of the edited file.
+
+## Pasted pictures
+
+`pasted/` in local app data. A picture pasted into a terminal is saved as `<yyyy-mm-dd>-<hhmmss>-<n>.<extension>` (UTC; `n` starts at 1 and counts up while the name is taken). The extension is the clipboard's format (`png`, `jpg`, `webp`, `gif`, `svg`, `tif`, `ico`, `pnm`); a BMP is saved as PNG. A file over 32 MB is not written. At each start Kiln deletes the files last written more than 7 days before.
 
 ## Statusline snapshots
 

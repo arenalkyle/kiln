@@ -44,8 +44,20 @@ pub fn leave_own_console(args: &[String]) {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
     });
-    if started.is_ok() {
+    if let Ok(twin) = started {
+        // So that it may in turn hand the foreground to a Kiln that already runs.
+        allow_foreground(twin.id());
         std::process::exit(0);
+    }
+}
+
+/// Lets process `pid` bring its window to the front. Does nothing unless this process may.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub fn allow_foreground(pid: u32) {
+    // SAFETY: takes a plain process id and touches no memory of ours.
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
     }
 }
 

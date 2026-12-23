@@ -12,6 +12,8 @@ use crate::terminal::TerminalId;
 
 pub const MIN_RATIO: f32 = 0.1;
 pub const MAX_RATIO: f32 = 0.9;
+/// A new pane for a file goes beside the focused one only when each half gets this many pixels.
+pub const MIN_BESIDE_WIDTH: f32 = 480.0;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct PaneId(pub u64);
 
@@ -191,6 +193,11 @@ impl DiffTarget {
 }
 
 impl TabSpec {
+    /// A File, diff or document tab: it has no terminal.
+    pub fn is_viewer(&self) -> bool {
+        self.file.is_some() || self.diff.is_some() || self.doc.is_some()
+    }
+
     /// A diff tab for `target`.
     pub fn diff_tab(target: DiffTarget) -> Self {
         Self {
@@ -461,6 +468,41 @@ impl Layout {
         p.active = index;
         self.focus = pane;
         true
+    }
+
+    /// The pane a file opens in without covering a terminal: the focused one, else the first,
+    /// that shows a File, diff or document tab. An empty focused pane covers nothing either.
+    pub fn viewer_pane(&self) -> Option<PaneId> {
+        let shows = |p: &Pane| p.active_tab().is_some_and(|t| t.spec.is_viewer());
+        let focused = self.pane(self.focus)?;
+        if focused.tabs.is_empty() || shows(focused) {
+            return Some(self.focus);
+        }
+        self.panes().into_iter().find(|p| shows(p)).map(|p| p.id)
+    }
+
+    /// Adds `tab` to [`Layout::viewer_pane`], else to a new half of the focused pane, which is
+    /// `width` pixels wide: at its right, or below when the halves would be too narrow. The
+    /// tab's pane gets the focus.
+    pub fn open_beside(&mut self, tab: Tab, width: Option<f32>) -> bool {
+        if let Some(pane) = self.viewer_pane() {
+            self.focus = pane;
+            return self.add_tab(pane, tab);
+        }
+        let narrow = width.is_some_and(|w| w / 2.0 < MIN_BESIDE_WIDTH);
+        let axis = if narrow { Axis::Column } else { Axis::Row };
+        self.split(self.focus, axis, tab).is_some()
+    }
+
+    /// Whether `terminal` is a File, diff or document tab hidden behind a terminal in its pane.
+    pub fn is_behind_terminal(&self, terminal: TerminalId) -> bool {
+        if !self.tab(terminal).is_some_and(|t| t.spec.is_viewer()) {
+            return false;
+        }
+        self.pane_of(terminal)
+            .and_then(|p| self.pane(p))
+            .and_then(Pane::active_tab)
+            .is_some_and(|front| front.terminal != terminal && !front.spec.is_viewer())
     }
 
     /// Removes the tab for `terminal`. An emptied pane is closed (its sibling takes the space)
@@ -742,6 +784,98 @@ impl Layout {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    fn file(n: u64) -> Tab {
+        Tab {
+            terminal: TerminalId(n),
+            spec: TabSpec::file_tab(format!("f{n}")),
+        }
+    }
+
+    fn term(n: u64) -> Tab {
+        Tab {
+            terminal: TerminalId(n),
+            spec: TabSpec::default(),
+        }
+    }
+
+    #[test]
+    fn a_file_opens_beside_the_terminal_and_the_next_one_joins_it() {
+        let mut l = Layout::new();
+        let first = l.focus();
+        l.add_tab(first, term(1));
+        assert!(l.open_beside(file(2), Some(1000.0)));
+        let beside = l.focus();
+        assert_ne!(beside, first);
+        assert!(matches!(l.root(), Node::Split(s) if s.axis == Axis::Row && s.ratio == 0.5));
+        assert_eq!(
+            l.pane(first).unwrap().active_tab().unwrap().terminal,
+            TerminalId(1)
+        );
+
+        // From the terminal, and from the file pane itself.
+        l.set_focus(first);
+        assert!(l.open_beside(file(3), Some(1000.0)));
+        assert!(l.open_beside(file(4), Some(100.0)));
+        assert_eq!(l.pane_count(), 2);
+        assert_eq!(l.pane_of(TerminalId(3)), Some(beside));
+        assert_eq!(l.pane_of(TerminalId(4)), Some(beside));
+        assert_eq!(l.focus(), beside);
+
+        // The last tab gone: the pane closes and the terminal has the focus.
+        for n in [2, 3, 4] {
+            assert!(l.close_tab(TerminalId(n)));
+        }
+        assert_eq!((l.pane_count(), l.focus()), (1, first));
+    }
+
+    #[test]
+    fn the_focused_viewer_pane_comes_first() {
+        let mut l = Layout::new();
+        let first = l.focus();
+        l.add_tab(first, term(1));
+        let a = l.split(first, Axis::Row, file(2)).unwrap();
+        let b = l.split(a, Axis::Row, file(3)).unwrap();
+        assert_eq!(l.viewer_pane(), Some(b));
+        l.set_focus(first);
+        assert_eq!(l.viewer_pane(), Some(a));
+    }
+
+    #[test]
+    fn a_narrow_pane_is_halved_below() {
+        for (width, axis) in [(959.0, Axis::Column), (960.0, Axis::Row)] {
+            let mut l = Layout::new();
+            l.add_tab(l.focus(), term(1));
+            assert!(l.open_beside(file(2), Some(width)));
+            assert!(
+                matches!(l.root(), Node::Split(s) if s.axis == axis),
+                "{width}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_pane_takes_the_file() {
+        let mut l = Layout::new();
+        assert!(l.open_beside(file(1), None));
+        assert_eq!(l.pane_count(), 1);
+    }
+
+    #[test]
+    fn a_file_behind_a_terminal_is_covered() {
+        let mut l = Layout::new();
+        let pane = l.focus();
+        l.add_tab(pane, file(1));
+        assert!(!l.is_behind_terminal(TerminalId(1)));
+        l.add_tab(pane, term(2));
+        assert!(l.is_behind_terminal(TerminalId(1)));
+        assert!(!l.is_behind_terminal(TerminalId(2)));
+        // A terminal behind a terminal is not moved.
+        l.add_tab(pane, term(4));
+        assert!(!l.is_behind_terminal(TerminalId(2)));
+        l.add_tab(pane, file(3));
+        assert!(!l.is_behind_terminal(TerminalId(1)));
+    }
+
     use super::*;
 
     fn tab(n: u64) -> Tab {

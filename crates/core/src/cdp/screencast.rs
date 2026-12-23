@@ -137,7 +137,28 @@ struct Page {
     attach: u64,
 }
 
-/// The DevTools WebSocket of `endpoint`, with reads that give up after [`TICK`].
+/// The next message, or `None` after a [`TICK`] without one.
+///
+/// Not a read timeout: on Windows a timed `recv` (`SO_RCVTIMEO`) can fail with
+/// `ERROR_IO_PENDING` (997) instead, which leaves the connection unusable. The socket is
+/// non-blocking for the read only, so writes still block.
+pub(super) fn poll_message(
+    ws: &mut WebSocket<TcpStream>,
+) -> Result<Option<Message>, tungstenite::Error> {
+    ws.get_ref().set_nonblocking(true)?;
+    let read = ws.read();
+    ws.get_ref().set_nonblocking(false)?;
+    match read {
+        Ok(message) => Ok(Some(message)),
+        Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
+            std::thread::sleep(TICK);
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// The DevTools WebSocket of `endpoint`, to be read with [`poll_message`].
 pub(super) fn open_socket(endpoint: &Endpoint) -> Result<WebSocket<TcpStream>, String> {
     let text = |e: &dyn std::fmt::Display| format!("cannot connect: {e}");
     let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
@@ -152,9 +173,6 @@ pub(super) fn open_socket(endpoint: &Endpoint) -> Result<WebSocket<TcpStream>, S
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
     let (ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(config))
-        .map_err(|e| text(&e))?;
-    ws.get_ref()
-        .set_read_timeout(Some(TICK))
         .map_err(|e| text(&e))?;
     Ok(ws)
 }
@@ -266,12 +284,10 @@ impl<'a> Connection<'a> {
                 let params = json!({ "sessionId": number });
                 self.send("Page.screencastFrameAck", &params, Some(&session))?;
             }
-            match self.ws.read() {
-                Ok(Message::Text(text)) => self.handle(text.as_str())?,
-                Ok(Message::Close(_)) => return Err("the browser closed".into()),
+            match poll_message(&mut self.ws) {
+                Ok(Some(Message::Text(text))) => self.handle(text.as_str())?,
+                Ok(Some(Message::Close(_))) => return Err("the browser closed".into()),
                 Ok(_) => {}
-                Err(tungstenite::Error::Io(e))
-                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                 Err(tungstenite::Error::Capacity(e)) => {
                     return Err(format!("message from the browser too large: {e}"));
                 }

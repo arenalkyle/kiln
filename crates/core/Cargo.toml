@@ -24,6 +24,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # Both already in the dependency tree: the Script card digest and the machine tag (11.2).
 sha2 = "0.11"
 gethostname = "1.1"
+# The instance channel's token (32.1); already in the dependency tree.
+getrandom = "0.3"
 # Another process's current folder on Windows, macOS and Linux without unsafe code (17.1); this
 # version is already in the dependency tree.
 sysinfo = { version = "0.31.4", default-features = false, features = ["system"] }

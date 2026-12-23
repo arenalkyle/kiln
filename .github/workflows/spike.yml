@@ -8,6 +8,13 @@ on:
     paths: ["spike/**", ".github/workflows/spike.yml"]
   workflow_dispatch:
 
+concurrency:
+  group: spike-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
@@ -17,6 +24,8 @@ env:
 jobs:
   spike:
     name: ${{ matrix.os }}
+    # A pull request from a ci/ branch of this repository already ran on the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -35,6 +44,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -72,6 +82,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           workspaces: spike
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: fmt
         run: cargo fmt --check

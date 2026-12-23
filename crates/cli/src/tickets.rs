@@ -489,7 +489,7 @@ pub enum TicketCmd {
 }
 
 /// The ID a preference is stored under: the Ticket's, else an External ticket's.
-fn pref_id(s: &Session, text: &str) -> Result<String> {
+pub(crate) fn pref_id(s: &Session, text: &str) -> Result<String> {
     match s.index.resolve(text) {
         Ok(t) => Ok(t.id.to_string()),
         Err(Error::TicketNotFound(_)) => match s.index.external(text.trim())? {

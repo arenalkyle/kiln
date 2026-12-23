@@ -104,21 +104,18 @@ pub fn clipboard_key(
     }
 }
 
-/// The key that makes Claude Code take an image off the clipboard: Alt+V on Windows, Ctrl+V
-/// elsewhere (<https://code.claude.com/docs/en/interactive-mode>).
-pub fn image_paste_key(windows: bool) -> &'static [u8] {
-    if windows { b"\x1bv" } else { b"\x16" }
-}
-
-/// The bytes of a paste. In brackets when the program asked for them. Line breaks are Enter,
+/// The bytes of a paste, without control characters other than tab and line breaks: a stray
+/// escape reads as a key, and could end the paste early. In brackets when the program asked for them. Line breaks are Enter,
 /// except to Claude Code without brackets, where they are line feeds so that a paste never
 /// submits.
 pub fn paste_bytes(text: &str, bracketed: bool, claude: bool) -> Vec<u8> {
     let newline = if claude && !bracketed { "\n" } else { "\r" };
+    let text: String = text
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
     let body = text.replace("\r\n", "\n").replace(['\r', '\n'], newline);
     if bracketed {
-        // Pasted text must not be able to end the paste early.
-        let body = body.replace("\x1b[201~", "");
         format!("\x1b[200~{body}\x1b[201~").into_bytes()
     } else {
         body.into_bytes()
@@ -341,10 +338,12 @@ mod tests {
         assert_eq!(paste_bytes("a\nb\n", false, true), b"a\nb\n");
         assert_eq!(
             paste_bytes("a\nb\x1b[201~c", true, true),
-            b"\x1b[200~a\rbc\x1b[201~"
+            b"\x1b[200~a\rb[201~c\x1b[201~"
         );
-        assert_eq!(image_paste_key(true), b"\x1bv");
-        assert_eq!(image_paste_key(false), [0x16]);
+        assert_eq!(
+            paste_bytes("\ta\x1b\x03\x7f\u{9b}\0b 漢👍", false, false),
+            "\tab 漢👍".as_bytes()
+        );
     }
 
     #[test]

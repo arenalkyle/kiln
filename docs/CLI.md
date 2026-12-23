@@ -27,7 +27,7 @@
 | `session events <session> [--json]` | Every event of a Session, in log order. |
 | `session checks <session> [--json]` | The test, build and lint runs the Session ran, newest first, and which `[[checks]]` entries were skipped (`docs/FORMATS.md`, "Proof of checks"). |
 | `session warnings <session> [--json]` | Destructive commands the Session ran or asked to run, and files or a checkout it shares with other live Sessions, newest first (`docs/FORMATS.md`, "Warnings"). |
-| `session card <session> [--json]` | What the live card of the Session says: the last prompt, why, the open call, plan, permission, changed files, checks, warnings or the final message (`docs/FORMATS.md`, "Session card"). Unknown parts are left out. |
+| `session card <session> [--json]` | What the live card of the Session says: the last prompt, why, the open call, plan, permission, changed files, checks, warnings, the final message, the phase clock and the context fill (`docs/FORMATS.md`, "Session card"). Unknown parts are left out. |
 | `session result <session> [--json]` | The agent's final message of a Session (what a result card shows): the last main-agent `Stop` payload's `last_assistant_message`, else the transcript's last assistant text. Exit 1 when there is none. |
 | `session attach <session> [--json]` | Appends that message and a facts line to the Session's Ticket's Working Doc as `## Result: Session <short id> (<date time>)` (to `results.md` beside an HTML or URL Working Doc; see `docs/FORMATS.md`, "Working Doc"). Needs an ended, non-Scratch Session. Resolves the Session's open result card with `attach`. Attaching twice writes once. |
 | `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default off). |
@@ -39,7 +39,7 @@
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
-| `usage [--json]` | The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
+| `usage [--ticket <id> \| --session <id>] [--json]` | The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `decide ...` | Raises a Decision card for this Session (see Decide). |
@@ -173,7 +173,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
   "branch": "ux-12-fix | null", "terminal": 3,
   "started_at": "2026-12-21T10:00:00Z", "last_event_at": "... | null",
   "ended_at": "... | null", "end_reason": "other | terminal exited | stale | start failed: ... | null",
-  "exit_code": 0, "agent_session": "id the agent gave itself | null",
+  "exit_code": 0, "agent_session": "id of the agent's current conversation | null",
   "events": 6, "subagent_events": 0, "prompts": 1, "tools": 1, "skipped_lines": 0,
   "summary": {
     "by_type": {"user_prompt": 1, "pre_tool": 1},
@@ -245,6 +245,16 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 
 `checks` and `warnings` items are as in `session checks` and `session warnings`. `added` and `removed` are `null` for a binary file.
 
+## Search
+
+`kiln search <words> [--ticket ID] [--kind prompt|reply|command|file] [--limit 20] [--rebuild] [--json]`
+
+Finds past Sessions of the Workspace. Every word must occur in the same prompt, reply, command, file path or Ticket line; the last one also matches as a beginning. Quotes keep a phrase together (an argument with spaces, such as `"flux capacitor"`, is a phrase). Case and accents do not count. FTS syntax has no special meaning.
+
+Results are one entry per Session, best match first and the newer first among equals, each with up to three excerpts and the match in `[brackets]`. `--limit` counts Sessions. `--rebuild` empties the search index first; it may be given without words.
+
+`--json`: `{"complete": true, "sessions": [{"session", "ticket", "title", "cwd", "started_at", "excerpts": [{"kind", "at", "text", "marks": [[from, to]]}]}]}`. `marks` are byte ranges of `text`; `ticket` and `title` may be `null`; `kind` may also be `ticket`. `complete` is `false` when not everything has been read yet (never after the CLI's own sync, unless a log ends in an unfinished line being written).
+
 ## Git
 
 `diff <session> --json` prints:
@@ -312,5 +322,7 @@ For an open Script card, `cards show` prints every step in full (each line prefi
 `resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`. `cards list`, `show` and `resolve` also print `"delivery"`: `null`, or for an accepted review finding `{"card": "<id>", "status": "pending | delivered | cancelled", "queued": "<time>", "at": "<time> | null", "terminal": 3 | null, "session": "<id> | null", "ticket": "kiln-3 | null", "title": "...", "text": "what is sent"}`. `cards deliveries --json` prints `{"deliveries": [<delivery>, ...]}` and `cards cancel-delivery --json` one `<delivery>`.
 
 ## Usage
+
+`usage --ticket <id> --json` prints `{"ticket": "kiln-12", "total": <tokens> | null, "models": {"<model>": <tokens>}, "sessions": 3, "unrecorded": 1}`: everything the Claude Sessions bound to the Ticket (or External ticket) ever used (docs/FORMATS.md, "Usage record"), with transcripts read now for what no record has yet. `sessions` counts them all, `unrecorded` those nothing is known about; `total` is `null` when there is no known Session. `usage --session <id> --json` prints `{"session": "<id>", "ticket": "kiln-12" | null, "total": <tokens> | null, "models": {...} | null}`. Neither writes anything, and neither has cost or limits. `<tokens>` is as below.
 
 `usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0, "efficiency": null}` (`total` adds all four; `efficiency` is `cache_read` as a share, 0 to 1, of `input` + `cache_creation` + `cache_read`, `null` when that is 0). `"models"` maps each model ID (`unknown` when none was named) to `<periods>` plus `"estimated_cost_usd": {"today": 0.0, "window": 0.0, "week": 0.0}`; each entry of `sessions` has its own `"models"`, without cost. Model tokens add up to `total`; sub-agents are included. Cost per model is approximate: Claude Code reports cost per session, so each increase counts for the model in use at that reading. `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. The object also has `"summary"` (the Ticker's text, or `null`), `"limits": {"five_hour", "seven_day", "spend_limit"}` (each `{"used_percentage": 41, "resets_at": "..." | null}` or `null`) and `"estimated_cost_usd": {"today": 0.0, "week": 0.0}`. Without `--json` it prints the summary, reset times and cost, then one line per row with compact counts (`1.5k`, `1.2M`).

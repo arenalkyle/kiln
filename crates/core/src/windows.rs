@@ -331,6 +331,21 @@ mod tests {
     }
 
     #[test]
+    fn a_detached_window_gets_its_own_file_pane() {
+        let mut w = windows_with(2);
+        let id = w.detach(TerminalId(2)).unwrap();
+        let file = Tab {
+            terminal: TerminalId(3),
+            spec: TabSpec::file_tab("a.rs"),
+        };
+        assert!(w.layout_mut(id).unwrap().open_beside(file, Some(1000.0)));
+        assert_eq!(w.layout(id).unwrap().pane_count(), 2);
+        assert_eq!(w.main().pane_count(), 1);
+        w.close_tab(TerminalId(3));
+        assert_eq!(w.layout(id).unwrap().pane_count(), 1);
+    }
+
+    #[test]
     fn detach_moves_the_tab_into_a_new_window() {
         let mut w = windows_with(3);
         let id = w.detach(TerminalId(2)).unwrap();

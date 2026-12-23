@@ -13,6 +13,8 @@ pub enum Error {
     },
     #[error("cannot parse {}: {message}", path.display())]
     Parse { path: PathBuf, message: String },
+    #[error("{} was written by a newer Kiln; it is left as it is", .0.display())]
+    NewerUiState(PathBuf),
     #[error("cannot serialize {what}: {message}")]
     Serialize { what: &'static str, message: String },
     #[error(

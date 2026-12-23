@@ -39,7 +39,7 @@ pub(super) fn fake_claude(h: &Harness) -> PathBuf {
     {
         let exe = dir.join("claude.exe");
         let cmd = std::env::var_os("ComSpec").expect("ComSpec");
-        std::fs::copy(&cmd, &exe).expect("copy cmd.exe");
+        copy_unless_running(cmd.as_ref(), &exe);
         copy_messages(cmd.as_ref(), &dir);
         exe
     }
@@ -63,9 +63,48 @@ fn copy_messages(cmd: &std::path::Path, dir: &std::path::Path) {
         if messages.is_file() {
             let language = dir.join(entry.file_name());
             std::fs::create_dir_all(&language).expect("language dir");
-            std::fs::copy(messages, language.join("claude.exe.mui")).expect("copy messages");
+            copy_unless_running(&messages, &language.join("claude.exe.mui"));
         }
     }
+}
+
+/// The fixture folder is shared by every run on this machine, and a `claude.exe` of the run
+/// before can outlive it for a moment: it cannot be removed or written over then, and it is the
+/// same copy.
+#[cfg(windows)]
+fn copy_unless_running(from: &std::path::Path, to: &std::path::Path) {
+    if let Err(e) = std::fs::copy(from, to) {
+        let len = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).ok();
+        assert!(
+            len(to).is_some() && len(to) == len(from),
+            "copy {}: {e}",
+            from.display()
+        );
+    }
+}
+
+/// Waits until the agent typed into `t` runs. On a timeout the screen tells a slow machine
+/// (the line typed, nothing yet) from a line the shell never got.
+pub(super) fn wait_agent(h: &mut Harness, t: &TerminalHandle) {
+    h.wait_for_or(
+        "the agent's process",
+        |_| t.agent_phase() == AgentPhase::Running,
+        || {
+            format!(
+                ": phase {:?}, screen:\n{}",
+                t.agent_phase(),
+                screen_rows(t).join("\n")
+            )
+        },
+    );
+}
+
+fn screen_rows(t: &TerminalHandle) -> Vec<String> {
+    t.snapshot(false, &Palette::default())
+        .rows
+        .iter()
+        .map(|r| r.segs.iter().map(|s| s.text.as_str()).collect::<String>())
+        .collect()
 }
 
 /// Waits until the [`fake_claude`] in `t` has greeted and gone quiet: a broken one still shows
@@ -74,12 +113,7 @@ fn copy_messages(cmd: &std::path::Path, dir: &std::path::Path) {
 /// change the terminal between two captures of a screenshot.
 pub(super) fn wait_greeting(h: &mut Harness, t: &TerminalHandle) {
     h.wait_for("the fake claude's greeting", |_| {
-        let rows: Vec<String> = t
-            .snapshot(false, &Palette::default())
-            .rows
-            .iter()
-            .map(|r| r.segs.iter().map(|s| s.text.as_str()).collect())
-            .collect();
+        let rows = screen_rows(t);
         if cfg!(windows) {
             let prompt = rows.iter().rev().find(|r| !r.trim().is_empty());
             rows.iter().any(|r| r.starts_with("Microsoft Windows ["))
@@ -171,9 +205,7 @@ fn a_claude_session_that_exits_leaves_a_usable_shell() {
     });
     let (id, t) = active(&mut h, &area);
     assert_eq!(area.read_with(&h.cx, |a, _| a.kind(id)), Launch::Claude);
-    h.wait_for("the agent's process", |_| {
-        t.agent_phase() == AgentPhase::Running
-    });
+    wait_agent(&mut h, &t);
 
     t.write(b"exit\r");
     wait_kind(&mut h, &area, id, Launch::Shell);

@@ -10,11 +10,11 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    SharedString, Subscription, Window, canvas, deferred, div, img, point, prelude::*, px,
-    relative,
+    SharedString, Subscription, Window, anchored, canvas, deferred, div, img, point, prelude::*,
+    px, relative,
 };
-use gpui_component::ActiveTheme;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
@@ -31,6 +31,7 @@ use crate::doc_view::DocView;
 use crate::file_view::FileView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
+use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab,
@@ -40,6 +41,7 @@ use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
 use crate::tokens::{radius, space, split_line, term, text};
+use crate::waiting::pane_mark;
 
 struct Drag {
     path: Vec<bool>,
@@ -137,6 +139,10 @@ pub struct TerminalWindow {
     dragging: Option<TerminalId>,
     /// The panel, what had the keyboard before it, and its events.
     quick_open: Option<(Entity<QuickOpenPanel>, Option<FocusHandle>, Subscription)>,
+    /// The search box, with the same.
+    search: Option<(Entity<SearchPanel>, Option<FocusHandle>, Subscription)>,
+    /// Where the press that closed the search box was.
+    search_closed_at: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -164,10 +170,12 @@ impl TerminalWindow {
             area.update(cx, |a, _| a.set_window_active(id, true));
         }
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
-        let ticker = cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
-        let bar =
-            (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
+        let ticker =
+            cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), feed.clone(), cx));
+        let bar = (id != MAIN_WINDOW).then(|| {
+            cx.new(|cx| SessionBar::new(area.clone(), id, cards_panel.clone(), window, cx))
+        });
         Self {
             bar,
             pane_bounds: area.read(cx).pane_bounds(),
@@ -181,11 +189,13 @@ impl TerminalWindow {
             drag: None,
             split_bounds: Rc::default(),
             quick_open: None,
+            search: None,
+            search_closed_at: None,
             _subs: subs,
         }
     }
 
-    #[cfg(test)]
+    /// The activity log of this window.
     pub fn feed(&self) -> &Entity<ActivityFeed> {
         &self.feed
     }
@@ -227,6 +237,7 @@ impl TerminalWindow {
             self.close_quick_open(true, window, cx);
             return;
         }
+        self.close_search(true, window, cx);
         let area = self.area.read(cx);
         let tab = area
             .windows()
@@ -275,6 +286,117 @@ impl TerminalWindow {
 
     fn close_quick_open(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, before, _)) = self.quick_open.take() else {
+            return;
+        };
+        if refocus && let Some(before) = before {
+            window.focus(&before, cx);
+        }
+        cx.notify();
+    }
+
+    /// The search box of this window, when it is open.
+    pub fn search(&self) -> Option<&Entity<SearchPanel>> {
+        self.search.as_ref().map(|(panel, ..)| panel)
+    }
+
+    /// The title bar's Search button, pressed at `at`: the press that just closed the box
+    /// does not open it again.
+    pub fn press_search(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_closed_at.take() != Some(at) {
+            self.toggle_search(window, cx);
+        }
+    }
+
+    /// The card panel, the activity log, the check log or the usage table of this window is up.
+    fn panel_open(&self, cx: &App) -> bool {
+        let ticker = self.ticker.read(cx);
+        self.cards_panel.read(cx).is_open(cx)
+            || self.feed.read(cx).is_open()
+            || ticker.checks_panel().read(cx).is_open()
+            || ticker.usage_panel().read(cx).is_open()
+    }
+
+    /// The search box is never open together with those.
+    fn close_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cards_panel.read(cx).is_open(cx) {
+            self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
+        }
+        if self.feed.read(cx).is_open() {
+            self.feed.update(cx, |f, cx| f.dismiss(window, cx));
+        }
+        let ticker = self.ticker.read(cx);
+        let (checks, usage) = (ticker.checks_panel().clone(), ticker.usage_panel().clone());
+        if checks.read(cx).is_open() {
+            checks.update(cx, |p, cx| p.dismiss(window, cx));
+        }
+        if usage.read(cx).is_open() {
+            usage.update(cx, |p, cx| p.dismiss(window, cx));
+        }
+    }
+
+    /// Opens the search box, or closes it when it is open.
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            self.close_search(true, window, cx);
+            return;
+        }
+        self.close_quick_open(true, window, cx);
+        self.close_panels(window, cx);
+        let before = window.focused(cx);
+        let a = self.area.read(cx);
+        let Some(ws) = a.workspace().cloned() else {
+            return;
+        };
+        let (dirs, area) = (a.dirs().clone(), self.area.clone());
+        let panel = cx.new(|cx| SearchPanel::new(area, (ws, dirs), window, cx));
+        let events = |this: &mut Self,
+                      panel: &Entity<SearchPanel>,
+                      ev: &SearchEvent,
+                      window: &mut Window,
+                      cx: &mut Context<Self>| match ev {
+            SearchEvent::Pick(session) => this.go_to_session(panel, session, window, cx),
+            SearchEvent::Dismiss(refocus) => this.close_search(*refocus, window, cx),
+            SearchEvent::Outside(at) => {
+                this.search_closed_at = Some(*at);
+                // A press on the title bar takes no focus of its own.
+                this.close_search(at.y <= TITLE_BAR_HEIGHT, window, cx);
+            }
+        };
+        let sub = cx.subscribe_in(&panel, window, events);
+        self.search = Some((panel, before, sub));
+        cx.notify();
+    }
+
+    /// A living Session's terminal, else its card in the Sessions view.
+    fn go_to_session(
+        &mut self,
+        panel: &Entity<SearchPanel>,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let area = self.area.read(cx);
+        let Some(living) = area.living_terminal(session) else {
+            panel.update(cx, SearchPanel::gone);
+            return;
+        };
+        self.close_search(true, window, cx);
+        match living {
+            Some(terminal) => self.area.update(cx, |a, acx| {
+                a.set_cards_open(false, acx);
+                a.activate(terminal, acx);
+                a.raise_window_of(terminal, acx);
+            }),
+            None => {
+                self.area.update(cx, |a, _| a.ask_session(session));
+                self.cards_panel
+                    .update(cx, |p, pcx| p.show_asked(session.to_owned(), pcx));
+            }
+        }
+    }
+
+    fn close_search(&mut self, refocus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, before, _)) = self.search.take() else {
             return;
         };
         if refocus && let Some(before) = before {
@@ -414,7 +536,7 @@ impl TerminalWindow {
         let wipe = grow(
             "cards-grow",
             open,
-            origin.is_some(),
+            origin.is_some_and(|o| o != crate::session_bar::SESSION_CARD),
             self.cards_panel.clone(),
             window,
             cx,
@@ -425,7 +547,13 @@ impl TerminalWindow {
             .w_full()
             .child(self.ticker.clone());
         let mut under_button = None;
+        let pressed_at = self.cards_panel.read(cx).pressed_at();
         match (wipe, origin) {
+            (Some(wipe), Some(crate::session_bar::SESSION_CARD)) if pressed_at.is_some() => {
+                let at = pressed_at.unwrap_or_default();
+                let place = anchored().position(at).snap_to_window().child(wipe);
+                under_button = Some(deferred(place).into_any_element());
+            }
             (Some(wipe), Some(chip)) => {
                 let place = div().absolute().bottom_full();
                 let place = match self.ticker.read(cx).anchor(chip) {
@@ -637,6 +765,16 @@ impl TerminalWindow {
                 let line = place_line(self.area.read(cx).header(t), home.as_deref());
                 render_place_line(t, line, theme.muted_foreground)
             });
+        // A terminal in front says what its Session waits for, over the shade of an unfocused pane.
+        let waiting = place.is_some().then_some(active).flatten().and_then(|t| {
+            let w = self.area.read(cx).waiting_for(t)?;
+            let beside = if snap.panels.contains_key(&t) {
+                0.5
+            } else {
+                0.0
+            };
+            Some(pane_mark(w, theme.is_dark(), PLACE_LINE, beside))
+        });
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -669,11 +807,18 @@ impl TerminalWindow {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .children(crate::close_prompt::banner(
+                        &self.area,
+                        wid,
+                        Some(pane_id),
+                        cx,
+                    ))
                     .children(place)
                     .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
             )
             .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
+            .children(waiting)
             .into_any_element()
     }
 }
@@ -751,6 +896,18 @@ impl Focusable for TerminalWindow {
 
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.area.read(cx).note_prompt_focus(self.id, window);
+        if let Some(focus) = self.area.read(cx).prompt_to_focus(self.id) {
+            // After the frame, so a terminal that asked for the keyboard does not take it back.
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        if let Some(panel) = self.search()
+            && self.panel_open(cx)
+        {
+            // A panel that has not taken the keyboard yet must not remember the box's.
+            let typing = panel.read(cx).has_focus(window, cx);
+            self.close_search(typing, window, cx);
+        }
         let snap = self.snapshot(cx);
         // With no terminal to take the keyboard (none at launch), the window's keys still work.
         // A terminal or file that wants it takes it when it renders, after this.
@@ -768,6 +925,9 @@ impl Render for TerminalWindow {
             }))
             .on_action(cx.listener(|this, _: &QuickOpenAnywhere, window, cx| {
                 this.quick_open(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.toggle_search(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.start(w, Launch::Shell, None, acx));
@@ -831,6 +991,7 @@ impl Render for TerminalWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .children(crate::close_prompt::banner(&self.area, self.id, None, cx))
             .child(
                 div()
                     .relative()
@@ -854,7 +1015,16 @@ impl Render for TerminalWindow {
                     .child(n.clone()),
             );
         }
-        if let Some((panel, ..)) = &self.quick_open {
+        let boxed = self
+            .quick_open
+            .as_ref()
+            .map(|(p, ..)| p.clone().into_any_element())
+            .or_else(|| {
+                self.search
+                    .as_ref()
+                    .map(|(p, ..)| p.clone().into_any_element())
+            });
+        if let Some(panel) = boxed {
             col = col.child(deferred(
                 div()
                     .absolute()
@@ -863,7 +1033,7 @@ impl Render for TerminalWindow {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(panel.clone()),
+                    .child(panel),
             ));
         }
         match &self.bar {

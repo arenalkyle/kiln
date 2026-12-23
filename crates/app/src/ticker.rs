@@ -19,27 +19,30 @@ use gpui::{
     deferred, div, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme, IconNamed, Sizable as _};
+use gpui_component::{ActiveTheme, Icon, IconNamed, Selectable as _, Sizable as _};
 use kiln_core::session::Binding;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
+use crate::activity_feed::ActivityFeed;
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::status_bar_model::{
-    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, fit, level,
+    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
 use crate::terminal_area::{TerminalArea, doc_target};
 use crate::terminal_header::Header;
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
-use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::tokens::{self, HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
 use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
 /// Height of the strip: a row of chips as tall as the hit target, and its border.
 pub const STRIP_HEIGHT: f32 = 32.0;
+/// The chip ID of the "Session" button.
+const STATUS_SESSION: &str = "status-session";
 /// Least room between the card panel and the ends of the strip.
 const PANEL_MARGIN: f32 = 8.0;
 /// A drag that moves further than this is a scroll, not a click.
@@ -55,6 +58,8 @@ const BOX_HEIGHT: f32 = 22.0;
 const CHIPS_KEEP: f32 = 200.0;
 /// The check button goes after the usage figures and before the Ticket buttons.
 const CHECKS_PRIORITY: u8 = 150;
+/// The Activity button drops just before the check button.
+const ACTIVITY_PRIORITY: u8 = CHECKS_PRIORITY - 1;
 /// Its scope goes first, then the changed count: both before the reset times.
 const SCOPE_PRIORITY: u8 = RESET_PRIORITY - 2;
 const CHANGED_PRIORITY: u8 = RESET_PRIORITY - 1;
@@ -72,14 +77,18 @@ enum Place {
     Link,
     DocSource,
     Doc,
+    /// The live card of the focused Claude Session.
+    Session,
 }
 
 impl Place {
     /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
-    /// actions, so they outlast the usage figures.
+    /// actions, so they outlast the usage figures. "Session" does not: the Session bar has the
+    /// same button, so it drops before the models.
     fn priority(self) -> u8 {
         match self {
             Self::Doc => 210,
+            Self::Session => 25,
             Self::Ticket => 206,
             Self::DocSource => 205,
             Self::Link => 204,
@@ -114,6 +123,8 @@ pub struct Ticker {
     /// The part of the bar that last opened the usage table: it hangs from there.
     opener: &'static str,
     checks: Entity<ChecksPanel>,
+    /// The activity log of this window, which the Activity button opens.
+    feed: Entity<ActivityFeed>,
     run_ends: RunEnds,
 }
 
@@ -124,6 +135,8 @@ const MODELS: &str = "usage-models";
 const USAGE: &str = "usage";
 /// The check button, which opens its log.
 const CHECKS: &str = "checks";
+/// The Activity button.
+const ACTIVITY: &str = "activity";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
@@ -158,6 +171,7 @@ impl Ticker {
         area: Entity<TerminalArea>,
         window: WindowId,
         cards_panel: Entity<CardsPanel>,
+        feed: Entity<ActivityFeed>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&area, |_, _, cx| cx.notify()).detach();
@@ -189,7 +203,9 @@ impl Ticker {
         });
         let checks = cx.new(|cx| ChecksPanel::new(area.clone(), window, on_button, cx));
         cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+        cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         Self {
+            feed,
             checks,
             run_ends: RunEnds::default(),
             usage,
@@ -205,6 +221,13 @@ impl Ticker {
             arrivals: Arrivals::default(),
             pulses: Pulses::default(),
         }
+    }
+
+    /// The focused terminal has a "Session" button (tests).
+    #[cfg(test)]
+    pub fn has_session_button(&self, cx: &gpui::App) -> bool {
+        self.focused(cx)
+            .is_some_and(|f| place_label(Place::Session, &f).is_some())
     }
 
     /// Where the panel grown from chip `id` starts, from the strip's left edge.
@@ -224,13 +247,11 @@ impl Ticker {
     }
 
     /// The usage table of this window.
-    #[cfg(test)]
     pub fn usage_panel(&self) -> &Entity<UsagePanel> {
         &self.usage
     }
 
     /// The check log of this window.
-    #[cfg(test)]
     pub fn checks_panel(&self) -> &Entity<ChecksPanel> {
         &self.checks
     }
@@ -277,12 +298,22 @@ impl Ticker {
     pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
         let focused = self.focused(cx);
         let report = self.area.read(cx).usage();
-        let status = focused
+        let session = focused
             .as_ref()
             .filter(|f| f.claude)
             .and_then(|f| f.session.as_ref())
-            .and_then(|(session, ..)| report.statuses.get(session));
-        status_bar_model::segments(report, status, OffsetDateTime::now_utc())
+            .map(|(session, ..)| session);
+        let mut status = session.and_then(|s| report.statuses.get(s)).cloned();
+        // A cleared conversation's last reading is the old one's.
+        let attention = self.area.read(cx).attention();
+        if session
+            .and_then(|s| attention.get(s))
+            .is_some_and(|a| a.cleared)
+            && let Some(status) = &mut status
+        {
+            status.context_percentage = None;
+        }
+        status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc())
     }
 
     /// The check button's parts now, for the focused Claude Session of this window.
@@ -382,6 +413,9 @@ impl Ticker {
                         }
                     }))
             })
+            .when(!item.emphasis, |d| {
+                d.text_color(tokens::status_bar(Tone::Status, &theme))
+            })
             .when(item.emphasis, |d| {
                 d.bg(theme.primary).text_color(theme.primary_foreground)
             })
@@ -417,6 +451,7 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
         .as_ref()
         .filter(|(_, binding, _)| doc_target(binding).is_some());
     match place {
+        Place::Session => f.session.as_ref().map(|_| "Session".to_owned()),
         Place::Ticket => bound.map(|(.., name)| name.clone()),
         Place::Link => bound.and_then(|(_, binding, _)| match binding {
             Binding::External { url, .. } if crate::markdown::safe_url(url) => {
@@ -463,6 +498,26 @@ impl Ticker {
         let html = f.header.html_doc.clone();
         let window_id = self.window;
         let area = self.area.clone();
+        if place == Place::Session {
+            let Some((session, ..)) = f.session.clone() else {
+                return div().into_any_element();
+            };
+            let panel = self.cards_panel.clone();
+            let button = button
+                .label(label)
+                .tooltip("Show what this Session is doing");
+            let button = button.on_click(move |_: &ClickEvent, window, cx| {
+                panel.update(cx, |p, pcx| {
+                    p.toggle_session(session.clone(), STATUS_SESSION, None, window, pcx);
+                });
+            });
+            return div()
+                .relative()
+                .flex_none()
+                .child(button)
+                .child(measure(&self.bounds, STATUS_SESSION.into()))
+                .into_any_element();
+        }
         button
             .label(label)
             .on_click(move |_: &ClickEvent, _, cx| {
@@ -497,14 +552,14 @@ impl Ticker {
                             a.set_notice(format!("Working Doc: {e}"), acx);
                         }
                     }
-                    Place::Link => {}
+                    Place::Link | Place::Session => {}
                 });
             })
             .into_any_element()
     }
 }
 
-fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
+pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
     let color = match level(p) {
         Level::Normal => theme.success,
         Level::Warning => theme.warning,
@@ -523,11 +578,7 @@ fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
 }
 
 fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
-    let text_color = match segment.level {
-        Level::Normal => theme.muted_foreground,
-        Level::Warning => theme.warning,
-        Level::Danger => theme.danger,
-    };
+    let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
     let mut parts: Vec<AnyElement> = segment
         .parts
@@ -536,10 +587,10 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         .map(|(i, part)| {
             div()
                 .id(SharedString::from(format!("usage-{:?}-{i}", segment.key)))
-                .when(part.marked, |d| {
-                    d.text_color(theme.foreground)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when_some(part.model, |d, tone| {
+                    d.text_color(tokens::status_bar(tone, theme))
                 })
+                .when(part.marked, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .when_some(part.tooltip.clone(), |d, tip| {
                     d.tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -575,7 +626,7 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .reset
                 .clone()
                 .filter(|_| reset)
-                .map(|text| div().child(text)),
+                .map(|text| div().text_color(theme.muted_foreground).child(text)),
         )
         .into_any_element()
 }
@@ -656,6 +707,11 @@ impl Ticker {
                                 p.dismiss(window, pcx);
                             }
                         });
+                        this.feed.update(cx, |f, fcx| {
+                            if f.is_open() {
+                                f.dismiss(window, fcx);
+                            }
+                        });
                         if !this.usage.read(cx).is_open() {
                             this.opener = key;
                         }
@@ -724,6 +780,11 @@ impl Ticker {
                         p.dismiss(window, pcx);
                     }
                 });
+                this.feed.update(cx, |f, fcx| {
+                    if f.is_open() {
+                        f.dismiss(window, fcx);
+                    }
+                });
                 let session = session.clone();
                 this.checks
                     .update(cx, |p, pcx| p.toggle(session, window, pcx));
@@ -732,6 +793,39 @@ impl Ticker {
             .child(label.text(scope, changed))
             .child(measure(&self.bounds, CHECKS.into()))
             .children(pulse("checks-pulse", pulses, theme.primary))
+            .into_any_element()
+    }
+}
+
+impl Ticker {
+    /// Opens the activity log, and closes it again.
+    fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new(ACTIVITY)
+            .ghost()
+            .small()
+            .w(HIT_TARGET)
+            .h(HIT_TARGET)
+            .icon(Icon::empty().path("icons/history.svg"))
+            .selected(self.feed.read(cx).is_open())
+            .tooltip("Activity")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.usage.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.checks.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.feed.update(cx, |f, fcx| f.toggle(window, fcx));
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .child(measure(&self.bounds, ACTIVITY.into()))
             .into_any_element()
     }
 }
@@ -774,6 +868,8 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
+        let activity =
+            focused.as_ref().is_some_and(|f| f.claude) && self.feed.read(cx).has_steps(cx);
         let has_terminal = {
             let area = self.area.read(cx);
             area.windows()
@@ -834,10 +930,16 @@ impl Render for Ticker {
 
         // What fits beside the chips, from the width the bar had when last painted.
         let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
-            [Place::Ticket, Place::Link, Place::DocSource, Place::Doc]
-                .into_iter()
-                .filter_map(|p| Some((p, place_label(p, f)?)))
-                .collect()
+            [
+                Place::Session,
+                Place::Ticket,
+                Place::Link,
+                Place::DocSource,
+                Place::Doc,
+            ]
+            .into_iter()
+            .filter_map(|p| Some((p, place_label(p, f)?)))
+            .collect()
         });
         let gap = space::SM.as_f32();
         let widths: Vec<(u8, f32)> = places
@@ -855,6 +957,7 @@ impl Render for Ticker {
                 let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
                 (RESET_PRIORITY, width + space::XS.as_f32())
             }))
+            .chain(activity.then(|| (ACTIVITY_PRIORITY, HIT_TARGET.as_f32() + gap)))
             .chain(check.iter().flat_map(|(label, _)| {
                 let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t));
                 let stale = label
@@ -882,7 +985,8 @@ impl Render for Ticker {
         let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
-        let (reset_shown, check_shown) = shown.split_at(segments.len());
+        let (reset_shown, shown) = shown.split_at(segments.len());
+        let (activity_shown, check_shown) = shown.split_at(usize::from(activity));
 
         let cluster = || {
             div()
@@ -906,6 +1010,10 @@ impl Render for Ticker {
         self.bounds.borrow_mut().remove(CHECKS);
         if let (Some((label, session)), [true, scope, changed]) = (check, check_shown) {
             left.push(self.render_checks(&label, session, *scope, *changed, cx));
+        }
+        self.bounds.borrow_mut().remove(ACTIVITY);
+        if activity_shown == [true] {
+            left.push(self.render_activity(cx));
         }
         let right: Vec<(&Segment, bool)> = segments
             .iter()

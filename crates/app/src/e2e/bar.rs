@@ -46,7 +46,14 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
     let mut h = Harness::new("session-bar");
     h.open_workspace();
     let area = area(&mut h);
-    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    // The header shows the shell's folder and branch: under the checkout both differ per run.
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_cwd(cwd);
+            a.new_tab(MAIN_WINDOW, cx);
+        })
+    });
     h.settle();
     let (shell, _) = active(&mut h, &area);
     let path = h.root.join("ws/notes.txt");

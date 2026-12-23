@@ -8,6 +8,8 @@ use std::time::Duration;
 use gpui::{App, Hsla, Pixels, px};
 use gpui_component::{Theme, ThemeSet, highlighter::HighlightTheme};
 
+use crate::status_bar_model::{Level, Tone};
+
 const THEMES: &str = include_str!("theme.json");
 
 /// Spacing scale.
@@ -73,10 +75,14 @@ pub fn split_line(dark: bool) -> Hsla {
     gpui::rgb(if dark { 0x004a_433d } else { 0x003a_332d }).into()
 }
 
-/// The idle alert's red (ring and left edge): a true red, kept apart from the orange accent and
-/// from the salmon `danger` colour in both themes.
-pub fn alert_red(dark: bool) -> Hsla {
-    gpui::rgb(if dark { 0x00ff_3b30 } else { 0x00d0_021b }).into()
+/// The mark of a Session that waits on the user: blue, apart from the warnings' amber.
+pub fn waiting(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x004d_a3ff } else { 0x000b_63c4 }).into()
+}
+
+/// Text on [`waiting`].
+pub fn on_waiting(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x0010_1418 } else { 0x00ff_ffff }).into()
 }
 
 /// The colour of a High todo (its group heading and the chosen segment of the quick-add
@@ -93,6 +99,32 @@ pub fn priority_medium(dark: bool) -> Hsla {
 /// The colour of a Low todo.
 pub fn priority_low(dark: bool) -> Hsla {
     gpui::rgb(if dark { 0x00d9_e04a } else { 0x0062_6600 }).into()
+}
+
+/// The text colour of a section of the status bar. None of the section colours is the amber,
+/// red or blue that ask for attention; the levels are the theme's own green, amber and red.
+pub fn status_bar(tone: Tone, theme: &Theme) -> Hsla {
+    let pick = |dark: u32, light: u32| -> Hsla {
+        gpui::rgb(if theme.mode.is_dark() { dark } else { light }).into()
+    };
+    match tone {
+        Tone::Status => pick(0x00dc_9fe0, 0x008a_3a92),
+        Tone::FiveHour => pick(0x005f_d0d6, 0x0000_696e),
+        Tone::SevenDay => pick(0x00a9_b1ff, 0x004a_4fb5),
+        Tone::Spend => pick(0x00c7_b0a0, 0x0075_594a),
+        Tone::Cost => pick(0x00c3_cc74, 0x005c_6310),
+        Tone::Tokens => pick(0x00a8_cc85, 0x0047_692a),
+        Tone::Cache => pick(0x009f_b3c8, 0x0044_607a),
+        Tone::Lines => pick(0x00bd_b29f, 0x006b_6050),
+        Tone::Fable => pick(0x00f5_a3d0, 0x00a8_286f),
+        Tone::Opus => pick(0x00c4_a0f5, 0x006b_3fb0),
+        Tone::Sonnet => pick(0x009a_d9f5, 0x000d_6c8f),
+        Tone::Haiku => pick(0x008f_e3bf, 0x000f_7553),
+        Tone::OtherModel => theme.muted_foreground,
+        Tone::Level(Level::Normal) => theme.success,
+        Tone::Level(Level::Warning) => theme.warning,
+        Tone::Level(Level::Danger) => theme.danger,
+    }
 }
 
 /// Least size of a clickable area (Fitts's law); may be larger than the visible control.
@@ -285,6 +317,54 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn status_bar_colours_are_readable_and_no_alarm(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = Theme::global(cx);
+                let dark = mode == ThemeMode::Dark;
+                let sections = [
+                    Tone::Status,
+                    Tone::FiveHour,
+                    Tone::SevenDay,
+                    Tone::Spend,
+                    Tone::Cost,
+                    Tone::Tokens,
+                    Tone::Cache,
+                    Tone::Lines,
+                ];
+                let models = [
+                    Tone::Fable,
+                    Tone::Opus,
+                    Tone::Sonnet,
+                    Tone::Haiku,
+                    Tone::OtherModel,
+                ];
+                for tone in sections.into_iter().chain(models) {
+                    let c = status_bar(tone, t);
+                    // The bar, and a chip on it.
+                    for bg in [t.background, t.popover] {
+                        let ratio = contrast(c, bg);
+                        assert!(ratio >= 4.5, "{mode:?} {tone:?}: {ratio:.2}");
+                    }
+                }
+                // A washed-out colour does not read as a warning, whatever its hue.
+                for tone in sections {
+                    let c = status_bar(tone, t);
+                    for alarm in [t.warning, t.danger, waiting(dark)] {
+                        assert!(
+                            c.s < 0.35 || hue_apart(c, alarm) >= 20.0,
+                            "{mode:?} {tone:?}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn terminal_colours_are_readable() {
         let c = |v: u32| Hsla::from(gpui::rgb(v));
@@ -297,13 +377,12 @@ mod tests {
     }
 
     #[test]
-    fn alert_red_is_red_and_not_the_accent() {
-        const ACCENT: u32 = 0x00e8_804a;
+    fn waiting_is_blue_and_its_words_are_readable() {
         for dark in [true, false] {
-            let c = alert_red(dark);
-            let rgb = gpui::Rgba::from(c);
-            assert!(rgb.r > 0.7 && rgb.g < 0.3 && rgb.b < 0.3, "{dark}: {rgb:?}");
-            assert_ne!(c, Hsla::from(gpui::rgb(ACCENT)), "{dark}");
+            let rgb = gpui::Rgba::from(waiting(dark));
+            assert!(rgb.b > 0.7 && rgb.r < 0.4, "{dark}: {rgb:?}");
+            let ratio = contrast(on_waiting(dark), waiting(dark));
+            assert!(ratio >= 4.5, "{dark}: {ratio:.2}");
         }
     }
 

@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::ui_state::{
@@ -28,6 +29,7 @@ use crate::tokens::{space, text};
 use crate::toolbar::{COMPACT_BELOW, ToolbarButton, separator};
 use crate::ui::{paint_probe, screen};
 use crate::window_state;
+use crate::writes::{QUIT_LIMIT, Writes};
 use kiln_core::windows::MAIN_WINDOW;
 
 actions!(kiln, [OpenSettings]);
@@ -78,6 +80,9 @@ pub struct AppView {
     window_state: Option<WindowState>,
     window_save: Task<()>,
     focus: FocusHandle,
+    /// Writes of the settings file from outside the Settings page.
+    writes: Writes,
+    _quit: Subscription,
     _window_subs: [Subscription; 2],
     _subs: Vec<Subscription>,
 }
@@ -150,6 +155,12 @@ impl AppView {
             window_state: None,
             window_save: Task::ready(()),
             focus: cx.focus_handle(),
+            writes: Writes::default(),
+            // Quitting waits for a write of the settings still queued.
+            _quit: cx.on_app_quit(|this: &mut Self, _| {
+                this.writes.drain(QUIT_LIMIT);
+                std::future::ready(())
+            }),
             _window_subs: window_subs,
             _subs: vec![sub],
         };
@@ -195,6 +206,10 @@ impl AppView {
                     if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                         this.set_sidebar_collapsed(false, cx);
                     }
+                    if matches!(ev, AreaEvent::AskingToQuit) {
+                        this.screen = ScreenKind::Main;
+                        cx.notify();
+                    }
                     if matches!(ev, AreaEvent::ShowDiff) {
                         this.set_diff_panel_collapsed(false, cx);
                     }
@@ -206,8 +221,9 @@ impl AppView {
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
                 let area = self.terminals.clone();
-                self.session_bar =
-                    area.map(|a| cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, window, cx)));
+                self.session_bar = area.map(|a| {
+                    cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, panel.clone(), window, cx))
+                });
             }
         }
     }
@@ -379,6 +395,11 @@ impl AppView {
     }
 
     /// The main window's view (its cards popover is reachable through it).
+    #[cfg(test)]
+    pub fn session_bar(&self) -> Option<&Entity<SessionBar>> {
+        self.session_bar.as_ref()
+    }
+
     pub fn main_window(&self) -> Option<&Entity<TerminalWindow>> {
         self.main_terminals.as_ref()
     }
@@ -417,11 +438,18 @@ impl AppView {
         cx.notify();
     }
 
-    /// Whether the app may quit now; unsaved File tabs ask first.
+    /// Whether the app may quit now; unsaved File tabs and running work ask first.
     pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        self.terminals
-            .clone()
-            .is_none_or(|area| area.update(cx, |a, cx| a.confirm_quit(cx)))
+        let Some(area) = self.terminals.clone() else {
+            return true;
+        };
+        let quit = area.update(cx, |a, cx| a.confirm_quit(cx));
+        // The question is above the terminals.
+        if !quit && area.read(cx).asking_to_quit() {
+            self.screen = ScreenKind::Main;
+            cx.notify();
+        }
+        quit
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -459,7 +487,13 @@ impl AppView {
         {
             self.workspace = Some(ws);
         }
-        self.settings = saved;
+        // The page's copy may be from before the bell was pressed.
+        let muted = self.settings.muted;
+        let stale = saved.muted != muted;
+        self.settings = Settings { muted, ..saved };
+        if stale {
+            self.save_muted(cx);
+        }
         self.ensure_sidebar(window, cx);
         if let Some(s) = &self.sidebar {
             let days = self.settings.done_retention_days;
@@ -473,6 +507,51 @@ impl AppView {
             });
         }
         self.close_settings(cx);
+    }
+
+    /// Whether the title bar's bell has Kiln muted.
+    #[cfg(test)]
+    pub fn muted(&self) -> bool {
+        self.settings.muted
+    }
+
+    /// Mutes or unmutes sounds and desktop notifications, kept over a restart.
+    pub fn toggle_mute(&mut self, cx: &mut Context<Self>) {
+        self.settings.muted = !self.settings.muted;
+        if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
+            let (ws, settings) = (ws.clone(), self.settings.clone());
+            area.update(cx, |a, _| a.set_context(ws, settings));
+        }
+        self.save_muted(cx);
+        cx.notify();
+    }
+
+    /// Writes `muted` alone into the settings file as it is by then, so that nothing saved by
+    /// the Settings page or the CLI is lost.
+    fn save_muted(&mut self, cx: &mut Context<Self>) {
+        let muted = self.settings.muted;
+        let op = if muted { "mute" } else { "unmute" };
+        let Some(turn) = self.writes.begin("muted", op) else {
+            return;
+        };
+        let id = turn.id;
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(turn.run(move || {
+            let mut settings = Settings::load_from(&dirs)?;
+            settings.muted = muted;
+            settings.save_to(&dirs)
+        }));
+        cx.spawn(async move |this, cx| {
+            let saved = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.writes.finish(id);
+                if let (Err(e), Some(area)) = (saved, &this.terminals) {
+                    let message = format!("Could not save the mute setting: {e}");
+                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     fn close_settings(&mut self, cx: &mut Context<Self>) {
@@ -577,6 +656,20 @@ impl Render for AppView {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
+                            button("toggle-search", "icons/search.svg", "Search")
+                                .active(
+                                    self.main_terminals
+                                        .as_ref()
+                                        .is_some_and(|t| t.read(cx).search().is_some()),
+                                )
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    if let Some(t) = &this.main_terminals {
+                                        let at = ev.position();
+                                        t.update(cx, |t, cx| t.press_search(at, window, cx));
+                                    }
+                                })),
+                        )
+                        .child(
                             button("toggle-brief", "icons/history.svg", "Catch up")
                                 .active(self.main_terminals.as_ref().is_some_and(|t| {
                                     let panel = t.read(cx).cards_panel().read(cx);
@@ -607,6 +700,17 @@ impl Render for AppView {
                                 })),
                         )
                         .child(separator(cx))
+                        .child({
+                            let (icon, label) = if self.settings.muted {
+                                ("icons/bell-off.svg", "Unmute")
+                            } else {
+                                ("icons/bell.svg", "Mute sounds and notifications")
+                            };
+                            ToolbarButton::new("toggle-mute", icon, label)
+                                .compact(true)
+                                .crossfade()
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
+                        })
                         .child(
                             ToolbarButton::new("open-settings", "icons/settings.svg", "Settings")
                                 .compact(true)

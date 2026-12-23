@@ -6,22 +6,27 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, PathPromptOptions,
-    Render, SharedString, Subscription, Window, deferred, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
+    PathPromptOptions, Render, SharedString, Subscription, Window, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
+use kiln_core::clock::Clock;
 use kiln_core::terminal::{AgentPhase, TerminalId};
+use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
+use crate::cards_panel::CardsPanel;
+use crate::live_card::{vitals_line, vitals_of};
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
+use crate::waiting::WaitingFor;
 use crate::warnings_model;
 
 const WIDTH: f32 = 176.0;
@@ -143,6 +148,9 @@ fn entry_name(kind: Launch, number: Option<u32>) -> String {
     }
 }
 
+/// The idle alert in a terminal entry's tooltip and accessible name.
+const IDLE_WORDS: &str = "no message for a while";
+
 /// A terminal entry's tooltip: kind and title, then the Ticket and the folder when there are any.
 fn terminal_tip(kind: Launch, title: &str, ticket: Option<&str>, folder: Option<&str>) -> String {
     let mut parts = vec![format!("{}: {title}", kind.name())];
@@ -191,10 +199,17 @@ struct Entry {
     mark: Mark,
     label: SharedString,
     tip: SharedString,
+    /// The Session's clock and context, for the tooltip's second line.
+    vitals: (Option<Clock>, Option<u32>),
     /// `Some(open)` while the Session's browser has a page.
     browser: Option<bool>,
     /// The Session's unseen warnings.
     warnings: usize,
+    /// The Session with a live card, for the card button.
+    card: Option<String>,
+    waiting: Option<WaitingFor>,
+    /// The idle alert is up.
+    idle: bool,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -207,6 +222,8 @@ const SPARK_ICON: gpui::Pixels = px(18.0);
 pub struct SessionBar {
     area: Entity<TerminalArea>,
     window: WindowId,
+    /// The card panel of this window, for the card button.
+    cards_panel: Entity<CardsPanel>,
     popover: Option<Popover>,
     path: Entity<InputState>,
     error: Option<String>,
@@ -218,6 +235,7 @@ impl SessionBar {
     pub fn new(
         area: Entity<TerminalArea>,
         id: WindowId,
+        cards_panel: Entity<CardsPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -233,6 +251,7 @@ impl SessionBar {
         Self {
             area,
             window: id,
+            cards_panel,
             popover: None,
             path,
             error: None,
@@ -463,6 +482,14 @@ impl SessionBar {
                 if warnings > 0 {
                     tip = format!("{tip} \u{b7} {}", warnings_model::count_tip(warnings));
                 }
+                let waiting = area.waiting_for(terminal);
+                if let Some(w) = waiting {
+                    tip = format!("{tip} \u{b7} {}", w.words());
+                }
+                let idle = area.idle_alerting(terminal);
+                if idle {
+                    tip = format!("{tip} \u{b7} {IDLE_WORDS}");
+                }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
@@ -479,8 +506,43 @@ impl SessionBar {
                         .has_browser(terminal)
                         .then(|| area.browser_panel(terminal).is_some()),
                     warnings,
+                    waiting,
+                    idle,
+                    vitals: match mark {
+                        Mark::Terminal(Launch::Claude) => area
+                            .session_in(terminal)
+                            .map(|s| vitals_of(area, s))
+                            .unwrap_or_default(),
+                        _ => (None, None),
+                    },
+                    card: match mark {
+                        Mark::Terminal(Launch::Claude) => {
+                            area.session_in(terminal).map(|s| s.id.clone())
+                        }
+                        _ => None,
+                    },
                 })
             })
+            .collect()
+    }
+
+    /// The terminals whose entry has a card button (tests).
+    #[cfg(test)]
+    pub fn card_terminals(&self, cx: &Context<Self>) -> Vec<TerminalId> {
+        self.entries(cx)
+            .into_iter()
+            .filter(|e| e.card.is_some())
+            .map(|e| e.terminal)
+            .collect()
+    }
+
+    /// The terminals whose entry is marked as waiting (tests).
+    #[cfg(test)]
+    pub fn waiting_terminals(&self, cx: &Context<Self>) -> Vec<TerminalId> {
+        self.entries(cx)
+            .into_iter()
+            .filter(|e| e.waiting.is_some())
+            .map(|e| e.terminal)
             .collect()
     }
 
@@ -496,8 +558,12 @@ impl SessionBar {
             mark,
             label,
             tip,
+            vitals,
             browser,
             warnings,
+            card,
+            waiting,
+            idle,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -537,13 +603,21 @@ impl SessionBar {
         } else {
             accessible
         };
+        let accessible: SharedString = match waiting {
+            Some(w) => format!("{accessible}, {}", w.words()).into(),
+            None => accessible,
+        };
+        let accessible: SharedString = if idle {
+            format!("{accessible}, {IDLE_WORDS}").into()
+        } else {
+            accessible
+        };
         let row = div()
             .id(group.clone())
             .group(group.clone())
             .role(gpui::accesskit::Role::Button)
             .aria_label(accessible)
             .aria_selected(focused)
-            // Room at the left edge for a mark laid over it.
             .relative()
             .flex()
             .flex_none()
@@ -575,7 +649,15 @@ impl SessionBar {
             .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // Worded when it shows, so the time is current.
+            .tooltip(move |window, cx| {
+                let (clock, context) = vitals;
+                let tip = match vitals_line(clock, context, OffsetDateTime::now_utc()) {
+                    Some(line) => format!("{tip}\n{line}").into(),
+                    None => tip.clone(),
+                };
+                Tooltip::new(tip).build(window, cx)
+            })
             // Onto a pane to split or move, or out of the window.
             .on_drag(drag, DragTab::ghost)
             // The click must not move the focus to the bar.
@@ -613,8 +695,43 @@ impl SessionBar {
                         .text_color(theme.warning),
                 )
             }))
+            .children(waiting.map(|_| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/hand.svg")
+                        .xsmall()
+                        .text_color(crate::tokens::waiting(theme.is_dark())),
+                )
+            }))
+            // The idle alert: quiet and steady.
+            .children(idle.then(|| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/clock.svg")
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
+                )
+            }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
+            .children(card.map(|session| {
+                let panel = self.cards_panel.clone();
+                Button::new(SharedString::from(format!("session-card-{}", terminal.0)))
+                    .ghost()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .w(HIT_TARGET)
+                    .icon(Icon::empty().path("icons/id-card.svg"))
+                    .tooltip("Session card")
+                    .accessibility_label("Session card")
+                    .on_click(move |ev: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let at = Some(ev.position());
+                        panel.update(cx, |p, pcx| {
+                            p.toggle_session(session.clone(), SESSION_CARD, at, window, pcx);
+                        });
+                    })
+            }))
             .children(browser.map(|open| {
                 let area = area.clone();
                 Button::new(SharedString::from(format!("browser-{}", terminal.0)))
@@ -653,13 +770,6 @@ impl SessionBar {
                         area.update(cx, |a, acx| a.close_tab(terminal, acx));
                     }),
             )
-            // The idle alert's blinking ring and left edge.
-            .children(match mark {
-                Mark::Terminal(kind) => {
-                    crate::idle_alert::overlay(self.area.read(cx), terminal, kind, &theme)
-                }
-                _ => None,
-            })
             .children(pulse("bar-pulse-tab", count, theme.foreground));
         #[cfg(test)]
         let row = row.child(
@@ -677,6 +787,9 @@ impl SessionBar {
         row.into_any_element()
     }
 }
+
+/// The origin of a panel opened by a card button of the bar.
+pub(crate) const SESSION_CARD: &str = "session-card";
 
 impl Render for SessionBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

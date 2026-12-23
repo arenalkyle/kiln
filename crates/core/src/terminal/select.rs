@@ -1,8 +1,14 @@
 //! Selecting text in a terminal, scrollback included, on alacritty's own selection (which
 //! follows the text as output scrolls it).
+//!
+//! What is copied is what was selected: the text is taken at each step of the selection and
+//! held. Once the cells under it hold something else, the highlight goes and the text stays
+//! held until it is cleared or a new selection starts.
 
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
 
 use super::TermModel;
 
@@ -55,27 +61,66 @@ impl TermModel {
         };
         let (point, side) = self.grid_point(at);
         self.term_mut().selection = Some(Selection::new(kind, point, side));
+        self.picked = self.under_selection();
     }
 
     /// Moves the far end of the selection. False when there is none to move.
     pub fn extend_selection(&mut self, at: SelectAt) -> bool {
         let (point, side) = self.grid_point(at);
-        match self.term_mut().selection.as_mut() {
-            Some(selection) => {
-                selection.update(point, side);
-                true
-            }
-            None => false,
-        }
+        let Some(selection) = self.term_mut().selection.as_mut() else {
+            return false;
+        };
+        selection.update(point, side);
+        self.picked = self.under_selection();
+        true
     }
 
     pub fn clear_selection(&mut self) {
         self.term_mut().selection = None;
+        self.picked = None;
     }
 
-    /// The selected text; `None` when nothing is selected.
+    /// The text that was selected; `None` when nothing is. It can be held without a highlight.
     pub fn selection_text(&self) -> Option<String> {
-        self.term().selection_to_string().filter(|s| !s.is_empty())
+        self.picked.clone().filter(|s| !s.is_empty())
+    }
+
+    /// Whether selected text is held although its highlight is gone.
+    pub fn held(&self) -> bool {
+        self.term().selection.is_none() && self.picked.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Ends the highlight when its cells no longer hold the text that was selected. Moving
+    /// with the scrolled text is not a change.
+    pub(super) fn drop_stale_selection(&mut self) {
+        let shown = self.term().selection.is_some();
+        if shown && self.picked.is_some() && self.under_selection() != self.picked {
+            self.term_mut().selection = None;
+        }
+    }
+
+    /// The text in the cells the selection covers now.
+    fn under_selection(&self) -> Option<String> {
+        let term = self.term();
+        let selection = term.selection.as_ref()?;
+        let range = selection.to_range(term)?;
+        let mut end = range.end;
+        // A wide character that did not fit leaves a gap at the row's end and goes to the next
+        // row. For a range ending on the gap, `alacritty_terminal` adds a letter from the row
+        // above (or panics on the first one), so end on the character itself.
+        let gap = end.column == term.last_column()
+            && end.line < term.bottommost_line()
+            && term.grid()[end]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        if gap {
+            end = Point::new(end.line + 1, Column(0));
+        }
+        let mut text = term.bounds_to_string(range.start, end);
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text)
     }
 }
 
@@ -146,3 +191,7 @@ mod tests {
         assert_eq!(s.rows[2].selected, None);
     }
 }
+
+#[cfg(test)]
+#[path = "select_tests.rs"]
+mod exact_tests;

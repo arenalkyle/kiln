@@ -3,14 +3,24 @@
 
 use gpui::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px};
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconNamed, Sizable};
 
+use crate::motion::IconSwap;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
 /// Below this window width the labels go.
 pub const COMPACT_BELOW: f32 = 820.0;
 
 type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// One of Kiln's own icons by its path.
+struct IconPath(&'static str);
+
+impl IconNamed for IconPath {
+    fn path(self) -> SharedString {
+        self.0.into()
+    }
+}
 
 #[derive(IntoElement)]
 pub struct ToolbarButton {
@@ -20,6 +30,7 @@ pub struct ToolbarButton {
     active: bool,
     compact: bool,
     count: usize,
+    crossfade: bool,
     on_click: Option<OnClick>,
 }
 
@@ -32,6 +43,7 @@ impl ToolbarButton {
             active: false,
             compact: false,
             count: 0,
+            crossfade: false,
             on_click: None,
         }
     }
@@ -51,6 +63,12 @@ impl ToolbarButton {
     /// A number after the label; 0 shows none.
     pub fn count(mut self, count: usize) -> Self {
         self.count = count;
+        self
+    }
+
+    /// The icon crossfades when it changes.
+    pub fn crossfade(mut self) -> Self {
+        self.crossfade = true;
         self
     }
 
@@ -101,7 +119,14 @@ impl RenderOnce for ToolbarButton {
                     .flex()
                     .items_center()
                     .gap(space::XS)
-                    .child(Icon::empty().path(self.icon).text_color(ink).size(px(14.0)))
+                    .map(|d| {
+                        if self.crossfade {
+                            let icon = IconPath(self.icon);
+                            d.child(IconSwap::new(self.id, icon).color(ink).size(px(14.0)))
+                        } else {
+                            d.child(Icon::empty().path(self.icon).text_color(ink).size(px(14.0)))
+                        }
+                    })
                     .when(!self.compact, |d| d.child(self.label.clone()))
                     .when(self.count > 0, |d| {
                         d.child(

@@ -2,13 +2,14 @@
 
 use kiln_core::events::append_line;
 use kiln_core::settings::Settings;
-use kiln_core::terminal::AgentPhase;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::scroll::{down, up};
-use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_greeting};
+use super::sessions::{
+    active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
+};
 use crate::session_bar::Launch;
 
 #[test]
@@ -38,9 +39,7 @@ fn a_run_appears_goes_out_of_date_and_opens_its_log() {
         area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW).is_some())
     });
     let (_, t) = active(&mut h, &area);
-    h.wait_for("the agent's process", |_| {
-        t.agent_phase() == AgentPhase::Running
-    });
+    wait_agent(&mut h, &t);
     wait_greeting(&mut h, &t);
     h.wait_for("the Session's chip", |h| {
         area.read_with(&h.cx, |a, _| !a.chips().is_empty())

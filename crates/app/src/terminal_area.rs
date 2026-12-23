@@ -44,9 +44,10 @@ use kiln_core::session::{
     prepare_session_opts, workspace_key_of,
 };
 use kiln_core::terminal::{
-    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService,
+    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
+use kiln_core::ticket_usage::UsageCounter;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
@@ -55,17 +56,20 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::awake::Awake;
 use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
+use crate::close_prompt::{ClosePrompt, Target};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::doc_view::OpenSource;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
-use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
+use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::warnings_model::Seen;
@@ -146,6 +150,8 @@ pub enum AreaEvent {
     OpenTicket(String),
     /// A card's evidence asked for the diff sidebar.
     ShowDiff,
+    /// Quitting is asked about, which shows above the terminals.
+    AskingToQuit,
 }
 
 /// What a Working Doc belongs to.
@@ -306,11 +312,17 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-g",
         mac: "cmd-shift-g",
     },
+    KeyRow {
+        action: "Search past Sessions",
+        other: "ctrl-shift-s",
+        mac: "cmd-shift-s",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
 pub fn bind_keys(cx: &mut App) {
     crate::file_view::bind_keys(cx);
+    crate::close_prompt::bind_keys(cx);
     let k = |row: usize| {
         let r = &KEYMAP[row];
         if MAC { r.mac } else { r.other }
@@ -383,6 +395,8 @@ pub struct TerminalArea {
     titles: HashMap<String, String>,
     /// What the header above each terminal shows, as of the last header poll.
     headers: HashMap<TerminalId, Header>,
+    /// Counts the headers read ahead of their poll, which makes a poll on its way stale.
+    headers_epoch: u64,
     /// Remembered Working Doc tabs not reopened because Tickets are off.
     held_tabs: Vec<TabSpec>,
     subs: HashMap<TerminalId, Subscription>,
@@ -393,7 +407,9 @@ pub struct TerminalArea {
     cwd: PathBuf,
     dirs: Dirs,
     /// Open Workspace and Settings, for starting Sessions.
-    context: Option<(Workspace, Settings)>,
+    pub(crate) context: Option<(Workspace, Settings)>,
+    /// [`workspace_key_of`] the context's Workspace: it reads the disk, which render must not.
+    workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
     numbers: Numbers,
     /// Sessions being started, for the bar's busy sign.
@@ -416,6 +432,7 @@ pub struct TerminalArea {
     /// Every Session in the index, as of the last poll.
     sessions: Vec<SessionRecord>,
     cards_open: bool,
+    asked_session: Option<String>,
     cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
@@ -432,11 +449,21 @@ pub struct TerminalArea {
     delivery_pump: deliver::Pump,
     /// A poll has come in, so what the chips hold is real.
     polled: bool,
+    /// When the last poll succeeded.
+    pub(crate) polled_at: Instant,
     notice: Option<String>,
     pub(crate) notifications: Notifications,
     pub(crate) idle: IdleAlerts,
+    pub(crate) awake: Awake,
+    /// The question whether to close what still works.
+    pub(crate) closing: Option<ClosePrompt>,
+    /// What is being looked at before it closes.
+    pub(crate) checking: Vec<Target>,
+    /// The user chose to quit with work running.
+    #[cfg(test)]
+    pub(crate) quit_confirmed: bool,
     /// Where a clicked notification reports its terminal.
-    clicked: flume::Sender<TerminalId>,
+    clicked: flume::Sender<Option<TerminalId>>,
     /// OS windows of detached windows (the main one is owned by the app root).
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
@@ -485,6 +512,8 @@ struct TickerState {
     /// Loaded from `usage.json` by the first poll.
     usage: Option<UsageStore>,
     unsaved: bool,
+    /// The Workspace's lasting usage records (ADR-0018).
+    records: UsageCounter,
     saved_at: Option<Instant>,
 }
 
@@ -500,6 +529,7 @@ impl TickerState {
     /// Ticker needs: each Session's state and the usage totals.
     fn update(
         &mut self,
+        ws: &Workspace,
         dirs: &Dirs,
         sessions: &[SessionRecord],
         now: OffsetDateTime,
@@ -512,6 +542,8 @@ impl TickerState {
         self.unsaved |= store.refresh_all(&states);
         self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
         store.prune(now);
+        self.records
+            .record_due(ws, dirs, sessions, std::process::id(), now);
         let due = self
             .saved_at
             .is_none_or(|at| at.elapsed() >= USAGE_SAVE_EVERY);
@@ -601,7 +633,7 @@ impl PollJob {
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
         let (attention, usage) =
-            lock(&self.ticker).update(&self.dirs, &sessions, OffsetDateTime::now_utc());
+            lock(&self.ticker).update(&self.ws, &self.dirs, &sessions, OffsetDateTime::now_utc());
         let labels = sessions
             .iter()
             .filter(|s| s.pid.is_none_or(|p| p == own))
@@ -682,6 +714,7 @@ impl TerminalArea {
             this.save_tabs();
             this.save_usage();
             this.restore_quit();
+            this.awake.release();
             this.service.close_all();
             std::future::ready(())
         });
@@ -696,12 +729,14 @@ impl TerminalArea {
             next_doc: 0,
             titles: HashMap::new(),
             headers: HashMap::new(),
+            headers_epoch: 0,
             held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
             browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
+            workspace_key: workspace_key_of(&ws),
             context: Some((ws, settings)),
             numbers: Numbers::default(),
             starting: 0,
@@ -715,6 +750,7 @@ impl TerminalArea {
             detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
+            asked_session: None,
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
@@ -722,12 +758,18 @@ impl TerminalArea {
             seen_warnings: Seen::new(OffsetDateTime::now_utc()),
             ticker: Arc::default(),
             polled: false,
+            polled_at: Instant::now(),
             deliveries: Vec::new(),
             delivery_verdicts: HashMap::new(),
             delivery_pump: deliver::Pump::default(),
             notice: None,
             notifications: Notifications::default(),
             idle: IdleAlerts::default(),
+            awake: Awake::default(),
+            closing: None,
+            checking: Vec::new(),
+            #[cfg(test)]
+            quit_confirmed: false,
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
@@ -759,7 +801,9 @@ impl TerminalArea {
             let mut branches = Branches::new();
             loop {
                 let kept = std::mem::take(&mut branches);
-                let Ok(job) = this.update(cx, |a, _| a.header_job(kept)) else {
+                let Ok((job, epoch)) =
+                    this.update(cx, |a, _| (a.header_job(kept), a.headers_epoch))
+                else {
                     break;
                 };
                 if let Some(job) = job {
@@ -769,13 +813,14 @@ impl TerminalArea {
                         .await;
                     branches = used;
                     let applied = this.update(cx, |a, acx| {
-                        if a.headers != headers {
+                        if a.headers_epoch == epoch && a.headers != headers {
                             for (id, header) in &headers {
                                 if let Some(t) = a.service.get(*id) {
                                     t.set_claude_seen(header.claude);
                                 }
                             }
                             a.headers = headers;
+                            a.check_closing(acx);
                             a.restore_changed(acx);
                             acx.notify();
                         }
@@ -825,7 +870,12 @@ impl TerminalArea {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_EVERY).await;
-                let Ok(job) = this.update(cx, |a, _| a.poll_job()) else {
+                // Here and not after the poll, which may keep failing.
+                let Ok(job) = this.update(cx, |a, acx| {
+                    a.check_awake(Instant::now());
+                    a.check_closing(acx);
+                    a.poll_job()
+                }) else {
                     break;
                 };
                 let Some(job) = job else { continue };
@@ -857,6 +907,7 @@ impl TerminalArea {
 
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
         let Some(result) = result else { return };
+        self.polled_at = Instant::now();
         let tickets = self.tickets_enabled();
         let cards = visible_cards(result.cards, tickets);
         let attention_before = self.attention.clone();
@@ -884,6 +935,7 @@ impl TerminalArea {
         self.decision_signals(&cards, cx);
         self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
+        self.check_limit(cx);
         changed |= result.titles != self.titles;
         self.titles = result.titles;
         for (terminal, label) in result.labels {
@@ -1054,6 +1106,45 @@ impl TerminalArea {
         &self.sessions
     }
 
+    pub(crate) fn workspace(&self) -> Option<&Workspace> {
+        self.context.as_ref().map(|(ws, _)| ws)
+    }
+
+    /// The Sessions with a live card, in the order the cards are listed.
+    pub fn session_card_records(&self) -> Vec<&SessionRecord> {
+        if self.context.is_none() {
+            return Vec::new();
+        }
+        crate::live_card::listed(
+            &self.sessions,
+            &self.workspace_key,
+            std::process::id(),
+            OffsetDateTime::now_utc(),
+            |id| self.session_terminal(id).map(|(n, _)| n),
+            self.asked_session.as_deref(),
+        )
+    }
+
+    /// The Session of this Workspace the Sessions view was asked for, however old: it has a card
+    /// until the panel closes.
+    pub fn ask_session(&mut self, session: &str) {
+        self.asked_session = Some(session.to_owned());
+    }
+
+    /// The terminal of `session` while it lives, `Some(None)` once it has none; `None` when this
+    /// Workspace has no such Session.
+    pub fn living_terminal(&self, session: &str) -> Option<Option<TerminalId>> {
+        let record = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session && s.workspace == self.workspace_key)?;
+        Some(
+            (record.state != SessionState::Ended)
+                .then(|| self.session_terminal(session).map(|(_, t)| t))
+                .flatten(),
+        )
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.cards
     }
@@ -1064,12 +1155,12 @@ impl TerminalArea {
 
     /// One chip per running Session of this process (see [`chips::build`]).
     pub fn chips(&self) -> Vec<Chip> {
-        let Some((ws, _)) = &self.context else {
+        if self.context.is_none() {
             return Vec::new();
-        };
+        }
         let mut chips = chips::build(
             &self.sessions,
-            &workspace_key_of(ws),
+            &self.workspace_key,
             std::process::id(),
             &self.windows,
             &self.titles,
@@ -1161,15 +1252,14 @@ impl TerminalArea {
     /// The warnings of `session` not marked "Seen", newest first.
     pub fn unseen_warnings(&self, session: &str) -> Vec<&Warning> {
         self.digests.get(session).map_or_else(Vec::new, |d| {
-            d.warnings
-                .iter()
-                .filter(|w| self.seen_warnings.unseen(w))
-                .collect()
+            let unseen = d.warnings.iter().filter(|w| self.seen_warnings.unseen(w));
+            crate::warnings_model::merged(unseen.collect())
         })
     }
 
     pub fn mark_warning_seen(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.seen_warnings.mark(id);
+        let all = self.digests.values().flat_map(|d| &d.warnings);
+        self.seen_warnings.mark_row(id, all);
         cx.notify();
     }
 
@@ -1178,9 +1268,20 @@ impl TerminalArea {
         &self.digests
     }
 
-    /// Writes `usage.json` when it has unsaved changes.
+    /// Writes `usage.json` when it has unsaved changes, and the running Sessions' usage
+    /// records.
     fn save_usage(&self) {
-        lock(&self.ticker).save(&self.dirs);
+        let mut ticker = lock(&self.ticker);
+        ticker.save(&self.dirs);
+        if let Some((ws, _)) = &self.context {
+            ticker.records.record_running(
+                ws,
+                &self.dirs,
+                &self.sessions,
+                std::process::id(),
+                OffsetDateTime::now_utc(),
+            );
+        }
     }
 
     /// Shows `message` in the notice line.
@@ -1237,8 +1338,8 @@ impl TerminalArea {
         self.files.get(&id)
     }
 
-    /// Shows a text file in a File tab of the focused window, or selects the tab that already
-    /// shows it.
+    /// Shows a text file in a File tab, or selects the tab that already shows it. It never
+    /// covers a terminal: see [`Layout::open_beside`].
     pub fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
         let existing = self.windows.terminal_ids().into_iter().find(|id| {
             self.windows
@@ -1255,10 +1356,44 @@ impl TerminalArea {
         if !path.is_file() {
             return Err(format!("{} no longer exists", path.display()));
         }
+        let failed = || format!("could not open a tab for {}", path.display());
         let window = self.windows.focused();
-        self.open_tab(window, TabSpec::file_tab(path), cx)
-            .map(|_| ())
-            .ok_or_else(|| format!("could not open a tab for {}", path.display()))
+        let spec = TabSpec::file_tab(path);
+        let terminal = self.spawn_terminal(&spec, cx).ok_or_else(failed)?;
+        if !self.open_beside(window, Tab { terminal, spec }) {
+            self.forget_terminal(terminal);
+            return Err(failed());
+        }
+        self.after_change(cx);
+        Ok(())
+    }
+
+    fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
+        let width = self.windows.layout(window).and_then(|l| {
+            let bounds = self.pane_bounds.borrow();
+            Some(bounds.get(&(window, l.focus()))?.size.width.as_f32())
+        });
+        self.windows.set_focused(window);
+        self.windows
+            .layout_mut(window)
+            .is_some_and(|l| l.open_beside(tab, width))
+    }
+
+    /// Moves a viewer tab that a terminal covers (dragged or restored into its pane) to where a
+    /// new one would open.
+    fn uncover(&mut self, id: TerminalId) {
+        let Some(window) = self.windows.window_of(id) else {
+            return;
+        };
+        let covered = self
+            .windows
+            .layout(window)
+            .is_some_and(|l| l.is_behind_terminal(id));
+        if let Some(tab) = self.windows.tab(id).filter(|_| covered).cloned() {
+            // The pane keeps its terminal, so neither it nor its window goes away.
+            self.windows.close_tab(id);
+            self.open_beside(window, tab);
+        }
     }
 
     /// [`open_file`](Self::open_file) at the line a path or link named; failures are shown in
@@ -1275,8 +1410,30 @@ impl TerminalArea {
         }
     }
 
-    /// A clicked notification: its terminal, in front. Nothing when it was closed meanwhile.
-    fn open_clicked(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+    /// [`open_file`](Self::open_file) showing the source: a new tab starts in Raw, one that
+    /// is open keeps its mode and cursor.
+    pub fn open_source(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let open: Vec<TerminalId> = self.files.keys().copied().collect();
+        if let Err(e) = self.open_file(path, cx) {
+            self.notice = Some(e);
+            cx.notify();
+            return;
+        }
+        if let Some(tab) = self.focused_tab().map(|t| t.terminal)
+            && !open.contains(&tab)
+            && let Some(view) = self.files.get(&tab).cloned()
+        {
+            view.update(cx, |v, cx| v.set_formatted(false, cx));
+        }
+    }
+
+    /// A clicked notification: its terminal, in front, or the main window for one without a
+    /// terminal. Nothing when the terminal was closed meanwhile.
+    fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.raise_window(Some(MAIN_WINDOW), cx);
+            return;
+        };
         if let Some(window) = self.windows.window_of(id) {
             self.show_numbered(window, id, cx);
         }
@@ -1286,13 +1443,17 @@ impl TerminalArea {
         &self.attention
     }
 
-    pub(crate) fn clicked(&self) -> &flume::Sender<TerminalId> {
+    pub(crate) fn clicked(&self) -> &flume::Sender<Option<TerminalId>> {
         &self.clicked
     }
 
     /// Brings the window holding `id` to the front.
-    fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
-        let shown_in = self.windows.window_of(id);
+    pub(crate) fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
+        self.raise_window(self.windows.window_of(id), cx);
+    }
+
+    /// Brings the window `shown_in` to the front.
+    pub(crate) fn raise_window(&self, shown_in: Option<WindowId>, cx: &mut Context<Self>) {
         let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
         let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
         cx.defer(move |cx| {
@@ -1341,13 +1502,42 @@ impl TerminalArea {
         }
     }
 
-    /// Whether the app may quit. With unsaved File or document tabs it may not: each of them asks.
-    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Tests only: the header poll has not seen the terminal's command yet.
+    #[cfg(test)]
+    pub(crate) fn forget_child(&mut self, id: TerminalId) {
+        self.headers_epoch += 1;
+        if let Some(header) = self.headers.get_mut(&id) {
+            header.child = false;
+        }
+    }
+
+    /// Shells found running a command before the header poll saw it: their id and the line.
+    pub(crate) fn found_commands(&mut self, found: Vec<(TerminalId, Option<String>)>) {
+        if found.is_empty() {
+            return;
+        }
+        self.headers_epoch += 1;
+        for (id, command) in found {
+            let header = self.headers.entry(id).or_default();
+            header.child = true;
+            header.command = command;
+        }
+    }
+
+    /// Asks each unsaved tab what to do; false when there is none.
+    pub(crate) fn ask_all_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
         let unsaved: Vec<TerminalId> = self.unsaved.iter().copied().collect();
         for id in &unsaved {
             self.ask_unsaved(*id, cx);
         }
-        unsaved.is_empty()
+        !unsaved.is_empty()
+    }
+
+    /// Whether the app may quit. With unsaved File or document tabs it may not: each of them
+    /// asks. Then, with work running, the main window asks. With shells to look at first it
+    /// says no, and quits by itself when they have nothing running.
+    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        !self.ask_all_unsaved(cx) && !self.ask_close_running(Target::Quit, cx)
     }
 
     fn ticket_path(&self, ws: &Workspace, id: &str) -> Result<PathBuf, String> {
@@ -1472,6 +1662,7 @@ impl TerminalArea {
             self.open_cards_in(MAIN_WINDOW, cx);
         } else if self.cards_open {
             self.cards_open = false;
+            self.asked_session = None;
             cx.notify();
         }
     }
@@ -1662,6 +1853,7 @@ impl TerminalArea {
     }
 
     pub fn set_context(&mut self, ws: Workspace, settings: Settings) {
+        self.workspace_key = workspace_key_of(&ws);
         self.context = Some((ws, settings));
     }
 
@@ -1903,6 +2095,10 @@ impl TerminalArea {
             let view = cx.new(|cx| DocView::new(path, cx));
             cx.subscribe(&view, |this, _, ev: &OpenPath, cx| this.open_at(ev, cx))
                 .detach();
+            cx.subscribe(&view, |this, _, ev: &OpenSource, cx| {
+                this.open_source(&ev.0, cx)
+            })
+            .detach();
             let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| {
                 this.file_event(id, ev, cx)
             });
@@ -1961,7 +2157,7 @@ impl TerminalArea {
         crate::e2e::neutral_spawn(&mut sp);
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
-        let view = cx.new(|cx| TerminalView::new(handle, cx));
+        let view = self.terminal_view_of(handle, cx);
         let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
             this.terminal_signals(id, cx);
             this.stop_browser_of_ended(id, cx);
@@ -1973,6 +2169,21 @@ impl TerminalArea {
         self.subs.insert(id, sub);
         self.numbers.assign(id);
         Ok(id)
+    }
+
+    /// A new view of a terminal, its notices shown in the notice line.
+    fn terminal_view_of(
+        &self,
+        handle: TerminalHandle,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        let pasted = self.dirs.pasted_dir();
+        let view = cx.new(|cx| TerminalView::new(handle, pasted, cx));
+        cx.subscribe(&view, |this, _, notice: &TerminalNotice, cx| {
+            this.set_notice(notice.0.clone(), cx);
+        })
+        .detach();
+        view
     }
 
     fn forget_terminal(&mut self, id: TerminalId) {
@@ -2017,13 +2228,17 @@ impl TerminalArea {
         cx.notify();
     }
 
-    fn focus_active(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn focus_active(&mut self, cx: &mut Context<Self>) {
         let focused = self.windows.focused();
         let active = self.windows.layout(focused).and_then(|l| {
             l.pane(l.focus())
                 .and_then(kiln_core::layout::Pane::active_tab)
                 .map(|t| t.terminal)
         });
+        // The question about closing that terminal keeps the keyboard.
+        if active.is_some_and(|id| self.asked_about(id)) {
+            return;
+        }
         if let Some(view) = active.and_then(|id| self.views.get(&id)) {
             view.update(cx, |v, cx| v.request_focus(cx));
         }
@@ -2046,6 +2261,8 @@ impl TerminalArea {
             .collect();
         for id in gone {
             if let Some(handle) = self.handles.remove(&id) {
+                // A window torn down reports no loss of the keyboard.
+                self.set_window_active(id, false);
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 });
@@ -2231,6 +2448,7 @@ impl TerminalArea {
         let handle = self.handles.remove(&id)?;
         let dims = handle.update(cx, |_, w, _| w.viewport_size()).ok();
         self.open_at.insert(id, (to, dims));
+        self.set_window_active(id, false);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
@@ -2327,7 +2545,9 @@ impl TerminalArea {
             .and_then(|l| l.pane(pane))
             .and_then(kiln_core::layout::Pane::active_tab)
             .is_some_and(|t| t.terminal == id);
-        if !shown {
+        // A viewer tab stays out of the terminals' pane; `activate` shows it.
+        let viewer = self.windows.tab(id).is_some_and(|t| t.spec.is_viewer());
+        if !shown && !viewer {
             if at == window {
                 if let Some(l) = self.windows.layout_mut(window) {
                     l.move_tab(id, l.focus());
@@ -2361,7 +2581,7 @@ impl TerminalArea {
             self.activate(terminal, cx);
             return true;
         }
-        let view = cx.new(|cx| TerminalView::new(handle, cx));
+        let view = self.terminal_view_of(handle, cx);
         let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
             this.terminal_signals(terminal, cx);
             cx.notify();
@@ -2628,12 +2848,19 @@ impl TerminalArea {
         .detach();
     }
 
-    /// Closes a tab; a File tab with unsaved changes asks first.
+    /// Closes a tab; a File tab with unsaved changes, and a terminal that still works, ask
+    /// first.
     pub fn close_tab(&mut self, id: TerminalId, cx: &mut Context<Self>) {
         if self.unsaved.contains(&id) {
             self.ask_unsaved(id, cx);
             return;
         }
+        if !self.ask_close_running(Target::Tab(id), cx) {
+            self.close_tab_now(id, cx);
+        }
+    }
+
+    pub(crate) fn close_tab_now(&mut self, id: TerminalId, cx: &mut Context<Self>) {
         if self.windows.close_tab(id) {
             self.forget_terminal(id);
             self.after_change(cx);
@@ -2658,6 +2885,20 @@ impl TerminalArea {
         let Some(pane) = self.windows.layout(window).map(Layout::focus) else {
             return;
         };
+        if !self.ask_unsaved_in(window, pane, cx)
+            && !self.ask_close_running(Target::Pane(window, pane), cx)
+        {
+            self.close_pane_now(window, pane, cx);
+        }
+    }
+
+    /// Asks about the first unsaved tab of `pane`; false when it has none.
+    pub(crate) fn ask_unsaved_in(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let unsaved = self.windows.layout(window).and_then(|l| {
             l.pane(pane)?
                 .tabs
@@ -2667,8 +2908,16 @@ impl TerminalArea {
         });
         if let Some(id) = unsaved {
             self.ask_unsaved(id, cx);
-            return;
         }
+        unsaved.is_some()
+    }
+
+    pub(crate) fn close_pane_now(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) {
         for id in self.windows.close_pane(window, pane) {
             self.forget_terminal(id);
         }
@@ -2703,8 +2952,10 @@ impl TerminalArea {
         self.after_change(cx);
     }
 
-    /// Selects a tab and focuses its pane and window.
+    /// Selects a tab and focuses its pane and window. A File, diff or document tab that a
+    /// terminal covers moves beside it first.
     pub fn activate(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        self.uncover(terminal);
         if let Some(w) = self.windows.window_of(terminal) {
             if let Some(l) = self.windows.layout_mut(w) {
                 l.activate(terminal);

@@ -115,7 +115,7 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 9. **Shift+Enter.** In `claude`, type, press Shift+Enter, type: two lines, nothing sent. In a shell Shift+Enter runs the line.
 10. **Status bar.** After one Claude reply the bar shows the limits with meters and reset times, context, model and cache time; narrowing the window drops the least important first and nothing overlaps.
 11. **Copy and paste.** In a shell and in `claude`: drag, double-click and triple-click highlight text; Ctrl+C (Cmd+C) copies it and a second Ctrl+C interrupts; Ctrl+V pastes. Drag above the top of a shell with scrollback: the view follows and the copy holds the earlier lines. With Claude in full-screen, Shift+drag then Ctrl+C copies.
-12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: an `[Image #1]` chip appears.
+12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: the path of a file in Kiln's `pasted` folder, or an `[Image #1]` chip, appears.
 13. **Multi-line paste.** Paste three lines into `claude`'s prompt. Pass: all three are in the prompt and nothing was sent.
 14. **Editing keys and menu.** In `claude` and in a shell, Ctrl+Left/Right, Ctrl+Backspace and Ctrl+Delete act on words, Home/End move, Shift+Tab cycles Claude's mode, Tab completes. Right-click shows Copy and Paste at the pointer and a click elsewhere closes it.
 15. **A run's own scrollback.** In a shell print 200 lines, run `claude` and hold a long conversation. Pass: scrolling to the top stops at Claude's own banner, with none of the shell's lines and no large blank gap.
@@ -435,7 +435,6 @@ Needs a real Claude Code Session (Settings agent command `claude`) with a review
 | 7 Late permission prompt | | | |
 | 8 Draft | | | |
 
-
 ## 12.1 Session browser
 
 Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_command = "npx @playwright/mcp@latest"` to `settings.toml` (`npx` downloads the package on first use).
@@ -563,7 +562,7 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 - [ ] **Own statusline.** With a `statusLine` in `~/.claude/settings.json`, start Claude from Kiln. Pass: it looks as it does outside Kiln (on Windows also with `padding`), and the settings file is unchanged.
 - [ ] **Percentages.** On a Pro or Max plan, after the first answer the usage chip reads `5h N% - 7d N%`, matching `/usage`; `kiln usage` prints the same first line.
 - [ ] **Estimate.** Without plan limits (API key, or before any report) the chip reads today and 7d tokens with `~$` amounts and `est.`.
-- [ ] **Activity feed.** While Claude works, the feed sits at the bottom right, fades after a few seconds idle, grows on click, and follows the focused terminal. A shell Session shows none.
+- [ ] **Activity log.** While Claude works nothing covers the terminal. The Activity button opens the log at the bottom right; it leaves 8 s after the last step or hover, on Esc, a second press or another terminal. A shell Session has no button.
 
 ## Notifications
 
@@ -580,7 +579,7 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 
 - [ ] **Play buttons.** Settings, **Play** beside each sound (Windows, macOS, Linux). Pass: three different short chimes, the finished one quietest.
 - [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
-- [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
+- [ ] **Idle mark.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry shows a steady muted clock (no red, no blinking), one notification and one chime, none repeated; a shell entry gets no mark. Sending a message stops it. After `/clear` nothing is raised until a message is sent.
 - [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.
 
 ## P4.5.2 Answers to a real Claude
@@ -607,3 +606,45 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] With a large, hour-old conversation, check whether Claude Code asks how to resume. While it asks, answer a card of that Ticket: nothing is typed into the terminal, and the card says it is sent after your first message.
 - [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
 - [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.
+
+## 23.2 Session cards
+
+- [ ] With three real Claude Sessions working, each card says what it does and what it needs without opening its terminal.
+- [ ] The card matches the terminal: asked, why, plan, permission and finished.
+- [ ] Keyboard: Tab reaches the cards and their buttons, Enter and Space open and press them, Esc closes the panel.
+- [ ] The card button on a Session bar entry opens the panel beside it, and a second press closes it.
+
+## 29.1 Exact copy
+
+1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight and shows "Selection kept"; Ctrl+C (Cmd+C) copies what was selected without interrupting, and the next Ctrl+C interrupts.
+2. **Wrapped lines and wide characters.** In each shell (on Windows also `cmd` and PowerShell), print a line longer than the window that holds accents, CJK, an emoji with a skin tone and a tab, and put a CJK character where it does not fit on the first row. Copy it and paste into an editor: one line, the same letters (a shell or ConPTY may itself turn the tab into spaces). Do it again after changing the window width.
+
+## 29.2 Exact paste
+
+The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program reads exactly what was pasted. Wrong letters seen after that come from the program.
+
+1. **Claude Code.** In `claude`, paste lines with accents, CJK, an emoji with a skin tone and box drawing, then a paste of several hundred lines. Send it and ask Claude to repeat it. If the input box shows other letters but Claude repeats the right ones, it is Claude Code's screen drawing; do the same in another terminal to compare. Kiln changes nothing for it.
+2. **Large paste.** Paste 1 MB into a shell running `cat > file`, type right after it, and check that the window stays responsive, the file holds the whole text and the typing comes last.
+
+## 32.1 One Kiln per data folder
+
+1. **Second start.** With Kiln open, minimised or behind another window, start it again from the Start menu, a taskbar pin, `kiln-desktop` itself and a terminal (macOS: the binary; Linux: menu and terminal). Pass: one Kiln process, its window in front (Wayland may only mark it); the second exits 0.
+2. **Raising on Linux.** On X11 and on Wayland (GNOME and KDE), start a second Kiln while the first is minimised, behind another window and on another workspace. Pass: the first comes to the front, or where the desktop forbids that, its entry is marked. Note which.
+3. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
+
+## 31.1 Keep awake
+
+List what keeps the computer awake with `powercfg /requests` (Windows, as administrator), `pmset -g assertions` (macOS) or `systemd-inhibit --list` (Linux).
+
+- [ ] While a real Claude Session works, Kiln is listed (`caffeinate` on macOS). The screen still turns off.
+- [ ] 30 s after the turn ends it is gone. It is not listed for an idle Claude, a Claude that waits for permission, or `npm run dev` in a shell.
+- [ ] With "Keep the computer awake while Claude works" off it is never listed. Quitting or killing Kiln while Claude works removes it at once.
+
+## 36.1 Paste a screenshot
+
+Do each on Windows and one other system.
+
+1. **Claude Code.** Take a screenshot (on Windows both `Win+Shift+S` and `PrintScreen`), paste it into `claude` and ask what it shows. Pass: it describes it. Note whether it attaches the path by itself (`[Image #1]`) or reads the file, and whether it asks for permission to read outside the project. If it asks, only the `pasted` folder is to be added to `permissions.additionalDirectories`.
+2. **Shells.** Paste a screenshot into PowerShell, `cmd` and a POSIX shell. Pass: one path, quoted when it needs to be, nothing run.
+3. **Typing meanwhile.** Paste a full-screen screenshot and type at once. Pass: what you typed follows the path.
+4. **Text beside a picture.** Copy cells in a spreadsheet and paste. Pass: the text. On Linux under X11 the picture may win: GPUI reads it first there.

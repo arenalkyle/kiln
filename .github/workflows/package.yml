@@ -3,9 +3,8 @@
 # then the release is only a draft. Installers are not code signed.
 name: package
 
+# By hand only: ci.yml already builds and tests every push.
 on:
-  push:
-    branches: ["ci/13.1"]
   workflow_dispatch:
     inputs:
       publish:
@@ -16,12 +15,20 @@ on:
 permissions:
   contents: read
 
+# One package run at a time: the runners of a machine share the release build folder, and a second
+# run could replace the binaries before the first has packed them.
+concurrency:
+  group: package
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   package:
     name: ${{ matrix.os }}
+    # Packaging is for the owner only, re-runs included; anyone else's run does nothing.
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -42,6 +49,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -81,12 +89,14 @@ jobs:
           rustc --version
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: runner.environment == 'github-hosted'
+        if: runner.environment == 'github-hosted' && !inputs.publish
         with:
           key: package
 
       # One release build folder per machine, shared by its runners, so a package run is warm
       # whichever runner takes it (cargo locks it). A run that publishes builds from nothing.
+      # Cargo judges freshness by file times, and each runner has its own checkout: without the touch,
+      # one whose files are older than another runner's build would pack that build. Dependencies stay.
       - name: build folder
         env:
           PUBLISH: ${{ inputs.publish }}
@@ -96,6 +106,7 @@ jobs:
           if [ "$HOSTED" != true ]; then
             dir="$RUNNER_WORKSPACE/../../../package-target"
             [ "$PUBLISH" != true ] || dir="$RUNNER_TEMP/release-target"
+            git ls-files -z | xargs -0 touch
           fi
           echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
 
@@ -115,11 +126,14 @@ jobs:
       - name: installer (windows)
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          PUBLISH: ${{ inputs.publish }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          # A self-hosted runner keeps the installed compiler beside its release builds.
-          $keep = if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') { "$env:RUNNER_WORKSPACE\..\..\..\package-target" } else { $env:RUNNER_TEMP }
+          # A self-hosted runner keeps the installed compiler beside its release builds. A run that
+          # publishes does not trust that copy: it installs its own from the checked download.
+          $keep = if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted' -and $env:PUBLISH -ne 'true') { "$env:RUNNER_WORKSPACE\..\..\..\package-target" } else { $env:RUNNER_TEMP }
           $dir = [IO.Path]::GetFullPath("$keep\inno-6.7.4")
           if (-not (Test-Path "$dir\ISCC.exe")) {
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -167,7 +181,8 @@ jobs:
             '{}' | & "$dir\kiln-hook.exe"
             if ($LASTEXITCODE) { throw "kiln-hook failed" }
           } finally {
-            Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+            $u = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+            if ($u.ExitCode) { throw "uninstaller exit $($u.ExitCode)" }
           }
 
       - name: check the installed files (macos)
@@ -211,6 +226,8 @@ jobs:
           name: installer-${{ runner.os }}
           path: dist/*
           if-no-files-found: error
+          # The repo is public, so any signed-in GitHub user can download these.
+          retention-days: 14
 
   draft-release:
     needs: package
@@ -227,6 +244,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'

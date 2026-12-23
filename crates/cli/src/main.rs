@@ -7,6 +7,7 @@ mod decide;
 mod git;
 mod review;
 mod scripts;
+mod search;
 mod sessions;
 mod tickets;
 mod todo;
@@ -76,6 +77,8 @@ enum Command {
         #[command(subcommand)]
         command: sessions::SessionCmd,
     },
+    /// Find past Sessions by their prompts, replies, commands, files or Ticket.
+    Search(search::SearchArgs),
     /// Cards: decisions that need your call.
     Cards {
         #[command(subcommand)]
@@ -212,6 +215,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Session { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;
             sessions::run(session, &dirs, command)?;
+        }
+        Command::Search(args) => {
+            let session = tickets::Session::open(cli.workspace, &dirs)?;
+            search::run(session, &dirs, args)?;
         }
         Command::Cards { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;

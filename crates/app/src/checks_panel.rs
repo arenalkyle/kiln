@@ -88,7 +88,7 @@ impl Label {
     }
 }
 
-fn result_text(run: &CheckRun) -> String {
+pub(crate) fn result_text(run: &CheckRun) -> String {
     let noun = match run.kind {
         CheckKind::Test => "tests",
         CheckKind::Build => "build",
