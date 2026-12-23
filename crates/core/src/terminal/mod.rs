@@ -143,6 +143,8 @@ struct Inner {
     subscribers: Mutex<Vec<flume::Sender<()>>>,
     pending_wake: AtomicBool,
     generation: AtomicU64,
+    /// A view has given the terminal its size at least once.
+    sized: AtomicBool,
     /// When the user last typed or pasted into this terminal (see [`TerminalHandle::write_user`]).
     text_inputs: Mutex<Vec<TextInput>>,
     /// Process ID of the child.
@@ -410,6 +412,7 @@ impl TerminalHandle {
             subscribers: Mutex::new(Vec::new()),
             pending_wake: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            sized: AtomicBool::new(false),
             text_inputs: Mutex::new(Vec::new()),
             pid: child.process_id(),
             powershell: is_powershell(&program),
@@ -636,6 +639,12 @@ impl TerminalHandle {
         if changed {
             self.0.resize_pty(size);
         }
+        self.0.sized.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Self::resize`] has run: until then the size is [`SpawnSpec::size`], a guess.
+    pub(crate) fn is_sized(&self) -> bool {
+        self.0.sized.load(Ordering::Acquire)
     }
 
     /// Stops the child. The terminal stays readable until it is closed in the service.
