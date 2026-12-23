@@ -1,5 +1,6 @@
-//! The narrow far-left Session bar: the Claude and Shell buttons and the numbered Sessions.
-//! One number is one terminal; [`Numbers`] hands them out.
+//! The far-left Session bar: the Claude and Shell buttons and the list of every tab (terminals,
+//! File, diff and document tabs), the only tab list there is. One number is one terminal;
+//! [`Numbers`] hands them out.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,17 +11,34 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme, IconName, Sizable};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
 use kiln_core::terminal::{AgentPhase, TerminalId};
 use kiln_core::windows::WindowId;
 
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
+use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
 
-const WIDTH: f32 = 72.0;
+const WIDTH: f32 = 176.0;
+
+/// Where each entry was last drawn, for the end-to-end tests to click and drag.
+#[cfg(test)]
+pub(crate) mod rows {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use gpui::{Bounds, Pixels};
+    use kiln_core::terminal::TerminalId;
+
+    thread_local! {
+        pub(crate) static BOUNDS: RefCell<HashMap<TerminalId, Bounds<Pixels>>> =
+            RefCell::default();
+    }
+}
 
 /// The numbers of the open terminals: 1, 2, 3... in the order they opened, across all windows.
 /// A number is not given out twice.
@@ -105,6 +123,27 @@ pub fn start_folder(current: Option<PathBuf>, root: &Path) -> PathBuf {
         .unwrap_or_else(|| root.to_path_buf())
 }
 
+/// An entry's short name for a terminal: the Ticket Kiln started it for, else the name of its
+/// folder (`~` at home), else its title.
+fn short_label(
+    session: Option<&str>,
+    folder: Option<&Path>,
+    home: Option<&Path>,
+    title: &str,
+) -> String {
+    if let Some(name) = session.filter(|s| *s != "Scratch") {
+        return name.to_owned();
+    }
+    match folder {
+        Some(f) if Some(f) == home => "~".to_owned(),
+        Some(f) => f.file_name().map_or_else(
+            || f.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        ),
+        None => title.to_owned(),
+    }
+}
+
 /// A typed folder path, `~/` meaning the home folder.
 fn typed_folder(typed: &str) -> PathBuf {
     let typed = typed.trim();
@@ -123,15 +162,36 @@ enum Popover {
     Typed(Launch),
 }
 
-/// One numbered button of the bar.
-struct Numbered {
-    number: u32,
-    terminal: TerminalId,
-    focused: bool,
-    exited: bool,
-    kind: Launch,
-    label: String,
+/// What an entry's tab shows.
+#[derive(Clone, Copy)]
+enum Mark {
+    Terminal(Launch),
+    File,
+    Diff,
+    Document,
 }
+
+/// One tab in the bar.
+struct Entry {
+    terminal: TerminalId,
+    /// Terminals only.
+    number: Option<u32>,
+    /// The tab in front of this window's focused pane.
+    focused: bool,
+    /// In front of some pane, in this window or another.
+    shown: bool,
+    exit: Option<u32>,
+    mark: Mark,
+    label: SharedString,
+    tip: SharedString,
+    /// `Some(open)` while the Session's browser has a page.
+    browser: Option<bool>,
+}
+
+/// The marks on the Claude and Shell buttons: the whole label, so larger than a text icon.
+const BUTTON_ICON: gpui::Pixels = px(18.0);
+/// The spark fills only half of its box, so its box is larger to read as the same size.
+const SPARK_ICON: gpui::Pixels = px(26.0);
 
 pub struct SessionBar {
     area: Entity<TerminalArea>,
@@ -224,21 +284,27 @@ impl SessionBar {
 
     fn render_button(&self, launch: Launch, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let id = SharedString::from(format!("bar-{}", launch.name()));
-        let button = Button::new(id)
+        let name = launch.name();
+        let button = Button::new(SharedString::from(format!("bar-{name}")))
             .small()
             .w_full()
             .h(px(32.0))
-            .label(launch.name())
+            .tooltip(name)
+            .accessibility_label(name)
             .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)));
         // One primary action.
         let button = match launch {
-            Launch::Claude => button.primary(),
-            Launch::Shell => button.outline(),
+            Launch::Claude => button
+                .child(Icon::new(IconName::Asterisk).size(SPARK_ICON))
+                .primary(),
+            Launch::Shell => button
+                .child(Icon::new(IconName::SquareTerminal).size(BUTTON_ICON))
+                .outline(),
         };
-        let mut slot = div()
+        div()
             .relative()
-            .w_full()
+            .flex_1()
+            .min_w_0()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -254,11 +320,25 @@ impl SessionBar {
                     Launch::Claude => "bar-pulse-claude",
                     Launch::Shell => "bar-pulse-shell",
                 },
-                self.pulses.count(launch.name()),
+                self.pulses.count(name),
                 theme.foreground,
-            ));
+            ))
+            .into_any_element()
+    }
+
+    /// The two buttons side by side, and the popover of whichever was right-clicked.
+    fn render_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let row = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .w_full()
+            .gap(space::XS)
+            .child(self.render_button(Launch::Claude, cx))
+            .child(self.render_button(Launch::Shell, cx));
         let content = match self.popover {
-            Some(Popover::Menu(l)) if l == launch => Some(
+            Some(Popover::Menu(launch)) => Some(
                 Button::new("bar-choose-folder")
                     .small()
                     .h(HIT_TARGET)
@@ -269,7 +349,7 @@ impl SessionBar {
                     }))
                     .into_any_element(),
             ),
-            Some(Popover::Typed(l)) if l == launch => Some(
+            Some(Popover::Typed(_)) => Some(
                 div()
                     .flex()
                     .flex_col()
@@ -287,8 +367,9 @@ impl SessionBar {
                     )
                     .into_any_element(),
             ),
-            _ => None,
+            None => None,
         };
+        let mut row = row;
         if let Some(content) = content {
             let popover = div()
                 .id("bar-popover")
@@ -303,7 +384,7 @@ impl SessionBar {
                     cx.notify();
                 }))
                 .child(content);
-            slot = slot.child(deferred(
+            row = row.child(deferred(
                 div()
                     .absolute()
                     .top_0()
@@ -311,92 +392,258 @@ impl SessionBar {
                     .child(wipe_in("bar-popover-wipe", popover)),
             ));
         }
-        slot.into_any_element()
+        row.into_any_element()
     }
 
-    fn render_number(&self, shown: Numbered, cx: &mut Context<Self>) -> AnyElement {
-        let Numbered {
-            number,
+    /// The tabs of every window: terminals by number, then the other tabs as they opened.
+    fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
+        let area = self.area.read(cx);
+        let windows = area.windows();
+        let numbers = area.numbers();
+        let focused = area.active_terminal(self.window);
+        let home = std::env::home_dir();
+        let mut ids = windows.terminal_ids();
+        ids.sort_by_key(|t| (numbers.get(*t).unwrap_or(u32::MAX), *t));
+        ids.into_iter()
+            .filter_map(|terminal| {
+                let (at, pane) = windows.pane_of(terminal)?;
+                let shown = windows
+                    .layout(at)?
+                    .pane(pane)?
+                    .active_tab()
+                    .is_some_and(|t| t.terminal == terminal);
+                let tab = windows.tab(terminal)?;
+                let title = area.tab_label(tab);
+                let number = numbers.get(terminal);
+                let mark = if tab.spec.diff.is_some() {
+                    Mark::Diff
+                } else if tab.spec.doc.is_some() {
+                    Mark::Document
+                } else if tab.spec.file.is_some() {
+                    Mark::File
+                } else {
+                    Mark::Terminal(area.kind(terminal))
+                };
+                let handle = area.terminal(terminal);
+                let exit = handle.as_ref().and_then(|h| h.exit_status());
+                let (label, mut tip) = match mark {
+                    Mark::Terminal(kind) => {
+                        let folder = area
+                            .header(terminal)
+                            .and_then(|h| h.folder.clone())
+                            .or_else(|| handle.and_then(|h| h.spec().cwd.clone()));
+                        let label = short_label(
+                            area.session_label(terminal),
+                            folder.as_deref(),
+                            home.as_deref(),
+                            &title,
+                        );
+                        let mut tip = format!("{}: {title}", kind.name());
+                        if let Some(f) = &folder {
+                            let short = short_folder(f, home.as_deref());
+                            tip = format!("{tip} \u{b7} {short}");
+                        }
+                        (label, tip)
+                    }
+                    _ => (title.clone(), title),
+                };
+                if at != self.window {
+                    tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
+                }
+                Some(Entry {
+                    terminal,
+                    number,
+                    focused: focused == Some(terminal),
+                    shown,
+                    exit,
+                    mark,
+                    label: label.into(),
+                    tip: tip.into(),
+                    browser: area
+                        .has_browser(terminal)
+                        .then(|| area.browser_panel(terminal).is_some()),
+                })
+            })
+            .collect()
+    }
+
+    /// One tab. A click shows it, the `x` on hover or a middle click closes it, and it drags
+    /// onto a pane or out of the window.
+    fn render_entry(&self, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
+        let Entry {
             terminal,
+            number,
             focused,
-            exited,
-            kind,
+            shown,
+            exit,
+            mark,
             label,
-        } = shown;
+            tip,
+            browser,
+        } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
-        let key = format!("bar-number-{number}");
-        let drag = DragTab::new(terminal, format!("{number}  {label}").into());
+        let (area, id) = (self.area.clone(), self.window);
+        let background = theme.background;
+        let key = format!("bar-tab-{}", terminal.0);
+        let group = SharedString::from(key.clone());
+        let drag = DragTab::new(
+            terminal,
+            match number {
+                Some(n) => format!("{n}  {label}").into(),
+                None => label.clone(),
+            },
+        );
         let count = self.pulses.count(&key);
-        let tip = SharedString::from(format!("{}: {label}", kind.name()));
-        hit_box()
-            .id(SharedString::from(key.clone()))
+        let file_icon = |path: &'static str| {
+            Icon::empty()
+                .path(path)
+                .small()
+                .text_color(theme.muted_foreground)
+                .into_any_element()
+        };
+        let mark_icon = match mark {
+            Mark::Terminal(kind) => {
+                kind_icon(terminal, "bar-kind", kind, &theme).into_any_element()
+            }
+            Mark::File => file_icon("icons/file.svg"),
+            Mark::Diff => file_icon("icons/diff.svg"),
+            Mark::Document => file_icon("icons/book-open.svg"),
+        };
+        let row = div()
+            .id(group.clone())
+            .group(group.clone())
+            // Room at the left edge for a mark laid over it.
             .relative()
-            .w_full()
             .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .h(HIT_TARGET)
             .gap(space::XS)
+            .pl(space::SM)
             // Claude is round, a shell square: told apart without colour too.
-            .map(|d| match kind {
-                Launch::Claude => d.rounded_full(),
-                Launch::Shell => d.rounded(radius::SM),
+            .map(|d| match mark {
+                Mark::Terminal(Launch::Claude) => d.rounded_full(),
+                Mark::Terminal(Launch::Shell) => d.rounded(radius::SM),
+                _ => d.rounded(radius::MD),
             })
+            // Focused: the accent. In front of another pane: outlined. Hidden: bare.
             .border_1()
-            .border_color(if focused { theme.primary } else { theme.border })
-            .bg(if focused {
-                theme.list_active
+            .border_color(if focused {
+                theme.primary
+            } else if shown {
+                theme.border
             } else {
-                theme.popover
+                gpui::transparent_black()
             })
-            .font_family(theme.mono_font_family.clone())
-            .when(exited, |d| d.text_color(theme.muted_foreground))
-            .text_size(text::BODY)
+            .when(focused, |d| d.bg(theme.list_active))
+            .when(!focused && shown, |d| d.bg(theme.popover))
+            .when(!shown || exit.is_some(), |d| {
+                d.text_color(theme.muted_foreground)
+            })
+            .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
-            })
-            // Draggable like a tab: onto a pane, or out of the window.
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // Onto a pane to split or move, or out of the window.
             .on_drag(drag, DragTab::ghost)
             // The click must not move the focus to the bar.
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
             })
-            // On release, so that dragging a number does not first move its tab.
+            .on_mouse_down(MouseButton::Middle, {
+                let area = area.clone();
+                move |_: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    area.update(cx, |a, acx| a.close_tab(terminal, acx));
+                }
+            })
+            // On release, so that dragging an entry does not first move its tab.
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pulses.fire(key.clone());
-                let id = this.window;
                 this.area
                     .update(cx, |a, acx| a.show_numbered(id, terminal, acx));
             }))
-            .child(kind_icon(terminal, "bar-kind", kind, &theme))
-            .child(number.to_string())
-            .children(pulse("bar-pulse-number", count, theme.foreground))
-            .into_any_element()
+            .child(div().flex_none().child(mark_icon))
+            .children(number.map(|n| {
+                div()
+                    .flex_none()
+                    .font_family(theme.mono_font_family.clone())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .child(n.to_string())
+            }))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
+            .children(browser.map(|open| {
+                let area = area.clone();
+                Button::new(SharedString::from(format!("browser-{}", terminal.0)))
+                    .ghost()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .icon(Icon::empty().path("icons/globe.svg"))
+                    .tooltip("Browser")
+                    .accessibility_label("Browser")
+                    .selected(open)
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        area.update(cx, |a, acx| {
+                            // The panel is beside its terminal: bring that into view first.
+                            a.show_numbered(id, terminal, acx);
+                            // An open panel closes only if it was in view.
+                            if !open || shown {
+                                a.toggle_browser_panel(terminal, acx);
+                            }
+                        });
+                    })
+            }))
+            .child(
+                // Closing ends the program: shown only under the pointer, and apart.
+                hit_box()
+                    .id(SharedString::from(format!("bar-close-{}", terminal.0)))
+                    .flex_none()
+                    .rounded(radius::SM)
+                    .invisible()
+                    .group_hover(group, |d| d.visible())
+                    .hover(move |d| d.bg(background))
+                    .child("\u{d7}")
+                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        area.update(cx, |a, acx| a.close_tab(terminal, acx));
+                    }),
+            )
+            // The idle alert's blinking ring and left edge.
+            .children(match mark {
+                Mark::Terminal(kind) => {
+                    crate::idle_alert::overlay(self.area.read(cx), terminal, kind, &theme)
+                }
+                _ => None,
+            })
+            .children(pulse("bar-pulse-tab", count, theme.foreground));
+        #[cfg(test)]
+        let row = row.child(
+            gpui::canvas(
+                move |bounds, _, _| {
+                    rows::BOUNDS.with_borrow_mut(|r| r.insert(terminal, bounds));
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
+        row.into_any_element()
     }
 }
 
 impl Render for SessionBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let area = self.area.read(cx);
-        let focused = area.active_terminal(self.window);
-        let starting = area.starting();
-        let sessions: Vec<_> = area
-            .numbers()
-            .list()
-            .into_iter()
-            .map(|(number, t)| {
-                let label = area.windows().tab(t).map(|tab| area.tab_label(tab));
-                Numbered {
-                    number,
-                    terminal: t,
-                    focused: focused == Some(t),
-                    exited: area.terminal(t).is_some_and(|h| !h.is_alive()),
-                    kind: area.kind(t),
-                    label: label.unwrap_or_default(),
-                }
-            })
-            .collect();
+        let starting = self.area.read(cx).starting();
+        let entries = self.entries(cx);
         let mut list = div()
             .id("bar-sessions")
             .flex()
@@ -406,8 +653,8 @@ impl Render for SessionBar {
             .w_full()
             .gap(space::XS)
             .overflow_y_scroll();
-        for shown in sessions {
-            list = list.child(self.render_number(shown, cx));
+        for entry in entries {
+            list = list.child(self.render_entry(entry, cx));
         }
         if starting > 0 {
             list = list.child(busy_after(
@@ -424,7 +671,6 @@ impl Render for SessionBar {
             .flex()
             .flex_none()
             .flex_col()
-            .items_center()
             .gap(space::XS)
             .w(px(WIDTH))
             .h_full()
@@ -432,8 +678,7 @@ impl Render for SessionBar {
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border)
-            .child(self.render_button(Launch::Claude, cx))
-            .child(self.render_button(Launch::Shell, cx))
+            .child(self.render_buttons(cx))
             .child(div().flex_none().w_full().h(px(1.0)).bg(cx.theme().border))
             .child(list)
     }
@@ -468,6 +713,17 @@ mod tests {
         assert_eq!(kind_of(true, Exited, true), Launch::Claude);
         // A dead terminal runs nothing.
         assert_eq!(kind_of(false, Running, true), Launch::Shell);
+    }
+
+    #[test]
+    fn an_entry_is_named_for_its_ticket_else_its_folder() {
+        let home = Path::new("/home/me");
+        let at = |s, f: Option<&str>| short_label(s, f.map(Path::new), Some(home), "sh");
+        assert_eq!(at(Some("kiln-12"), Some("/home/me/code")), "kiln-12");
+        assert_eq!(at(Some("Scratch"), Some("/home/me/code/kiln")), "kiln");
+        assert_eq!(at(None, Some("/home/me")), "~");
+        assert_eq!(at(None, Some("/")), "/");
+        assert_eq!(at(None, None), "sh");
     }
 
     #[test]

@@ -125,6 +125,12 @@ jobs:
         with:
           tool: nextest@0.9.154
 
+      # The first start of Chrome on a fresh hosted runner reads it all from a cold disk; next to
+      # the whole suite that went past the 20 s Kiln gives a browser to open its port.
+      - name: Read Chrome into the disk cache (hosted Linux)
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
+        run: timeout 60 google-chrome --headless=new --no-sandbox --user-data-dir="$RUNNER_TEMP/warm" --dump-dom about:blank
+
       # Settings, hung-test kill and no retries: .config/nextest.toml.
       - name: test
         env:

@@ -20,6 +20,7 @@ mod e2e;
 mod file_view;
 mod first_run;
 mod frame;
+mod idle_alert;
 mod markdown;
 mod motion;
 mod notifications;
@@ -29,6 +30,8 @@ mod session_bar;
 mod settings_view;
 mod sidebar;
 mod smoke;
+mod sound;
+mod status_bar_model;
 mod terminal_area;
 mod terminal_header;
 mod terminal_view;
@@ -36,7 +39,9 @@ mod terminal_window;
 mod ticker;
 mod ticker_model;
 mod tickets_model;
+mod todo_panel;
 mod tokens;
+mod toolbar;
 mod ui;
 mod webview;
 mod window_state;
@@ -62,6 +67,7 @@ fn init_app(cx: &mut App) {
     terminal_area::bind_keys(cx);
     sidebar::bind_keys(cx);
     cards_panel::bind_keys(cx);
+    todo_panel::bind_keys(cx);
     quick_open::bind_keys(cx);
 }
 
@@ -141,6 +147,9 @@ fn main() {
             #[cfg(windows)]
             console::adopt_app_id(notifier::WINDOWS_APP_ID);
             cx.set_global(notifier::Desktop(std::sync::Arc::new(notifier::OsNotifier)));
+            cx.set_global(sound::Speaker(std::sync::Arc::new(sound::OsPlayer {
+                dir: dirs.data_dir().join("sounds"),
+            })));
         }
         // A smoke scenario has its own place on screen; the user's window is where it was.
         let (bounds, display_id) = if scenario.is_some() {

@@ -1,23 +1,33 @@
-//! The status bar (8.2, 19.1): a thin strip along the bottom of a window's terminal area with
-//! chips for the Sessions that need you, open cards, Tickets awaiting you and usage, built by
-//! [`crate::ticker_model`]. A chip grows the card panel out of itself; a chip with something new
-//! pulses. The strip is absent while there is nothing to show. It scrolls horizontally when its
-//! chips overflow (wheel, trackpad, drag); it never scrolls on its own.
+//! The status bar (8.2, 19.1): the one strip along the bottom of a window's terminal area. From
+//! the left: the focused terminal's folder, branch and Working Doc; chips for the Sessions that
+//! need you, open cards and Tickets awaiting you ([`crate::ticker_model`]); and usage
+//! ([`crate::status_bar_model`]). A chip grows the card panel out of itself; a chip with
+//! something new pulses. The bar is there while the window has a terminal or anything to say.
+//! The chips scroll horizontally when they overflow (wheel, trackpad, drag), never on their own;
+//! when the bar is narrow the least important parts drop.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, canvas, div,
     point, prelude::*, px,
 };
-use gpui_component::ActiveTheme;
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::{ActiveTheme, Sizable as _};
+use kiln_core::session::Binding;
+use kiln_core::terminal::TerminalId;
+use kiln_core::time::OffsetDateTime;
+use kiln_core::windows::WindowId;
 
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::motion::{pulse, rubber_band, settle};
-use crate::terminal_area::TerminalArea;
+use crate::status_bar_model::{self, Level, Segment, fit, level};
+use crate::terminal_area::{TerminalArea, doc_target};
+use crate::terminal_header::{Header, short_folder};
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
@@ -28,14 +38,59 @@ pub const STRIP_HEIGHT: f32 = 32.0;
 const PANEL_MARGIN: f32 = 8.0;
 /// A drag that moves further than this is a scroll, not a click.
 const DRAG_SLOP: f32 = 4.0;
+/// How often the time until a limit resets is redrawn.
+const COUNTDOWN_EVERY: Duration = Duration::from_secs(30);
+/// Estimated width of one character of the bar's text, for deciding what fits.
+const CHAR_WIDTH: f32 = 6.2;
+const METER_WIDTH: f32 = 36.0;
+const METER_HEIGHT: f32 = 6.0;
+/// Room the chips keep when the rest of the bar would push them out; past it they scroll.
+const CHIPS_KEEP: f32 = 200.0;
 
 struct Drag {
     start_x: f32,
     start_offset: f32,
 }
 
+/// The focused terminal's parts at the left of the bar, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Folder,
+    Branch,
+    Ticket,
+    Link,
+    DocSource,
+    Doc,
+}
+
+impl Place {
+    /// See [`status_bar_model::SegmentKey::priority`].
+    /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
+    /// actions, so they outlast the usage figures.
+    fn priority(self) -> u8 {
+        match self {
+            Self::Doc => 100,
+            Self::Ticket => 96,
+            Self::DocSource => 95,
+            Self::Link => 94,
+            Self::Folder => 70,
+            Self::Branch => 55,
+        }
+    }
+}
+
+/// What the bar shows about the focused terminal.
+struct Focused {
+    id: TerminalId,
+    header: Header,
+    /// Its Session's ID and Ticket binding, with the label of the Ticket button.
+    session: Option<(String, Binding, String)>,
+    claude: bool,
+}
+
 pub struct Ticker {
     area: Entity<TerminalArea>,
+    window: WindowId,
     cards_panel: Entity<CardsPanel>,
     scroll: ScrollHandle,
     drag: Option<Drag>,
@@ -80,12 +135,23 @@ fn panel_left(chip: f32, strip_left: f32, strip_width: f32) -> f32 {
 impl Ticker {
     pub fn new(
         area: Entity<TerminalArea>,
+        window: WindowId,
         cards_panel: Entity<CardsPanel>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&area, |_, _, cx| cx.notify()).detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(COUNTDOWN_EVERY).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             area,
+            window,
             cards_panel,
             scroll: ScrollHandle::new(),
             drag: None,
@@ -106,6 +172,50 @@ impl Ticker {
             strip.left().as_f32(),
             strip.size.width.as_f32(),
         ))
+    }
+
+    /// The focused pane's terminal; `None` when its tab is a document, diff or file.
+    fn focused(&self, cx: &gpui::App) -> Option<Focused> {
+        let area = self.area.read(cx);
+        let layout = area.windows().layout(self.window)?;
+        let pane = layout.pane(layout.focus())?;
+        let id = pane.tabs.get(pane.active)?.terminal;
+        let handle = area.view(id)?.read(cx).handle();
+        // Until the first poll, the folder the shell was started in.
+        let header = area.header(id).cloned().unwrap_or_else(|| Header {
+            folder: handle.spec().cwd.clone(),
+            ..Header::default()
+        });
+        let session = area
+            .chips()
+            .into_iter()
+            .find(|c| c.terminal == id)
+            .map(|c| {
+                let name = if c.title.is_empty() {
+                    c.label
+                } else {
+                    format!("{}  {}", c.label, c.title)
+                };
+                (c.session, c.binding, name)
+            });
+        Some(Focused {
+            id,
+            header,
+            session,
+            claude: handle.runs_claude(),
+        })
+    }
+
+    /// The usage section's parts now, for the focused terminal of this window.
+    pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
+        let focused = self.focused(cx);
+        let report = self.area.read(cx).usage();
+        let status = focused
+            .as_ref()
+            .filter(|f| f.claude)
+            .and_then(|f| f.session.as_ref())
+            .and_then(|(session, ..)| report.statuses.get(session));
+        status_bar_model::segments(report, status, OffsetDateTime::now_utc())
     }
 
     /// The items the strip shows now.
@@ -184,7 +294,6 @@ impl Ticker {
             .rounded(radius::MD)
             .whitespace_nowrap()
             .text_size(text::SMALL)
-            // Usage only reports: it is not a chip to click.
             .when(clickable, |d| {
                 d.border_1()
                     .border_color(if open || item.emphasis {
@@ -215,9 +324,6 @@ impl Ticker {
                     .bg(theme.primary_foreground),
             );
         }
-        if kind == TickerKind::Usage {
-            el = el.text_color(theme.muted_foreground).ml_auto();
-        }
         el.child(item.text.clone())
             .child(measure(&self.bounds, id))
             .children(pulse(
@@ -229,6 +335,162 @@ impl Ticker {
     }
 }
 
+/// The text of a part of the focused terminal's place, `None` when it is not there.
+fn place_label(place: Place, f: &Focused) -> Option<String> {
+    let header = &f.header;
+    let bound = f
+        .session
+        .as_ref()
+        .filter(|(_, binding, _)| doc_target(binding).is_some());
+    match place {
+        Place::Folder => header
+            .folder
+            .as_deref()
+            .map(|f| short_folder(f, std::env::home_dir().as_deref())),
+        Place::Branch => header.branch.as_ref().map(|b| format!("\u{2387} {b}")),
+        Place::Ticket => bound.map(|(.., name)| name.clone()),
+        Place::Link => bound.and_then(|(_, binding, _)| match binding {
+            Binding::External { url, .. } if crate::markdown::safe_url(url) => {
+                Some("Open link".to_owned())
+            }
+            _ => None,
+        }),
+        Place::DocSource => bound
+            .and(header.html_doc.as_ref())
+            .map(|_| "Open as file".to_owned()),
+        Place::Doc => bound.map(|_| {
+            if header.has_doc {
+                "Working Doc".to_owned()
+            } else {
+                "Create Working Doc".to_owned()
+            }
+        }),
+    }
+}
+
+/// Longest a folder, branch or Ticket name may get.
+const PLACE_MAX: f32 = 220.0;
+
+fn text_width(text: &str) -> f32 {
+    // Display-sized counts.
+    #[allow(clippy::cast_precision_loss)]
+    let chars = text.chars().count() as f32;
+    chars * CHAR_WIDTH
+}
+
+impl Ticker {
+    /// A folder or branch as text, the rest as buttons with the actions of the former
+    /// per-terminal header.
+    fn render_place(
+        &self,
+        place: Place,
+        label: String,
+        f: &Focused,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = f.id.0;
+        if matches!(place, Place::Folder | Place::Branch) {
+            return div()
+                .max_w(px(PLACE_MAX))
+                .truncate()
+                .text_size(text::SMALL)
+                .text_color(cx.theme().muted_foreground)
+                .child(label)
+                .into_any_element();
+        }
+        let key = SharedString::from(format!("status-{place:?}-{id}"));
+        let button = Button::new(key).xsmall().h(HIT_TARGET).max_w(px(PLACE_MAX));
+        let button = if place == Place::Doc {
+            button.outline()
+        } else {
+            button.ghost()
+        };
+        let binding = f.session.as_ref().map(|(_, binding, _)| binding.clone());
+        let html = f.header.html_doc.clone();
+        let window_id = self.window;
+        let area = self.area.clone();
+        button
+            .label(label)
+            .on_click(move |_: &ClickEvent, _, cx| {
+                let Some(binding) = binding.clone() else {
+                    return;
+                };
+                let html = html.clone();
+                if let (Place::Link, Binding::External { url, .. }) = (place, &binding) {
+                    return cx.open_url(url);
+                }
+                area.update(cx, |a, acx| match place {
+                    Place::Ticket => match &binding {
+                        Binding::Ticket(ticket) => a.open_ticket(ticket, acx),
+                        Binding::External { id, url } => {
+                            if let Err(e) = a.open_external_stub(id, url) {
+                                a.set_notice(format!("Stub: {e}"), acx);
+                            }
+                        }
+                        Binding::Scratch => {}
+                    },
+                    Place::DocSource => {
+                        if let Some(path) = &html
+                            && let Err(e) = a.open_file(path, acx)
+                        {
+                            a.set_notice(format!("Working Doc: {e}"), acx);
+                        }
+                    }
+                    Place::Doc => {
+                        if let Some(target) = doc_target(&binding)
+                            && let Err(e) = a.open_working_doc(window_id, &target, true, acx)
+                        {
+                            a.set_notice(format!("Working Doc: {e}"), acx);
+                        }
+                    }
+                    Place::Folder | Place::Branch | Place::Link => {}
+                });
+            })
+            .into_any_element()
+    }
+}
+
+fn render_segment(segment: &Segment, theme: &gpui_component::Theme) -> AnyElement {
+    let color = segment.meter.map(|p| match level(p) {
+        Level::Normal => theme.success,
+        Level::Warning => theme.warning,
+        Level::Danger => theme.danger,
+    });
+    let text_color = match segment.level {
+        Level::Normal => theme.muted_foreground,
+        Level::Warning => theme.warning,
+        Level::Danger => theme.danger,
+    };
+    div()
+        .id(SharedString::from(format!("usage-{:?}", segment.key)))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(space::XS)
+        .whitespace_nowrap()
+        .text_size(text::SMALL)
+        .text_color(text_color)
+        .when_some(segment.tooltip, |d, tip| {
+            d.tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
+            })
+        })
+        .child(segment.text.clone())
+        .children(segment.meter.zip(color).map(|(p, color)| {
+            // Over the limit reads as full.
+            #[allow(clippy::cast_precision_loss)]
+            let filled = METER_WIDTH * p.min(100) as f32 / 100.0;
+            div()
+                .flex_none()
+                .w(px(METER_WIDTH))
+                .h(px(METER_HEIGHT))
+                .rounded_full()
+                .bg(theme.border)
+                .child(div().h_full().w(px(filled)).rounded_full().bg(color))
+        }))
+        .into_any_element()
+}
+
 /// The chip ID of the kinds that open the panel.
 fn chip_id(kind: TickerKind) -> Option<&'static str> {
     match kind {
@@ -236,7 +498,6 @@ fn chip_id(kind: TickerKind) -> Option<&'static str> {
         TickerKind::Decisions => Some(ticker_model::DECISIONS),
         TickerKind::Info => Some(ticker_model::INFO),
         TickerKind::Tickets => Some(ticker_model::TICKETS),
-        TickerKind::Usage => None,
     }
 }
 
@@ -248,7 +509,15 @@ impl Render for Ticker {
             }
         }
         let items = self.items(cx);
-        if items.is_empty() {
+        let focused = self.focused(cx);
+        let segments = self.segments(cx);
+        let has_terminal = {
+            let area = self.area.read(cx);
+            area.windows()
+                .layout(self.window)
+                .is_some_and(|l| l.terminal_ids().into_iter().any(|t| area.view(t).is_some()))
+        };
+        if !has_terminal && items.is_empty() && segments.is_empty() {
             return div().into_any_element();
         }
         let theme = cx.theme().clone();
@@ -257,6 +526,7 @@ impl Render for Ticker {
             .id("ticker-scroll")
             .flex_1()
             .min_w_0()
+            .overflow_hidden()
             .h_full()
             .flex()
             .items_center()
@@ -294,6 +564,88 @@ impl Render for Ticker {
         for item in &items {
             row = row.child(self.render_item(item, cx));
         }
+
+        // What fits beside the chips, from the width the bar had when last painted.
+        let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
+            [
+                Place::Folder,
+                Place::Branch,
+                Place::Ticket,
+                Place::Link,
+                Place::DocSource,
+                Place::Doc,
+            ]
+            .into_iter()
+            .filter_map(|p| Some((p, place_label(p, f)?)))
+            .collect()
+        });
+        let gap = space::SM.as_f32();
+        let widths: Vec<(u8, f32)> = places
+            .iter()
+            .map(|(p, text)| {
+                let padding = if matches!(p, Place::Folder | Place::Branch) {
+                    0.0
+                } else {
+                    2.0 * gap
+                };
+                let width = (text_width(text) + padding).min(PLACE_MAX);
+                (p.priority(), width + gap)
+            })
+            .chain(segments.iter().map(|s| {
+                let meter = s.meter.map_or(0.0, |_| METER_WIDTH + space::XS.as_f32());
+                (s.key.priority(), text_width(&s.text) + meter + gap)
+            }))
+            .collect();
+        let chips: f32 = items.iter().map(|i| text_width(&i.text) + 3.0 * gap).sum();
+        let width = self
+            .bounds
+            .borrow()
+            .get(STRIP)
+            .map_or(f32::MAX, |b| b.size.width.as_f32());
+        let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap);
+        let (place_shown, segment_shown) = shown.split_at(places.len());
+
+        let cluster = || {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .px(space::SM)
+        };
+        let left: Vec<AnyElement> = match &focused {
+            Some(f) => places
+                .into_iter()
+                .zip(place_shown)
+                .filter(|(_, shown)| **shown)
+                .map(|((place, label), _)| self.render_place(place, label, f, cx))
+                .collect(),
+            None => Vec::new(),
+        };
+        let right: Vec<AnyElement> = segments
+            .iter()
+            .zip(segment_shown)
+            .filter(|(_, shown)| **shown)
+            .map(|(s, _)| render_segment(s, &theme))
+            .collect();
+        let strip_bounds = self.bounds.clone();
+        let view = cx.entity().downgrade();
+        let measure_strip = canvas(
+            move |b, window, _| {
+                let old = strip_bounds.borrow_mut().insert(STRIP.into(), b);
+                // What fits was decided with the old width: draw again.
+                if old.is_none_or(|o| o.size.width != b.size.width) {
+                    window.on_next_frame(move |_, cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
         div()
             .id("ticker")
             .relative()
@@ -302,12 +654,15 @@ impl Render for Ticker {
             .h(px(STRIP_HEIGHT))
             .flex()
             .items_center()
+            .overflow_hidden()
             .border_t_1()
             .border_color(theme.border)
             .text_color(theme.foreground)
             .child(paint_probe("ticker"))
-            .child(measure(&self.bounds, STRIP.into()))
+            .child(measure_strip)
+            .children((!left.is_empty()).then(|| cluster().children(left)))
             .child(row)
+            .children((!right.is_empty()).then(|| cluster().children(right)))
             .into_any_element()
     }
 }

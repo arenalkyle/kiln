@@ -36,6 +36,8 @@ pub struct RowSnap {
     pub row: i32,
     pub segs: Vec<Seg>,
     pub bgs: Vec<BgSpan>,
+    /// First selected column and how many cells from it.
+    pub selected: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +66,11 @@ pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapsh
     } else {
         0
     };
+    let selection = model
+        .term()
+        .selection
+        .as_ref()
+        .and_then(|s| s.to_range(model.term()));
     let mut rows = Vec::new();
     for row in first..size.lines as i32 {
         let line = Line(row - d);
@@ -72,6 +79,13 @@ pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapsh
             ..Default::default()
         };
         let mut cur: Option<Seg> = None;
+        if let Some(range) = &selection {
+            let mut picked =
+                (0..size.cols).filter(|c| range.contains(Point::new(line, Column(*c))));
+            if let Some(from) = picked.next() {
+                snap.selected = Some((from, 1 + picked.count()));
+            }
+        }
         for c in 0..size.cols {
             let cell = &grid[Point::new(line, Column(c))];
             let flags = cell.flags;

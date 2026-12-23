@@ -151,12 +151,12 @@ fn a_claude_session_that_exits_leaves_a_usable_shell() {
     });
 }
 
-fn send(h: &mut Harness, event: PlatformInput) {
+pub(super) fn send(h: &mut Harness, event: PlatformInput) {
     h.update(|window, cx| window.dispatch_event(event, cx));
     h.settle();
 }
 
-fn click(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn click(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseDown(MouseDownEvent {

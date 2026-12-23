@@ -24,7 +24,7 @@ use serde_json::json;
 use super::Harness;
 use crate::terminal_area::TerminalArea;
 
-/// A folder for a shell to sit in. Its absolute path is drawn (terminal header), so off Windows
+/// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
 /// it is the same on every machine rather than under the checkout.
 fn fixture(name: &str) -> PathBuf {
     let dir = if cfg!(windows) {
@@ -458,5 +458,28 @@ fn file_tabs_edit_and_preview() {
     h.cx.update(|cx| preview.update(cx, |v, cx| v.toggle_preview(cx)));
     h.settle();
     h.screenshot_pending("file-preview");
+    h.finish();
+}
+
+#[test]
+fn todo() {
+    let mut h = Harness::new("todo");
+    let ws = h.open_workspace();
+    write(
+        &kiln_core::todo::path(&ws),
+        "# Todo\n\n## High\n\n- [ ] Cap the backoff at five minutes\n\n## Normal\n\n\
+         - [ ] Say when to try again\n- [ ] Write the release notes for 1.2 and link the \
+         changelog\n\n## Low\n\n- [ ] Tidy the sign-in tests\n\n## Done\n\n\
+         - [x] Limit sign-in attempts\n",
+    );
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_todo_open(true, window, cx)));
+    let panel = view
+        .read_with(&h.cx, |v, _| v.todo_panel().cloned())
+        .expect("todo panel");
+    h.wait_for("the list", |h| {
+        panel.read_with(&h.cx, |p, _| p.open_count() == 4)
+    });
+    h.screenshot_pending("todo");
     h.finish();
 }

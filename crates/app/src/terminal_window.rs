@@ -3,22 +3,20 @@
 //! every detached window use this same view; only the toolbar differs.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, Entity, FocusHandle,
-    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, SharedString, Subscription, Window, canvas, deferred, div, img, point,
-    prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
+    SharedString, Subscription, Window, canvas, deferred, div, img, point, prelude::*, px,
+    relative,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, Sizable};
+use gpui_component::ActiveTheme;
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
-use kiln_core::session::{Binding, SessionState};
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
@@ -27,23 +25,19 @@ use crate::app::DIVIDER_STRETCH;
 use crate::browser_panel::BrowserPanel;
 use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
-use crate::chips::Chip;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
-use crate::session_bar::{Launch, SessionBar, kind_icon};
+use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab,
-    NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, doc_target,
-    drag_source,
+    NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
-use crate::terminal_header::{Header, short_folder};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
-use crate::tokens::{HIT_TARGET, TAB_BAR, radius, space, split_line, term, text};
-use crate::ui::hit_box;
+use crate::tokens::{radius, space, split_line, term, text};
 
 struct Drag {
     path: Vec<bool>,
@@ -113,21 +107,15 @@ impl Render for DragTab {
 /// elements.
 struct Snap {
     layout: Layout,
-    labels: HashMap<TerminalId, String>,
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
     diffs: HashMap<TerminalId, Entity<DiffView>>,
     files: HashMap<TerminalId, Entity<FileView>>,
-    /// Tabs with a Session browser, and the panels that are open.
-    browsers: HashSet<TerminalId>,
+    /// The Session browser panels that are open.
     panels: HashMap<TerminalId, Entity<BrowserPanel>>,
-    chips: Vec<Chip>,
-    headers: HashMap<TerminalId, Header>,
     focused_window: bool,
     /// The pane and zone a dragged tab would land in.
     drop: Option<(PaneId, DropZone)>,
-    numbers: HashMap<TerminalId, u32>,
-    kinds: HashMap<TerminalId, Launch>,
     notice: Option<String>,
 }
 
@@ -174,7 +162,7 @@ impl TerminalWindow {
             area.update(cx, |a, _| a.set_window_active(id, true));
         }
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
-        let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
+        let ticker = cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
         let bar =
             (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
@@ -288,18 +276,6 @@ impl TerminalWindow {
         cx.notify();
     }
 
-    /// A click/mouse handler that runs `f` on the hub.
-    fn on<E: 'static>(
-        &self,
-        f: impl Fn(&mut TerminalArea, WindowId, &mut Context<TerminalArea>) + 'static,
-    ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
-        let area = self.area.clone();
-        let id = self.id;
-        move |_, _, cx| {
-            area.update(cx, |a, acx| f(a, id, acx));
-        }
-    }
-
     fn snapshot(&self, cx: &App) -> Snap {
         let a = self.area.read(cx);
         let layout = a
@@ -307,32 +283,17 @@ impl TerminalWindow {
             .layout(self.id)
             .cloned()
             .unwrap_or_else(Layout::new);
-        let mut labels = HashMap::new();
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
         let mut diffs = HashMap::new();
         let mut files = HashMap::new();
-        let mut browsers = HashSet::new();
         let mut panels = HashMap::new();
-        let mut headers = HashMap::new();
         for t in layout.terminal_ids() {
-            if a.has_browser(t) {
-                browsers.insert(t);
-            }
             if let Some(p) = a.browser_panel(t) {
                 panels.insert(t, p.clone());
             }
-            if let Some(tab) = layout.tab(t) {
-                labels.insert(t, a.tab_label(tab));
-            }
             if let Some(v) = a.view(t) {
                 views.insert(t, v.clone());
-                // Until the first poll, the folder the shell was started in.
-                let header = a.header(t).cloned().unwrap_or_else(|| Header {
-                    folder: v.read(cx).handle().spec().cwd.clone(),
-                    ..Header::default()
-                });
-                headers.insert(t, header);
             }
             if let Some(d) = a.doc_view(t) {
                 docs.insert(t, d.clone());
@@ -350,27 +311,12 @@ impl TerminalWindow {
                 .drop_preview()
                 .filter(|(w, ..)| *w == self.id && cx.has_active_drag())
                 .map(|(_, pane, zone)| (pane, zone)),
-            kinds: layout
-                .terminal_ids()
-                .into_iter()
-                .map(|t| (t, a.kind(t)))
-                .collect(),
-            numbers: a
-                .numbers()
-                .list()
-                .into_iter()
-                .map(|(n, t)| (t, n))
-                .collect(),
-            chips: a.chips(),
-            headers,
             notice: a.notice().map(str::to_string),
             layout,
-            labels,
             views,
             docs,
             diffs,
             files,
-            browsers,
             panels,
         }
     }
@@ -447,151 +393,6 @@ impl TerminalWindow {
     }
 
     // ---- rendering ----
-
-    /// The small header above a terminal: its Session number, folder and branch and, for a
-    /// Ticket Session while Tickets are on, the Ticket and its Working Doc.
-    fn render_header(&self, snap: &Snap, id: TerminalId, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let header = snap.headers.get(&id).cloned().unwrap_or_default();
-        let chip = snap.chips.iter().find(|c| c.terminal == id);
-        let folder = header
-            .folder
-            .as_deref()
-            .map(|f| short_folder(f, std::env::home_dir().as_deref()));
-        // A row of chips, as above the panes in the visual target.
-        let pill = |theme: &gpui_component::Theme| {
-            div()
-                .flex()
-                .items_center()
-                .px(space::SM)
-                .h(px(22.0))
-                .rounded(radius::MD)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .text_color(theme.foreground)
-                .whitespace_nowrap()
-        };
-        let mut row = div()
-            .id(SharedString::from(format!("header-{}", id.0)))
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(space::SM)
-            .h(TAB_BAR)
-            .px(space::SM)
-            .overflow_hidden()
-            .bg(theme.background)
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(text::SMALL)
-            .text_color(theme.muted_foreground)
-            .children(
-                snap.numbers
-                    .contains_key(&id)
-                    .then(|| kind_icon(id, "header-kind", snap.kinds[&id], &theme)),
-            )
-            .children(snap.numbers.get(&id).map(|n| {
-                div()
-                    .flex_none()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(theme.foreground)
-                    .child(n.to_string())
-            }))
-            .children(chip.map(|c| {
-                div()
-                    .flex_none()
-                    .size(space::SM)
-                    .rounded_full()
-                    .bg(match c.state {
-                        SessionState::Running => theme.success,
-                        SessionState::Starting => theme.warning,
-                        SessionState::Ended => theme.muted_foreground,
-                    })
-            }))
-            .children(folder.map(|f| pill(&theme).min_w_0().child(div().truncate().child(f))))
-            .children(header.branch.map(|b| {
-                pill(&theme)
-                    .min_w_0()
-                    .max_w(px(220.0))
-                    .child(div().truncate().child(format!("\u{2387} {b}")))
-            }))
-            .child(div().flex_1());
-        // With Tickets off every chip reads as Scratch: nothing below shows.
-        let Some((chip, target)) = chip.and_then(|c| Some((c, doc_target(&c.binding)?))) else {
-            return row.into_any_element();
-        };
-        let name = if chip.title.is_empty() {
-            chip.label.clone()
-        } else {
-            format!("{}  {}", chip.label, chip.title)
-        };
-        let ticket = Button::new(SharedString::from(format!("header-ticket-{}", id.0)))
-            .outline()
-            .xsmall()
-            .h(HIT_TARGET)
-            .border_color(theme.primary)
-            .label(name);
-        match &chip.binding {
-            Binding::Ticket(ticket_id) => {
-                let ticket_id = ticket_id.clone();
-                row = row.child(ticket.on_click(
-                    self.on::<ClickEvent>(move |a, _, acx| a.open_ticket(&ticket_id, acx)),
-                ));
-            }
-            Binding::External { id: external, url } => {
-                let (stub_id, stub_url, link) = (external.clone(), url.clone(), url.clone());
-                row = row.child(ticket.on_click(self.on::<ClickEvent>(move |a, _, acx| {
-                    if let Err(e) = a.open_external_stub(&stub_id, &stub_url) {
-                        a.set_notice(format!("Stub: {e}"), acx);
-                    }
-                })));
-                if crate::markdown::safe_url(&link) {
-                    row = row.child(
-                        Button::new(SharedString::from(format!("header-link-{}", id.0)))
-                            .outline()
-                            .xsmall()
-                            .h(HIT_TARGET)
-                            .label("Open link")
-                            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&link)),
-                    );
-                }
-            }
-            Binding::Scratch => {}
-        }
-        let label = if header.has_doc {
-            "Working Doc"
-        } else {
-            "Create Working Doc"
-        };
-        if let Some(path) = header.html_doc.clone() {
-            row = row.child(
-                Button::new(SharedString::from(format!("header-doc-source-{}", id.0)))
-                    .outline()
-                    .xsmall()
-                    .h(HIT_TARGET)
-                    .label("Open as file")
-                    .on_click(self.on::<ClickEvent>(move |a, _, acx| {
-                        if let Err(e) = a.open_file(&path, acx) {
-                            a.set_notice(format!("Working Doc: {e}"), acx);
-                        }
-                    })),
-            );
-        }
-        row.child(
-            Button::new(SharedString::from(format!("header-doc-{}", id.0)))
-                .outline()
-                .xsmall()
-                .h(HIT_TARGET)
-                .label(label)
-                .on_click(self.on::<ClickEvent>(move |a, w, acx| {
-                    if let Err(e) = a.open_working_doc(w, &target, true, acx) {
-                        a.set_notice(format!("Working Doc: {e}"), acx);
-                    }
-                })),
-        )
-        .into_any_element()
-    }
 
     /// The status bar and the card panel: `(bar, under_button)`. A panel opened from a chip is
     /// part of the bar and grows up out of that chip; one opened by the Catch up button is
@@ -733,40 +534,6 @@ impl TerminalWindow {
         let pane_id: PaneId = pane.id;
         let focused = snap.focused_window && snap.layout.focus() == pane_id;
         let theme = cx.theme().clone();
-        let mut bar = div()
-            .relative()
-            .flex()
-            .flex_none()
-            .items_end()
-            .gap(px(2.0))
-            .px(px(6.0))
-            .h(TAB_BAR)
-            .overflow_hidden()
-            .bg(theme.tab_bar);
-        for (i, tab) in pane.tabs.iter().enumerate() {
-            let active = i == pane.active;
-            let terminal = tab.terminal;
-            let label = snap.labels.get(&terminal).cloned().unwrap_or_default();
-            let number = snap.numbers.get(&terminal).copied();
-            let in_terminal = snap.views.contains_key(&terminal)
-                && !snap.docs.contains_key(&terminal)
-                && !snap.files.contains_key(&terminal)
-                && !snap.diffs.contains_key(&terminal);
-            // The active tab takes the colours of what it shows.
-            let surface = if in_terminal {
-                (gpui::rgb(term::BG).into(), gpui::rgb(term::FG).into())
-            } else {
-                (theme.background, theme.foreground)
-            };
-            bar = bar.child(self.render_tab(
-                pane_id,
-                terminal,
-                number.map(|n| (n, snap.kinds[&terminal])),
-                label,
-                (active, surface),
-                &theme,
-            ));
-        }
         let active = pane.active_tab().map(|t| t.terminal);
         // Only the very first pane of an empty window says how to start.
         let empty = if snap.layout.terminal_ids().is_empty() {
@@ -774,32 +541,6 @@ impl TerminalWindow {
         } else {
             "No terminals in this pane"
         };
-        if let Some(t) = active.filter(|t| snap.browsers.contains(t)) {
-            let area = self.area.clone();
-            bar = bar.child(
-                // Pinned over the right end, so that many tabs cannot push it out of sight.
-                div()
-                    .absolute()
-                    .top_0()
-                    .right_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .px(space::XS)
-                    .bg(theme.tab_bar)
-                    .child(
-                        Button::new(SharedString::from(format!("browser-{}", t.0)))
-                            .ghost()
-                            .small()
-                            .h(HIT_TARGET)
-                            .label("Browser")
-                            .selected(snap.panels.contains_key(&t))
-                            .on_click(move |_: &ClickEvent, _, cx| {
-                                area.update(cx, |a, acx| a.toggle_browser_panel(t, acx));
-                            }),
-                    ),
-            );
-        }
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
             Some(t) if snap.files.contains_key(&t) => {
@@ -841,9 +582,6 @@ impl TerminalWindow {
                 .child(img(crate::assets::LOGO).size(px(72.0)))
                 .child(empty),
         };
-        let header = active
-            .filter(|t| snap.views.contains_key(t))
-            .map(|t| self.render_header(snap, t, cx));
         let wid = self.id;
         let area = self.area.clone();
         let bounds = self.pane_bounds.clone();
@@ -904,7 +642,6 @@ impl TerminalWindow {
                 });
             })
             .child(measure)
-            .children((!pane.tabs.is_empty()).then_some(bar))
             .child(
                 div()
                     .relative()
@@ -912,89 +649,10 @@ impl TerminalWindow {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .children(header)
                     .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
             )
             .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
-            .into_any_element()
-    }
-
-    fn render_tab(
-        &self,
-        pane: PaneId,
-        terminal: TerminalId,
-        number: Option<(u32, Launch)>,
-        label: String,
-        (active, (surface, ink)): (bool, (Hsla, Hsla)),
-        theme: &gpui_component::Theme,
-    ) -> AnyElement {
-        let select = self.area.clone();
-        let close = self.area.clone();
-        let hover = theme.border;
-        let drag = DragTab {
-            terminal,
-            label: match number {
-                Some((n, _)) => format!("{n}  {label}").into(),
-                None => label.clone().into(),
-            },
-            grab: Point::default(),
-        };
-        let (dropped, wid, accent) = (self.area.clone(), self.id, theme.primary);
-        div()
-            .id(SharedString::from(format!("tab-{}", terminal.0)))
-            .flex()
-            .items_center()
-            .pl(space::MD)
-            .h(HIT_TARGET)
-            .max_w(px(260.0))
-            .rounded_tl(radius::MD)
-            .rounded_tr(radius::MD)
-            .text_size(text::SMALL)
-            .cursor_pointer()
-            .when(active, |d| d.bg(surface).text_color(ink))
-            .when(!active, |d| d.text_color(theme.muted_foreground))
-            .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                select.update(cx, |a, acx| a.activate(terminal, acx));
-            })
-            .on_drag(drag, DragTab::ghost)
-            // Dropped on a tab: it takes the place before this one.
-            .drag_over::<DragTab>(move |style, _, _, _| style.border_l_2().border_color(accent))
-            .on_drop(move |tab: &DragTab, _, cx| {
-                let dragged = tab.terminal;
-                dropped.update(cx, |a, acx| {
-                    let target = (wid, pane, DropZone::Center);
-                    a.drop_tab(dragged, target, Some(terminal), acx);
-                });
-            })
-            .children(number.map(|(_, kind)| {
-                div()
-                    .flex_none()
-                    .pr(space::XS)
-                    .child(kind_icon(terminal, "tab-kind", kind, theme))
-            }))
-            .children(number.map(|(n, _)| {
-                div()
-                    .flex_none()
-                    .pr(space::XS)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(n.to_string())
-            }))
-            .child(div().min_w_0().truncate().pr(space::SM).child(label))
-            .child(
-                // Closing ends the program: kept away from the tab itself.
-                hit_box()
-                    .id(SharedString::from(format!("tab-close-{}", terminal.0)))
-                    .ml(space::DESTRUCTIVE)
-                    .rounded(radius::SM)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(hover))
-                    .child("x")
-                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, _, cx| {
-                        close.update(cx, |a, acx| a.close_tab(terminal, acx));
-                        cx.stop_propagation();
-                    }),
-            )
             .into_any_element()
     }
 }

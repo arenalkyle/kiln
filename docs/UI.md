@@ -25,8 +25,19 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 ## Terminals
 
-- A terminal is marked as **Claude** (spark, accent colour, round number) or **shell** (prompt, grey, square number) in the Session bar, its tab and its header, by what runs in it now. The marks crossfade.
+- A terminal is marked as **Claude** (spark, accent colour, round number) or **shell** (prompt, grey, square number) in the Session bar, by what runs in it now. The marks crossfade.
+- Decided by the user on 2026-12-22: there is no tab strip above a pane and no header above a terminal. The Session bar is the only tab list (terminals by number, then File, diff and document tabs) and the status bar is the only status bar. The **Claude** and **Shell** buttons are side by side, icons only.
+- In the bar, the focused tab has the accent border, a tab in front of another pane is outlined and a hidden one is bare. The `x` shows under the pointer; a middle click closes too. A Session with a browser page open has a globe button on its entry.
+- A Claude Session left without a message (the idle alert) has a red ring and left edge on its Session bar entry, blinking about once a second; with reduced motion it is steady.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
+
+## Title bar
+
+One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
+
+## Todo panel
+
+Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
 
 ## Status
 
@@ -34,4 +45,6 @@ Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take
 
 Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows) and terminal scrollback.
 
-Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown whenever there is scrollback (a press on the track pages). A full-screen program (alternate screen) keeps its own history, so it gets the wheel and no scrollbar.
+Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown whenever there is scrollback (a press on the track pages). A full-screen program (alternate screen) keeps its own history: when it reads the mouse the gutter holds a relative thumb, which rests in the middle, turns a drag into wheel notches and springs back. Claude Code is started with its classic renderer by default, so it has real scrollback.
+
+The status bar is the one bar of a window: the focused terminal's place at the left, attention chips, usage at the right. Meters are green, amber from 75% and red from 90%. In a narrow window the least important parts drop (`app/src/status_bar_model.rs`); the chips scroll.

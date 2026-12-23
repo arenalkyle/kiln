@@ -86,5 +86,12 @@ Each phase splits into two sub-phases (N.1, N.2), each about half a context, one
 - **19.1** One card panel grown from the chip, Catch-up inside it, empty features hidden.
 - **19.2** Usage via statusline with cost fallback; activity feed.
 
+## Phase 20: Feedback round 2 (user, 2026-12-22)
+- **20.1** Terminal and layout: Shift+Enter newline, normal copy/paste/editing keys, scrollbar in Claude Sessions, icon-only Claude and Shell buttons side by side, Session bar as the only tab list, one status bar with usage, cache countdown, folder and branch.
+- **20.2** Todo list (`todo.md`), title-bar button look, 50-minute idle alert (red blink, notification, sound), permission sound. Then README and artifact with the real look; Progress and Overhaul tabs removed from the artifact.
+
+## Phases 21 and 22: next round
+Not started. Scope, decisions and open questions: [next-round.md](next-round.md).
+
 ## Later
 Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

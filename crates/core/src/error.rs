@@ -61,6 +61,8 @@ pub enum Error {
     AmbiguousCardId { text: String, matches: Vec<String> },
     #[error("card error: {0}")]
     Card(String),
+    #[error("todo list: {0}")]
+    Todo(String),
     #[error("review: {0}")]
     Review(String),
     #[error("git: {0}")]
