@@ -361,3 +361,37 @@ fn a_claude_wrongly_listed_gone_counts_again() {
     f.model.claude_listed(false, true, now);
     assert!(f.model.claude_left());
 }
+
+#[test]
+fn copy_is_exact_on_both_sides_of_a_run() {
+    use super::super::select::{SelectAt, SelectBy};
+    fn pick(model: &mut TermModel, row: usize) {
+        let at = |col, right_half| SelectAt {
+            row,
+            col,
+            right_half,
+        };
+        model.start_selection(at(0, false), SelectBy::Character);
+        model.extend_selection(at(6, true));
+    }
+    let mut f = Fake::new();
+    f.feed("shell é漢\r\n");
+    pick(&mut f.model, 0);
+    assert_eq!(f.model.selection_text().as_deref(), Some("shell é"));
+    f.feed(START);
+    f.feed(CONFIRM);
+    assert_eq!(f.model.selection_text(), None);
+    f.feed("\x1b[H\x1b[2Jrun 👍x");
+    pick(&mut f.model, 0);
+    assert_eq!(f.model.selection_text().as_deref(), Some("run 👍x"));
+    f.feed(END);
+    f.feed(PROMPT);
+    assert_eq!(f.model.selection_text(), None);
+    let top = f.model.history_size();
+    f.model.scroll_lines(i32::try_from(top).unwrap());
+    let row = (0..SIZE.lines).find(|&r| {
+        pick(&mut f.model, r);
+        f.model.selection_text().as_deref() == Some("shell é")
+    });
+    assert!(row.is_some());
+}

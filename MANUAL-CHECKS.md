@@ -607,3 +607,8 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] With a large, hour-old conversation, check whether Claude Code asks how to resume. While it asks, answer a card of that Ticket: nothing is typed into the terminal, and the card says it is sent after your first message.
 - [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
 - [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.
+
+## 29.1 Exact copy
+
+1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight, and the clipboard keeps what it had.
+2. **Wrapped lines and wide characters.** In each shell (on Windows also `cmd` and PowerShell), print a line longer than the window that holds accents, CJK, an emoji with a skin tone and a tab, and put a CJK character where it does not fit on the first row. Copy it and paste into an editor: one line, the same letters (a shell or ConPTY may itself turn the tab into spaces). Do it again after changing the window width.

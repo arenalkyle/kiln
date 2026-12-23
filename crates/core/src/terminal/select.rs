@@ -1,8 +1,13 @@
 //! Selecting text in a terminal, scrollback included, on alacritty's own selection (which
 //! follows the text as output scrolls it).
+//!
+//! What is copied is what was selected: the text is taken at each step of the selection, and
+//! once the cells under it hold something else, the selection goes.
 
+use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::Flags;
 
 use super::TermModel;
 
@@ -55,27 +60,65 @@ impl TermModel {
         };
         let (point, side) = self.grid_point(at);
         self.term_mut().selection = Some(Selection::new(kind, point, side));
+        self.picked = self.under_selection();
     }
 
     /// Moves the far end of the selection. False when there is none to move.
     pub fn extend_selection(&mut self, at: SelectAt) -> bool {
         let (point, side) = self.grid_point(at);
-        match self.term_mut().selection.as_mut() {
-            Some(selection) => {
-                selection.update(point, side);
-                true
-            }
-            None => false,
-        }
+        let Some(selection) = self.term_mut().selection.as_mut() else {
+            return false;
+        };
+        selection.update(point, side);
+        self.picked = self.under_selection();
+        true
     }
 
     pub fn clear_selection(&mut self) {
         self.term_mut().selection = None;
+        self.picked = None;
     }
 
     /// The selected text; `None` when nothing is selected.
     pub fn selection_text(&self) -> Option<String> {
-        self.term().selection_to_string().filter(|s| !s.is_empty())
+        // Checked here as well: not every change of the grid comes through `feed_at`.
+        let text = self
+            .picked
+            .as_ref()
+            .filter(|_| self.under_selection() == self.picked);
+        text.filter(|s| !s.is_empty()).cloned()
+    }
+
+    /// Ends the selection when its cells no longer hold the text that was selected. Moving
+    /// with the scrolled text is not a change.
+    pub(super) fn drop_stale_selection(&mut self) {
+        if self.picked.is_some() && self.under_selection() != self.picked {
+            self.clear_selection();
+        }
+    }
+
+    /// The text in the cells the selection covers now.
+    fn under_selection(&self) -> Option<String> {
+        let term = self.term();
+        let selection = term.selection.as_ref()?;
+        let range = selection.to_range(term)?;
+        let mut end = range.end;
+        // A wide character that did not fit leaves a gap at the row's end and goes to the next
+        // row. For a range ending on the gap, `alacritty_terminal` adds a letter from the row
+        // above (or panics on the first one), so end on the character itself.
+        let gap = end.column == term.last_column()
+            && end.line < term.bottommost_line()
+            && term.grid()[end]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER);
+        if gap {
+            end = Point::new(end.line + 1, Column(0));
+        }
+        let mut text = term.bounds_to_string(range.start, end);
+        if selection.ty == SelectionType::Lines {
+            text.push('\n');
+        }
+        Some(text)
     }
 }
 
@@ -146,3 +189,7 @@ mod tests {
         assert_eq!(s.rows[2].selected, None);
     }
 }
+
+#[cfg(test)]
+#[path = "select_tests.rs"]
+mod exact_tests;
