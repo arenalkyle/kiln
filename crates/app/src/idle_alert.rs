@@ -16,6 +16,7 @@ use kiln_core::time::OffsetDateTime;
 use crate::session_bar::Launch;
 use crate::sound::{self, Sound};
 use crate::terminal_area::TerminalArea;
+use crate::tokens::alert_red;
 use crate::tokens::radius;
 
 /// Half of the blink's period: about 1 Hz.
@@ -193,7 +194,7 @@ pub fn overlay(
         .left_0()
         .size_full()
         .border_2()
-        .border_color(theme.danger)
+        .border_color(alert_red(theme.is_dark()))
         .map(|d| match kind {
             Launch::Claude => d.rounded_full(),
             Launch::Shell => d.rounded(radius::SM),
@@ -204,7 +205,7 @@ pub fn overlay(
         .bottom_0()
         .left_0()
         .w(px(4.0))
-        .bg(theme.danger)
+        .bg(alert_red(theme.is_dark()))
         .rounded(radius::SM);
     Some(
         div()
