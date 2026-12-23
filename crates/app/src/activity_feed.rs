@@ -1,7 +1,8 @@
 //! The activity feed (19.2): a small card at the bottom right of a window with what the focused
 //! Session's agent last did, read from its event log (see [`kiln_core::activity`]). It is hidden
 //! while there is nothing to show, fades when nothing new happens, and a click grows the older
-//! steps out of it.
+//! steps out of it. The Session's unseen warnings are pinned above the steps (22.2); while there
+//! is one it neither hides nor fades.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -9,15 +10,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*, px};
-use gpui_component::ActiveTheme;
+use gpui_component::button::Button;
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Icon, Sizable};
 use kiln_core::activity::{ActivityCache, ActivityEntry, ActivityKind, PathCtx};
 use kiln_core::session::SessionState;
+use kiln_core::warnings::Warning;
 use kiln_core::windows::WindowId;
 
 use crate::motion::{expand, settle};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{radius, space, text};
+use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::paint_probe;
+use crate::warnings_model;
 
 /// How often the focused Session's log is looked at (inside the Doherty threshold).
 const EVERY: Duration = Duration::from_millis(300);
@@ -67,13 +72,25 @@ pub struct ActivityFeed {
     idle: bool,
     hovered: bool,
     open: bool,
+    /// The unseen warnings last drawn, by ID.
+    warned: Vec<String>,
 }
 
 impl ActivityFeed {
     pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
         cx.observe(&area, |this, _, cx| {
+            let session = this.source(cx).map(|s| s.session).unwrap_or_default();
+            let warned: Vec<String> = this
+                .area
+                .read(cx)
+                .unseen_warnings(&session)
+                .iter()
+                .map(|w| w.id.clone())
+                .collect();
+            let changed = warned != this.warned;
+            this.warned = warned;
             // Another Session took the focus: its steps are not these.
-            if this.source(cx).map(|s| s.session).unwrap_or_default() != this.session {
+            if changed || session != this.session {
                 cx.notify();
             }
         })
@@ -114,19 +131,29 @@ impl ActivityFeed {
             idle: false,
             hovered: false,
             open: false,
+            warned: Vec::new(),
         }
+    }
+
+    /// The pinned warnings of the focused Session as (ID, words), and how many more are unseen.
+    pub fn pinned(&self, cx: &gpui::App) -> (Vec<(String, String)>, usize) {
+        let Some(source) = self.source(cx) else {
+            return (Vec::new(), 0);
+        };
+        let area = self.area.read(cx);
+        let (shown, more) = warnings_model::pinned(area.unseen_warnings(&source.session));
+        let shown = shown
+            .into_iter()
+            .map(|w| (w.id.clone(), w.text(|id| area.session_name(id))))
+            .collect();
+        (shown, more)
     }
 
     /// The Session running in this window's focused terminal.
     fn source(&self, cx: &gpui::App) -> Option<Source> {
         let area = self.area.read(cx);
         let terminal = area.active_terminal(self.window)?;
-        let own = std::process::id();
-        let record = area.sessions().iter().rev().find(|s| {
-            s.terminal == Some(terminal.0)
-                && s.pid.is_none_or(|p| p == own)
-                && s.state != SessionState::Ended
-        })?;
+        let record = area.session_in(terminal)?;
         Some(Source {
             session: record.id.clone(),
             log: area
@@ -174,10 +201,17 @@ impl ActivityFeed {
 impl Render for ActivityFeed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.source(cx).map(|s| s.session);
-        if self.entries.is_empty() || current.as_ref() != Some(&self.session) {
+        let (pinned, more) = self.pinned(cx);
+        // The steps read may still be those of the Session focused before.
+        let entries: &[ActivityEntry] = if current.as_ref() == Some(&self.session) {
+            &self.entries
+        } else {
+            &[]
+        };
+        if entries.is_empty() && pinned.is_empty() {
             return div().into_any_element();
         }
-        let quiet = self.idle && !self.hovered && !self.open;
+        let quiet = self.idle && !self.hovered && !self.open && pinned.is_empty();
         let opacity = settle(
             "activity-fade",
             if quiet { IDLE_OPACITY } else { 1.0 },
@@ -185,15 +219,74 @@ impl Render for ActivityFeed {
             cx,
         );
         let theme = cx.theme().clone();
+        let warnings: &[Warning] = current
+            .as_ref()
+            .and_then(|s| self.area.read(cx).digests().get(s))
+            .map_or(&[], |d| &d.warnings);
+        let triangle = || {
+            Icon::empty()
+                .path("icons/triangle-alert.svg")
+                .xsmall()
+                .text_color(theme.warning)
+        };
         let row = |e: &ActivityEntry| {
+            let marked = warnings_model::marks(e, warnings);
             div()
                 .w_full()
-                .truncate()
+                .flex()
+                .items_center()
+                .gap(space::XS)
                 .text_size(text::CAPTION)
                 .when(e.subagent, |d| d.text_color(theme.muted_foreground))
-                .child(SharedString::from(line(e)))
+                .when(marked, |d| d.text_color(theme.warning).child(triangle()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(line(e))),
+                )
         };
-        let split = self.entries.len().saturating_sub(CLOSED);
+        let rows: Vec<_> = entries.iter().map(row).collect();
+        let pins: Vec<_> = pinned
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (id, words))| {
+                let area = self.area.clone();
+                let words = SharedString::from(words);
+                let full = words.clone();
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(div().flex_none().child(triangle()))
+                    .child(
+                        div()
+                            .id(("warning", ix))
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(3)
+                            .text_size(text::CAPTION)
+                            .text_color(theme.warning)
+                            .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+                            .child(words),
+                    )
+                    .child(
+                        Button::new(("warning-seen", ix))
+                            .small()
+                            .h(HIT_TARGET)
+                            .label("Seen")
+                            .on_click(move |_, _, cx| {
+                                // Not also a click on the card, which opens it.
+                                cx.stop_propagation();
+                                area.update(cx, |a, acx| a.mark_warning_seen(&id, acx));
+                            }),
+                    )
+            })
+            .collect();
+        let mut older_rows = rows;
+        let latest = older_rows.split_off(older_rows.len().saturating_sub(CLOSED));
         let older = div()
             .id("activity-older")
             .w_full()
@@ -201,7 +294,7 @@ impl Render for ActivityFeed {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .children(self.entries[..split].iter().map(row));
+            .children(older_rows);
         let older = expand("activity-expand", self.open, older, window, cx);
         let card = div()
             .id("activity-feed")
@@ -229,8 +322,15 @@ impl Render for ActivityFeed {
                 this.idle = false;
                 cx.notify();
             }))
+            .children(pins)
+            .children((more > 0).then(|| {
+                div()
+                    .text_size(text::CAPTION)
+                    .text_color(theme.warning)
+                    .child(format!("+{more}"))
+            }))
             .child(older)
-            .children(self.entries[split..].iter().map(row))
+            .children(latest)
             .child(paint_probe("activity-feed"));
         div()
             .absolute()

@@ -63,6 +63,17 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
+## Warnings
+
+Kiln points out two things: a command that destroys work (`git reset --hard`, a recursive removal, `DROP TABLE` and the like), and two Sessions that have not ended touching the same files or checkout. They are advice only: Kiln never blocks a command, plays no sound and sends no notification.
+
+- The activity feed pins the focused Session's unseen warnings above its steps (three, then "+n"). "Seen" removes one; the step stays marked in the list. While one is unseen the feed neither hides nor fades.
+- A Session with unseen warnings has an amber triangle on its Session bar entry, so it shows without opening the Session.
+- The diff sidebar says "also Session 2" beside a changed file that another Session edited too.
+- Seen is not kept: after a restart, warnings from the last hour are unseen again.
+
+Limits: a warning can come after the command has run; edits made by shell commands are not seen; git aliases and scripts are not looked into.
+
 ## Files
 
 "Open file" on a diff, or a read file in the diff panel, opens it in a File tab: syntax colour, line numbers, Ctrl+S (Cmd+S on macOS) to save, and a preview for markdown. A dot marks unsaved changes, and closing the tab or quitting asks first; an edit in place in a Working Doc does the same. If the system ends Kiln instead (macOS Dock Quit, logout, shutdown), it cannot ask: the unsaved text is copied to the `recovery` folder in Kiln's local app data, and the file itself is left as it was. A killed or crashed Kiln keeps no copy. Line endings, the BOM and the trailing newline are kept. If the file changed on disk, Kiln asks before overwriting. Binary, non-UTF-8 and files over 2 MB are not edited here; "Open in external editor" uses the command in Settings, else the system's default application.

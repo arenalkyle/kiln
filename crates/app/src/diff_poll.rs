@@ -21,6 +21,8 @@ const CONTEXT: u32 = 3;
 #[derive(Debug, Clone, PartialEq)]
 pub struct RepoView {
     pub root: PathBuf,
+    /// The changed files more than one live Session edited, by path in the repository.
+    pub editors: HashMap<String, Vec<String>>,
     pub shared: bool,
     /// The open terminals that worked here.
     pub users: Vec<TerminalId>,
@@ -81,6 +83,8 @@ pub struct PollState {
 }
 
 pub struct PollInput {
+    /// Files (absolute) more than one live Session edited, with those Sessions.
+    pub shared_files: Vec<(String, Vec<String>)>,
     pub terminals: TerminalService,
     /// The terminals that have a tab.
     pub ids: Vec<TerminalId>,
@@ -132,6 +136,27 @@ fn read_hooks(
     }
 }
 
+/// Those of `shared_files` inside `root`, by path in it. Both sides are resolved, as git and a
+/// Session can name one folder differently (links, short names).
+fn editors_in(root: &Path, shared_files: &[(String, Vec<String>)]) -> HashMap<String, Vec<String>> {
+    if shared_files.is_empty() {
+        return HashMap::new();
+    }
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let root = real(root);
+    shared_files
+        .iter()
+        .filter_map(|(file, sessions)| {
+            let file = Path::new(file);
+            // The folder, not the file: a deleted file still has its row.
+            let file = real(file.parent()?).join(file.file_name()?);
+            let inside = file.strip_prefix(&root).ok()?;
+            let inside = inside.to_string_lossy().replace('\\', "/");
+            Some((inside, sessions.clone()))
+        })
+        .collect()
+}
+
 fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Result<RepoView> {
     let branch = repos::current_branch(&root);
     let pr = branch.as_deref().and_then(|b| {
@@ -170,7 +195,9 @@ fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Resul
             (f.change.path.clone(), parsed)
         })
         .collect();
+    let editors = editors_in(&root, &input.shared_files);
     Ok(RepoView {
+        editors,
         users: Vec::new(),
         root,
         shared,

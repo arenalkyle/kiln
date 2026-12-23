@@ -20,6 +20,7 @@ use kiln_core::layout::DiffTarget;
 use kiln_core::repos::{self, PrBases, Selection};
 use kiln_core::review;
 use kiln_core::terminal::TerminalId;
+use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::{Dirs, Workspace};
 
 use crate::diff_poll::{self, PollInput, PollState, RepoView};
@@ -27,6 +28,7 @@ use crate::motion::{IconSwap, busy_after, pulse};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{Pulses, paint_probe};
+use crate::warnings_model;
 
 actions!(kiln_diff_panel, [ToggleDiffPanel]);
 
@@ -272,6 +274,17 @@ impl DiffSidebar {
 
     // ---- view model (app, smoke) ----
 
+    /// "also Session 2" for a changed file another live Session edited too.
+    pub fn also(&self, repo: &RepoView, path: &str, cx: &gpui::App) -> Option<String> {
+        let editors = repo.editors.get(path)?;
+        let area = self.area.read(cx);
+        let focused = area
+            .active_terminal(MAIN_WINDOW)
+            .and_then(|t| area.session_in(t))
+            .map(|s| s.id.as_str());
+        warnings_model::also(editors, focused, |id| area.session_name(id))
+    }
+
     pub fn repos(&self) -> &[RepoView] {
         &self.repos
     }
@@ -313,6 +326,7 @@ impl DiffSidebar {
         self.polled_at = Instant::now();
         let area = self.area.read(cx);
         let input = PollInput {
+            shared_files: warnings_model::shared_files(area.digests()),
             terminals: area.service().clone(),
             ids: area.windows().terminal_ids(),
             sessions: area.sessions().to_vec(),
@@ -730,6 +744,7 @@ impl DiffSidebar {
                     .contains(&(repo.root.clone(), change.path.clone()));
                 let (root, path) = (repo.root.clone(), change.path.clone());
                 let (tab_root, tab_path) = (root.clone(), path.clone());
+                let also = self.also(repo, &change.path, cx);
                 base.id(("file", ix))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.list_hover))
@@ -757,6 +772,13 @@ impl DiffSidebar {
                             .text_size(text::CAPTION)
                             .child(name),
                     )
+                    .children(also.map(|words| {
+                        div()
+                            .flex_none()
+                            .text_size(text::CAPTION)
+                            .text_color(muted)
+                            .child(words)
+                    }))
                     .child(stat(change.added, change.removed, &theme))
                     .child(
                         Button::new(("open-tab", ix))
@@ -894,6 +916,7 @@ mod tests {
 
     fn repo(commits: usize, files: &[&str]) -> RepoView {
         RepoView {
+            editors: Default::default(),
             root: PathBuf::from("/r"),
             shared: false,
             users: Vec::new(),
