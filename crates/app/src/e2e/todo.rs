@@ -2,11 +2,12 @@
 
 use std::fs;
 
-use gpui::Entity;
+use gpui::{Entity, px};
 use kiln_core::todo::{self, Band};
 
 use super::Harness;
-use crate::todo_panel::TodoPanel;
+use super::sessions::click;
+use crate::todo_panel::{TodoPanel, segments};
 
 fn open_panel(h: &mut Harness) -> Entity<TodoPanel> {
     let view = h.view.clone();
@@ -113,5 +114,63 @@ fn todo_list_by_keyboard_and_from_outside() {
     h.type_text("?");
     h.press("escape");
     assert_eq!(open_items(&mut h, &panel), edited);
+    h.finish();
+}
+
+#[test]
+fn todo_priority_is_chosen_beside_the_quick_add_line() {
+    let mut h = Harness::new("todo-priority");
+    h.open_workspace();
+    let panel = open_panel(&mut h);
+    let chosen = |h: &Harness| panel.read_with(&h.cx, |p, _| p.add_band());
+    let add = |h: &mut Harness, line: &str| {
+        h.type_text(line);
+        h.press("enter");
+    };
+    assert_eq!(chosen(&h), Band::Medium);
+
+    // A click on H, then typing carries on in the line: no `!` needed.
+    let high = segments::BOUNDS
+        .with_borrow(|b| b[0])
+        .expect("the H segment");
+    assert!(high.size.width >= px(28.0) && high.size.height >= px(28.0));
+    click(&mut h, high.center());
+    assert_eq!(chosen(&h), Band::High);
+    add(&mut h, "urgent");
+
+    // The choice stays; a typed priority wins for its line only.
+    add(&mut h, "later !low");
+    assert_eq!(chosen(&h), Band::High);
+    add(&mut h, "also urgent");
+
+    // Down and Up, stopping at the ends.
+    h.press("down");
+    h.press("down");
+    h.press("down");
+    assert_eq!(chosen(&h), Band::Low);
+    add(&mut h, "someday");
+    h.press("up");
+    assert_eq!(chosen(&h), Band::Medium);
+    add(&mut h, "soon");
+    h.press("up");
+    h.press("up");
+    assert_eq!(chosen(&h), Band::High);
+    assert_eq!(
+        open_items(&mut h, &panel),
+        named(&[
+            ("urgent", Band::High),
+            ("also urgent", Band::High),
+            ("soon", Band::Medium),
+            ("later", Band::Low),
+            ("someday", Band::Low),
+        ])
+    );
+
+    // Closing the panel forgets the choice.
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_todo_open(false, window, cx)));
+    h.settle();
+    open_panel(&mut h);
+    assert_eq!(chosen(&h), Band::Medium);
     h.finish();
 }

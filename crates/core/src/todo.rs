@@ -83,6 +83,8 @@ pub struct Removed {
     pub lines: Vec<String>,
     /// The title of the section it was in; `None` above the first heading.
     pub section: Option<String>,
+    /// Which of the sections with that title, from 0: a heading can be repeated.
+    pub nth_section: usize,
     /// Its position among that section's items.
     pub index: usize,
 }
@@ -530,8 +532,13 @@ impl TodoDoc {
     fn remove(&mut self, key: &ItemRef) -> Result<Removed> {
         let (sections, _, found) = self.find(key)?;
         let index = self.index_in_section(&found);
+        let title = &sections[found.section].title;
         Ok(Removed {
-            section: sections[found.section].title.clone(),
+            section: title.clone(),
+            nth_section: sections[..found.section]
+                .iter()
+                .filter(|s| &s.title == title)
+                .count(),
             index,
             lines: self.cut(found.start, found.end),
         })
@@ -612,7 +619,18 @@ impl TodoDoc {
                 let mut item = None;
                 for r in removed.iter().rev() {
                     let section = match &r.section {
-                        Some(title) => self.section(Kind::of(title), title),
+                        Some(title) => {
+                            let (sections, _) = self.scan();
+                            let same = sections
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, s)| s.title.as_ref() == Some(title))
+                                .nth(r.nth_section);
+                            match same {
+                                Some((i, _)) => i,
+                                None => self.section(Kind::of(title), title),
+                            }
+                        }
                         None => 0,
                     };
                     let at = self.insert(section, r.index, r.lines.clone());

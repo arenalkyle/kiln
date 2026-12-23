@@ -432,3 +432,15 @@ fn unticking_goes_to_the_last_medium_section_and_keeps_headings() {
         [("b", Band::Medium), ("a", Band::Medium), ("c", Band::Low)]
     );
 }
+
+#[test]
+fn undo_puts_an_item_back_under_the_same_of_two_medium_headings() {
+    for second in ["Normal", "Medium"] {
+        let text = format!("## Medium\n\n- [ ] one\n\n## {second}\n\n- [ ] two\n");
+        let mut d = TodoDoc::parse(&text);
+        let item = key(&d, "two");
+        let removed = run(&mut d, Op::Remove { item }).removed;
+        run(&mut d, Op::Restore { removed });
+        assert_eq!(d, TodoDoc::parse(&text), "{second}");
+    }
+}
