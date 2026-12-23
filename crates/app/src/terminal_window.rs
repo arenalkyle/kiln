@@ -688,6 +688,12 @@ impl TerminalWindow {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .children(crate::close_prompt::banner(
+                        &self.area,
+                        wid,
+                        Some(pane_id),
+                        cx,
+                    ))
                     .children(place)
                     .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
@@ -771,6 +777,10 @@ impl Focusable for TerminalWindow {
 
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(focus) = self.area.read(cx).prompt_to_focus(self.id) {
+            // After the frame, so a terminal that asked for the keyboard does not take it back.
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let snap = self.snapshot(cx);
         // With no terminal to take the keyboard (none at launch), the window's keys still work.
         // A terminal or file that wants it takes it when it renders, after this.
@@ -851,6 +861,7 @@ impl Render for TerminalWindow {
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .children(crate::close_prompt::banner(&self.area, self.id, None, cx))
             .child(
                 div()
                     .relative()

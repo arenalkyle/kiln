@@ -433,11 +433,18 @@ impl AppView {
         cx.notify();
     }
 
-    /// Whether the app may quit now; unsaved File tabs ask first.
+    /// Whether the app may quit now; unsaved File tabs and running work ask first.
     pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        self.terminals
-            .clone()
-            .is_none_or(|area| area.update(cx, |a, cx| a.confirm_quit(cx)))
+        let Some(area) = self.terminals.clone() else {
+            return true;
+        };
+        let quit = area.update(cx, |a, cx| a.confirm_quit(cx));
+        // The question is above the terminals.
+        if !quit && area.read(cx).asking_to_quit() {
+            self.screen = ScreenKind::Main;
+            cx.notify();
+        }
+        quit
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
