@@ -37,6 +37,18 @@ pub enum HookKind {
         /// Short text form of `tool_response` (at most [`SUMMARY_CHARS`] characters).
         response: Option<String>,
     },
+    /// A tool call that ran and failed (`PostToolUseFailure`).
+    ToolFailed {
+        tool: String,
+        input: Value,
+        error: String,
+        interrupted: bool,
+    },
+    /// The agent asks the user to allow a tool call (`PermissionRequest`).
+    PermissionAsk {
+        tool: String,
+        input: Value,
+    },
     Notification {
         message: Option<String>,
     },
@@ -62,6 +74,8 @@ impl HookKind {
             Self::UserPrompt { .. } => "user_prompt",
             Self::PreTool { .. } => "pre_tool",
             Self::PostTool { .. } => "post_tool",
+            Self::ToolFailed { .. } => "tool_failed",
+            Self::PermissionAsk { .. } => "permission_ask",
             Self::Notification { .. } => "notification",
             Self::Stop => "stop",
             Self::SubagentStop => "subagent_stop",
@@ -72,7 +86,10 @@ impl HookKind {
 
     pub fn tool(&self) -> Option<&str> {
         match self {
-            Self::PreTool { tool, .. } | Self::PostTool { tool, .. } => Some(tool),
+            Self::PreTool { tool, .. }
+            | Self::PostTool { tool, .. }
+            | Self::ToolFailed { tool, .. }
+            | Self::PermissionAsk { tool, .. } => Some(tool),
             _ => None,
         }
     }
@@ -123,6 +140,8 @@ pub enum KilnEvent {
         branch: Option<String>,
         /// Process ID of the Kiln process that started the Session (stale detection).
         pid: Option<u32>,
+        /// The agent conversation this Session resumed.
+        resumed_from: Option<String>,
     },
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
@@ -282,6 +301,19 @@ fn parse_hook(payload: Value) -> HookEvent {
             input: input(),
             response: payload.get("tool_response").and_then(response_summary),
         },
+        "PostToolUseFailure" => HookKind::ToolFailed {
+            tool: tool(),
+            input: input(),
+            error: str_of(&payload, "error").unwrap_or_default(),
+            interrupted: payload
+                .get("is_interrupt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        "PermissionRequest" => HookKind::PermissionAsk {
+            tool: tool(),
+            input: input(),
+        },
         "Notification" => HookKind::Notification {
             message: str_of(&payload, "message"),
         },
@@ -315,6 +347,7 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .get("pid")
                 .and_then(Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok()),
+            resumed_from: str_of(v, "resumed_from"),
         }),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
@@ -407,10 +440,17 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             agent,
             branch,
             pid,
-        } => json!({
-            "type": "session_started", "binding": binding.to_json(),
-            "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
-        }),
+            resumed_from,
+        } => {
+            let mut v = json!({
+                "type": "session_started", "binding": binding.to_json(),
+                "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
+            });
+            if let Some(id) = resumed_from {
+                v["resumed_from"] = json!(id);
+            }
+            v
+        }
         KilnEvent::SessionRebound { binding } => {
             json!({"type": "session_rebound", "binding": binding.to_json()})
         }
@@ -460,6 +500,8 @@ pub fn append_line(path: &Path, line: &str) -> Result<()> {
 #[derive(Debug, Default)]
 pub struct Tail {
     pub records: Vec<Record>,
+    /// Where each record's line starts in the file, in the order of `records`.
+    pub offsets: Vec<u64>,
     /// Complete lines that were not valid events.
     pub skipped: usize,
     /// Where the next read starts: after the last consumed line.
@@ -502,7 +544,10 @@ pub fn read_from(path: &Path, offset: u64) -> Result<Tail> {
             break;
         }
         match parse_line(text) {
-            Ok(rec) => tail.records.push(rec),
+            Ok(rec) => {
+                tail.records.push(rec);
+                tail.offsets.push(offset + pos as u64);
+            }
             Err(_) if complete => tail.skipped += 1,
             Err(_) => {
                 tail.partial = true;
@@ -549,6 +594,10 @@ impl HookEvent {
             HookKind::UserPrompt { text } => format!("prompt: {}", one(text)),
             HookKind::PreTool { tool, input } => format!("{tool} {}", target(input)),
             HookKind::PostTool { tool, input, .. } => format!("{tool} done {}", target(input)),
+            HookKind::ToolFailed { tool, input, .. } => format!("{tool} failed {}", target(input)),
+            HookKind::PermissionAsk { tool, input } => {
+                format!("permission asked: {tool} {}", target(input))
+            }
             HookKind::Notification { message } => {
                 format!(
                     "notification: {}",

@@ -232,8 +232,199 @@ Rules: [ADR-0014](adr/0014-agents-raise-decision-cards.md). Infinitary's documen
   - Tests: keys, both ways to send, text kept, counts, delivery state. e2e for one whole answer. Screenshots of an agent card, a finding and a resolved card, in both themes, into `docs/screenshots/`.
   - Done when: CI is green and the screenshots are ready for the user to look at.
 
-## Phases 21 and 22: next round
-Not started. Scope, decisions and open questions: [next-round.md](next-round.md).
+## Phases 21 to 26: the next round
+What was asked: [next-round.md](next-round.md). Open questions were decided by the planning agent on 2026-12-23, on the user's delegation. Not started. Its items are spread over more phases, so that each has two sub-phases of half a context:
+
+| next-round.md | Here |
+| --- | --- |
+| 21.1 Proof of checks | Phase 21 |
+| 21.2 Warnings | Phase 22 |
+| 22.1 Live Session card | Phase 23 |
+| 22.2 Restore Sessions | Phase 24, [ADR-0017](adr/0017-restore-last-sessions.md) |
+| 22.1 No comments in code (the switch) | Phase 25 |
+| 22.3 Clean out Kiln's comments | Phase 26, **blocked** |
+| P2.5 Keep agents running | decided in [ADR-0016](adr/0016-closing-the-window-keeps-sessions.md), built later |
+
+| Step | Sub-phases, in parallel | Needs |
+| --- | --- | --- |
+| 1 | 21.1, 25.1 | Part 4 in the base branch |
+| 2 | 21.2, 22.1, 24.1, 25.2 | step 1 |
+| 3 | 22.2, 23.1, 24.2 | step 2 |
+| 4 | 23.2 | step 3 |
+| 5 | 26.1, then 26.2 | blocked, see Phase 26 |
+
+Sub-phases of one step share no source file, except one-line `mod` additions in `crates/core/src/lib.rs`, `crates/app/src/main.rs` and `crates/app/src/e2e.rs`. They may touch different sections of `docs/FORMATS.md`, `docs/CLI.md`, `docs/UI.md`, `docs/USER_GUIDE.md` and `MANUAL-CHECKS.md`. Merge one at a time. Every sub-phase ends with build, nextest, clippy and fmt green, its docs updated and a local commit. New screenshots come from CI. New code carries no ordinary comments (Phase 25's rule), only doc comments.
+
+Seen in 20 local event logs on 2026-12-23 (field names only), and true for all of this:
+
+- Claude Code on Windows also uses a `PowerShell` tool, with the same input as `Bash`. `activity.rs` ignores it today.
+- `tool_response` of both has `stdout`, `stderr` and `interrupted`. Large output adds `persistedOutputPath`. A background command returns at once, with `backgroundTaskId` and `backgroundOutputPath`; long commands are moved there too (`timedOutAfterMs`).
+- `description` is missing on about three of four `Bash` calls. `Stop` has `last_assistant_message` and `background_tasks`.
+- A log can reach 27 MB, so each log is read once, from an offset, for everything new here.
+
+### Phase 21: Proof of checks
+- **21.1 Check runs in core** (sonnet)
+  - Files: `crates/core/src/events.rs` (`HookKind`, `parse_hook`), `crates/core/src/session/launch.rs` (`AGENT_HOOK_EVENTS`, `agent_settings_json`), `crates/core/src/attention.rs` (`AttentionTracker::push`), `crates/core/src/activity.rs` (`step_of`, `ActivityTracker::push`), `crates/core/src/workspace.rs` (`WorkspaceConfig`), new `crates/core/src/shellcmd.rs`, `checks.rs`, `digest.rs`, `crates/cli/src/sessions.rs` (`SessionCmd`), `crates/hook/tests/{spool,real_claude}.rs`, `docs/FORMATS.md` ("Event log", "Agent settings file", "File activity", ".kiln/config.toml"), `docs/CLI.md`.
+  - Hook events: register `PostToolUseFailure` and `PermissionRequest`, both with matcher `*` (today's `ends_with("ToolUse")` misses them). New `HookKind::ToolFailed { tool, input, error, interrupted }` and `HookKind::PermissionAsk { tool, input }`. `kiln-hook` prints nothing for either, so Claude Code's own prompt is unchanged; check that in the real-Claude test.
+  - `ToolFailed` ends an open call in `attention.rs` as `PostTool` does. `PermissionAsk` changes nothing there: the wait, its sound and delivery still follow `Notification`. Phase 23 uses it.
+  - Activity: `PowerShell` becomes a `Command` like `Bash`.
+  - `shellcmd.rs`: splits a command into parts with the operator between them (quotes, escapes, line continuations, `2>&1`, heredoc bodies skipped), and gives each part's words past `VAR=value`, `sudo`, `time`, `timeout N`, `nohup`, `rtk`, `rtk proxy`, `env`. It looks one level into `bash -c`, `sh -c`, `powershell -Command`, `pwsh -c` and `cmd /c`. `scripts.rs` and `drift.rs` keep their own splitters: changing them would change candidate keys.
+  - Recognised, Workspace entries first ([ADR-0015](adr/0015-workspace-check-commands.md)):
+    - test: `cargo test`, `cargo nextest run`, `npm|pnpm|yarn test` and `run test*`, `vitest`, `jest` (also through `npx`, `pnpm exec`), `pytest`, `python -m pytest`, `go test`, `dotnet test`
+    - build: `cargo build`, `cargo check`, `npm|pnpm|yarn build` and `run build*`, `tsc`, `go build`, `dotnet build`
+    - lint: `cargo clippy`, `cargo fmt` with `--check`, `eslint`, `ruff check`, `go vet`, `npm|pnpm|yarn run lint*`
+    - `--help`, `--version`, `--list` and `--no-run` do not count as test runs.
+  - `CheckRun { started, ended, duration, command, kind, scope, outcome, counts, changed_after, subagent }`. `Outcome` is `Pass`, `Fail`, `Running`, `Stopped` or `Unseen` (it ran, the result was not seen).
+  - Pass or fail. The exit is the check's own only when nothing but `&&` follows it (`PostTool`), or when it is the only check in a command that failed (`ToolFailed`) and no pipe hides it.
+    - `Fail`: any printed failure, or its own exit is a failure, whatever the counts say (a later crate that does not compile).
+    - `Pass`: its own exit is a success; or the exit is not its own, printed counts have no failure, and the output has no error line of that tool.
+    - `Unseen`: everything else. So `cargo test | tail` without counts is never a pass, and in a failed chain a check without counts of its own has no result.
+  - Counts: cargo test (all `test result:` lines added up), nextest `Summary`, vitest, jest, pytest, dotnet test, and the shortened forms `rtk` prints. Take each format from a real run, kept as a small text fixture. Only printed numbers count; `go test` without `-v` has none. The total is passed plus failed; skipped is separate. A run of 0 tests is `Pass` with total 0, and is worded "0 tests ran".
+  - Output comes from `tool_response` or `error`, else the last 64 KiB of `persistedOutputPath`. A background run is `Running`; its `backgroundOutputPath` is looked at again until counts appear, then it is done. Without counts it becomes `Unseen` once a later `Stop` no longer lists its task in `background_tasks`, or the Session ends. A missing file is `Unseen`. Read only paths named in that Session's own log.
+  - Scope: `<repository folder>/<path argument>`; with `-p x` `<repository>: x`; with a name filter `<repository>: "<filter>"`; else `<repository>/*`. The folder comes from the hook's `cwd` and any `cd` before it in the same command.
+  - Out of date: `changed_after` is the number of files the Session, sub-agents included, edited in that repository since the run *started*, or 1 at least when it ran `git checkout`, `switch`, `pull`, `merge`, `rebase`, `reset`, `restore` or `stash` since. The result stays.
+  - `digest.rs`: `Digest { checks }`, `DigestTracker` (one read of the log, one offset, as `ActivityTracker::refresh`) and `DigestCache` for the Sessions that have not ended. `Pre` and `Post` are matched by `tool_use_id`, else by tool and input, as a hook of the user's may rewrite the command. Nothing is stored.
+  - `kiln session checks <id> [--json]`: newest first, and which `[[checks]]` entries were skipped.
+  - Tests: each tool's fixture for pass, fail and no counts; pipes, `|| true`, `;`, `&&` chains, heredocs that mention `cargo test`; background with and without counts; out of date by edit, sub-agent and checkout; a Workspace entry, a broken one; a failed call closes the open tool; old logs give the same activity as before.
+  - Done when: a real failing and a real passing `cargo test` in a Session both show in `kiln session checks`, and no fixture gives a pass that the output does not support.
+- **21.2 In the status bar, with a log** (sonnet)
+  - Files: `crates/app/src/ticker.rs` (`Place`, `place_label`, `render_place`, `render_usage`), `crates/app/src/terminal_area.rs` (`TickerState::update`, `PollJob::run`, `PollResult`, `apply_poll`), new `crates/app/src/checks_panel.rs`, new `crates/app/src/e2e/checks.rs`, `docs/UI.md` ("Status"), `docs/USER_GUIDE.md`.
+  - The 2 s poll refreshes the `DigestCache` off the UI thread; `TerminalArea::digests()` gives every Session's `Digest`. Later sub-phases add fields to `Digest` and need no change here.
+  - One button at the left of the bar, after the Ticket and Working Doc buttons, for the focused Claude Session: the latest **test** run, `745/745 pass (kiln/*)`, `3/745 failed (kiln/*)`, or `tests pass`, `tests failed`, `tests running`, `tests ran, result not seen`. Without a test run, the latest build or lint: `build pass (kiln/*)`.
+  - Without any run: `no test run seen`, muted, and only once the Session changed a file. Shells and Sessions that changed nothing show nothing. Never "untested".
+  - Out of date: the same text, muted, with ` · 3 files changed since`. Colour is on the icon only (check, cross, clock), always with the word: green for a current pass, red for a fail, muted for the rest. The icon crossfades and the button pulses once when a run ends.
+  - Narrow window: the scope goes first (before the reset times), then "files changed since"; the button itself goes after the usage figures and before the Ticket buttons.
+  - A click grows the log out of the button, as `usage_panel.rs` does: newest first, at most 50 rows of time, command (one line, full in the tooltip), scope, result, duration. Without a duration the cell is empty. A sub-agent's run says so. Esc, a second click or a click outside closes it. It, the usage table and the card panel are never open together.
+  - Tests: the label for each outcome, stale and narrow; rows; one panel at a time. e2e with the fake Claude: a run appears, an edit makes it out of date, the log opens and closes.
+  - Done when: the result shows within 3 s of the run ending, and a 900 px window has no overlap.
+
+### Phase 22: Warnings
+- **22.1 Destructive commands and collisions in core** (sonnet)
+  - Files: new `crates/core/src/warnings.rs`, `crates/core/src/digest.rs` (`Digest`, `DigestTracker`, `DigestCache`), `crates/cli/src/sessions.rs`, `docs/FORMATS.md` (new "Warnings", derived and not stored), `docs/CLI.md`.
+  - Destructive, by the words from `shellcmd.rs`, main agent and sub-agents alike:
+    - git, past `-C <dir>` and `-c`: `reset --hard`; `checkout` with `--`, `.`, `-f` or a path; `switch -f` and `--discard-changes`; `restore` unless only `--staged`; `clean` with `-f` and no `-n`; `stash` except `list` and `show`; `push` with `--force*`, `-f`, `--delete`, `--mirror` or a `+` refspec; `branch -d`, `-D` and `--delete`; `worktree remove --force`
+    - files: `rm` with a recursive flag; `Remove-Item` and its aliases with `-Recurse`; `rd /s`, `del /s`; `find -delete`
+    - databases: `DROP TABLE|DATABASE|SCHEMA` and `TRUNCATE` in the arguments or heredoc of `psql`, `mysql`, `sqlite3` or `sqlcmd`
+  - Not a warning: file removal where every target is inside a build or cache folder (`target`, `node_modules`, `dist`, `build`, `.next`, `__pycache__`) or the system's temp folder.
+  - `git checkout <word>` is a warning only when `<word>` is a file in the hook's `cwd`; else it is a branch.
+  - `Warning { id, ts, session, subagent, kind, command, state }`. `state` is `Asked` (no result yet), `Ran`, `Failed`, or `NotRun` (the turn ended without a result: denied). `NotRun` ones are left out of the list. The ID comes from the Session and the line's offset, so it is stable.
+  - Collisions, only between Sessions that have not ended:
+    - Same file: Session A edits a file that B edited earlier, and no commit holding that path is newer than B's edit (`git log -1 --format=%ct -- <path>`). One warning per pair and file, on both.
+    - Same checkout: A runs a destructive git command that changes the working tree, in a working tree B works in (B's hook folders, `folders::hook_folders`). One per command, on both. A linked worktree is its own working tree.
+    - Git is asked only once a pair is found, off the UI thread, 2 s limit; with no answer there is no warning.
+  - `Digest` gets `warnings`, and `touched`: each edited file with the other live Sessions that edited it.
+  - The words say it may have happened already: "Ran `git reset --hard`", "Asked to run ...", "Session 2 also changed src/a.rs and has not committed it". Core gives Session IDs; the app puts in the numbers, the CLI short IDs.
+  - `kiln session warnings <id> [--json]`.
+  - Tests: a table of commands that must and must not match (quotes, a commit message naming `git reset --hard`, `--dry-run`, wrappers, PowerShell); denied, failed and allowed; collisions with a commit in between, with an ended Session, across two worktrees, and three Sessions on one file.
+  - Done when: the table passes and the digest of a 27 MB log takes no longer than its `ActivityTracker` read plus 20%.
+- **22.2 Showing them** (sonnet)
+  - Files: `crates/app/src/activity_feed.rs` (`ActivityFeed`, `render`), `crates/app/src/session_bar.rs` (`Entry`, `entries`, `render_entry`), `crates/app/src/diff_sidebar.rs` (`render_row`), `crates/app/src/diff_poll.rs`, new `crates/app/src/e2e/warnings.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`.
+  - Activity feed: warnings of the focused Session are pinned above the steps, amber with a triangle icon, newest first, at most three and then "+n". Each has a "Seen" button of 28 px. While one is unseen the feed neither hides nor fades. The step itself stays in the list, marked.
+  - Seen is kept in memory, per warning ID. After a restart only warnings from the last hour start unseen.
+  - Session bar: an entry with unseen warnings has a small amber triangle; the tooltip says how many. It is separate from the red idle ring. A click goes to the terminal as today.
+  - Diff sidebar: a file another live Session also edited says "also Session 2" in muted text, from `Digest::touched`. The diff itself is not split.
+  - No sound, no notification and no card in the card log. Nothing blocks a command.
+  - User guide: a warning can come after the command ran; edits made by shell commands are not seen; git aliases and scripts are not looked into.
+  - Tests: pinned order and "+n", seen, no fade, bar mark, sidebar text. e2e with two fake Sessions on one file: both show it, each naming the other's number.
+  - Done when: a destructive command in a Session that is not in front is visible without opening it.
+
+### Phase 23: Live Session card
+P2.1 (usage per Ticket) adds to this card later; build this first.
+
+- **23.1 What the card says, in core** (sonnet)
+  - Files: new `crates/core/src/live.rs`, `crates/core/src/digest.rs`, `crates/cli/src/sessions.rs`, `docs/FORMATS.md` (new "Session card", derived and not stored), `docs/CLI.md`.
+  - `LiveCard`, with each part left out when it is not known:
+    - `asked`: the last main-agent `UserPromptSubmit`, at most 400 characters. Prompts Claude Code sends itself (the text is one `<...>` block) are skipped.
+    - `why`: the last three texts Claude wrote since that prompt, from the transcript. Text blocks only, never thinking, tool results or sub-agent lines. At most 600 characters each, cut at a word with `…`, otherwise as written.
+    - `doing`: the open tool call: its `description`, else `attention::tool_label`; sub-agents as "and n in sub-agents".
+    - `plan`: from `TodoWrite`, or `TaskCreate` and `TaskUpdate`: text and state per item. None of the local logs had these, so take the field names from a real run.
+    - `permission`: tool and the whole command or path of the last `PermissionAsk`, shown until a later event of that agent. Never shortened; the app scrolls it.
+    - `changed`: files with added and removed lines (`git::report::session_diff`) and "also Session n" (`Digest::touched`).
+    - `checks` (latest per kind) and `warnings`.
+    - `finished`: `last_assistant_message` of `Stop`. It takes the place of `why` and `doing` until the next prompt.
+    - `state`, start, end, Ticket, and `resumed_from` when the log has it.
+  - The transcript is read as `usage.rs` reads it: by offset, whole lines only, the first time from the last `result::TRANSCRIPT_TAIL` bytes. A line that does not parse is skipped. The path comes from the log.
+  - `changed` runs git, so it is asked for apart from the rest: only for a card on screen, at most every 5 s, one at a time. An ended Session's is read once.
+  - No model call: `live.rs` starts no process but git, and does not use `catchup::summary`. A test sets `summary_command` to a program that leaves a file and checks that it never ran.
+  - `kiln session card <id> [--json]`.
+  - Tests: each part from fixtures; missing and broken transcript; a prompt after a finish; a permission asked, answered and denied; an ended Session; limits on multi-byte text.
+  - Done when: the card of a real Session matches what its terminal shows, checked by hand once.
+- **23.2 The card in the panel** (sonnet)
+  - Files: `crates/app/src/cards_model.rs` (`PanelTarget`), `crates/app/src/cards_panel.rs` (`CardsPanel::{switch, render_tabs}`, `CardCmd`, `render`), new `crates/app/src/live_card.rs`, `crates/app/src/session_bar.rs` (`render_entry`), `crates/app/src/ticker.rs` (`Place`), `crates/app/src/terminal_area.rs`, new `crates/app/src/e2e/live_card.rs`, `crates/app/src/e2e/shots.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`, `GLOSSARY.md` ("Session card").
+  - A new view **Sessions** in the card panel, `PanelTarget::Sessions`: one card per agent Session, running ones first by number, then those that ended in the last 24 hours. One is open at a time; the others show number, Ticket, state and one line (permission, else doing, else finished).
+  - Order in an open card: number, Ticket and state; the permission asked, when there is one; warnings; asked; why and doing, or finished; plan; changed files; checks. Permission leads because it is what waits for the user. It is shown to be read; the answer is given in the terminal, one click away ("Go to terminal").
+  - Text is plain, except `finished`, which is Markdown as on result cards. Files open their diff tab, checks open nothing. Changed files and plan fold after five rows.
+  - Two ways in: a card button on a Claude Session's entry in the Session bar (28 px, quiet, always there), and a "Session" button in the status bar for the focused Claude Session. Both open the panel on that Session, from the element pressed; a second press closes it. A shell, and Claude typed by hand into a shell, have no log and so no button.
+  - It updates in place while open, at the poll's pace. New text is revealed with a mask and does not move what is being read: the list holds its order while a card has the focus. Closed, it costs nothing beyond the poll.
+  - Result cards stay as they are and get "Show Session", which opens this view on that Session. The live card itself is not in the card log and not in any count.
+  - Tests: list order, one open, header line, held order, both buttons, a shell has none. e2e with the fake Claude: asked, why, permission, finished. Screenshots of a working, a waiting and a finished card in both themes.
+  - Done when: with three Sessions working, each one's card says what it does and what it needs without opening its terminal, and CI is green.
+
+### Phase 24: Restore last Sessions
+Rules: [ADR-0017](adr/0017-restore-last-sessions.md). Independent of [ADR-0016](adr/0016-closing-the-window-keeps-sessions.md).
+
+- **24.1 The record and the plan, in core** (sonnet)
+  - Files: new `crates/core/src/restore.rs`, `crates/core/src/dirs.rs`, `crates/core/src/session/launch.rs` (`StartOptions`, `prepare_session_opts`), `crates/core/src/events.rs` (`KilnEvent::SessionStarted`, `parse_kiln`, `kiln_line`), `crates/core/src/usage.rs` (`UsageStore::{refresh_all, refresh_file}`), `crates/core/tests/sessions.rs`, `docs/FORMATS.md` (new "Restore file", "Event log").
+  - `restore.json`, `"version": 1`, atomic: `pid`, `saved_at`, and `windows`: each `main` or detached, with a tree of splits (`axis`, `ratio`) and panes (`tabs`, `active`). A tab is `{ "kind": "claude"|"shell", "cwd", "session", "binding" }`. Document, diff and File tabs stay in `ui.json`. No titles, commands or terminal text.
+  - At start, a file whose `pid` is not a living Kiln process and that has a terminal in it moves to `restore-last.json`, replacing the one there. That one is the offer. It stays until it is used, dismissed, or replaced by a later run that had terminals. A second Kiln process neither writes nor offers while the first lives.
+  - `Offer`: per item the kind, folder, Ticket, conversation, age, tokens and cache state, or why it cannot come back: folder gone, transcript gone, already open, agent is not Claude.
+  - The conversation is the last main-agent `session_id` in the Session's log, since `/clear` changes it; `SessionRecord::agent_session` keeps the first and does not change. It must be ASCII letters, digits and `-`, as it goes onto a command line.
+  - Tokens: `Tokens::input_all()` plus output of the transcript's last usage line. Cache: `idle::cache_minutes_left` on the statusline snapshot; without one, "expired" after an hour and "unknown" before.
+  - `plan(offer, chosen)`: the ordered steps to rebuild the tree from the chosen items only: `First`, `SplitOf { item, axis, ratio, before }`, `TabOf { item }`. Panes with nothing chosen vanish. Pure.
+  - `StartOptions::resume: Option<String>` adds `--resume <id>` for Claude; `--settings` and `--mcp-config` are passed as always, as Claude Code does not restore them. `resumed_from` goes into `session_started`. The Primer is written as for any Session.
+  - Usage: when two Sessions name one transcript it belongs to the newest Session ID, whatever order the map gives. Today it would flip at each poll.
+  - Tests: round trip, unknown version, broken file, living and dead `pid`, two processes, `/clear` in the log, each reason, plans for nested splits with items left out, the command line per shell (`session/typed.rs`), a shared transcript counted once and steadily.
+  - Done when: a saved tree of three windows gives the same tree back through `plan`.
+- **24.2 The offer** (sonnet)
+  - Files: `crates/app/src/terminal_area.rs` (`new`, `after_change`, `launch_session`, `open_session_tab`, `spawn_terminal`), `crates/app/src/app.rs`, new `crates/app/src/restore_bar.rs`, new `crates/app/src/e2e/restore.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`.
+  - Saving: after a layout change and when a shell's folder changes (`Header::folder`), at most once a second, off the UI thread, and at quit before `service.close_all()`.
+  - At start, when there is an offer: one line above the panes, revealed with a mask: "Last time: 3 Claude conversations, 2 shells", what it costs ("the next message in each re-reads about 410k tokens in all; the cache has expired"), then **Restore last Sessions**, "Choose…" and a close button. The button restores everything that can come back.
+  - "Choose…" grows the list out of the line: a check box per item with kind, folder, Ticket, age and tokens; shells say "new shell in this folder"; items that cannot come back are off, with the reason.
+  - It stays while the user opens other terminals, and goes when used or closed. Closing it drops the offer for good; the tooltip says so.
+  - Restoring runs the steps one after another, off the UI thread, with "Restoring 2 of 5". Windows and splits come back when the main window has no terminal yet; else everything opens as tabs in the focused pane. A step that fails is named in the notice and the rest go on, into the focused pane when their place is missing.
+  - Numbers are new, given in the saved order. The usual Claude start applies (typed into a shell), so the shell stays when Claude exits.
+  - Claude Code may ask "Resume this conversation?" itself. Kiln types nothing into it. Check that deliveries are not sent while it is open, as `SessionStart` counts as idle in `attention.rs`; if one can be, hold deliveries of a resumed Session until its first prompt.
+  - Comments and docs that say terminals are never restored are brought up to date (`TerminalArea::new`, `ui_state::is_remembered` stays as it is).
+  - Tests: the line's text, reasons, the list, dismissing. e2e: two splits with a shell and a fake Claude, restart, restore, same splits and folders, `--resume` with the right ID; nothing opens without a click.
+  - Done when: that passes on all three systems, and a real conversation comes back by hand on the dev PC (`MANUAL-CHECKS.md`, also after a kill of the process).
+
+### Phase 25: No comments in code, per repository
+- **25.1 The setting and the Primer** (haiku)
+  - Files: `crates/core/src/settings.rs` (`Settings`), `crates/core/src/validate.rs` (`validate_settings`), `crates/core/src/primer.rs` (`build_with`, `primer_with`), `crates/core/tests/primer.rs`, `docs/FORMATS.md` ("settings.toml", "Primer file").
+  - Stored in Kiln's `settings.toml`: `no_comment_repos`, a list of absolute folders, empty by default. Not a file in the repository: that would put Kiln's files into other people's code. So no ADR. A repository that wants the rule for everybody says so in its own `CLAUDE.md`.
+  - An entry is the main checkout (`RepoInfo::main_checkout`); linked worktrees of it are covered. At most 10; more is a validation error. A folder that is gone is not an error, and is left out of the Primer.
+  - The Primer gets a section only when an entry exists, whatever folder the Session starts in, as a Session can move between repositories. `primer_with` reads the setting through `Settings::load_from(dirs)`, as `result.rs` does, so `launch.rs` does not change. Text:
+
+    ```
+    ## Code comments
+    In these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: <paths>.
+    Still allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.
+    ```
+  - It counts towards `PRIMER_CAP`: its length comes off the cap as `ASKING`'s does, so the Ticket's body shrinks first.
+  - Tests: no entry gives a byte-identical Primer to before; one and ten entries; a missing folder; over the cap; the setting round trip.
+  - Done when: `kiln settings show` lists it and the Primer names the repositories.
+- **25.2 In Settings** (sonnet)
+  - Files: `crates/app/src/settings_view.rs` (`SettingsView`, `save`, `render`; pattern: `add_row`, `remove_row`, `change_workspace`), `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`.
+  - A section "No code comments": the list of repositories, each with Remove, and "Add repository…", which opens the system's folder dialog. A folder inside a repository or a worktree is stored as its main checkout; one outside git is refused with the reason at the row. The git call runs off the UI thread.
+  - One line under it: "Agents are told not to write code comments there. Nothing is removed from existing code. Applies to Sessions started from now on."
+  - Turning it on for the Kiln repository is the user's own setting, so it goes into `MANUAL-CHECKS.md` as one step and not into source.
+  - Tests: add, duplicate, worktree, outside git, remove, save.
+  - Done when: adding a repository and starting a Session puts the rule in its Primer.
+
+### Phase 26: Clean the comments out of Kiln's code
+**Blocked** until no other branch or worktree with unmerged work is open: it touches nearly every file. On 2026-12-23 many are open and nothing merges without the user's approval. Whoever starts it checks `git branch -a --no-merged main` and `git worktree list`, and the coordinator confirms. 26.2 starts after 26.1.
+
+Rules for both: no behaviour change; one commit per crate, build, nextest, clippy, fmt and doctests after each.
+
+- Goes: ordinary `//` and `/* */` comments, also trailing ones, tests included.
+- Stays: `///`, `//!`, `// SAFETY:`, reasons beside `#[allow]`, licence headers, anything a tool reads, and text inside strings.
+- A comment that gives a reason someone could undo by mistake (an OS bug, a race, a format quirk, an order that matters) is first moved: to a test name, the item's doc comment, an ADR or `docs/`. In doubt, move it. The commit body lists what was moved where.
+- `vendor/` and `spike/` are left alone. TOML, YAML and scripts are not in scope.
+- Proof: the token stream without ordinary comments is the same before and after, except doc comments that were added. Check with a throwaway script in the scratch folder, not with a new dependency.
+
+- **26.1 `core`, `cli`, `hook`** (sonnet): about 540 comment lines (481, 39, 22) on 2026-12-23, plus about 20 trailing ones.
+- **26.2 `app`, and the rule** (sonnet): about 405 lines. Then `CLAUDE.md` gets the rule under "Workflow", in the words of 25.1.
+- Done when: `grep -rnE '^\s*//([^/!]|$)' crates --include='*.rs'` lists only what stays, and CI is green on all three systems.
 
 ## Later
-Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.
+Keep agents running after the window closes ([ADR-0016](adr/0016-closing-the-window-keeps-sessions.md)), and the rest of [next-round.md](next-round.md), Parts 2 and 3. Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

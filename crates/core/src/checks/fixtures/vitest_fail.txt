@@ -1,0 +1,33 @@
+ RUN  v3.2.7 /w/js
+
+ ❯ v/a.test.js (3 tests | 1 failed | 1 skipped) 9ms
+   ✓ a 1ms
+   × b 7ms
+     → expected '1' to be undefined
+   ↓ c
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  v/a.test.js > b
+AssertionError: expected '1' to be undefined
+
+- Expected: 
+undefined
+
++ Received: 
+"1"
+
+ ❯ v/a.test.js:3:40
+      1| import {test,expect} from "vitest";
+      2| test("a",()=>{});
+      3| test("b",()=>{expect(process.env.FAIL).toBeUndefined()});
+       |                                        ^
+      4| test.skip("c",()=>{});
+      5| 
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 1 passed | 1 skipped (3)
+   Start at  05:32:28
+   Duration  591ms (transform 21ms, setup 0ms, collect 22ms, tests 9ms, environment 0ms, prepare 149ms)

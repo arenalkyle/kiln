@@ -18,7 +18,9 @@ use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::git::report::{SessionDiff, session_diff, ticket_diff};
 use kiln_core::git::{self, snapshot};
 use kiln_core::index::Index;
+use kiln_core::live::{ChangedCache, ChangedFile, changed_files};
 use kiln_core::session::{Binding, StartOptions, prepare_session_opts};
+use kiln_core::warnings::Touched;
 use time::OffsetDateTime;
 
 fn env_pairs() -> &'static Vec<(OsString, OsString)> {
@@ -297,6 +299,25 @@ fn session_start_and_end_snapshots_give_a_diff_and_refs_are_pruned() {
     assert_eq!((d.added(), d.removed()), (3, 0));
     let patch = d.patch("a.txt").unwrap().unwrap();
     assert!(patch.contains("+five"), "{patch}");
+    let touched = [Touched {
+        path: format!("{}/a.txt", ended.cwd.replace('\\', "/")),
+        others: vec!["other".into()],
+    }];
+    let files = changed_files(&index, &ended, &touched).unwrap();
+    assert_eq!(
+        files[0],
+        ChangedFile {
+            path: "a.txt".into(),
+            added: Some(2),
+            removed: Some(0),
+            others: vec!["other".into()],
+        }
+    );
+    assert!(files[1].others.is_empty());
+    let mut cache = ChangedCache::default();
+    let now = std::time::Instant::now();
+    assert_eq!(cache.files(&index, &ended, &touched, now), files);
+    assert!(!cache.is_due(&id, true, now + Duration::from_secs(60)));
     assert!(d.patch("nothing.txt").unwrap().is_none());
     assert_eq!(snapshot::list_refs(&common).unwrap().len(), 2);
     // Ending again changes nothing (one end snapshot per Session).

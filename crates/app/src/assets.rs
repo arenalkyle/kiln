@@ -41,6 +41,12 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "icons/triangle-alert.svg",
+        icon!(
+            r#"<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+        ),
+    ),
+    (
         "icons/globe.svg",
         icon!(
             r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#
@@ -95,6 +101,15 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
+    // The check button's cross and clock.
+    (
+        "icons/close.svg",
+        icon!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
+    ),
+    (
+        "icons/clock.svg",
+        icon!(r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#),
+    ),
     ("icons/minus.svg", icon!(r#"<path d="M5 12h14"/>"#)),
     (
         "icons/chevron-right.svg",
@@ -165,6 +180,7 @@ mod tests {
     fn every_icon_kiln_draws_is_embedded() {
         for icon in [
             IconName::Check,
+            IconName::Close,
             IconName::Minus,
             IconName::ChevronRight,
             IconName::ChevronDown,
@@ -177,7 +193,7 @@ mod tests {
             let path = icon.path();
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
-        for path in ["file", "diff", "book-open", "globe"] {
+        for path in ["file", "diff", "book-open", "globe", "clock"] {
             let path = format!("icons/{path}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }

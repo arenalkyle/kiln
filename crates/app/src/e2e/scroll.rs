@@ -116,6 +116,10 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
     } else {
         "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
+    // Typed before the prompt, the line would be echoed twice.
+    if cfg!(unix) {
+        h.wait_for("the prompt", |_| t.with_model(|m| m.has_line_anywhere("$")));
+    }
     t.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
         t.with_model(|m| m.has_line_anywhere("done:"))
@@ -207,9 +211,10 @@ fn shift_wheel_scrolls_kiln_while_the_program_reads_the_mouse() {
     let mut h = Harness::new("scroll-shift");
     h.open_workspace();
     let (view, t) = open(&mut h, None);
-    t.write(b"1..200 | % { \"row $_\" }\r");
+    // The shell then waits for input, so no late line lands under the scrolled view.
+    t.write(b"1..200 | % { \"row $_\" }; $null = Read-Host done\r");
     h.wait_for("200 lines", |_| {
-        t.with_model(|m| m.has_line_anywhere("row 200"))
+        t.with_model(|m| m.has_line_anywhere("done:"))
     });
     t.with_model(|m| m.feed(b"\x1b[?1000h\x1b[?1006h"));
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());

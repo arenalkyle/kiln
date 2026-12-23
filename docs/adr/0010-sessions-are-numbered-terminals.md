@@ -2,7 +2,7 @@
 
 A Session is any numbered terminal in Kiln, running Claude or a plain shell. A Ticket is an optional link, not a requirement. The rest of what a Session shows (number, folder, branch, repositories worked in) follows the terminal. Decisions and their sources: [`UI-OVERHAUL.md`](../UI-OVERHAUL.md).
 
-Removed:
+Removed (the "no layout restore" part is replaced by [ADR-0017](0017-restore-last-sessions.md)):
 
 - **Kiln's worktree feature**: the "Use worktree" option, the worktree core code, `kiln worktree`, the `worktrees_dir` setting and the shared-checkout card. A worktree the user or their agent makes is an ordinary repository path: snapshots and diffs work in it.
 - **Saved layouts and layout restore.** Terminals and split arrangement are never restored after Kiln quits. Open document and diff tabs are still remembered.

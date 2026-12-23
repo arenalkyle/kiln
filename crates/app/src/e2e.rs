@@ -32,13 +32,17 @@ use crate::app::{AppView, ScreenKind};
 
 mod bar;
 mod cards;
+mod checks;
 mod clipboard;
+mod no_comments;
 mod notify;
+mod restore;
 mod scroll;
 mod sessions;
 mod shots;
 mod status_bar;
 mod todo;
+mod warnings;
 
 /// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
 /// tests ran.

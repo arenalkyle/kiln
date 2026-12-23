@@ -1,0 +1,6 @@
+PASS (1) FAIL (1) skipped (1)
+
+1. b
+   Error: expect(received).toBeUndefined()
+   
+   Received: "1"

@@ -2,7 +2,8 @@
 //! the left: the focused terminal's folder, branch and Working Doc; chips for the Sessions that
 //! need you, open cards and Tickets awaiting you ([`crate::ticker_model`]); and usage
 //! ([`crate::status_bar_model`]), in groups with a rule between them. A click on the tokens or
-//! models grows the usage table ([`crate::usage_panel`]). A chip grows the card panel out of itself; a chip with
+//! models grows the usage table ([`crate::usage_panel`]). After the terminal's buttons, the check
+//! button says how the Session's last test run went and grows its log ([`crate::checks_panel`]). A chip grows the card panel out of itself; a chip with
 //! something new pulses. The bar is there while the window has a terminal or anything to say.
 //! The chips scroll horizontally when they overflow (wheel, trackpad, drag), never on their own;
 //! when the bar is narrow the least important parts drop.
@@ -18,14 +19,15 @@ use gpui::{
     deferred, div, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme, Sizable as _};
+use gpui_component::{ActiveTheme, IconNamed, Sizable as _};
 use kiln_core::session::Binding;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
-use crate::motion::{grow, pulse, rubber_band, settle};
+use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
+use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::status_bar_model::{
     self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, fit, level,
 };
@@ -51,6 +53,12 @@ const METER_HEIGHT: f32 = 6.0;
 const BOX_HEIGHT: f32 = 22.0;
 /// Room the chips keep when the rest of the bar would push them out; past it they scroll.
 const CHIPS_KEEP: f32 = 200.0;
+/// The check button goes after the usage figures and before the Ticket buttons.
+const CHECKS_PRIORITY: u8 = 150;
+/// Its scope goes first, then the changed count: both before the reset times.
+const SCOPE_PRIORITY: u8 = RESET_PRIORITY - 2;
+const CHANGED_PRIORITY: u8 = RESET_PRIORITY - 1;
+const ICON_WIDTH: f32 = 16.0;
 
 struct Drag {
     start_x: f32,
@@ -105,6 +113,8 @@ pub struct Ticker {
     usage: Entity<UsagePanel>,
     /// The part of the bar that last opened the usage table: it hangs from there.
     opener: &'static str,
+    checks: Entity<ChecksPanel>,
+    run_ends: RunEnds,
 }
 
 /// The parts of the bar that open the usage table.
@@ -112,6 +122,8 @@ const TOKENS: &str = "usage-tokens";
 const MODELS: &str = "usage-models";
 /// The key of the usage section in `bounds`.
 const USAGE: &str = "usage";
+/// The check button, which opens its log.
+const CHECKS: &str = "checks";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
@@ -168,7 +180,18 @@ impl Ticker {
         });
         let usage = cx.new(|cx| UsagePanel::new(area.clone(), window, on_opener, cx));
         cx.observe(&usage, |_, _, cx| cx.notify()).detach();
+        let openers = bounds.clone();
+        let on_button = Box::new(move |at| {
+            openers
+                .borrow()
+                .get(CHECKS)
+                .is_some_and(|b| b.contains(&at))
+        });
+        let checks = cx.new(|cx| ChecksPanel::new(area.clone(), window, on_button, cx));
+        cx.observe(&checks, |_, _, cx| cx.notify()).detach();
         Self {
+            checks,
+            run_ends: RunEnds::default(),
             usage,
             opener: TOKENS,
             area,
@@ -204,6 +227,12 @@ impl Ticker {
     #[cfg(test)]
     pub fn usage_panel(&self) -> &Entity<UsagePanel> {
         &self.usage
+    }
+
+    /// The check log of this window.
+    #[cfg(test)]
+    pub fn checks_panel(&self) -> &Entity<ChecksPanel> {
+        &self.checks
     }
 
     /// Where a part of the bar was last painted.
@@ -254,6 +283,13 @@ impl Ticker {
             .and_then(|f| f.session.as_ref())
             .and_then(|(session, ..)| report.statuses.get(session));
         status_bar_model::segments(report, status, OffsetDateTime::now_utc())
+    }
+
+    /// The check button's parts now, for the focused Claude Session of this window.
+    pub fn check_label(&self, cx: &gpui::App) -> Option<checks_panel::Label> {
+        let focused = self.focused(cx).filter(|f| f.claude)?;
+        let (session, ..) = focused.session?;
+        checks_panel::label(self.area.read(cx).digests().get(&session)?)
     }
 
     /// The items the strip shows now.
@@ -615,6 +651,11 @@ impl Ticker {
                     .tab_index(0)
                     .focus_visible(|d| d.border_color(theme.ring))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.checks.update(cx, |p, pcx| {
+                            if p.is_open() {
+                                p.dismiss(window, pcx);
+                            }
+                        });
                         if !this.usage.read(cx).is_open() {
                             this.opener = key;
                         }
@@ -626,6 +667,81 @@ impl Ticker {
             );
         }
         out
+    }
+}
+
+impl Ticker {
+    /// The check button of `session`, with the parts of its label there is room for.
+    fn render_checks(
+        &self,
+        label: &checks_panel::Label,
+        session: String,
+        scope: bool,
+        changed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let open = self.checks.read(cx).is_open();
+        let full = SharedString::from(label.text(true, true));
+        let hover = theme.border;
+        let pulses = self.pulses.count(&format!("{CHECKS}:{session}"));
+        let icon = IconSwap::new(
+            SharedString::from(format!("checks-icon-{session}")),
+            SharedIcon(label.mark.icon()),
+        )
+        .color(label.mark.color(&theme));
+        div()
+            .id(CHECKS)
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(full.clone())
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .h(HIT_TARGET)
+            .px(space::SM)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(if open {
+                theme.primary
+            } else {
+                gpui::transparent_black()
+            })
+            .whitespace_nowrap()
+            .text_size(text::SMALL)
+            .when(label.muted, |d| d.text_color(theme.muted_foreground))
+            .cursor_pointer()
+            .hover(move |d| d.bg(hover))
+            .tab_index(0)
+            .focus_visible(|d| d.border_color(theme.ring))
+            .tooltip(move |window, cx| {
+                gpui_component::tooltip::Tooltip::new(full.clone()).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.usage.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                let session = session.clone();
+                this.checks
+                    .update(cx, |p, pcx| p.toggle(session, window, pcx));
+            }))
+            .child(icon)
+            .child(label.text(scope, changed))
+            .child(measure(&self.bounds, CHECKS.into()))
+            .children(pulse("checks-pulse", pulses, theme.primary))
+            .into_any_element()
+    }
+}
+
+/// An icon by its asset path.
+struct SharedIcon(SharedString);
+
+impl IconNamed for SharedIcon {
+    fn path(self) -> SharedString {
+        self.0
     }
 }
 
@@ -647,8 +763,16 @@ impl Render for Ticker {
                 self.pulses.fire(chip);
             }
         }
+        for session in self.run_ends.update(self.area.read(cx).digests()) {
+            self.pulses.fire(format!("{CHECKS}:{session}"));
+        }
         let items = self.items(cx);
         let focused = self.focused(cx);
+        let check = self.check_label(cx).zip(
+            focused
+                .as_ref()
+                .and_then(|f| Some(f.session.as_ref()?.0.clone())),
+        );
         let segments = self.segments(cx);
         let has_terminal = {
             let area = self.area.read(cx);
@@ -657,7 +781,8 @@ impl Render for Ticker {
                 .is_some_and(|l| l.terminal_ids().into_iter().any(|t| area.view(t).is_some()))
         };
         let open = self.usage.read(cx).is_open();
-        if !has_terminal && items.is_empty() && segments.is_empty() && !open {
+        let log_open = self.checks.read(cx).is_open();
+        if !has_terminal && items.is_empty() && segments.is_empty() && !open && !log_open {
             return div().into_any_element();
         }
         let theme = cx.theme().clone();
@@ -730,6 +855,19 @@ impl Render for Ticker {
                 let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
                 (RESET_PRIORITY, width + space::XS.as_f32())
             }))
+            .chain(check.iter().flat_map(|(label, _)| {
+                let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t));
+                let stale = label
+                    .changed
+                    .as_ref()
+                    .map_or(0.0, |_| text_width(checks_panel::STALE_SHORT));
+                let button = text_width(&label.result) + stale + ICON_WIDTH + 3.0 * gap;
+                [
+                    (CHECKS_PRIORITY, button),
+                    (SCOPE_PRIORITY, part(&label.scope) + space::XS.as_f32()),
+                    (CHANGED_PRIORITY, (part(&label.changed) - stale).max(0.0)),
+                ]
+            }))
             .collect();
         let mut groups: Vec<Group> = segments.iter().map(|s| s.key.group()).collect();
         groups.dedup();
@@ -743,7 +881,8 @@ impl Render for Ticker {
             .map_or(f32::MAX, |b| b.size.width.as_f32());
         let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
         let (place_shown, shown) = shown.split_at(places.len());
-        let (segment_shown, reset_shown) = shown.split_at(segments.len());
+        let (segment_shown, shown) = shown.split_at(segments.len());
+        let (reset_shown, check_shown) = shown.split_at(segments.len());
 
         let cluster = || {
             div()
@@ -753,7 +892,7 @@ impl Render for Ticker {
                 .gap(space::SM)
                 .px(space::SM)
         };
-        let left: Vec<AnyElement> = match &focused {
+        let mut left: Vec<AnyElement> = match &focused {
             Some(f) => places
                 .into_iter()
                 .zip(place_shown)
@@ -762,6 +901,12 @@ impl Render for Ticker {
                 .collect(),
             None => Vec::new(),
         };
+        // Where the log hangs, from the last paint.
+        let log_left = self.anchor_of(CHECKS, CHECKS_WIDTH);
+        self.bounds.borrow_mut().remove(CHECKS);
+        if let (Some((label, session)), [true, scope, changed]) = (check, check_shown) {
+            left.push(self.render_checks(&label, session, *scope, *changed, cx));
+        }
         let right: Vec<(&Segment, bool)> = segments
             .iter()
             .zip(segment_shown.iter().zip(reset_shown))
@@ -780,6 +925,22 @@ impl Render for Ticker {
             let place = match left_of {
                 Some(x) => place.left(px(x)),
                 None => place.right(space::SM),
+            };
+            deferred(place.child(wipe))
+        });
+        let log = grow(
+            "checks-grow",
+            log_open,
+            true,
+            self.checks.clone(),
+            window,
+            cx,
+        )
+        .map(|wipe| {
+            let place = div().absolute().bottom_full();
+            let place = match log_left {
+                Some(x) => place.left(px(x)),
+                None => place.left(space::SM),
             };
             deferred(place.child(wipe))
         });
@@ -833,6 +994,7 @@ impl Render for Ticker {
             .w_full()
             .child(strip)
             .children(table)
+            .children(log)
             .into_any_element()
     }
 }

@@ -54,6 +54,7 @@ fn catchup_reads_and_marks_viewed_only_when_asked() {
             agent: "claude".into(),
             branch: None,
             pid: None,
+            resumed_from: None,
         },
         KilnEvent::TerminalExited { code: Some(3) },
     ] {

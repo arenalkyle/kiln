@@ -1,0 +1,8 @@
+ RUN  v3.2.7 /w/js
+
+ ✓ v/a.test.js (3 tests | 1 skipped) 3ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed | 1 skipped (3)
+   Start at  05:32:24
+   Duration  1.22s (transform 25ms, setup 0ms, collect 23ms, tests 3ms, environment 0ms, prepare 880ms)

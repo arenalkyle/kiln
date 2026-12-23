@@ -4,14 +4,15 @@
 //! Building the text is a pure function; [`primer_for`] gathers the inputs from the Workspace.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::dirs::Dirs;
 use crate::error::Result;
 use crate::index::Index;
 use crate::session::{Binding, SessionId};
-use crate::settings::write_atomic;
+use crate::settings::{Settings, write_atomic};
 use crate::ticket::{State, Ticket};
+use crate::validate::MAX_NO_COMMENT_REPOS;
 use crate::workspace::Workspace;
 
 /// Upper bound on the Primer, in bytes.
@@ -175,7 +176,7 @@ pub fn build_primer(
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
 ) -> String {
-    build_with(binding, ticket, scripts, true)
+    build_with(binding, ticket, scripts, true, &[])
 }
 
 /// Every Primer ends with this (ADR-0014); the rest is cut to leave room for it.
@@ -188,26 +189,73 @@ const ASKING: &str = r#"
 - `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
 "#;
 
+/// Most bytes the Code comments section may take; folders past it are counted, not listed.
+const COMMENTS_BUDGET: usize = 1024;
+
+const COMMENTS_HEAD: &str = "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: ";
+const COMMENTS_TAIL: &str = ".\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n";
+const COMMENTS_FIXED: usize = COMMENTS_HEAD.len() + COMMENTS_TAIL.len();
+
+/// The no-code-comments section; empty when no repository is listed, so the Primer is unchanged.
+fn comments_section(repos: &[PathBuf]) -> String {
+    if repos.is_empty() {
+        return String::new();
+    }
+    let (mut listed, omitted) = listed_repos(repos, COMMENTS_FIXED);
+    if omitted > 0 {
+        listed.push_str(&format!(", and {omitted} more"));
+    }
+    format!("{COMMENTS_HEAD}{listed}{COMMENTS_TAIL}")
+}
+
+/// How many of `repos` the Primer only counts, because their paths do not fit its section.
+pub fn comment_repos_left_out(repos: &[PathBuf]) -> usize {
+    listed_repos(repos, COMMENTS_FIXED).1
+}
+
+/// The folder list that fits beside `fixed` bytes of text, and how many folders did not.
+fn listed_repos(repos: &[PathBuf], fixed: usize) -> (String, usize) {
+    const MORE_RESERVE: usize = 24; // room for ", and NN more"
+    let mut listed = String::new();
+    let mut omitted = 0usize;
+    for p in repos {
+        let path = p.display().to_string();
+        let sep = if listed.is_empty() { "" } else { ", " };
+        let fits = fixed + listed.len() + sep.len() + path.len() + MORE_RESERVE <= COMMENTS_BUDGET;
+        if listed.is_empty() || fits {
+            listed.push_str(sep);
+            listed.push_str(&path);
+        } else {
+            omitted += 1;
+        }
+    }
+    (listed, omitted)
+}
+
 fn build_with(
     binding: &Binding,
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
     tickets: bool,
+    repos: &[PathBuf],
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
-    let cap = PRIMER_CAP - ASKING.len();
+    let comments = comments_section(repos);
+    let cap = PRIMER_CAP
+        .saturating_sub(ASKING.len())
+        .saturating_sub(comments.len());
     for (body, listed) in steps {
         let (text, _) = render(binding, ticket, scripts, body, listed, tickets);
         if text.len() <= cap {
-            return text + ASKING;
+            return text + &comments + ASKING;
         }
         last = text;
     }
     let target = binding.id().unwrap_or("<id>");
     let note = format!("\n\n(truncated; run `kiln show {target}` for the rest)\n");
     let keep = cut_bytes(&last, cap.saturating_sub(note.len()));
-    format!("{}{note}{ASKING}", keep.trim_end())
+    format!("{}{note}{comments}{ASKING}", keep.trim_end())
 }
 
 /// One `- name: description (machine: x)` list line.
@@ -343,7 +391,22 @@ fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) ->
         _ => None,
     };
     let scripts = read_scripts(ws);
-    Ok(build_with(binding, ticket.as_ref(), &scripts, tickets))
+    // Read per Session, whatever folder it starts in; gone folders are left out.
+    // A settings file that does not parse must not cost the Session its Primer.
+    let repos: Vec<PathBuf> = Settings::load_from(dirs)
+        .unwrap_or_default()
+        .no_comment_repos
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .take(MAX_NO_COMMENT_REPOS)
+        .collect();
+    Ok(build_with(
+        binding,
+        ticket.as_ref(),
+        &scripts,
+        tickets,
+        &repos,
+    ))
 }
 
 /// Where the hook looks for a Session's Primer.
@@ -396,7 +459,7 @@ mod tests {
 
     #[test]
     fn with_tickets_off_a_scratch_primer_does_not_mention_them() {
-        let text = build_with(&Binding::Scratch, None, &[], false);
+        let text = build_with(&Binding::Scratch, None, &[], false, &[]);
         assert!(
             !text.contains("Ticket") && !text.contains("kiln create"),
             "{text}"
@@ -522,5 +585,26 @@ mod tests {
             frontmatter_value("---\nname: x\n---\ndescription: late", "description"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod comments_budget_tests {
+    use super::*;
+
+    #[test]
+    fn long_folder_lists_stay_within_the_cap() {
+        let long: Vec<PathBuf> = (0..10)
+            .map(|i| PathBuf::from(format!("C:/{}{i}", "p".repeat(250))))
+            .collect();
+        let text = build_with(&Binding::Scratch, None, &[], false, &long);
+        assert!(text.len() <= PRIMER_CAP, "{}", text.len());
+        assert!(text.contains("## Code comments"));
+        assert!(text.contains("and "), "{text}");
+        assert!(text.contains("## Asking the user"));
+        let left_out = comment_repos_left_out(&long);
+        assert!(text.contains(&format!("and {left_out} more")), "{text}");
+        assert_eq!(comment_repos_left_out(&long[..1]), 0);
+        assert_eq!(comment_repos_left_out(&[]), 0);
     }
 }

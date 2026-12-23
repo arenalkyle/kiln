@@ -22,17 +22,21 @@ use gpui::{
     Subscription, Task, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use gpui_component::{Root, TitleBar};
+use kiln_core::activity::context_for;
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
 use kiln_core::cards::DECISION_META;
 use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::{Endpoint, PageWatch};
+use kiln_core::checks::CheckEntry;
+use kiln_core::digest::{Digest, DigestCache};
 use kiln_core::drift::answer_card;
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
 use kiln_core::recovery;
+use kiln_core::restore::RestoreStore;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -46,6 +50,7 @@ use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
+use kiln_core::warnings::Warning;
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
@@ -63,7 +68,11 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
+use restoring::Restoring;
+
+mod restoring;
 
 /// Where a dragged tab would land: a zone of one pane of one window.
 pub type DropTarget = (WindowId, PaneId, DropZone);
@@ -411,6 +420,10 @@ pub struct TerminalArea {
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    /// What each live Session's log says beyond its activity, as of the last poll.
+    digests: HashMap<String, Digest>,
+    /// Warnings the user has marked "Seen".
+    seen_warnings: Seen,
     /// Shared with the poll thread, which reads the logs and transcripts.
     ticker: Arc<Mutex<TickerState>>,
     /// Accepted findings and why the pending ones are not sent yet (9.2).
@@ -435,6 +448,8 @@ pub struct TerminalArea {
     pane_bounds: PaneBounds,
     /// Where the tab being dragged would land.
     drop_preview: Option<DropTarget>,
+    /// What is saved for the next run, and the last run's offer.
+    restore: Restoring,
     _quit: Subscription,
 }
 
@@ -466,6 +481,7 @@ fn recent_cards(store: &CardStore, key: &str) -> kiln_core::Result<Vec<Card>> {
 #[derive(Default)]
 struct TickerState {
     attention: AttentionCache,
+    digests: DigestCache,
     /// Loaded from `usage.json` by the first poll.
     usage: Option<UsageStore>,
     unsaved: bool,
@@ -508,6 +524,29 @@ impl TickerState {
         (states, store.report(now))
     }
 
+    /// The digest of each of `sessions` (ID and repository root) from its event log.
+    fn digests(
+        &mut self,
+        dirs: &Dirs,
+        sessions: &[(String, String)],
+        entries: &[CheckEntry],
+    ) -> HashMap<String, Digest> {
+        self.digests
+            .retain(|id| sessions.iter().any(|(s, _)| s == id));
+        let log = |id: &str| dirs.events_dir().join(format!("{id}.jsonl"));
+        // A collision shows only against cached Sessions, so all are read before any digest.
+        for (id, root) in sessions {
+            let _ = self.digests.refreshed(id, &log(id), root, entries);
+        }
+        sessions
+            .iter()
+            .filter_map(|(id, root)| {
+                let tracker = self.digests.refreshed(id, &log(id), root, entries).ok()?;
+                Some((id.clone(), tracker.digest()))
+            })
+            .collect()
+    }
+
     fn save(&mut self, dirs: &Dirs) {
         if let (true, Some(store)) = (self.unsaved, &self.usage) {
             let _ = store.save(&dirs.usage_file());
@@ -539,6 +578,7 @@ struct PollResult {
     titles: HashMap<String, String>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
 }
 
@@ -590,7 +630,13 @@ impl PollJob {
                 titles.insert(title_key(id), title);
             }
         }
+        let roots: Vec<(String, String)> = running
+            .iter()
+            .map(|s| (s.id.clone(), context_for(&index, s).root))
+            .collect();
+        let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
         Some(PollResult {
+            digests,
             cards,
             sessions,
             tickets_changed,
@@ -610,7 +656,7 @@ const DETACHED_SIZE: (f32, f32) = (800.0, 520.0);
 
 impl TerminalArea {
     /// Creates the hub and reopens the remembered document, diff and File tabs. No terminal is
-    /// started (15.2).
+    /// started: the last run's are only offered (ADR-0017).
     /// Call [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
     pub fn new(
         dirs: &Dirs,
@@ -635,6 +681,7 @@ impl TerminalArea {
             this.card_writes.drain(QUIT_LIMIT);
             this.save_tabs();
             this.save_usage();
+            this.restore_quit();
             this.service.close_all();
             std::future::ready(())
         });
@@ -671,6 +718,8 @@ impl TerminalArea {
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
+            digests: HashMap::new(),
+            seen_warnings: Seen::new(OffsetDateTime::now_utc()),
             ticker: Arc::default(),
             polled: false,
             deliveries: Vec::new(),
@@ -686,9 +735,10 @@ impl TerminalArea {
             recent: Vec::new(),
             pane_bounds: Rc::default(),
             drop_preview: None,
+            restore: Restoring::new(RestoreStore::new(dirs)),
             _quit: quit,
         };
-        // Terminals and splits are never restored; only documents, diffs and files come back.
+        // Only documents, diffs and files come back by themselves; terminals wait for a click.
         let tickets = this.tickets_enabled();
         let (open, held) = restorable_tabs(load_open_tabs(&this.dirs), tickets);
         this.held_tabs = held;
@@ -697,6 +747,7 @@ impl TerminalArea {
                 this.windows.add_tab(MAIN_WINDOW, Tab { terminal, spec });
             }
         }
+        this.restore_start(cx);
         this.start_polling(cx);
         this.start_headers(cx);
         this
@@ -725,6 +776,7 @@ impl TerminalArea {
                                 }
                             }
                             a.headers = headers;
+                            a.restore_changed(acx);
                             acx.notify();
                         }
                     });
@@ -812,6 +864,7 @@ impl TerminalArea {
         self.cards = cards;
         if result.sessions != self.sessions {
             self.sessions = result.sessions;
+            self.restore_changed(cx);
             cx.emit(AreaEvent::SessionsChanged);
         }
         if result.tickets_changed {
@@ -842,6 +895,8 @@ impl TerminalArea {
                 changed = true;
             }
         }
+        changed |= result.digests != self.digests;
+        self.digests = result.digests;
         self.deliveries = result.deliveries;
         changed |= self.pump_deliveries(None);
         if changed {
@@ -1082,6 +1137,45 @@ impl TerminalArea {
             .into_iter()
             .find(|(_, t)| *t == terminal)
             .map(|(n, _)| (n, terminal))
+    }
+
+    /// The live Session of this process in terminal `id`.
+    pub fn session_in(&self, id: TerminalId) -> Option<&SessionRecord> {
+        let own = std::process::id();
+        self.sessions.iter().rev().find(|s| {
+            s.terminal == Some(id.0)
+                && s.pid.is_none_or(|p| p == own)
+                && s.state != SessionState::Ended
+        })
+    }
+
+    /// What follows "Session " for `session`: its terminal's number, else its short ID.
+    pub fn session_name(&self, session: &str) -> String {
+        self.sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| self.numbers.get(TerminalId(s.terminal?)))
+            .map_or_else(|| session.chars().take(8).collect(), |n| n.to_string())
+    }
+
+    /// The warnings of `session` not marked "Seen", newest first.
+    pub fn unseen_warnings(&self, session: &str) -> Vec<&Warning> {
+        self.digests.get(session).map_or_else(Vec::new, |d| {
+            d.warnings
+                .iter()
+                .filter(|w| self.seen_warnings.unseen(w))
+                .collect()
+        })
+    }
+
+    pub fn mark_warning_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.seen_warnings.mark(id);
+        cx.notify();
+    }
+
+    /// Every live Session's digest, as of the last poll.
+    pub fn digests(&self) -> &HashMap<String, Digest> {
+        &self.digests
     }
 
     /// Writes `usage.json` when it has unsaved changes.
@@ -1883,6 +1977,8 @@ impl TerminalArea {
 
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.restore.agents.remove(&id);
+        self.restore.background.remove(&id);
         self.notifications.forget(id);
         self.idle.forget(id);
         self.numbers.remove(id);
@@ -1914,6 +2010,7 @@ impl TerminalArea {
     /// Persists the open tabs, syncs OS windows, focuses the active terminal and repaints.
     fn after_change(&mut self, cx: &mut Context<Self>) {
         self.save_tabs();
+        self.restore_changed(cx);
         self.sync_windows(cx);
         self.sync_browser_panels(cx);
         self.focus_active(cx);
@@ -2281,6 +2378,7 @@ impl TerminalArea {
             file: None,
         };
         self.numbers.assign(terminal);
+        self.restore.background.insert(terminal);
         let window = self.windows.focused();
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.numbers.remove(terminal);
@@ -2422,6 +2520,22 @@ impl TerminalArea {
         cx: &mut Context<Self>,
     ) -> Result<TerminalId, String> {
         let window = self.open_window_or_main(window);
+        let (terminal, spec) = self.spawn_session(prepared, cx)?;
+        if !self.windows.add_tab(window, Tab { terminal, spec }) {
+            self.forget_terminal(terminal);
+            return Err("could not add the tab".into());
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+        Ok(terminal)
+    }
+
+    /// The terminal of a Session, not yet in any window.
+    fn spawn_session(
+        &mut self,
+        prepared: &PreparedSession,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalId, TabSpec), String> {
         let terminal = self.spawn_spec(prepared.spawn.clone(), cx)?;
         let spec = TabSpec {
             title: prepared.title.clone(),
@@ -2432,11 +2546,11 @@ impl TerminalArea {
             diff: None,
             file: None,
         };
-        if !self.windows.add_tab(window, Tab { terminal, spec }) {
-            self.forget_terminal(terminal);
-            return Err("could not add the tab".into());
-        }
         self.session_labels.insert(terminal, prepared.title.clone());
+        self.restore.agents.insert(
+            terminal,
+            (prepared.id.to_string(), prepared.binding.clone()),
+        );
         if let Some(handle) = self.service.get(terminal) {
             prepared.attached(&handle);
         }
@@ -2451,9 +2565,7 @@ impl TerminalArea {
             };
             self.browsers.insert(terminal, link);
         }
-        self.windows.set_focused(window);
-        self.after_change(cx);
-        Ok(terminal)
+        Ok((terminal, spec))
     }
 
     /// Splits the focused pane with a new shell, started like any other: in the focused
@@ -2624,6 +2736,7 @@ impl TerminalArea {
         if let Some(l) = self.windows.layout_mut(window) {
             l.set_ratio(path, ratio);
         }
+        self.restore_changed(cx);
         cx.notify();
     }
 

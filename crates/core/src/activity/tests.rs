@@ -401,3 +401,16 @@ fn an_aliased_session_folder_still_normalises_against_the_git_root() {
             .is_empty()
     );
 }
+
+#[test]
+fn powershell_is_a_command_and_a_failed_call_adds_no_second_step() {
+    let input = r#"{"command":"cargo test"}"#;
+    let failed = format!(
+        r#"{{"cwd":"/repo","hook_event_name":"PostToolUseFailure","tool_name":"PowerShell","tool_input":{input},"error":"Exit code 1"}}"#
+    );
+    let t = track(&unix(), &[(1, pre("PowerShell", input)), (2, failed)]);
+    assert_eq!(t.entries().len(), 1);
+    assert_eq!(t.entries()[0].kind, ActivityKind::Command);
+    assert_eq!(t.entries()[0].count, 1);
+    assert!(t.pending.is_empty());
+}

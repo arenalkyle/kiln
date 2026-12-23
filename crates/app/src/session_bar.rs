@@ -22,6 +22,7 @@ use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
+use crate::warnings_model;
 
 const WIDTH: f32 = 176.0;
 
@@ -55,6 +56,17 @@ impl Numbers {
             self.last += 1;
             self.last
         })
+    }
+
+    /// Hands the numbers these terminals hold out again, lowest first, in the order given.
+    pub fn reorder(&mut self, terminals: &[TerminalId]) {
+        let mut numbers: Vec<u32> = terminals.iter().filter_map(|t| self.get(*t)).collect();
+        numbers.sort_unstable();
+        let held = terminals
+            .iter()
+            .filter(|t| self.by_terminal.contains_key(t));
+        let order: Vec<TerminalId> = held.copied().collect();
+        self.by_terminal.extend(order.into_iter().zip(numbers));
     }
 
     pub fn remove(&mut self, terminal: TerminalId) {
@@ -181,6 +193,8 @@ struct Entry {
     tip: SharedString,
     /// `Some(open)` while the Session's browser has a page.
     browser: Option<bool>,
+    /// The Session's unseen warnings.
+    warnings: usize,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -443,6 +457,12 @@ impl SessionBar {
                     }
                     _ => (title.clone(), title),
                 };
+                let warnings = area
+                    .session_in(terminal)
+                    .map_or(0, |s| area.unseen_warnings(&s.id).len());
+                if warnings > 0 {
+                    tip = format!("{tip} \u{b7} {}", warnings_model::count_tip(warnings));
+                }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
@@ -458,6 +478,7 @@ impl SessionBar {
                     browser: area
                         .has_browser(terminal)
                         .then(|| area.browser_panel(terminal).is_some()),
+                    warnings,
                 })
             })
             .collect()
@@ -476,6 +497,7 @@ impl SessionBar {
             label,
             tip,
             browser,
+            warnings,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -509,6 +531,11 @@ impl SessionBar {
         let accessible: SharedString = match mark {
             Mark::Terminal(kind) => entry_name(kind, number).into(),
             _ => label.clone(),
+        };
+        let accessible: SharedString = if warnings > 0 {
+            format!("{accessible}, {}", warnings_model::count_tip(warnings)).into()
+        } else {
+            accessible
         };
         let row = div()
             .id(group.clone())
@@ -577,6 +604,14 @@ impl SessionBar {
                     .font_family(theme.mono_font_family.clone())
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(n.to_string())
+            }))
+            .children((warnings > 0).then(|| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/triangle-alert.svg")
+                        .xsmall()
+                        .text_color(theme.warning),
+                )
             }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))

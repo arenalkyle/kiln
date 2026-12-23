@@ -36,6 +36,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
 
+## Restore offer
+
+One line above the panes of the main window, revealed with a mask, when the last run left terminals: what there was, what the next message in each Claude conversation re-reads and whether the cache has expired, then **Restore last Sessions**, **Choose…** and a close button, whose tooltip says the offer does not come back. **Choose…** grows the list out of the line: a check box per terminal; one that cannot come back is off and says why, and the button reads **Restore selected**. While it runs the line says "Restoring 2 of 5". Nothing is started without a click.
+
 ## Todo panel
 
 Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
@@ -52,7 +56,13 @@ Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown
 
 The status bar is the one bar of a window: the focused Session's Ticket and Working Doc buttons at the left (folder and branch left it on 2026-12-23 for the line above each terminal), attention chips, usage at the right. Meters are green, amber from 75% and red from 90%. Usage is in groups, a thin rule between those that show anything (2026-12-23): the 5-hour and 7-day limits, each in a bordered box with its label, meter, percentage and reset time; the spend limit in the same box, cost today and the Session's cost; today's tokens (`in`, `out`, `eff`, the share of input read from the cache); the models used today by short name, at most three and then "+n", the focused Session's in bold; then context, cache time and lines. In a narrow window the parts drop in this order: lines, Session cost, models, reset times, tokens, cost today, cache, spend, 7d, context, 5h; a box loses its reset time first and is otherwise whole or gone (`app/src/status_bar_model.rs`). The chips scroll.
 
-A click on the tokens or the models grows the usage table out of the bar (`app/src/usage_panel.rs`): for today, the 5-hour window and 7 days, a row per model and then per Session with its models, with columns in, out, cache read, efficiency and cost (about). Claude Code reports a Session's cost only as one total, so it stands beside the Session's name. Esc, a second click or a click outside closes it; it and the card panel are never both open.
+A click on the tokens or the models grows the usage table out of the bar (`app/src/usage_panel.rs`): for today, the 5-hour window and 7 days, a row per model and then per Session with its models, with columns in, out, cache read, efficiency and cost (about). Claude Code reports a Session's cost only as one total, so it stands beside the Session's name. Esc, a second click or a click outside closes it; it, the check log and the card panel are never open together.
+
+After the Ticket and Working Doc buttons, a focused Claude Session has one check button (`app/src/checks_panel.rs`) for its latest test run, or without one its latest build or lint: `745/745 pass (kiln/*)`, `3/745 failed (kiln/*)`, `tests pass`, `tests failed`, `tests running`, `tests ran, result not seen`, `build pass (kiln/*)`. "Pass" is only written when the result was seen. Without any run it reads `no test run seen`, muted, once the Session changed a file; otherwise there is no button. A run that files changed after keeps its words, muted, with ` · 3 files changed since`. Colour is on the icon only, always with the words: a green check for a current pass, a red cross for a fail, a muted clock for the rest. The icon crossfades and the button pulses once when a run ends. In a narrow window the scope goes first, then the changed count shortens to ` · stale` (both before the reset times); the button itself goes after the usage figures and before the Ticket buttons. A click grows the log out of the button: newest first, at most 50 rows of time, command (in full in its tooltip), scope, result and duration.
+
+## Warnings
+
+Amber with a triangle icon, always with words (`app/src/warnings_model.rs`). The activity feed pins the focused Session's unseen warnings above the steps, newest first, at most three and then "+n", each with a 28 px "Seen" button, and neither hides nor fades while one is unseen; the step stays in the list, marked. A Session bar entry with unseen warnings has a small amber triangle and says how many in its tooltip, apart from the red idle ring. A file in the diff sidebar that another live Session also edited says "also Session 2" in muted text. No sound, notification or card, and nothing blocks a command.
 
 ## Decision cards
 

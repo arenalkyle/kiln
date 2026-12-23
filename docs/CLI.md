@@ -25,6 +25,9 @@
 | `session list [--json]` | This Workspace's Sessions, newest first. |
 | `session show <session> [--json]` | One Session with a summary of its events. |
 | `session events <session> [--json]` | Every event of a Session, in log order. |
+| `session checks <session> [--json]` | The test, build and lint runs the Session ran, newest first, and which `[[checks]]` entries were skipped (`docs/FORMATS.md`, "Proof of checks"). |
+| `session warnings <session> [--json]` | Destructive commands the Session ran or asked to run, and files or a checkout it shares with other live Sessions, newest first (`docs/FORMATS.md`, "Warnings"). |
+| `session card <session> [--json]` | What the live card of the Session says: the last prompt, why, the open call, plan, permission, changed files, checks, warnings or the final message (`docs/FORMATS.md`, "Session card"). Unknown parts are left out. |
 | `session result <session> [--json]` | The agent's final message of a Session (what a result card shows): the last main-agent `Stop` payload's `last_assistant_message`, else the transcript's last assistant text. Exit 1 when there is none. |
 | `session attach <session> [--json]` | Appends that message and a facts line to the Session's Ticket's Working Doc as `## Result: Session <short id> (<date time>)` (to `results.md` beside an HTML or URL Working Doc; see `docs/FORMATS.md`, "Working Doc"). Needs an ended, non-Scratch Session. Resolves the Session's open result card with `attach`. Attaching twice writes once. |
 | `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default off). |
@@ -188,7 +191,59 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
  "subagent": false, "tool": "Bash | null", "summary": "Bash cargo test", "raw": {}}
 ```
 
-`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `tool_failed`, `permission_ask`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+
+`session checks --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "checks": [{
+    "started_at": "2026-12-23T10:00:00Z", "ended_at": "... | null", "duration_ms": 926,
+    "command": "cargo test", "kind": "test | build | lint", "scope": "kiln/*",
+    "outcome": "pass | fail | running | stopped | unseen",
+    "counts": {"passed": 745, "failed": 0, "skipped": 1, "total": 745},
+    "changed_after": 0, "subagent": false
+  }],
+  "skipped_entries": ["[[checks]] entry 2: no `match`"]
+}
+```
+
+`duration_ms` and `counts` can be `null`.
+
+`session warnings --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "warnings": [{
+    "id": "01a297f1437c943970f2:5120:0", "at": "2026-12-23T10:00:00Z",
+    "kind": "git | files | database | same_file | same_checkout",
+    "state": "asked | ran | failed",
+    "command": "git reset --hard", "other_session": null, "path": null,
+    "subagent": false, "text": "Ran `git reset --hard`"
+  }]
+}
+```
+
+`other_session` is set for the two collisions, `path` for `same_file`, whose `command` is empty.
+
+`session card --json` prints, each part present only when known (`session`, `state` and `started_at` always):
+
+```json
+{
+  "session": "01a297f1437c943970f2", "state": "starting | working | waiting | idle | ended",
+  "started_at": "2026-12-23T10:00:00Z", "ended_at": "…", "ticket": "kiln-1", "resumed_from": "…",
+  "asked": "…", "why": ["…"], "doing": { "text": "Run the tests", "subagent_calls": 0 },
+  "plan": [{ "text": "…", "state": "pending | in_progress | done" }],
+  "permission": { "tool": "Bash", "text": "rm -rf out", "subagent": false },
+  "finished": "…",
+  "changed": [{ "path": "src/a.rs", "added": 3, "removed": 1, "also_sessions": [] }],
+  "checks": [], "warnings": []
+}
+```
+
+`checks` and `warnings` items are as in `session checks` and `session warnings`. `added` and `removed` are `null` for a binary file.
 
 ## Git
 

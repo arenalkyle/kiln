@@ -26,6 +26,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
 | `sound_idle` | boolean | `true` | With the idle alert. |
 | `sound_finished` | boolean | `false` | When Claude finishes a turn. |
+| `no_comment_repos` | array of strings | `[]` (absent) | Absolute folders of main checkouts where Claude writes no code comments; linked worktrees are covered. Up to 10 (more is a validation error); absolute paths only. Folders that are gone are left out of the Primer. Written only when non-empty. Files without the key read as empty. |
 
 On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
 
@@ -54,6 +55,17 @@ todo.md         Your todo list (Todo list, below); made on the first add
 | --- | --- | --- | --- |
 | `prefix` | string | given to `init` (default from Settings `id_prefix`) | Same rule as `id_prefix`. |
 | `format_version` | integer | `1` | Versions other than 1 are refused. |
+| `checks` | array of tables | none | The Workspace's own check commands, below. |
+
+`[[checks]]` ([ADR-0015](adr/0015-workspace-check-commands.md)) names commands to read as checks, tried before the built-in ones:
+
+```toml
+[[checks]]
+match = "just ci"
+kind = "test"
+```
+
+`match` is the first words of a command, compared word by word after wrappers (`sudo`, `rtk`, `VAR=value`) are taken off; `kind` is `test`, `build` or `lint`. Kiln only reads the key and never runs anything in it. An entry that does not parse is skipped and named by `kiln session checks`.
 
 Unknown keys are preserved by the loader.
 
@@ -247,7 +259,7 @@ Hook line, written by `kiln-hook` (one `write` of one whole line):
 - `ts`: RFC 3339 UTC with milliseconds. `session`: the `KILN_SESSION` ID.
 - `payload`: the Claude Code hook JSON, verbatim apart from whitespace outside strings (so the line stays one line). If stdin is not a JSON object (it must start with `{`, end with `}`, balance brackets and close its strings) it is stored as a JSON string. A payload of 4 MiB or more is replaced by `{"kiln_truncated":true,"bytes":N}`. Empty stdin writes nothing.
 - Without `KILN_SESSION` or `KILN_DATA_DIR`, or with an unsafe session ID, the hook does nothing. Failures to write are swallowed (best effort: one line in `<data>/hook-errors.log`).
-- Event type comes from `hook_event_name`: `SessionStart`, `UserPromptSubmit` (`prompt`), `PreToolUse` (`tool_name`, `tool_input`), `PostToolUse` (also `tool_response`, summarised to 200 characters), `Notification` (`message`, and `notification_type` when present, e.g. `permission_prompt`, `idle_prompt`), `Stop`, `SubagentStop`, `SessionEnd` (`reason`); anything else is an unknown event, kept raw. An event is tagged sub-agent when the type is `SubagentStop` or the payload has a non-null `agent_id`, `subagent_id` or `parent_tool_use_id`, or `is_sidechain: true`.
+- Event type comes from `hook_event_name`: `SessionStart`, `UserPromptSubmit` (`prompt`), `PreToolUse` (`tool_name`, `tool_input`), `PostToolUse` (also `tool_response`, summarised to 200 characters), `PostToolUseFailure` (`tool_name`, `tool_input`, `error`, `is_interrupt`), `PermissionRequest` (`tool_name`, `tool_input`), `Notification` (`message`, and `notification_type` when present, e.g. `permission_prompt`, `idle_prompt`), `Stop`, `SubagentStop`, `SessionEnd` (`reason`); anything else is an unknown event, kept raw. An event is tagged sub-agent when the type is `SubagentStop` or the payload has a non-null `agent_id`, `subagent_id` or `parent_tool_use_id`, or `is_sidechain: true`.
 
 Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload`:
 
@@ -255,7 +267,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 {"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix","pid":4242}}
 ```
 
-- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored.
+- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored. `resumed_from` (optional, absent for a new conversation; older versions ignore it) is the agent conversation ID the Session was started with `--resume` on ([ADR-0017](adr/0017-restore-last-sessions.md)); the resumed Session is a new one.
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
@@ -267,7 +279,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 
 ### Agent settings file
 
-When Kiln starts a Session whose agent command is `claude` (program name `claude`, any extension), it adds `--settings <local app data>/agent/claude-settings.json` and does not touch the user's own Claude settings. The file registers `kiln-hook` (absolute path of the binary next to the running Kiln executable, forward slashes) for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd`; the two tool events carry `"matcher": "*"`:
+When Kiln starts a Session whose agent command is `claude` (program name `claude`, any extension), it adds `--settings <local app data>/agent/claude-settings.json` and does not touch the user's own Claude settings. The file registers `kiln-hook` (absolute path of the binary next to the running Kiln executable, forward slashes) for `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `SubagentStop` and `SessionEnd`; `PreToolUse`, `PostToolUse`, `PostToolUseFailure` and `PermissionRequest` carry `"matcher": "*"`. `kiln-hook` prints nothing for the last two of those, so Claude Code's own prompt is unchanged:
 
 ```json
 {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}],"Stop":[{"hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}]}}
@@ -277,7 +289,7 @@ It is rewritten (atomically) only when its content changes. Other agent commands
 
 ### Primer file
 
-Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description> (machine: <tag>)` per `scripts/*.md` (from its frontmatter; the section is omitted when the folder is empty) and the paths of the Scripts and the `kiln-scripts` skill; `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
+Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description> (machine: <tag>)` per `scripts/*.md` (from its frontmatter; the section is omitted when the folder is empty) and the paths of the Scripts and the `kiln-scripts` skill; `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). `## Code comments` (only when `no_comment_repos` names an existing folder, for any Session) lists those folders, after the Scripts and before `## How to use Kiln`; it counts towards the cap like that section. Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
 
 At `SessionStart` (matched by `"hook_event_name":"SessionStart"` in the payload) `kiln-hook`, after spooling the event, prints one line to stdout, the Claude Code shape for added context, and exits 0 as always:
 
@@ -326,11 +338,57 @@ Each `PreToolUse` or `PostToolUse` line of a known tool gives one entry `{ts, la
 | `Edit`, `MultiEdit`, `NotebookEdit` | `edited` | `file_path` (`notebook_path` for notebooks) |
 | `Write` | `edited`, or `created` | `created` when the `PostToolUse` `tool_response.type` is `create`, or when the Session's diff adds the file |
 | `Glob`, `Grep` | `searched` | no `path`; `detail` is the pattern, with ` in <folder>` when the call named one |
-| `Bash` | `command` | no `path`; `detail` is the command with whitespace collapsed, cut to 80 characters. Commands are not parsed for files. |
+| `Bash`, `PowerShell` | `command` | no `path`; `detail` is the command with whitespace collapsed, cut to 80 characters. Commands are not parsed for files. |
 
-Other tools are ignored. A `Pre` and the `Post` of the same call (same tool and input) are one entry; a call that never got its `Post` (denied, or still running) still shows. After the diff is known, edits to a file the diff deletes become `deleted`. Consecutive identical steps (same kind, path, detail, tool and sub-agent flag) are merged into one entry with a `count`. Entries from a sub-agent have `subagent: true`.
+Other tools are ignored. A `Pre` and the `Post` or `PostToolUseFailure` of the same call (same tool and input) are one entry; a call that never got its `Post` (denied, or still running) still shows. After the diff is known, edits to a file the diff deletes become `deleted`. Consecutive identical steps (same kind, path, detail, tool and sub-agent flag) are merged into one entry with a `count`. Entries from a sub-agent have `subagent: true`.
 
 Paths use `/`. They are relative to the repository root of the Session's start snapshot (its folder outside git); relative paths from the agent are taken from the Session's `cwd`; `.` and `..` are resolved; a path outside the root stays absolute. Windows drive paths match case-insensitively, and `\` and `/` are equivalent.
+
+## Proof of checks
+
+Which tests, builds and lints a Session ran, and what they showed. Derived from the event log (read once, from a byte offset) and never stored.
+
+- A call of `Bash` or `PowerShell` is split into its commands; wrappers (`VAR=value`, `sudo`, `time`, `timeout N`, `nohup`, `env`, `rtk`, `rtk proxy`) are skipped and `bash -c`, `sh -c`, `powershell -Command`, `pwsh -c` and `cmd /c` are read one level deep. Heredoc bodies are ignored.
+- Test: `cargo test`, `cargo nextest run`, `npm|pnpm|yarn test` and `run test*`, `vitest`, `jest` (also through `npx`, `pnpm exec`), `pytest`, `python -m pytest`, `go test`, `dotnet test`. Build: `cargo build`, `cargo check`, `npm|pnpm|yarn build` and `run build*`, `tsc`, `go build`, `dotnet build`. Lint: `cargo clippy`, `cargo fmt --check`, `eslint`, `ruff check`, `go vet`, `npm|pnpm|yarn run lint*`. `--help`, `--version`, `--list` and `--no-run` are not runs, nor are options that only list, configure or compile (`pytest --collect-only`/`--co`, `go test -c`, `jest --showConfig`/`--clearCache`, `dotnet test --list-tests`). `[[checks]]` come first.
+- Outcome: `pass`, `fail`, `running`, `stopped`, `unseen` (it ran, the result was not seen).
+- The exit is the check's own when the call succeeded and only `&&` follows the check (and no `||` precedes it), or when the call failed with an `Exit code`, the check is the only one in it and it is the last command (not piped or in the background). `ruff check --exit-zero` never passes by its exit.
+- `fail`: a failure printed by the tool, a failed count, or its own exit. `pass`: its own exit; or printed counts without a failure, when the output has no error line and was not sent to a file, the background or a filter that can hide a failure (only `tail`, `cat`, `tee`, `Out-String`, `Select-Object -Last` and a `grep` for the result lines are trusted; with `2>&1`, `cargo test` output through `grep` must also keep `error` lines). Everything else is `unseen`; in particular `cargo test | head` never passes.
+- Counts are read from the printed lines of cargo test (all `test result:` lines added up), nextest, vitest, jest, pytest, dotnet test and their `rtk` forms. `go test` prints none. Checks in one call that print the same format get no counts.
+- Output comes from `tool_response` or `error`; with `persistedOutputPath`, from the last 64 KiB of that file, and counts that arrive line by line are then not used.
+- A background command is `running` until its output file ends in `[exited with code N]`, prints a failure or a final summary (nextest, vitest, jest, pytest). Once a `Stop` no longer lists its task, or the Session ends, without that line, a partial count is not a pass. `TaskStop` gives `stopped`; a missing file `unseen`. Only paths named in the Session's own log are read.
+- A call with a permission prompt and no result was refused and is dropped; any other call left without a result at the end of a turn is `unseen`.
+- Scope: `<repository folder>/*`, with a subfolder when the command ran in one (`<repository>/<folder>/*`), `<repository>/<path>`, `<repository>: <package>` or `<repository>: "<filter>"`.
+- `changed_after`: files the Session, sub-agents included, edited in that repository since the run started; at least 1 after `git checkout`, `switch`, `pull`, `merge`, `rebase`, `reset`, `restore` or `stash`.
+
+## Warnings
+
+Derived from the event logs with the same read as "Proof of checks", and never stored. They are advisory: nothing is blocked, and a warning can come after the command ran.
+
+- Destructive commands, main agent and sub-agents alike, split as for checks (heredoc bodies are read only for databases):
+  - `git`, past `-C` and `-c`: `reset --hard`; `checkout` with `--`, `.`, `-f` or a path (a single word is a path only when it is a file in the command's folder); `switch -f`/`--discard-changes`; `restore` unless only `--staged`; `clean -f` without `-n`; `stash` except `list` and `show`; `push` with `--force*`, `-f`, `--delete`, `--mirror` or a `+` refspec, without `--dry-run`; `branch -d`, `-D`, `--delete`; `worktree remove --force`.
+  - Files: `rm` with a recursive flag, `Remove-Item` and its aliases with `-Recurse` (not with `-WhatIf`), `rd /s`, `del /s`, `find -delete`. Not when every target is inside `target`, `node_modules`, `dist`, `build`, `.next`, `__pycache__` or the system's temporary folder.
+  - Databases: `DROP TABLE|DATABASE|SCHEMA` or `TRUNCATE` in the arguments or heredoc of `psql`, `mysql`, `sqlite3`, `sqlcmd`.
+- State: `asked` (no result yet), `ran`, `failed`, or `not_run` (the turn ended without a result, so it was refused; not listed). A Session cut off mid-command keeps `asked`, unless it was waiting for permission.
+- Collisions, only between Sessions that have not ended:
+  - `same_file`: both edited the file (`Edit`, `MultiEdit`, `Write`, `NotebookEdit`) and `git log -1 --format=%ct -- <path>` shows no commit as new as the earlier of their latest edits. Outside git, or without an answer in 2 s, there is none. Listed on both.
+  - `same_checkout`: one ran a destructive git command that changes a working tree the other had worked in by then. A linked worktree is its own tree. Listed on both.
+- The ID is made of the Session and where the log line starts (plus the other Session for a collision).
+- Not seen: edits made by shell commands, git aliases, and what scripts do.
+
+## Session card
+
+What the live card of a Session says. Derived from the event log (the same read as "Proof of checks") and from the transcript the log names, never stored, and without a model call. Each part is left out when it is not known.
+
+- `asked`: the last main-agent `UserPromptSubmit`, at most 400 characters. A prompt that is one `<name>…</name>` block is Claude Code's own and is skipped.
+- `why`: the last three text blocks Claude wrote since that prompt, from the transcript, at most 600 characters each, cut at a word with `…`. No thinking, tool calls or sub-agent lines. The transcript is read by offset, whole lines only, the first time from its last 1 MiB.
+- `doing`: the main agent's latest open call (its `description`, else tool and target) and the number of open calls in sub-agents.
+- `plan`: the main agent's `TodoWrite` `todos` (`content`, `status`), or `TaskCreate` (`tool_input.subject`, `tool_response.task.id`) and `TaskUpdate` (`taskId`, `status`, `subject`; `deleted` removes). States `pending`, `in_progress`, `done` (`completed`).
+- `permission`: tool and whole command or path of the last `PermissionRequest`, never shortened, until a later event of that agent (`Notification` does not count, except `idle_prompt`), a new prompt or the end.
+- `finished`: `last_assistant_message` of the main agent's `Stop`. It takes the place of `why` and `doing` until the next prompt.
+- `changed`: files with added and removed lines from the Session's git snapshots, and the other live Sessions that edited them. Read only for a card on screen: at most every 5 s while running, once after the end.
+- `checks` (the latest of each kind) and `warnings`, as above.
+- `state`: `starting`, `working`, `waiting` (a permission is shown), `idle` (the turn is over) or `ended`; start, end, Ticket, and `resumed_from`.
+- Without a prompt of the user's there is no `why`. A main-agent call that was interrupted ends the turn. `/clear` and `/resume` drop `asked`, `why`, `plan` and `finished`.
 
 ## Script candidates
 
@@ -562,9 +620,36 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 - `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp.
 - `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
+## Restore file
+
+`<local app data>/restore.json` (`KILN_DATA_DIR` overrides the data folder) records the open terminals for "Restore last Sessions" ([ADR-0017](adr/0017-restore-last-sessions.md)). Written atomically (temp file, then rename). It holds no titles, commands, prompts or terminal text; document, diff and File tabs are in `ui.json`.
+
+```json
+{
+  "version": 1,
+  "pid": 4242,
+  "saved_at": "2026-12-23T10:00:00Z",
+  "windows": [
+    { "kind": "main", "tree": { "split": { "axis": "row", "ratio": 0.5,
+      "first": { "pane": { "active": 0, "tabs": [
+        { "kind": "claude", "cwd": "/work/repo", "session": "01a297f1437c943970f2", "binding": { "kind": "ticket", "id": "kiln-12" } } ] } },
+      "second": { "pane": { "active": 0, "tabs": [ { "kind": "shell", "cwd": "/work" } ] } } } } }
+  ]
+}
+```
+
+- `pid`: the Kiln process that wrote it. While it runs (a process of the same program), another Kiln neither writes the file nor offers anything. `restore.lock` beside it is held while the owner is checked and the file written.
+- `windows`: the main window first; `kind` is `main` or `detached`. A window without terminals is left out.
+- `tree`: `split` (`axis` `row` or `column`, `ratio` the share of `first`, `first`, `second`) or `pane` (`tabs`, `active`).
+- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`).
+- A file whose `pid` is not a living Kiln and that has a terminal in it is moved to `restore-last.json`, replacing the one there, at start (and before the first write of a process that outlived the owner). `restore-last.json` has the same format and is the offer: it stays until it is used, dismissed, or replaced by a later run that had terminals.
+- A file with another `version`, or one that does not parse, offers nothing and is replaced.
+
+The offer reads, per Claude tab, the Session's event log: the conversation is the last main-agent `session_id` (only ASCII letters, digits and `-`), its transcript the `transcript_path` sent with it. A resumed Session without a hook event yet has its `resumed_from` as the conversation, and the transcript another Session's log names for it.
+
 ## Usage file
 
-`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
+`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads; one named by several Sessions, after a resume, counts once, for the newest Session ID), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
 
 ```json
 {

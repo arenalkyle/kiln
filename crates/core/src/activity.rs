@@ -3,7 +3,7 @@
 //! and nothing here is stored. A [`ActivityTracker`] keeps a byte offset into the append-only log,
 //! so a refresh only parses the new lines.
 //!
-//! Bash commands are not parsed for files: they are recorded as [`ActivityKind::Command`] with
+//! Shell commands (`Bash`, `PowerShell`) are not parsed for files: they are recorded as [`ActivityKind::Command`] with
 //! their first 80 characters.
 
 use std::collections::HashMap;
@@ -178,7 +178,7 @@ fn clean(p: &str) -> String {
 
 /// `path` made relative to `root` (both cleaned, forward slashes); `None` when outside.
 /// Windows drive paths compare case-insensitively.
-fn relative_to(path: &str, root: &str) -> Option<String> {
+pub(crate) fn relative_to(path: &str, root: &str) -> Option<String> {
     let insensitive = drive_of(root).is_some();
     let eq = |a: &str, b: &str| {
         if insensitive {
@@ -265,7 +265,7 @@ fn step_of(tool: &str, input: &Value, ctx: &PathCtx) -> Option<Step> {
                 detail: Some(detail),
             })
         }
-        "Bash" => {
+        "Bash" | "PowerShell" => {
             let command = str_field(input, &["command"])?;
             Some(Step {
                 kind: ActivityKind::Command,
@@ -363,6 +363,14 @@ impl ActivityTracker {
                 };
                 if created && let Some(e) = self.entries.get_mut(index) {
                     e.kind = ActivityKind::Created;
+                }
+            }
+            HookKind::ToolFailed { tool, input, .. } => {
+                let Some(step) = step_of(tool, input, &self.ctx) else {
+                    return;
+                };
+                if let Some(i) = self.pending.iter().rposition(|(k, _)| *k == step.key) {
+                    self.pending.remove(i);
                 }
             }
             _ => {}

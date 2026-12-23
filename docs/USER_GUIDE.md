@@ -40,6 +40,18 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. Its statusline setting goes through Kiln too, to read the usage Claude Code reports; your own statusline command still runs and looks as before. When a Session seems to work on a different Ticket, a Decision card asks you.
 
+### Restore last Sessions
+
+When you start Kiln after a run that had terminals, a line above the panes offers to bring them back. Nothing starts until you press **Restore last Sessions**.
+
+- Claude conversations come back with `claude --resume`, in the same folder and with the same Ticket, as new Sessions. The line says about how many tokens the next message in each re-reads and whether the prompt cache has expired.
+- Shells are new shells in the same folder. Their output, history and running programs are not kept, and no command is run again.
+- **Choose…** lists every terminal with a check box. One that cannot come back says why: the folder or transcript is gone, it is already open, or the agent is not Claude.
+- Windows and splits come back when the main window has no terminal yet; else everything opens as tabs.
+- What could not be restored stays on offer. If what the line said has changed by the time you click (for example the cache expired), nothing starts and you are asked to look again.
+- Closing the line drops the offer for good.
+- If Claude Code asks how to resume, answer it yourself. Kiln sends a resumed conversation nothing (answers, findings, pastes) until your first message in it.
+
 ## Notifications
 
 Kiln shows a desktop notification when a Claude Session you are not looking at (no Kiln window active, or another pane or tab focused) needs you: a permission prompt, a question, an error, a new Decision card, or a finished turn. It names the Session's number and folder, never your prompt or files. Each change is reported once. Settings has two switches: all notifications, and finished turns.
@@ -54,6 +66,7 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 ## Cards, diffs, review
 
 - The status bar along the bottom of the window has a chip for what needs you, open decisions and info cards, and Tickets awaiting you. Click a chip and its panel unfolds from it.
+- For the focused Claude Session the status bar also says how its last test run went (without one, its last build or lint), and how many files changed since. It only says "pass" when Kiln saw the result; a run it could not read says "result not seen". "no test run seen" means the Session changed a file and Kiln saw no run. Click it for every run Kiln saw; Esc closes the list. `kiln session checks <id>` prints the same.
 - On the right it shows usage in groups: the 5-hour and 7-day limits, each in a box with a meter and the time until reset (amber from 75%, red from 90%); the spend limit, today's estimated cost and the focused Claude Session's cost; today's tokens in and out and the share of input read from the cache (`eff`); the models used today, the focused Session's in bold; then its context used, the time left on its prompt cache, and lines added and removed. Only what Claude Code reports is shown. In a narrow window the least important parts drop.
 - Click the tokens or the models for a table of tokens, cache efficiency and estimated cost per model and per Session, for today, the 5-hour window and 7 days. Esc or a click outside closes it.
 - A decision card reads top to bottom: Session and Ticket with its age, the question, a one-sentence answer, one row per option (what it gives up and gets, the recommended one tagged), then **Evidence**, which folds out in place: files, the diff and an image. Urgent cards come first, then the oldest, and the list does not move while you are on a card.
@@ -61,6 +74,17 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 - **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
+
+## Warnings
+
+Kiln points out two things: a command that destroys work (`git reset --hard`, a recursive removal, `DROP TABLE` and the like), and two Sessions that have not ended touching the same files or checkout. They are advice only: Kiln never blocks a command, plays no sound and sends no notification.
+
+- The activity feed pins the focused Session's unseen warnings above its steps (three, then "+n"). "Seen" removes one; the step stays marked in the list. While one is unseen the feed neither hides nor fades.
+- A Session with unseen warnings has an amber triangle on its Session bar entry, so it shows without opening the Session.
+- The diff sidebar says "also Session 2" beside a changed file that another Session edited too.
+- Seen is not kept: after a restart, warnings from the last hour are unseen again.
+
+Limits: a warning can come after the command has run; edits made by shell commands are not seen; git aliases and scripts are not looked into.
 
 ## Files
 
@@ -100,7 +124,9 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes, no code comments.
+
+**No code comments** lists repositories where agents are told to write no code comments. **Add repository…** takes any folder inside one, a worktree too, and stores its main checkout; linked worktrees are covered. Up to 10. Nothing is removed from existing code, and it applies to Sessions started from then on. If the paths are too long to name them all to an agent, Settings says so.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 

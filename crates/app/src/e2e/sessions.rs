@@ -235,14 +235,15 @@ fn only_the_unfocused_pane_is_darkened_and_it_still_takes_the_mouse() {
     let first = focused(&mut h);
     assert_eq!(dimmed(&mut h), [], "a single pane is never darkened");
 
+    // The shell then waits for input, so no late line lands under the scrolled view.
     let print = if cfg!(windows) {
-        "1..200 | % { \"row $_\" }\r"
+        "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {
-        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
     left.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
-        left.with_model(|m| m.has_line_anywhere("row 200"))
+        left.with_model(|m| m.has_line_anywhere("done:"))
     });
     h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
     h.wait_for("the second pane", |h| focused(h) != first);

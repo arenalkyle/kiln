@@ -595,3 +595,15 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 2. **Keys and text.** Type `1`, `l` and Enter in the text box. Pass: they are just text, and nothing reaches the terminal. Esc goes back to the card.
 3. **Fold and look.** Press `L`, open **Put aside**, **Bring back**. Pass: the status bar count follows, and the answered card's pulse and fold look right in both themes.
 
+## No code comments
+
+1. **Turn it on for Kiln.** Settings, **No code comments**, **Add repository…**, pick a worktree of the Kiln repository, **Save**. Pass: the main checkout is listed, and a Session started afterwards, asked "what do your instructions say about code comments?", names it.
+2. **Outside git.** Add a folder that is in no repository. Pass: it is refused with the reason under the list.
+
+## 24.2 Restore last Sessions
+
+- [ ] Have a real Claude conversation in one pane and a shell in a split beside it, quit Kiln, start it: one line offers both and nothing opens. Restore: same split and folders, and the conversation is there.
+- [ ] The same after ending the Kiln process from Task Manager.
+- [ ] With a large, hour-old conversation, check whether Claude Code asks how to resume. While it asks, answer a card of that Ticket: nothing is typed into the terminal, and the card says it is sent after your first message.
+- [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
+- [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.

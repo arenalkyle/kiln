@@ -27,11 +27,13 @@ use crate::workspace::Workspace;
 const NEVER_STARTED: Duration = Duration::from_secs(30);
 
 /// Claude Code hook events registered for every Session.
-pub const AGENT_HOOK_EVENTS: [&str; 8] = [
+pub const AGENT_HOOK_EVENTS: [&str; 10] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
     "Notification",
     "Stop",
     "SubagentStop",
@@ -80,15 +82,23 @@ fn hook_entry(hook: &Path, windows: bool) -> Value {
     }
 }
 
+/// True for the events that are matched by tool name.
+fn takes_matcher(event: &str) -> bool {
+    matches!(
+        event,
+        "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
+    )
+}
+
 /// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`] (only
-/// tool events carry a matcher) and as the `statusLine`, with the user's other `statusLine`
+/// [`takes_matcher`] events carry one) and as the `statusLine`, with the user's other `statusLine`
 /// `keys`.
 pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -> String {
     let entry = hook_entry(hook, cfg!(windows));
     let mut hooks = serde_json::Map::new();
     for event in AGENT_HOOK_EVENTS {
         let mut group = serde_json::Map::new();
-        if event.ends_with("ToolUse") {
+        if takes_matcher(event) {
             group.insert("matcher".into(), json!("*"));
         }
         group.insert("hooks".into(), json!([entry]));
@@ -233,6 +243,8 @@ pub struct StartOptions {
     /// Spawn this shell and type the agent command into it, so that the shell stays when the
     /// agent exits. `None` spawns the agent itself.
     pub shell: Option<ShellSpec>,
+    /// Resume this Claude conversation (`--resume <id>`); it is logged as `resumed_from`.
+    pub resume: Option<String>,
 }
 
 impl Default for StartOptions {
@@ -241,6 +253,7 @@ impl Default for StartOptions {
             id: None,
             snapshot: true,
             shell: None,
+            resume: None,
         }
     }
 }
@@ -287,6 +300,13 @@ pub fn prepare_session_opts(
     }
     let program = words.remove(0);
     let claude = is_claude(&program);
+    if let Some(conversation) = &opts.resume
+        && !(claude && crate::restore::is_conversation_id(conversation))
+    {
+        return Err(Error::Session(format!(
+            "cannot resume {conversation:?} with the agent command in Settings"
+        )));
+    }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
     let (mut browser, mut browser_error) = (None, None);
     if claude {
@@ -320,6 +340,10 @@ pub fn prepare_session_opts(
         words.push("--settings".into());
         words.push(file.to_string_lossy().into_owned());
     }
+    if let Some(conversation) = &opts.resume {
+        words.push("--resume".into());
+        words.push(conversation.clone());
+    }
     // Before anything is written, so that a command that cannot be typed leaves no record.
     let (program, words, typed) = match &opts.shell {
         Some(shell) => {
@@ -336,6 +360,7 @@ pub fn prepare_session_opts(
         agent: settings.agent_command.clone(),
         branch: current_branch(cwd),
         pid: Some(std::process::id()),
+        resumed_from: opts.resume.clone(),
     };
     // Best effort: a Session still starts without a Primer.
     crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
@@ -592,7 +617,13 @@ mod tests {
             assert_eq!(inner[0]["type"], "command");
             let hook = Path::new("/opt/kiln/kiln-hook");
             assert_eq!(inner[0], hook_entry(hook, cfg!(windows)));
-            let tool_event = matches!(event, "PreToolUse" | "PostToolUse");
+            let tool_event = [
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "PermissionRequest",
+            ]
+            .contains(&event);
             assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
         }
     }

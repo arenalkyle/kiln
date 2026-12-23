@@ -1,0 +1,12 @@
+  Determining projects to restore...
+  All projects are up-to-date for restore.
+  dn -> /w\dn\bin\Debug\net8.0\dn.dll
+Test run for /w\dn\bin\Debug\net8.0\dn.dll (.NETCoreApp,Version=v8.0)
+VSTest version 17.11.1 (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.59]     T.C [SKIP]
+  Skipped T.C [1 ms]
+
+Passed!  - Failed:     0, Passed:     2, Skipped:     1, Total:     3, Duration: 3 ms - dn.dll (net8.0)

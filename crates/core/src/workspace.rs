@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::checks::{CheckEntry, entries_from};
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
 
@@ -106,6 +107,11 @@ impl Workspace {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The `[[checks]]` entries, and the ones that were skipped.
+    pub fn checks(&self) -> (Vec<CheckEntry>, Vec<String>) {
+        entries_from(self.config.extra.get("checks"))
     }
 
     pub fn config(&self) -> &WorkspaceConfig {

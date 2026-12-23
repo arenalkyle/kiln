@@ -643,6 +643,8 @@ impl TerminalView {
     }
 
     fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // A move can arrive before the wake that reports a screen swap.
+        self.sync_screen();
         let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);
