@@ -121,9 +121,19 @@ async fn session_bar(
         ));
     }
     area.update(cx, |a, acx| a.close_tab(second, acx));
-    // An empty shell's processes are read before it closes.
+    // Nothing was entered in it, so whatever its startup files still run is not asked about.
     wait_for(cx, "the second shell to close", |cx| {
-        area.read_with(cx, |a, _| a.terminal(second).is_none())
+        area.read_with(cx, |a, _| {
+            if let Some(text) = a
+                .windows()
+                .layout(MAIN_WINDOW)
+                .and_then(|l| l.pane_of(second))
+                .and_then(|pane| a.close_prompt_text(MAIN_WINDOW, Some(pane)))
+            {
+                fail(&format!("closing an unused shell asked: {text}"));
+            }
+            a.terminal(second).is_none()
+        })
     })
     .await;
     let (_, n3) = start(cx, area, Launch::Shell, None).await;

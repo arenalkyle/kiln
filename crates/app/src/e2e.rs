@@ -220,10 +220,13 @@ impl Harness {
         mut ok: impl FnMut(&mut Self) -> bool,
         detail: impl Fn() -> String,
     ) {
-        let end = Instant::now() + TIMEOUT;
+        let start = Instant::now();
+        let end = start + TIMEOUT;
         loop {
             self.settle();
             if ok(self) {
+                // Shown for a test that fails or is killed: where its time went.
+                eprintln!("e2e: {what} after {:?}", start.elapsed());
                 return;
             }
             assert!(

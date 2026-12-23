@@ -35,6 +35,10 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 # Screencast frames arrive as base64; already in the dependency tree.
 base64 = "0.22"
 
+[target.'cfg(unix)'.dependencies]
+# SIGWINCH to a terminal's foreground group without unsafe code; already in the dependency tree.
+rustix = { version = "1.1", features = ["process"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
