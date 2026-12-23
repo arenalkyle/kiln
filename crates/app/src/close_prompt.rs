@@ -5,17 +5,19 @@ use std::cell::Cell;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    KeyDownEvent, SharedString, actions, div, prelude::*,
+    KeyDownEvent, SharedString, Window, actions, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable};
+use kiln_core::folders::ProcessTable;
 use kiln_core::layout::PaneId;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 use kiln_core::work::Work;
 
 use crate::motion::wipe_in;
-use crate::terminal_area::TerminalArea;
+use crate::session_bar::Launch;
+use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::tokens::{HIT_TARGET, space, text};
 
 actions!(close_prompt, [OtherButton]);
@@ -45,6 +47,8 @@ pub struct ClosePrompt {
     on_close: bool,
     /// Take the keyboard at the next frame.
     take_focus: Cell<bool>,
+    /// It had the keyboard at the last frame.
+    had_focus: Cell<bool>,
 }
 
 /// One terminal the question names.
@@ -149,8 +153,101 @@ impl TerminalArea {
             .collect()
     }
 
-    /// Puts up the question when `target` has work running; false when it has none.
+    /// The terminals of `target` whose shell the headers say has no child. A command younger
+    /// than the last header read would look the same.
+    fn quiet_shells(&self, target: Target) -> Vec<(TerminalId, u32)> {
+        let ids = match target {
+            Target::Tab(id) => vec![id],
+            Target::Pane(window, pane) => self
+                .windows()
+                .layout(window)
+                .and_then(|l| l.pane(pane))
+                .map(|p| p.tabs.iter().map(|t| t.terminal).collect())
+                .unwrap_or_default(),
+            Target::Quit => self.service().ids(),
+        };
+        ids.into_iter()
+            .filter(|&id| self.kind(id) == Launch::Shell)
+            .filter(|&id| self.header(id).is_none_or(|h| !h.child))
+            .filter_map(|id| Some((id, self.service().get(id)?.live_pid()?)))
+            .collect()
+    }
+
+    /// Takes over closing `target` when it has to be asked about, or looked at first; false
+    /// when the caller may close it now.
     pub(crate) fn ask_close_running(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
+        if self.ask(target, cx) {
+            return true;
+        }
+        let shells = self.quiet_shells(target);
+        if shells.is_empty() {
+            return false;
+        }
+        // A repeated click or shortcut while the processes are read changes nothing.
+        if !self.checking.contains(&target) {
+            self.checking.push(target);
+            self.check_then_close(target, shells, cx);
+        }
+        true
+    }
+
+    /// Reads the processes of `shells` off the UI thread, then asks about `target` or closes it.
+    fn check_then_close(
+        &mut self,
+        target: Target,
+        shells: Vec<(TerminalId, u32)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    let pids: Vec<u32> = shells.iter().map(|&(_, pid)| pid).collect();
+                    let table = ProcessTable::read(&pids);
+                    shells
+                        .into_iter()
+                        .filter(|&(_, pid)| !table.children(pid).is_empty())
+                        .map(|(id, pid)| (id, table.command_line(pid)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.checking.retain(|t| *t != target);
+                a.found_commands(found);
+                if !a.ask(target, acx) {
+                    a.close_now(target, acx);
+                } else if target == Target::Quit {
+                    acx.emit(AreaEvent::AskingToQuit);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn close_now(&mut self, target: Target, cx: &mut Context<Self>) {
+        match target {
+            Target::Tab(id) => self.close_tab_now(id, cx),
+            Target::Pane(window, pane) => {
+                if !self.ask_unsaved_in(window, pane, cx) {
+                    self.close_pane_now(window, pane, cx);
+                }
+            }
+            Target::Quit => {
+                // An edit may have begun while the processes were read.
+                if self.ask_all_unsaved(cx) {
+                    return;
+                }
+                #[cfg(test)]
+                {
+                    self.quit_confirmed = true;
+                }
+                cx.quit();
+            }
+        }
+    }
+
+    /// Puts up the question when `target` has work running; false when it has none.
+    fn ask(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
         let running = self.running(target);
         let Some(&(first, _)) = running.first() else {
             return false;
@@ -161,6 +258,7 @@ impl TerminalArea {
             focus,
             on_close: false,
             take_focus: Cell::new(true),
+            had_focus: Cell::new(false),
         });
         // What was asked about comes to the front.
         match target {
@@ -183,12 +281,19 @@ impl TerminalArea {
         true
     }
 
-    /// Takes the question back when the work it was about has ended. Nothing is closed.
+    /// Takes the question back when the work it was about has ended. Nothing is closed, and
+    /// the keyboard moves only if the question had it.
     pub(crate) fn check_closing(&mut self, cx: &mut Context<Self>) {
-        if let Some(target) = self.closing.as_ref().map(|p| p.target)
-            && self.running(target).is_empty()
-        {
+        let Some(prompt) = &self.closing else { return };
+        let (target, had_focus) = (prompt.target, prompt.had_focus.get());
+        if !self.running(target).is_empty() {
+            return;
+        }
+        if had_focus {
             self.keep_open(cx);
+        } else {
+            self.closing = None;
+            cx.notify();
         }
     }
 
@@ -213,21 +318,7 @@ impl TerminalArea {
             self.focus_active(cx);
             return;
         }
-        match target {
-            Target::Tab(id) => self.close_tab_now(id, cx),
-            Target::Pane(window, pane) => {
-                if !self.ask_unsaved_in(window, pane, cx) {
-                    self.close_pane_now(window, pane, cx);
-                }
-            }
-            Target::Quit => {
-                #[cfg(test)]
-                {
-                    self.quit_confirmed = true;
-                }
-                cx.quit();
-            }
-        }
+        self.close_now(target, cx);
     }
 
     pub(crate) fn asking_to_quit(&self) -> bool {
@@ -265,14 +356,27 @@ impl TerminalArea {
         })
     }
 
+    /// Notes, each frame of a window, whether the question has the keyboard.
+    pub(crate) fn note_prompt_focus(&self, window_id: WindowId, window: &Window) {
+        if let Some(prompt) = &self.closing
+            && self.prompt_window(prompt.target) == Some(window_id)
+        {
+            prompt.had_focus.set(prompt.focus.is_focused(window));
+        }
+    }
+
+    fn prompt_window(&self, target: Target) -> Option<WindowId> {
+        match target {
+            Target::Tab(id) => self.windows().window_of(id),
+            Target::Pane(w, _) => Some(w),
+            Target::Quit => Some(MAIN_WINDOW),
+        }
+    }
+
     /// The keyboard focus of a question just put up in `window_id`, for it to take, once.
     pub(crate) fn prompt_to_focus(&self, window_id: WindowId) -> Option<FocusHandle> {
         let prompt = self.closing.as_ref()?;
-        let here = match prompt.target {
-            Target::Tab(id) => self.windows().window_of(id) == Some(window_id),
-            Target::Pane(w, _) => w == window_id,
-            Target::Quit => window_id == MAIN_WINDOW,
-        };
+        let here = self.prompt_window(prompt.target) == Some(window_id);
         (here && prompt.take_focus.replace(false)).then(|| prompt.focus.clone())
     }
 

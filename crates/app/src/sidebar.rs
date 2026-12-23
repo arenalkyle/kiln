@@ -180,7 +180,7 @@ impl TicketsSidebar {
                     this.set_sessions(&all, cx);
                 }
                 AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
-                AreaEvent::ShowDiff => {}
+                AreaEvent::ShowDiff | AreaEvent::AskingToQuit => {}
             },
         ));
         // Quitting waits for the Ticket writes still queued.

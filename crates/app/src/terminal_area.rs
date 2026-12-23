@@ -150,6 +150,8 @@ pub enum AreaEvent {
     OpenTicket(String),
     /// A card's evidence asked for the diff sidebar.
     ShowDiff,
+    /// Quitting is asked about, which shows above the terminals.
+    AskingToQuit,
 }
 
 /// What a Working Doc belongs to.
@@ -388,6 +390,8 @@ pub struct TerminalArea {
     titles: HashMap<String, String>,
     /// What the header above each terminal shows, as of the last header poll.
     headers: HashMap<TerminalId, Header>,
+    /// Counts the headers read ahead of their poll, which makes a poll on its way stale.
+    headers_epoch: u64,
     /// Remembered Working Doc tabs not reopened because Tickets are off.
     held_tabs: Vec<TabSpec>,
     subs: HashMap<TerminalId, Subscription>,
@@ -447,6 +451,8 @@ pub struct TerminalArea {
     pub(crate) awake: Awake,
     /// The question whether to close what still works.
     pub(crate) closing: Option<ClosePrompt>,
+    /// What is being looked at before it closes.
+    pub(crate) checking: Vec<Target>,
     /// The user chose to quit with work running.
     #[cfg(test)]
     pub(crate) quit_confirmed: bool,
@@ -717,6 +723,7 @@ impl TerminalArea {
             next_doc: 0,
             titles: HashMap::new(),
             headers: HashMap::new(),
+            headers_epoch: 0,
             held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
@@ -753,6 +760,7 @@ impl TerminalArea {
             idle: IdleAlerts::default(),
             awake: Awake::default(),
             closing: None,
+            checking: Vec::new(),
             #[cfg(test)]
             quit_confirmed: false,
             clicked,
@@ -786,7 +794,9 @@ impl TerminalArea {
             let mut branches = Branches::new();
             loop {
                 let kept = std::mem::take(&mut branches);
-                let Ok(job) = this.update(cx, |a, _| a.header_job(kept)) else {
+                let Ok((job, epoch)) =
+                    this.update(cx, |a, _| (a.header_job(kept), a.headers_epoch))
+                else {
                     break;
                 };
                 if let Some(job) = job {
@@ -796,7 +806,7 @@ impl TerminalArea {
                         .await;
                     branches = used;
                     let applied = this.update(cx, |a, acx| {
-                        if a.headers != headers {
+                        if a.headers_epoch == epoch && a.headers != headers {
                             for (id, header) in &headers {
                                 if let Some(t) = a.service.get(*id) {
                                     t.set_claude_seen(header.claude);
@@ -1464,14 +1474,42 @@ impl TerminalArea {
         }
     }
 
-    /// Whether the app may quit. With unsaved File or document tabs it may not: each of them
-    /// asks. Then, with work running, the main window asks.
-    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Tests only: the header poll has not seen the terminal's command yet.
+    #[cfg(test)]
+    pub(crate) fn forget_child(&mut self, id: TerminalId) {
+        self.headers_epoch += 1;
+        if let Some(header) = self.headers.get_mut(&id) {
+            header.child = false;
+        }
+    }
+
+    /// Shells found running a command before the header poll saw it: their id and the line.
+    pub(crate) fn found_commands(&mut self, found: Vec<(TerminalId, Option<String>)>) {
+        if found.is_empty() {
+            return;
+        }
+        self.headers_epoch += 1;
+        for (id, command) in found {
+            let header = self.headers.entry(id).or_default();
+            header.child = true;
+            header.command = command;
+        }
+    }
+
+    /// Asks each unsaved tab what to do; false when there is none.
+    pub(crate) fn ask_all_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
         let unsaved: Vec<TerminalId> = self.unsaved.iter().copied().collect();
         for id in &unsaved {
             self.ask_unsaved(*id, cx);
         }
-        unsaved.is_empty() && !self.ask_close_running(Target::Quit, cx)
+        !unsaved.is_empty()
+    }
+
+    /// Whether the app may quit. With unsaved File or document tabs it may not: each of them
+    /// asks. Then, with work running, the main window asks. With shells to look at first it
+    /// says no, and quits by itself when they have nothing running.
+    pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        !self.ask_all_unsaved(cx) && !self.ask_close_running(Target::Quit, cx)
     }
 
     fn ticket_path(&self, ws: &Workspace, id: &str) -> Result<PathBuf, String> {

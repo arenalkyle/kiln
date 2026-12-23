@@ -100,7 +100,10 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     // Neither an empty shell nor an idle Claude asks.
     close(&mut h, shell);
     close(&mut h, idle);
-    assert!(!alive(&h, &area, shell) && !alive(&h, &area, idle));
+    h.wait_for("both to close", |h| {
+        !alive(h, &area, shell) && !alive(h, &area, idle)
+    });
+    assert!(area.read_with(&h.cx, |a, _| a.closing.is_none()));
 
     // The bar's `x` brings the tab to the front and asks; Esc keeps it.
     close(&mut h, id);
@@ -193,4 +196,80 @@ fn quitting_with_work_running_asks() {
     assert!(!quit(&mut h));
     h.cx.update(|cx| area.update(cx, |a, cx| a.close_anyway(cx)));
     assert!(area.read_with(&h.cx, |a, _| a.quit_confirmed));
+}
+
+/// Starts a command and forgets that the header poll saw it, as just after Enter.
+fn close_before_the_poll(
+    h: &mut Harness,
+    area: &Entity<TerminalArea>,
+    id: TerminalId,
+    close: impl FnOnce(&mut TerminalArea, &mut gpui::Context<TerminalArea>),
+) {
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.forget_child(id);
+            assert_eq!(a.work(id, true), Work::Nothing);
+            close(a, cx);
+        });
+    });
+}
+
+#[test]
+fn a_command_younger_than_the_poll_is_still_asked_about() {
+    let mut h = Harness::new("closing-young");
+    h.open_workspace();
+    let area = area(&mut h);
+    let (id, _t) = start_command(&mut h, &area);
+    close_before_the_poll(&mut h, &area, id, |a, cx| {
+        a.close_tab(id, cx);
+        a.close_tab(id, cx);
+        assert_eq!(a.checking.len(), 1);
+    });
+    h.wait_for("the question", |h| question(h, &area, id).is_some());
+    assert!(alive(&h, &area, id));
+    h.press("escape");
+
+    close_before_the_poll(&mut h, &area, id, |a, cx| assert!(!a.confirm_quit(cx)));
+    h.wait_for("the question to quit", |h| {
+        area.read_with(&h.cx, |a, _| a.asking_to_quit())
+    });
+    assert!(!area.read_with(&h.cx, |a, _| a.quit_confirmed));
+}
+
+#[test]
+fn quitting_with_empty_shells_quits_after_looking() {
+    let mut h = Harness::new("closing-empty");
+    h.open_workspace();
+    let area = area(&mut h);
+    new_tab(&mut h, &area);
+    let quit =
+        h.cx.update(|cx| area.update(cx, |a, cx| a.confirm_quit(cx)));
+    assert!(!quit);
+    h.wait_for("the quit", |h| {
+        area.read_with(&h.cx, |a, _| a.quit_confirmed)
+    });
+}
+
+#[test]
+fn work_ending_leaves_the_keyboard_where_it_is() {
+    let mut h = Harness::new("closing-focus");
+    h.open_workspace();
+    let area = area(&mut h);
+    let (id, t) = start_claude(&mut h, &area, true);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.close_tab(id, cx)));
+    h.settle();
+    assert!(question(&h, &area, id).is_some());
+
+    // The user goes on to type somewhere else.
+    let elsewhere = h.update(|window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        focus
+    });
+    h.settle();
+    t.write(b"exit\r");
+    h.wait_for("the question to go", |h| {
+        area.read_with(&h.cx, |a, _| a.closing.is_none())
+    });
+    assert!(h.update(|window, _| elsewhere.is_focused(window)));
 }

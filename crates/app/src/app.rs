@@ -205,6 +205,10 @@ impl AppView {
                     if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                         this.set_sidebar_collapsed(false, cx);
                     }
+                    if matches!(ev, AreaEvent::AskingToQuit) {
+                        this.screen = ScreenKind::Main;
+                        cx.notify();
+                    }
                     if matches!(ev, AreaEvent::ShowDiff) {
                         this.set_diff_panel_collapsed(false, cx);
                     }

@@ -777,6 +777,7 @@ impl Focusable for TerminalWindow {
 
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.area.read(cx).note_prompt_focus(self.id, window);
         if let Some(focus) = self.area.read(cx).prompt_to_focus(self.id) {
             // After the frame, so a terminal that asked for the keyboard does not take it back.
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
