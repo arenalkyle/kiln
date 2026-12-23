@@ -115,7 +115,7 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 9. **Shift+Enter.** In `claude`, type, press Shift+Enter, type: two lines, nothing sent. In a shell Shift+Enter runs the line.
 10. **Status bar.** After one Claude reply the bar shows the limits with meters and reset times, context, model and cache time; narrowing the window drops the least important first and nothing overlaps.
 11. **Copy and paste.** In a shell and in `claude`: drag, double-click and triple-click highlight text; Ctrl+C (Cmd+C) copies it and a second Ctrl+C interrupts; Ctrl+V pastes. Drag above the top of a shell with scrollback: the view follows and the copy holds the earlier lines. With Claude in full-screen, Shift+drag then Ctrl+C copies.
-12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: an `[Image #1]` chip appears.
+12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: the path of a file in Kiln's `pasted` folder, or an `[Image #1]` chip, appears.
 13. **Multi-line paste.** Paste three lines into `claude`'s prompt. Pass: all three are in the prompt and nothing was sent.
 14. **Editing keys and menu.** In `claude` and in a shell, Ctrl+Left/Right, Ctrl+Backspace and Ctrl+Delete act on words, Home/End move, Shift+Tab cycles Claude's mode, Tab completes. Right-click shows Copy and Paste at the pointer and a click elsewhere closes it.
 15. **A run's own scrollback.** In a shell print 200 lines, run `claude` and hold a long conversation. Pass: scrolling to the top stops at Claude's own banner, with none of the shell's lines and no large blank gap.
@@ -639,3 +639,12 @@ List what keeps the computer awake with `powercfg /requests` (Windows, as admini
 - [ ] While a real Claude Session works, Kiln is listed (`caffeinate` on macOS). The screen still turns off.
 - [ ] 30 s after the turn ends it is gone. It is not listed for an idle Claude, a Claude that waits for permission, or `npm run dev` in a shell.
 - [ ] With "Keep the computer awake while Claude works" off it is never listed. Quitting or killing Kiln while Claude works removes it at once.
+
+## 36.1 Paste a screenshot
+
+Do each on Windows and one other system.
+
+1. **Claude Code.** Take a screenshot (on Windows both `Win+Shift+S` and `PrintScreen`), paste it into `claude` and ask what it shows. Pass: it describes it. Note whether it attaches the path by itself (`[Image #1]`) or reads the file, and whether it asks for permission to read outside the project. If it asks, only the `pasted` folder is to be added to `permissions.additionalDirectories`.
+2. **Shells.** Paste a screenshot into PowerShell, `cmd` and a POSIX shell. Pass: one path, quoted when it needs to be, nothing run.
+3. **Typing meanwhile.** Paste a full-screen screenshot and type at once. Pass: what you typed follows the path.
+4. **Text beside a picture.** Copy cells in a spreadsheet and paste. Pass: the text. On Linux under X11 the picture may win: GPUI reads it first there.

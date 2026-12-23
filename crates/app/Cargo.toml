@@ -24,7 +24,7 @@ serde_json.workspace = true
 flume = "0.12"
 # Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree
 # for gpui.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"

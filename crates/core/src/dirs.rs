@@ -52,6 +52,11 @@ impl Dirs {
         &self.data
     }
 
+    /// Pictures pasted into terminals: see `docs/FORMATS.md`, "Pasted pictures".
+    pub fn pasted_dir(&self) -> PathBuf {
+        self.data.join("pasted")
+    }
+
     /// Recovery copies of unsaved edits, see `docs/FORMATS.md`.
     pub fn recovery_dir(&self) -> PathBuf {
         self.data.join("recovery")

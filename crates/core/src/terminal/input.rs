@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Weak, mpsc};
 
 use parking_lot::Mutex;
 
@@ -19,7 +19,36 @@ pub(crate) struct PtyInput(Arc<Mutex<State>>);
 struct State {
     /// `None` while the thread has it: it is writing, and new input waits in `queue`.
     pty: Option<Pty>,
-    queue: VecDeque<Vec<u8>>,
+    queue: VecDeque<Slot>,
+}
+
+enum Slot {
+    Bytes(Vec<u8>),
+    /// A place kept for input that is not there yet (see [`InputHold`]).
+    Later(mpsc::Receiver<Vec<u8>>),
+}
+
+/// The way to a [`PtyInput`] that does not keep its pty open.
+pub(crate) struct WeakInput(Weak<Mutex<State>>);
+
+/// A kept place in the input. Dropped without [`Self::fill`], it is skipped.
+pub(crate) struct InputHold(mpsc::Sender<Vec<u8>>);
+
+impl InputHold {
+    pub(crate) fn fill(self, bytes: Vec<u8>) {
+        // The receiver is gone only when the program is.
+        let _ = self.0.send(bytes);
+    }
+}
+
+impl WeakInput {
+    /// Everything written from now on waits for the returned place.
+    pub(crate) fn hold(&self) -> Option<InputHold> {
+        let shared = self.0.upgrade()?;
+        let (fill, later) = mpsc::channel();
+        push(&shared, &mut shared.lock(), Slot::Later(later)).ok()?;
+        Some(InputHold(fill))
+    }
 }
 
 impl PtyInput {
@@ -29,6 +58,34 @@ impl PtyInput {
             queue: VecDeque::new(),
         })))
     }
+
+    pub(crate) fn downgrade(&self) -> WeakInput {
+        WeakInput(Arc::downgrade(&self.0))
+    }
+}
+
+/// Queues `slot`, starting the thread that writes the queue unless it runs already.
+fn push(shared: &Arc<Mutex<State>>, state: &mut State, slot: Slot) -> io::Result<()> {
+    if state.pty.is_none() {
+        state.queue.push_back(slot);
+        return Ok(());
+    }
+    // Started before it gets the pty, so that a failed start does not lose it.
+    let (hand_over, handed) = mpsc::channel();
+    let shared = Arc::clone(shared);
+    std::thread::Builder::new()
+        .name("pty-input".into())
+        .spawn(move || {
+            if let Ok(pty) = handed.recv() {
+                drain(&shared, pty);
+            }
+        })?;
+    state.queue.push_back(slot);
+    if let Some(pty) = state.pty.take() {
+        // The thread waits for exactly this.
+        let _ = hand_over.send(pty);
+    }
+    Ok(())
 }
 
 impl Write for PtyInput {
@@ -40,24 +97,7 @@ impl Write for PtyInput {
                 pty.write_all(buf)?;
                 pty.flush()?;
             }
-            Some(_) => {
-                // Started before it gets the pty, so that a failed start does not lose it.
-                let (hand_over, handed) = mpsc::channel();
-                let shared = Arc::clone(&self.0);
-                std::thread::Builder::new()
-                    .name("pty-input".into())
-                    .spawn(move || {
-                        if let Ok(pty) = handed.recv() {
-                            drain(&shared, pty);
-                        }
-                    })?;
-                state.queue.push_back(buf.to_vec());
-                if let Some(pty) = state.pty.take() {
-                    // The thread waits for exactly this.
-                    let _ = hand_over.send(pty);
-                }
-            }
-            None => state.queue.push_back(buf.to_vec()),
+            _ => push(&self.0, &mut state, Slot::Bytes(buf.to_vec()))?,
         }
         Ok(buf.len())
     }
@@ -77,6 +117,10 @@ fn drain(shared: &Mutex<State>, mut pty: Pty) {
                 return;
             };
             next
+        };
+        let next = match next {
+            Slot::Bytes(bytes) => bytes,
+            Slot::Later(later) => later.recv().unwrap_or_default(),
         };
         let mut rest = next.as_slice();
         while !rest.is_empty() {
@@ -155,6 +199,20 @@ mod tests {
             all.push_str(std::str::from_utf8(&chunk).expect("a chunk cut inside a character"));
         }
         assert_eq!(all, format!("{paste}typed"));
+    }
+
+    #[test]
+    fn a_held_place_keeps_later_typing_behind_it() {
+        let (got, written) = mpsc::channel();
+        let mut input = PtyInput::new(Box::new(Stuck { open: None, got }));
+        let hold = input.downgrade().hold().unwrap();
+        let dropped = input.downgrade().hold().unwrap();
+        input.write_all(b"typed").unwrap();
+        drop(dropped);
+        assert!(written.try_recv().is_err());
+        hold.fill(b"path ".to_vec());
+        assert_eq!(written.recv_timeout(WAIT).unwrap(), b"path ");
+        assert_eq!(written.recv_timeout(WAIT).unwrap(), b"typed");
     }
 
     #[test]

@@ -104,12 +104,6 @@ pub fn clipboard_key(
     }
 }
 
-/// The key that makes Claude Code take an image off the clipboard: Alt+V on Windows, Ctrl+V
-/// elsewhere (<https://code.claude.com/docs/en/interactive-mode>).
-pub fn image_paste_key(windows: bool) -> &'static [u8] {
-    if windows { b"\x1bv" } else { b"\x16" }
-}
-
 /// The bytes of a paste, without control characters other than tab and line breaks: a stray
 /// escape reads as a key, and could end the paste early. In brackets when the program asked for them. Line breaks are Enter,
 /// except to Claude Code without brackets, where they are line feeds so that a paste never
@@ -350,8 +344,6 @@ mod tests {
             paste_bytes("\ta\x1b\x03\x7f\u{9b}\0b 漢👍", false, false),
             "\tab 漢👍".as_bytes()
         );
-        assert_eq!(image_paste_key(true), b"\x1bv");
-        assert_eq!(image_paste_key(false), [0x16]);
     }
 
     #[test]

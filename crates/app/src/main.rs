@@ -163,6 +163,11 @@ fn main() {
     if scenario.is_none() {
         adopt_shell_path();
     }
+    // Also after `adopt_shell_path`, for the thread.
+    let pasted = dirs.pasted_dir();
+    std::thread::spawn(move || {
+        kiln_core::pasted::clean_up(&pasted, std::time::SystemTime::now());
+    });
     // After `adopt_shell_path`: its `set_var` needs a process without other threads.
     // Each request carries the sender that confirms it.
     let (show, shows) = flume::unbounded::<flume::Sender<()>>();

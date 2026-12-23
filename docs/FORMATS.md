@@ -730,6 +730,10 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
 - `<unix millis>-<n>-<file name>`: the unsaved text as UTF-8. For a File tab, the whole file as the editor held it (no BOM; the file's line endings are not applied). For a Working Doc, only the source of the paragraph, heading or list item being edited.
 - the same name plus `.source.txt`: the full path of the edited file.
 
+## Pasted pictures
+
+`pasted/` in local app data. A picture pasted into a terminal is saved as `<yyyy-mm-dd>-<hhmmss>-<n>.<extension>` (UTC; `n` starts at 1 and counts up while the name is taken). The extension is the clipboard's format (`png`, `jpg`, `webp`, `gif`, `svg`, `tif`, `ico`, `pnm`); a BMP is saved as PNG. A file over 32 MB is not written. At each start Kiln deletes the files last written more than 7 days before.
+
 ## Statusline snapshots
 
 `<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}`, `rate_limits.spend_limit.{used_usd,limit_usd,period}`, `cost.{total_cost_usd,total_lines_added,total_lines_removed}`, `model.{id,display_name}`, `context_window.used_percentage` and `prompt_cache.{expires_at,ttl,warm,caching_observed}`; any of them may be missing. The per-Session ones are keyed by the line's `session` and are not copied to `usage.json`. The idle notification's text also uses `prompt_cache.{warm,expires_at}` (`expires_at` in unix seconds; ignored when past or more than 65 minutes ahead). Files older than 7 days are deleted.

@@ -17,6 +17,7 @@ mod scroll_regression;
 pub mod select;
 pub mod snapshot;
 mod status;
+pub mod type_path;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -135,6 +136,8 @@ struct Inner {
     model: Mutex<TermModel>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: model::SharedWriter,
+    /// Behind `writer`, to keep a paste's place.
+    input: input::WeakInput,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     exit: Mutex<Option<u32>>,
     /// Set by [`TerminalHandle::kill`] while the child still ran: its exit status is Kiln's doing.
@@ -396,7 +399,9 @@ impl TerminalHandle {
             .map_err(|e| err("cannot write the pty", &e))?;
 
         let model = TermModel::new(size, scrollback);
-        *model.writer().lock() = Some(Box::new(input::PtyInput::new(pty_writer)));
+        let pty_input = input::PtyInput::new(pty_writer);
+        let input = pty_input.downgrade();
+        *model.writer().lock() = Some(Box::new(pty_input));
         let writer = model.writer();
         let inner = Arc::new(Inner {
             id,
@@ -406,6 +411,7 @@ impl TerminalHandle {
             model: Mutex::new(model),
             master: Mutex::new(Some(pair.master)),
             writer,
+            input,
             killer: Mutex::new(killer),
             exit: Mutex::new(None),
             killed: AtomicBool::new(false),
