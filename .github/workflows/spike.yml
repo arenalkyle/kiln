@@ -8,6 +8,13 @@ on:
     paths: ["spike/**", ".github/workflows/spike.yml"]
   workflow_dispatch:
 
+concurrency:
+  group: spike-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
@@ -37,6 +44,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -74,6 +82,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           workspaces: spike
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: fmt
         run: cargo fmt --check

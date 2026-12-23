@@ -27,6 +27,8 @@ env:
 jobs:
   package:
     name: ${{ matrix.os }}
+    # Packaging is for the owner only, re-runs included; anyone else's run does nothing.
+    if: github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -47,6 +49,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -223,6 +226,8 @@ jobs:
           name: installer-${{ runner.os }}
           path: dist/*
           if-no-files-found: error
+          # The repo is public, so any signed-in GitHub user can download these.
+          retention-days: 14
 
   draft-release:
     needs: package
@@ -239,6 +244,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'

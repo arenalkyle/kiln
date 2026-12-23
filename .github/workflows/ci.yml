@@ -1,9 +1,12 @@
 name: ci
 
+# A change to documents only builds nothing: no test reads them.
 on:
   push:
     branches: [main, "ci/**"]
+    paths-ignore: ["docs/**", "*.md", LICENSE]
   pull_request:
+    paths-ignore: ["docs/**", "*.md", LICENSE]
   workflow_dispatch:
 
 # A newer push to a branch makes the older run pointless. Runs on main finish: they save the caches.
@@ -41,6 +44,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -124,6 +128,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -239,6 +244,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
@@ -334,6 +340,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
 
       - name: Clean the workspace but keep target/
         if: runner.environment == 'self-hosted'
