@@ -107,7 +107,7 @@ fn usage_of_a_ticket_and_of_a_session() {
     let id = "0000aaaaaaaa00000001";
     std::fs::write(
         ws.usage_dir().join(format!("{id}.json")),
-        r#"{"v":1,"ticket":"kiln-1","models":{"m":{"input":1,"output":2,"cache_write":3,"cache_read":4}}}"#,
+        r#"{"v":1,"session":"0000aaaaaaaa00000001","ticket":"kiln-1","models":{"m":{"input":1,"output":2,"cache_write":3,"cache_read":4}}}"#,
     )
     .unwrap();
     let run = |args: &[&str]| {

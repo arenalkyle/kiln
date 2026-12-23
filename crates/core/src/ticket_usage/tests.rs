@@ -309,3 +309,38 @@ fn an_older_workspace_and_another_computers_record() {
     assert_eq!((total.sessions, total.unrecorded), (1, 0));
     assert!(Workspace::open(w.ws.root()).is_ok());
 }
+
+#[test]
+fn a_sync_conflict_copy_does_not_count_again() {
+    let w = World::new();
+    let models = ModelTokens::from([(
+        "m".to_owned(),
+        Tokens {
+            output: 3,
+            ..Tokens::default()
+        },
+    )]);
+    write_record(&w.ws, B, Some("kiln-1"), Some(&models), at(1)).unwrap();
+    let copy = w.ws.usage_dir().join(format!("{B} (conflict).json"));
+    fs::copy(record_path(&w.ws, B), copy).unwrap();
+    let total = w.total("kiln-1");
+    assert_eq!((out(&total), total.sessions), (3, 1));
+}
+
+#[test]
+fn a_line_flushed_after_the_ended_record_is_counted() {
+    let mut w = World::new();
+    let t = w.transcript("t");
+    w.session(A, 0, "kiln-1");
+    w.name(A, &t);
+    say(&t, "m1", 10, 1);
+    w.end(A, 20);
+    let mut counter = UsageCounter::default();
+    w.record(&mut counter, 21);
+    say(&t, "m2", 19, 2);
+    let file = fs::OpenOptions::new().append(true).open(&t).unwrap();
+    file.set_modified(at(22).into()).unwrap();
+    assert_eq!(out(&w.total("kiln-1")), 3);
+    w.record(&mut counter, 23);
+    assert_eq!(w.read(A)["models"]["claude-opus-5-6"]["output"], 3);
+}

@@ -22,6 +22,8 @@ use crate::workspace::Workspace;
 pub const RECORD_VERSION: u64 = 1;
 /// A running Session's record is written at most this often (and when Kiln quits).
 const WRITE_EVERY: Duration = Duration::minutes(5);
+/// How long after a Session ended its transcripts are still watched for late lines.
+const LATE_LINES: Duration = Duration::minutes(5);
 
 /// Tokens by model ID ([`UNKNOWN_MODEL`] when a message named none).
 pub type ModelTokens = BTreeMap<String, Tokens>;
@@ -291,6 +293,22 @@ impl UsageCounter {
             .is_some_and(|n| !n.transcripts.is_empty())
     }
 
+    /// Whether a transcript of `session` was written after `time`.
+    fn written_since(&self, session: &str, time: OffsetDateTime) -> bool {
+        self.logs.get(session).is_some_and(|names| {
+            names.transcripts.iter().any(|t| {
+                let main = PathBuf::from(t);
+                let mut paths = subagent_transcripts(&main);
+                paths.push(main);
+                paths.iter().any(|p| {
+                    fs::metadata(p)
+                        .and_then(|m| m.modified())
+                        .is_ok_and(|m| OffsetDateTime::from(m) > time)
+                })
+            })
+        })
+    }
+
     /// The tokens of `session`'s messages, or `None` when none of its transcripts was ever
     /// read. A message belongs to the newest Session that names its transcript and had started
     /// by its time.
@@ -378,7 +396,8 @@ impl UsageCounter {
             if !ended && s.pid.is_some_and(|p| p != pid) {
                 continue;
             }
-            if ended && self.settled.get(&s.id) == Some(&ticket) {
+            let recent = s.ended_at.is_some_and(|at| now - at < LATE_LINES);
+            if ended && !recent && self.settled.get(&s.id) == Some(&ticket) {
                 continue;
             }
             if !self.is_claude(&s.id) {
@@ -393,7 +412,9 @@ impl UsageCounter {
                 let current = match &stored {
                     Stored::Broken => true,
                     Stored::Found(r) => {
-                        !moved && r.updated.zip(s.ended_at).is_none_or(|(u, e)| u >= e)
+                        !moved
+                            && r.updated.zip(s.ended_at).is_none_or(|(u, e)| u >= e)
+                            && !r.updated.is_some_and(|u| self.written_since(&s.id, u))
                     }
                     Stored::Absent => false,
                 };
@@ -481,7 +502,9 @@ impl UsageCounter {
             Stored::Absent => return self.count(&s.id, sessions),
             Stored::Found(r) => {
                 let done = s.state == SessionState::Ended
-                    && r.updated.zip(s.ended_at).is_some_and(|(u, e)| u >= e);
+                    && r.updated
+                        .zip(s.ended_at)
+                        .is_some_and(|(u, e)| u >= e && !self.written_since(&s.id, u));
                 if done {
                     return Some(r.models);
                 }
@@ -539,13 +562,13 @@ impl UsageCounter {
             .flatten()
             .map(|e| e.path())
         {
+            let stem = path.file_stem().and_then(|n| n.to_str());
             let other = path.extension().is_some_and(|x| x == "json")
-                && path
-                    .file_stem()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| !local.contains(n));
+                && stem.is_some_and(|n| !local.contains(n));
+            // A sync conflict copy is named for no Session: it must not count again.
             if other
                 && let Stored::Found(r) = read_record(&path)
+                && r.doc.get("session").and_then(Value::as_str) == stem
                 && is_it(r.ticket.as_deref())
             {
                 total.add(Some(&r.models));
