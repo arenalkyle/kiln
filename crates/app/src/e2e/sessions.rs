@@ -9,6 +9,7 @@ use gpui::{
 };
 use kiln_core::Settings;
 use kiln_core::layout::Axis;
+use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::{AgentPhase, TerminalHandle, TerminalId};
 use kiln_core::windows::MAIN_WINDOW;
 
@@ -30,7 +31,7 @@ pub(super) fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalI
 }
 
 /// A program the process list shows as `claude`, running until it reads `exit` and Enter. On
-/// Windows a copy of `cmd.exe`; elsewhere a script.
+/// Windows a copy of `cmd.exe` with its message files; elsewhere a script.
 pub(super) fn fake_claude(h: &Harness) -> PathBuf {
     let dir = h.neutral().join("bin");
     std::fs::create_dir_all(&dir).expect("bin dir");
@@ -38,7 +39,8 @@ pub(super) fn fake_claude(h: &Harness) -> PathBuf {
     {
         let exe = dir.join("claude.exe");
         let cmd = std::env::var_os("ComSpec").expect("ComSpec");
-        std::fs::copy(cmd, &exe).expect("copy cmd.exe");
+        std::fs::copy(&cmd, &exe).expect("copy cmd.exe");
+        copy_messages(cmd.as_ref(), &dir);
         exe
     }
     #[cfg(unix)]
@@ -49,6 +51,37 @@ pub(super) fn fake_claude(h: &Harness) -> PathBuf {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         script
     }
+}
+
+/// `cmd.exe` reads its texts from `<language>\cmd.exe.mui` beside itself. Without them under its
+/// new name the copy prints "cannot find message text" and does not run properly.
+#[cfg(windows)]
+fn copy_messages(cmd: &std::path::Path, dir: &std::path::Path) {
+    let system = cmd.parent().expect("the folder of cmd.exe");
+    for entry in std::fs::read_dir(system).expect("system folder").flatten() {
+        let messages = entry.path().join("cmd.exe.mui");
+        if messages.is_file() {
+            let language = dir.join(entry.file_name());
+            std::fs::create_dir_all(&language).expect("language dir");
+            std::fs::copy(messages, language.join("claude.exe.mui")).expect("copy messages");
+        }
+    }
+}
+
+/// Waits until the [`fake_claude`] in `t` has greeted: a broken one still shows in the process
+/// list, but its screen holds an error instead.
+pub(super) fn wait_greeting(h: &mut Harness, t: &TerminalHandle) {
+    let greeting = if cfg!(windows) {
+        "Microsoft Windows ["
+    } else {
+        "FAKE-CLAUDE"
+    };
+    h.wait_for("the fake claude's greeting", |_| {
+        t.snapshot(false, &Palette::default()).rows.iter().any(|r| {
+            let text: String = r.segs.iter().map(|s| s.text.as_str()).collect();
+            text.starts_with(greeting)
+        })
+    });
 }
 
 /// Kiln looks for `kiln-hook` beside the running program, and a test binary may sit deeper in

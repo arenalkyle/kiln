@@ -12,7 +12,7 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::scroll::{down, up};
-use super::sessions::{active, area, fake_claude, hook_beside_this_test};
+use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_greeting};
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
 use crate::ticker::Ticker;
@@ -55,6 +55,7 @@ fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Enti
     h.wait_for("the agent's process", |_| {
         t.agent_phase() == AgentPhase::Running
     });
+    wait_greeting(&mut h, &t);
     h.wait_for("the Session's chip", |h| {
         area.read_with(&h.cx, |a, _| !a.chips().is_empty())
     });
