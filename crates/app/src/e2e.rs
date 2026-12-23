@@ -49,6 +49,12 @@ pub(crate) fn neutral_shell() -> ShellSpec {
             _ => vec!["-NoLogo".into(), "-NoProfile".into()],
         };
         shell
+    } else if cfg!(target_os = "linux") {
+        // Not `sh`: Ubuntu's is dash, which has no Tab completion.
+        ShellSpec {
+            program: "/bin/bash".into(),
+            args: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+        }
     } else {
         ShellSpec {
             program: "/bin/sh".into(),
