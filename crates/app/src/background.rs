@@ -282,14 +282,19 @@ impl AppView {
 }
 
 impl TerminalArea {
-    /// The terminals that closing the window keeps: all that are not [`Work::Nothing`].
+    /// The terminals that closing the window keeps: all that are not [`Work::Nothing`]. A shell
+    /// still starting counts as that.
     pub(crate) fn kept_count(&self) -> usize {
         self.service()
             .ids()
             .into_iter()
             .filter(|&id| self.service().get(id).is_some_and(|t| t.is_alive()))
             // Whether it works or idles does not matter here, so stale hooks do not either.
-            .filter(|&id| self.work(id, false) != Work::Nothing)
+            .filter(|&id| match self.work(id, false) {
+                Work::Nothing => false,
+                Work::Command => !self.at_startup(id),
+                Work::Working | Work::AgentOpen => true,
+            })
             .count()
     }
 

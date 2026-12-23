@@ -96,6 +96,23 @@ fn shows(t: &TerminalHandle, text: &str) -> bool {
 }
 
 #[test]
+fn a_shell_still_starting_does_not_keep_kiln_running() {
+    let mut h = Harness::new("background-startup");
+    h.open_workspace();
+    let area = area(&mut h);
+    let (id, _) = new_tab(&mut h, &area);
+    // What reading the processes finds while the shell still runs its startup files.
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.found_commands(vec![(id, Some("path_helper -s".to_owned()))]);
+        });
+    });
+
+    assert!(close(&mut h));
+    wait(&mut h, "Kiln to quit", has_quit);
+}
+
+#[test]
 fn closing_keeps_a_working_claude_until_it_ends() {
     let mut h = Harness::new("background-claude");
     h.open_workspace();
@@ -139,7 +156,9 @@ fn closing_with_nothing_running_quits_and_muted_says_nothing() {
     h.open_workspace();
     let area = area(&mut h);
     let fake = notices(&mut h);
-    new_tab(&mut h, &area);
+    let (_, t) = new_tab(&mut h, &area);
+    // Only a shell that was used is looked at.
+    t.write(b"\r");
     // The window waits while the shells are looked at.
     assert!(!close(&mut h));
     wait(&mut h, "the quit", has_quit);
