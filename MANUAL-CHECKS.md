@@ -563,3 +563,10 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Click.** Click a notification with Kiln behind another window, and again with it minimised. Pass (Windows, Linux): Kiln comes forward on that Session. macOS: Kiln comes forward. On Windows and Wayland the taskbar may only flash.
 - [ ] **Switches.** Turn each Settings switch off. Pass: that kind stops.
 - [ ] **macOS.** Pass: macOS asks or lists Kiln under Notifications, and a notification appears from the installed `Kiln.app`.
+
+## Sounds and the idle alert
+
+- [ ] **Play buttons.** Settings, **Play** beside each sound (Windows, macOS, Linux). Pass: three different short chimes, the finished one quietest.
+- [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
+- [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
+- [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.

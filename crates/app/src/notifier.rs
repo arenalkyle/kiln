@@ -16,6 +16,8 @@ pub struct Notice {
     pub terminal: TerminalId,
     pub title: String,
     pub body: String,
+    /// Kiln plays its own sound: the notification makes none.
+    pub silent: bool,
 }
 
 pub trait Notifier: Send + Sync {
@@ -49,7 +51,11 @@ impl Notifier for OsNotifier {
 #[cfg(windows)]
 fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), String> {
     let terminal = notice.terminal;
-    tauri_winrt_notification::Toast::new(WINDOWS_APP_ID)
+    let mut toast = tauri_winrt_notification::Toast::new(WINDOWS_APP_ID);
+    if notice.silent {
+        toast = toast.sound(None);
+    }
+    toast
         .title(&notice.title)
         .text1(&notice.body)
         .on_activated(move |_| {
@@ -64,7 +70,11 @@ fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), S
 /// Waits, on its own thread, until the notification is clicked or closed.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), String> {
-    let handle = notify_rust::Notification::new()
+    let mut toast = notify_rust::Notification::new();
+    if notice.silent {
+        toast.hint(notify_rust::Hint::SuppressSound(true));
+    }
+    let handle = toast
         .appname("Kiln")
         .summary(&notice.title)
         .body(&notice.body)
@@ -84,6 +94,7 @@ fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), S
 
 #[cfg(target_os = "macos")]
 fn show_now(notice: &Notice, _clicked: flume::Sender<TerminalId>) -> Result<(), String> {
+    // No sound name is set, so it is silent either way.
     // Files it under Kiln's bundle, so a click opens Kiln. Fails outside the installed app (and
     // on every call but the first): the notification still shows.
     let _ = notify_rust::set_application("dev.kiln.app");
