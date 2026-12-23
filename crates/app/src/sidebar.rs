@@ -146,6 +146,11 @@ pub struct TicketsSidebar {
 }
 
 impl TicketsSidebar {
+    /// Waits for the writes still queued, before this view is let go.
+    pub(crate) fn drain_writes(&self) {
+        self.writes.drain(QUIT_LIMIT);
+    }
+
     pub fn new(
         ws: Workspace,
         dirs: Dirs,

@@ -14,6 +14,7 @@ use kiln_core::ui_state::{
 };
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::background;
 use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
@@ -86,20 +87,37 @@ pub struct AppView {
     _quit: Subscription,
     _window_subs: [Subscription; 2],
     _subs: Vec<Subscription>,
+    /// Shells are being looked at before the window closes.
+    pub(crate) closing_window: bool,
 }
 
 impl AppView {
     pub fn new(dirs: Dirs, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (settings, mut notice) = match Settings::load_from(&dirs) {
+        background::register(dirs.clone(), window, cx.weak_entity(), cx);
+        // The terminals that went on without a window, if Kiln had none (ADR-0016).
+        let living = background::take_area(cx);
+        let (mut settings, mut notice) = match Settings::load_from(&dirs) {
             Ok(s) => (s, None),
             Err(e) => (
                 Settings::default(),
                 Some(format!("Could not read settings: {e}")),
             ),
         };
-        cx.set_global(TerminalFontSize(settings.terminal_font_size));
         let mut workspace = None;
-        if let Some(path) = &settings.workspace_path {
+        if let Some(area) = &living {
+            // What the terminals already run in wins over a file that no longer reads.
+            let area = area.read(cx);
+            workspace = area.workspace().cloned();
+            if notice.take().is_some()
+                && let Some(kept) = area.settings()
+            {
+                settings = kept;
+            }
+        }
+        cx.set_global(TerminalFontSize(settings.terminal_font_size));
+        if workspace.is_none()
+            && let Some(path) = &settings.workspace_path
+        {
             match Workspace::open(path) {
                 Ok(ws) => workspace = Some(ws),
                 Err(e) => {
@@ -165,9 +183,17 @@ impl AppView {
             }),
             _window_subs: window_subs,
             _subs: vec![sub],
+            closing_window: false,
         };
+        let reattach = living.is_some();
+        if let Some(area) = living {
+            this.attach_terminals(area, window, cx);
+        }
         this.ensure_terminals(window, cx);
         this.ensure_sidebar(window, cx);
+        if reattach && let Some(area) = &this.terminals {
+            area.update(cx, |a, acx| a.leave_background(acx));
+        }
         this
     }
 
@@ -199,35 +225,45 @@ impl AppView {
             None => {
                 let dirs = self.dirs.clone();
                 let area = cx.new(|cx| TerminalArea::new(&dirs, ws, settings, window, cx));
-                let main = {
-                    let area = area.clone();
-                    cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
-                };
-                // A header chip's "Open ticket" shows the sidebar (the sidebar opens the detail).
-                self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
-                    if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
-                        this.set_sidebar_collapsed(false, cx);
-                    }
-                    if matches!(ev, AreaEvent::AskingToQuit) {
-                        this.screen = ScreenKind::Main;
-                        cx.notify();
-                    }
-                    if matches!(ev, AreaEvent::ShowDiff) {
-                        this.set_diff_panel_collapsed(false, cx);
-                    }
-                }));
-                // The Catch up button shows whether its view is open.
-                let panel = main.read(cx).cards_panel().clone();
-                self.panel_sub = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
-                self.restore_bar = Some(cx.new(|cx| RestoreBar::new(area.clone(), cx)));
-                self.terminals = Some(area);
-                self.main_terminals = Some(main);
-                let area = self.terminals.clone();
-                self.session_bar = area.map(|a| {
-                    cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, panel.clone(), window, cx))
-                });
+                self.attach_terminals(area, window, cx);
             }
         }
+    }
+
+    /// Builds the main window's views onto `area`.
+    fn attach_terminals(
+        &mut self,
+        area: Entity<TerminalArea>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let main = {
+            let area = area.clone();
+            cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
+        };
+        // A header chip's "Open ticket" shows the sidebar (the sidebar opens the detail).
+        self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
+            if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
+                this.set_sidebar_collapsed(false, cx);
+            }
+            if matches!(ev, AreaEvent::AskingToQuit) {
+                this.show_main(cx);
+                // Asked from a detached window, the question is behind it.
+                cx.defer(|cx| background::show(cx).detach());
+            }
+            if matches!(ev, AreaEvent::ShowDiff) {
+                this.set_diff_panel_collapsed(false, cx);
+            }
+        }));
+        // The Catch up button shows whether its view is open.
+        let panel = main.read(cx).cards_panel().clone();
+        self.panel_sub = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
+        self.restore_bar = Some(cx.new(|cx| RestoreBar::new(area.clone(), cx)));
+        self.terminals = Some(area);
+        self.main_terminals = Some(main);
+        let area = self.terminals.clone();
+        self.session_bar =
+            area.map(|a| cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, panel.clone(), window, cx)));
     }
 
     /// Creates the diff and Todo panels for the open Workspace (again when the Workspace changed)
@@ -448,10 +484,36 @@ impl AppView {
         let quit = area.update(cx, |a, cx| a.confirm_quit(cx));
         // The question is above the terminals.
         if !quit && area.read(cx).asking_to_quit() {
-            self.screen = ScreenKind::Main;
-            cx.notify();
+            self.show_main(cx);
         }
         quit
+    }
+
+    pub(crate) fn show_main(&mut self, cx: &mut Context<Self>) {
+        self.screen = ScreenKind::Main;
+        cx.notify();
+    }
+
+    /// Lets the window go and Kiln go on: what only this view holds is written out, and the
+    /// terminals move to [`background`].
+    pub(crate) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(area) = self.terminals.clone() else {
+            return;
+        };
+        self.window_state = Some(window_state::current(window, cx));
+        self.save_window_state();
+        self.writes.drain(QUIT_LIMIT);
+        if let Some(sidebar) = &self.sidebar {
+            sidebar.read(cx).drain_writes();
+        }
+        if let Some(todo) = &self.todo_panel {
+            todo.read(cx).drain_writes();
+        }
+        area.update(cx, |a, acx| {
+            a.enter_background(acx);
+            a.announce_background(acx);
+        });
+        background::keep_area(area, cx);
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -839,9 +901,9 @@ impl Render for AppView {
                     // Linux draws this button itself and skips `on_window_should_close`.
                     .on_close_window({
                         let view = cx.entity();
-                        move |_, _, cx| {
-                            if view.update(cx, |v, cx| v.confirm_quit(cx)) {
-                                cx.quit();
+                        move |_, window, cx| {
+                            if view.update(cx, |v, cx| v.close_main(window, cx)) {
+                                window.remove_window();
                             }
                         }
                     })

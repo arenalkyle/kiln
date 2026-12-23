@@ -632,6 +632,15 @@ The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program
 2. **Raising on Linux.** On X11 and on Wayland (GNOME and KDE), start a second Kiln while the first is minimised, behind another window and on another workspace. Pass: the first comes to the front, or where the desktop forbids that, its entry is marked. Note which.
 3. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
 
+## 32.2 Kiln without a window
+
+On Windows, macOS, X11 and Wayland. That GPUI goes on without a window was read in its source only.
+
+- [ ] With a real Claude in mid-turn, a detached window and a split, close the main window. Pass: every window goes, one notification says how many Sessions keep running, and the turn goes on (the permission notification or finished chime still comes).
+- [ ] Get the window back by a second start, again by clicking a notification (Windows, Linux) and by the Dock icon (macOS). Pass: in front, same windows, splits, numbers and scrollback; typing works.
+- [ ] Left closed for over 10 minutes, the turn finishes and an accepted finding is still delivered. After every Claude and command has ended, the Kiln process is gone.
+- [ ] `Cmd+Q` / `Ctrl+Shift+Alt+Q` / Settings "Quit Kiln", also from a detached window, asks while Claude works and ends everything.
+
 ## 31.1 Keep awake
 
 List what keeps the computer awake with `powercfg /requests` (Windows, as administrator), `pmset -g assertions` (macOS) or `systemd-inhibit --list` (Linux).

@@ -468,6 +468,12 @@ pub struct TerminalArea {
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
     opening: HashSet<WindowId>,
+    /// Kiln has no window: none is opened until [`Self::leave_background`].
+    hidden: bool,
+    /// Where the detached windows were when Kiln's windows closed.
+    kept_bounds: HashMap<WindowId, WindowBounds>,
+    /// Shells are being looked at before quitting without a window.
+    pub(crate) looking_to_quit: bool,
     /// Where to open the OS window of a tab dragged out, in screen units.
     open_at: HashMap<WindowId, (Point<f32>, Option<Size<Pixels>>)>,
     /// Windows in the order they were last active: a stand-in for their stacking order.
@@ -773,6 +779,9 @@ impl TerminalArea {
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
+            hidden: false,
+            kept_bounds: HashMap::new(),
+            looking_to_quit: false,
             open_at: HashMap::new(),
             recent: Vec::new(),
             pane_bounds: Rc::default(),
@@ -874,6 +883,7 @@ impl TerminalArea {
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.check_awake(Instant::now());
                     a.check_closing(acx);
+                    a.check_background(acx);
                     a.poll_job()
                 }) else {
                     break;
@@ -1430,6 +1440,10 @@ impl TerminalArea {
     /// A clicked notification: its terminal, in front, or the main window for one without a
     /// terminal. Nothing when the terminal was closed meanwhile.
     fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
+        // A click on any notification brings a closed window back.
+        if self.hidden {
+            cx.defer(|cx| crate::background::show(cx).detach());
+        }
         let Some(id) = id else {
             self.raise_window(Some(MAIN_WINDOW), cx);
             return;
@@ -2252,6 +2266,9 @@ impl TerminalArea {
     /// Opens an OS window for every detached window in the model that has none, and closes the
     /// OS windows of detached windows that left the model.
     pub fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            return;
+        }
         let wanted = self.windows.ids();
         let gone: Vec<WindowId> = self
             .handles
@@ -2277,11 +2294,62 @@ impl TerminalArea {
         }
     }
 
-    fn window_opened(&mut self, id: WindowId, handle: Option<AnyWindowHandle>) {
+    fn window_opened(
+        &mut self,
+        id: WindowId,
+        handle: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         self.opening.remove(&id);
-        if let Some(h) = handle {
+        let Some(h) = handle else { return };
+        // Kiln's windows closed while this one was on its way.
+        if self.hidden {
+            cx.defer(move |cx| {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            });
+        } else {
             self.handles.insert(id, h);
         }
+    }
+
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Closes the detached windows and forgets what only a window has. Layouts, terminals and
+    /// the polls stay.
+    pub(crate) fn enter_background(&mut self, cx: &mut Context<Self>) {
+        self.hidden = true;
+        self.closing = None;
+        self.checking.clear();
+        self.drop_preview = None;
+        self.detail_ticket = None;
+        self.notifications.no_window_active();
+        self.recent.clear();
+        self.pane_bounds.borrow_mut().clear();
+        for (id, handle) in std::mem::take(&mut self.handles) {
+            let area = cx.entity();
+            cx.defer(move |cx| {
+                let bounds = handle.update(cx, |_, window, _| {
+                    let bounds = window.window_bounds();
+                    window.remove_window();
+                    bounds
+                });
+                area.update(cx, |a, _| {
+                    // A window torn down reports no loss of the keyboard.
+                    a.set_window_active(id, false);
+                    if let Ok(bounds) = bounds {
+                        a.kept_bounds.insert(id, bounds);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The main window is back: so are the detached ones.
+    pub(crate) fn leave_background(&mut self, cx: &mut Context<Self>) {
+        self.hidden = false;
+        self.after_change(cx);
     }
 
     /// A detached window's OS window is closing (title-bar X): its tabs re-dock into the main
@@ -3026,8 +3094,8 @@ impl TerminalArea {
 }
 
 fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) {
-    if !area.read(cx).windows.contains(id) {
-        area.update(cx, |a, _| a.window_opened(id, None));
+    if area.read(cx).hidden || !area.read(cx).windows.contains(id) {
+        area.update(cx, |a, cx| a.window_opened(id, None, cx));
         return;
     }
     let place = area.update(cx, |a, _| a.open_at.remove(&id));
@@ -3044,11 +3112,12 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
             .unwrap_or(1.0);
         bounds.origin = point(px(at.x / k - 60.0), px(at.y / k - 20.0));
     }
+    let kept = area.update(cx, |a, _| a.kept_bounds.remove(&id));
     let title = format!("Kiln - {}", TerminalArea::window_label(id));
     let hub = area.clone();
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(kept.unwrap_or(WindowBounds::Windowed(bounds))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.clone().into()),
                 ..TitleBar::title_bar_options()
@@ -3078,7 +3147,7 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
     cx.spawn(async move |cx| {
         let handle = opened.await.ok().map(AnyWindowHandle::from);
         area.update(cx, |a, cx| {
-            a.window_opened(id, handle);
+            a.window_opened(id, handle, cx);
             // The model may have changed while the window opened (re-docked in the meantime).
             a.sync_windows(cx);
         });

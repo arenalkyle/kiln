@@ -5,6 +5,7 @@ mod activity_feed;
 mod app;
 mod assets;
 mod awake;
+mod background;
 mod brief_panel;
 mod browser_panel;
 mod cards_model;
@@ -57,13 +58,12 @@ mod webview;
 mod window_state;
 mod writes;
 
-use gpui::{App, AppContext, KeyBinding, WindowBounds, WindowOptions};
-use gpui_component::{Root, Theme, TitleBar};
+use gpui::{App, KeyBinding, WindowBounds};
 use gpui_platform::application;
 use kiln_core::Dirs;
 use kiln_core::instance::{self, Claim};
 
-use crate::app::{AppView, OpenSettings};
+use crate::app::OpenSettings;
 
 #[cfg(target_os = "macos")]
 const SETTINGS_KEY: &str = "cmd-,";
@@ -81,6 +81,7 @@ fn init_app(cx: &mut App) {
     todo_panel::bind_keys(cx);
     quick_open::bind_keys(cx);
     search_panel::bind_keys(cx);
+    background::init(cx);
 }
 
 /// A desktop launch has a bare `PATH`; take the login shell's, so `claude` is found. A start
@@ -185,6 +186,8 @@ fn main() {
             .ok()
     });
     let app = application().with_assets(assets::Assets);
+    // The Dock icon on macOS.
+    app.on_reopen(|cx| background::show(cx).detach());
     app.run(move |cx: &mut App| {
         init_app(cx);
         // Smoke runs show none.
@@ -202,52 +205,30 @@ fn main() {
         } else {
             window_state::restore(&dirs, cx)
         };
-        let main_window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(bounds),
-                display_id,
-                app_id: Some(ui::APP_ID.to_owned()),
-                icon: ui::window_icon(),
-                // Kiln draws its own title bar (`AppView`).
-                ..TitleBar::window_options()
-            },
-            move |window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
-                let view = cx.new(|cx| AppView::new(dirs, window, cx));
-                // Closing the main window quits the app (and so ends every terminal), unless
-                // a File tab has unsaved changes.
-                let closing = view.clone();
-                window.on_window_should_close(cx, move |_, cx| {
-                    let quit = closing.update(cx, |v, cx| v.confirm_quit(cx));
-                    if quit {
-                        cx.quit();
-                    }
-                    quit
-                });
+        let main_window = background::open_main_window(
+            dirs,
+            bounds,
+            display_id,
+            move |view, window, cx| {
                 if let Some((scenario, env)) = smoke_env {
-                    let v = view.clone();
                     window
                         .spawn(cx, async move |cx| {
-                            smoke::run(cx, v, &env, scenario).await;
+                            smoke::run(cx, view, &env, scenario).await;
                             let _ = cx.update(|_, cx| cx.quit());
                         })
                         .detach();
                 }
-                cx.new(|cx| Root::new(view, window, cx))
             },
+            cx,
         );
         cx.spawn(async move |cx| {
-            let window = match main_window.await {
-                Ok(window) => window,
-                Err(e) => return eprintln!("kiln: {e:#}"),
-            };
+            if let Err(e) = main_window.await {
+                eprintln!("kiln: {e:#}");
+                return cx.update(|cx| cx.quit());
+            }
             // A second start asks for the window.
             while let Ok(shown) = shows.recv_async().await {
-                let front = window.update(cx, |_, window, cx| {
-                    window.activate_window();
-                    cx.activate(true);
-                });
-                if front.is_ok() {
+                if cx.update(background::show).await {
                     // The asker may have given up.
                     let _ = shown.send(());
                 }

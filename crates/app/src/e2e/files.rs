@@ -216,7 +216,7 @@ fn a_tab_brought_up_never_covers_a_terminal() {
 }
 
 /// Opens `name` with `text` in a File tab and waits for it.
-fn open_text(h: &mut Harness, name: &str, text: &str) -> (PathBuf, Entity<FileView>) {
+pub(super) fn open_text(h: &mut Harness, name: &str, text: &str) -> (PathBuf, Entity<FileView>) {
     let path = h.neutral().join(name);
     std::fs::write(&path, text).expect("a file");
     let area = area(h);

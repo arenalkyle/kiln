@@ -20,6 +20,7 @@ use kiln_core::validate::{
 };
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
 
+use crate::background::QuitKiln;
 use crate::sound::{self, Sound};
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{error_text, field, paint_probe, screen, value_box};
@@ -851,7 +852,19 @@ impl Render for SettingsView {
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(SettingsEvent::Cancelled)
                                 })),
-                        ),
+                        )
+                        // macOS has Cmd+Q; elsewhere closing the window no longer quits.
+                        .when(!cfg!(target_os = "macos"), |row| {
+                            row.child(
+                                Button::new("quit")
+                                    .ghost()
+                                    .ml(space::DESTRUCTIVE)
+                                    .label("Quit Kiln")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(QuitKiln), cx);
+                                    }),
+                            )
+                        }),
                 );
 
         screen(cx)
