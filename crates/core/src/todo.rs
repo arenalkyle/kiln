@@ -401,6 +401,16 @@ impl TodoDoc {
         sections.iter().position(|s| s.kind == kind).unwrap_or(0)
     }
 
+    /// The last section of `kind`, made when there is none: where "the end of the priority" is.
+    /// Adds go to the first section (ADR-0013); moves and unticks go to the last.
+    fn end_section(&mut self, kind: Kind, title: &str) -> usize {
+        let (sections, _) = self.scan();
+        match sections.iter().rposition(|s| s.kind == kind) {
+            Some(i) => i,
+            None => self.section(kind, title),
+        }
+    }
+
     /// Puts `block` at position `index` among the section's items (at the end when too large);
     /// returns the line its item is on.
     fn insert(&mut self, section: usize, index: usize, block: Vec<String>) -> usize {
@@ -465,7 +475,7 @@ impl TodoDoc {
             items.into_iter().find(|f| f.start == line)
         }) {
             Some(f) => (f.section, self.index_in_section(&f)),
-            None => (self.section(Kind::Band(band), band.title()), usize::MAX),
+            None => (self.end_section(Kind::Band(band), band.title()), usize::MAX),
         };
         let at = self.insert(section, index, block);
         Ok(Outcome {
@@ -569,7 +579,7 @@ impl TodoDoc {
                     let section = self.section(Kind::Done, "Done");
                     self.insert(section, 0, block)
                 } else if in_done {
-                    let section = self.section(Kind::Band(Band::Medium), Band::Medium.title());
+                    let section = self.end_section(Kind::Band(Band::Medium), Band::Medium.title());
                     self.insert(section, usize::MAX, block)
                 } else {
                     // Ticked by hand where it was: it stays there.

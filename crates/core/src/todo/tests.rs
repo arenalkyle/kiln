@@ -363,3 +363,72 @@ fn a_change_keeps_line_endings_and_what_another_program_wrote() {
     assert!(change(&ws, &gone).is_err());
     assert_eq!(fs::read_to_string(path(&ws)).unwrap(), text);
 }
+
+const TWO_MEDIUM: &str = "# Todo\n\n## High\n\n## Medium\n\n- [ ] a\n\n## Normal\n\n- [ ] b\n\n## Low\n\n- [ ] c\n\n## Done\n";
+
+#[test]
+fn moves_go_to_the_last_medium_section_and_keep_headings() {
+    let mut d = TodoDoc::parse(TWO_MEDIUM);
+    let op = d.move_to_number(1, 2).unwrap();
+    run(&mut d, op);
+    assert_eq!(
+        names(&d.open()),
+        [("b", Band::Medium), ("a", Band::Medium), ("c", Band::Low)]
+    );
+    assert!(
+        d.text().contains("## Normal\n\n- [ ] b\n- [ ] a\n"),
+        "{}",
+        d.text()
+    );
+
+    let mut d = TodoDoc::parse(TWO_MEDIUM);
+    let item = key(&d, "c");
+    run(
+        &mut d,
+        Op::Move {
+            item,
+            band: Band::Medium,
+            before: None,
+        },
+    );
+    assert_eq!(
+        names(&d.open()),
+        [
+            ("a", Band::Medium),
+            ("b", Band::Medium),
+            ("c", Band::Medium)
+        ]
+    );
+    assert!(
+        d.text().contains("## Normal\n\n- [ ] b\n- [ ] c\n"),
+        "{}",
+        d.text()
+    );
+    assert!(
+        d.text().contains("## Medium\n\n- [ ] a\n\n"),
+        "{}",
+        d.text()
+    );
+    assert_eq!(d.text().matches("## Medium").count(), 1);
+    assert_eq!(d.text().matches("## Normal").count(), 1);
+}
+
+#[test]
+fn unticking_goes_to_the_last_medium_section_and_keeps_headings() {
+    let mut d = TodoDoc::parse(TWO_MEDIUM);
+    let item = key(&d, "a");
+    run(&mut d, Op::SetDone { item, done: true });
+    let item = key(&d, "a");
+    run(&mut d, Op::SetDone { item, done: false });
+    assert!(
+        d.text().contains("## Normal\n\n- [ ] b\n- [ ] a\n"),
+        "{}",
+        d.text()
+    );
+    assert_eq!(d.text().matches("## Medium").count(), 1);
+    assert_eq!(d.text().matches("## Normal").count(), 1);
+    assert_eq!(
+        names(&d.open()),
+        [("b", Band::Medium), ("a", Band::Medium), ("c", Band::Low)]
+    );
+}
