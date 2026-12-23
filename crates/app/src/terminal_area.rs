@@ -44,7 +44,7 @@ use kiln_core::session::{
     prepare_session_opts, workspace_key_of,
 };
 use kiln_core::terminal::{
-    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService,
+    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::ticket_usage::UsageCounter;
@@ -69,7 +69,7 @@ use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
-use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
+use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::warnings_model::Seen;
@@ -2157,7 +2157,7 @@ impl TerminalArea {
         crate::e2e::neutral_spawn(&mut sp);
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
-        let view = cx.new(|cx| TerminalView::new(handle, cx));
+        let view = self.terminal_view_of(handle, cx);
         let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
             this.terminal_signals(id, cx);
             this.stop_browser_of_ended(id, cx);
@@ -2169,6 +2169,21 @@ impl TerminalArea {
         self.subs.insert(id, sub);
         self.numbers.assign(id);
         Ok(id)
+    }
+
+    /// A new view of a terminal, its notices shown in the notice line.
+    fn terminal_view_of(
+        &self,
+        handle: TerminalHandle,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        let pasted = self.dirs.pasted_dir();
+        let view = cx.new(|cx| TerminalView::new(handle, pasted, cx));
+        cx.subscribe(&view, |this, _, notice: &TerminalNotice, cx| {
+            this.set_notice(notice.0.clone(), cx);
+        })
+        .detach();
+        view
     }
 
     fn forget_terminal(&mut self, id: TerminalId) {
@@ -2566,7 +2581,7 @@ impl TerminalArea {
             self.activate(terminal, cx);
             return true;
         }
-        let view = cx.new(|cx| TerminalView::new(handle, cx));
+        let view = self.terminal_view_of(handle, cx);
         let sub = cx.subscribe(&view, move |this, _, _: &TerminalChanged, cx| {
             this.terminal_signals(terminal, cx);
             cx.notify();
