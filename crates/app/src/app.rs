@@ -192,6 +192,9 @@ impl AppView {
                     if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                         this.set_sidebar_collapsed(false, cx);
                     }
+                    if matches!(ev, AreaEvent::ShowDiff) {
+                        this.set_diff_panel_collapsed(false, cx);
+                    }
                 }));
                 // The Catch up button shows whether its view is open.
                 let panel = main.read(cx).cards_panel().clone();

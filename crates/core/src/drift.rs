@@ -235,39 +235,54 @@ pub fn drift_card(session: &SessionRecord, drift: &Drift) -> Card {
     let (a, b) = (session.binding.label(), drift.other.label());
     let mut card = Card::new(
         CardKind::Decision,
-        format!(
-            "Session {} may be working on {b} instead of {a}",
-            short_id(&session.id)
-        ),
+        format!("Is Session {} now working on {b}?", short_id(&session.id)),
         session.workspace.clone(),
     );
-    let why = match drift.source {
-        DriftSource::Prompt => "The latest prompt mentions",
-        DriftSource::Branch => "The git branch now names",
-        DriftSource::Command => "The agent ran a `kiln` command on",
+    // A branch or a `kiln` command shows work; a mention in a prompt may be only that.
+    let (why, switch) = match drift.source {
+        DriftSource::Prompt => ("The latest prompt mentions", false),
+        DriftSource::Branch => ("The git branch now names", true),
+        DriftSource::Command => ("The agent ran a kiln command on", true),
     };
+    card.answer = Some(format!("{why} {b}, but this Session is on {a}."));
     let quoted: String = drift.hint.chars().take(200).collect();
     card.body_md = format!(
-        "{why} **{b}**, not {a}.\n\n> {quoted}\n\nSession `{}`. The agent is not blocked.",
+        "> {quoted}\n\nSession `{}`. The agent is not blocked.",
         session.id
     );
+    let option =
+        |key: &str, label: String, gives: String, gets: String, effect: String| CardOption {
+            key: key.into(),
+            label,
+            gives: Some(gives),
+            gets: Some(gets),
+            effect: Some(effect),
+            recommended: false,
+        };
     card.options = vec![
-        CardOption {
-            key: "rebind".into(),
-            label: format!("Switch this Session to {b}"),
-            ..Default::default()
-        },
-        CardOption {
-            key: "keep".into(),
-            label: format!("Keep {a} (do not ask about {b} again)"),
-            ..Default::default()
-        },
-        CardOption {
-            key: "discovered".into(),
-            label: format!("New Ticket discovered from {a}, and switch to it"),
-            ..Default::default()
-        },
+        option(
+            "rebind",
+            format!("Switch to {b}"),
+            format!("{a} as this Session's Ticket"),
+            format!("the work recorded under {b}"),
+            format!("Binds this Session to {b}."),
+        ),
+        option(
+            "keep",
+            format!("Keep {a}"),
+            format!("being asked about {b} again"),
+            format!("the Session stays on {a}"),
+            format!("Nothing changes, and Kiln stops asking about {b}."),
+        ),
+        option(
+            "discovered",
+            "New Ticket".into(),
+            format!("{a} as this Session's Ticket"),
+            format!("a Ticket discovered from {a}"),
+            "Creates that Ticket and switches this Session to it.".into(),
+        ),
     ];
+    card.options[usize::from(!switch)].recommended = true;
     card.session = crate::session::SessionId::parse(&session.id).ok();
     card.ticket = session.binding.id().map(str::to_owned);
     card.meta = json!({

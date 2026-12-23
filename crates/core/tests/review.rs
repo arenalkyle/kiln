@@ -194,7 +194,8 @@ fn codex_findings_become_two_decision_cards_and_the_log_records_the_run() {
     let open: Vec<_> = log.open().collect();
     assert_eq!(open.len(), 2);
     assert!(open.iter().all(|c| c.kind == CardKind::Decision));
-    assert_eq!(open[0].title, "[high] Unchecked index can panic");
+    assert!(open[0].title.starts_with("Fix this high finding in "));
+    assert_eq!(open[0].answer.as_deref(), Some("Unchecked index can panic"));
     assert_eq!(open[0].ticket.as_deref(), Some("kiln-7"));
     assert_eq!(
         open[0].session.as_ref().map(|s| s.as_str()),

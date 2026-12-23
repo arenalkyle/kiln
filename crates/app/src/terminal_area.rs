@@ -135,6 +135,8 @@ pub enum AreaEvent {
     TicketsChanged,
     /// A header chip asked to open this Ticket's detail in the sidebar.
     OpenTicket(String),
+    /// A card's evidence asked for the diff sidebar.
+    ShowDiff,
 }
 
 /// What a Working Doc belongs to.
@@ -1473,6 +1475,17 @@ impl TerminalArea {
             }
         }
         cx.notify();
+    }
+
+    /// The diff sidebar, with the terminal of the card's Session in front when it is open.
+    pub fn show_card_diff(&mut self, id: &str, cx: &mut Context<Self>) {
+        let session = self.cards.iter().find(|c| c.id == id);
+        let session = session.and_then(|c| c.session.as_ref());
+        let terminal = session.and_then(|s| self.session_terminal(s.as_str()));
+        if let Some((_, terminal)) = terminal {
+            self.activate(terminal, cx);
+        }
+        cx.emit(AreaEvent::ShowDiff);
     }
 
     pub fn service(&self) -> &TerminalService {

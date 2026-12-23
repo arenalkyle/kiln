@@ -1,11 +1,13 @@
 //! Findings and failures as cards: one Decision card per finding (`accept` / `dismiss`), an Info
 //! card for "no findings", "no valid findings" and failed runs.
 
+use std::path::{Component, Path};
+
 use serde_json::{Value, json};
 
 use super::schema::{Finding, Findings, Severity};
 use super::store::Started;
-use crate::cards::{Card, CardKind, CardOption};
+use crate::cards::{Card, CardKind, CardOption, FileRef};
 use crate::session::SessionId;
 
 /// `meta.type` of finding cards.
@@ -45,19 +47,53 @@ fn location(f: &Finding) -> String {
     }
 }
 
+/// The finding's file, to open from the card. Only a plain path inside the repository: the
+/// reviewer wrote it.
+fn evidence_file(run: &Started, f: &Finding) -> Option<FileRef> {
+    let plain = Path::new(&f.file)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    (plain && !run.repo.is_empty()).then(|| FileRef {
+        path: Path::new(&run.repo)
+            .join(&f.file)
+            .to_string_lossy()
+            .into_owned(),
+        line: f.line,
+    })
+}
+
 /// The Decision card of one finding.
 pub fn finding_card(run: &Started, f: &Finding) -> Card {
     let mut card = base(
         CardKind::Decision,
-        format!("[{}] {}", f.severity.as_str(), f.title),
+        format!("Fix this {} finding in {}?", f.severity.as_str(), f.file),
         run,
     );
+    card.answer = Some(f.title.clone());
     let mut body = format!("{}\n\n`{}`", f.detail.trim(), location(f));
     if let Some(s) = &f.suggestion {
         body.push_str(&format!("\n\n**Suggestion:** {}", s.trim()));
     }
     card.body_md = body;
-    card.options = options(&[("accept", "Accept"), ("dismiss", "Dismiss")]);
+    card.options = vec![
+        CardOption {
+            key: "accept".into(),
+            label: "Fix it".into(),
+            gives: Some("some of the agent's time".into()),
+            gets: Some("the finding sent to the agent".into()),
+            effect: Some("Queues the finding; it is sent when the agent is idle.".into()),
+            recommended: true,
+        },
+        CardOption {
+            key: "dismiss".into(),
+            label: "Dismiss".into(),
+            gives: Some("the fix".into()),
+            gets: Some("the agent left to carry on".into()),
+            effect: Some("Drops it; a later review asks again only if it is more severe.".into()),
+            recommended: false,
+        },
+    ];
+    card.evidence.files = evidence_file(run, f).into_iter().collect();
     card.meta = json!({
         "type": FINDING_META,
         "review": run.id,
@@ -215,7 +251,10 @@ mod tests {
         assert_eq!(cards.len(), 1);
         let c = &cards[0];
         assert_eq!(c.kind, CardKind::Decision);
-        assert_eq!(c.title, "[high] Bug");
+        assert_eq!(c.title, "Fix this high finding in a.rs?");
+        assert_eq!(c.answer.as_deref(), Some("Bug"));
+        assert!(c.options[0].recommended && !c.options[1].recommended);
+        assert_eq!(c.evidence.files[0].line, Some(7));
         assert!(c.body_md.contains("Detail text"));
         assert!(c.body_md.contains("`a.rs:7`"));
         assert!(c.body_md.contains("**Suggestion:** Fix it"));
@@ -225,6 +264,15 @@ mod tests {
         assert_eq!(c.meta["review"], "r1");
         assert_eq!(c.meta["finding"], "f1");
         assert!(is_finding(c));
+    }
+
+    #[test]
+    fn a_path_out_of_the_repository_is_not_evidence() {
+        let r = run(None);
+        for file in ["../secret", "/etc/passwd"] {
+            let c = finding_card(&r, &finding("f", file, "Bug"));
+            assert!(c.evidence.files.is_empty(), "{file}");
+        }
     }
 
     #[test]
@@ -241,8 +289,8 @@ mod tests {
             ]),
             &first,
         );
-        let titles: Vec<&str> = again.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(titles, ["[high] Other", "[high] Bug"]);
+        let titles: Vec<&str> = again.iter().filter_map(|c| c.answer.as_deref()).collect();
+        assert_eq!(titles, ["Other", "Bug"]);
         // Another Ticket is another finding.
         let f = findings(vec![finding("h", "a.rs", "Bug")]);
         assert_eq!(cards_for(&run(Some("kiln-4")), &f, &first).len(), 1);

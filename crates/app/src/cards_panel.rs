@@ -1,18 +1,20 @@
 //! The card panel (19.1): the one panel that grows out of a status bar chip (or the Catch up
 //! button). Its views are the chips' contents (Sessions that need you, cards, Tickets awaiting
-//! you) and "Since you last looked". [`render_card`] is the reusable card component: kind marker,
-//! title, source, body from the core markdown block model (condensed, "Show full" expands in
-//! place), one button per option, the Session's number and "Open". Keyboard: a card takes focus
+//! you) and "Since you last looked". [`render_card`] is the reusable card component: Session and
+//! Ticket with the age, the title, the answer (or the body from the core markdown block model,
+//! condensed), a row per option of a Decision, the folded evidence, one button per option and
+//! "Open". Keyboard: a card takes focus
 //! (Tab), Enter picks its primary option, Esc closes an expansion and then the panel. A Script
 //! card (11.2) draws the whole command, uncondensed and as plain text, and offers "Save Script"
 //! only once it does.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    SharedString, Subscription, Window, actions, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -27,12 +29,13 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, ScriptView, card_view, open_counts, visible,
-    with_script, with_session,
+    CardFilter, CardView, EvidenceView, OptionRow, PanelState, PanelTarget, ScriptView, card_view,
+    hold_order, open_counts, visible, with_script, with_session,
 };
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{busy_after, pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
+use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::Pulses;
 
@@ -57,6 +60,12 @@ pub enum CardCmd {
     Option { id: String, key: String },
     /// Show the card's whole body, or condense it again.
     ToggleExpand(String),
+    /// Fold the card's evidence out, or away.
+    ToggleEvidence(String),
+    /// Show a file of the evidence in a File tab, at its line.
+    OpenFile { path: PathBuf, line: Option<u32> },
+    /// Show the diff sidebar on the Session of card `id`.
+    OpenDiff(String),
     /// Esc: close the expansion, else the panel.
     Escape(String),
     /// The card's Session number: focus that terminal.
@@ -90,10 +99,6 @@ pub fn render_card<V: 'static>(
 ) -> AnyElement {
     let focused = focus.is_focused(window);
     let accent = kind_color(v.kind, theme);
-    let marker = match v.kind {
-        CardKind::Decision => "Decision",
-        CardKind::Info => "Info",
-    };
     let id = v.id.clone();
     let mut card = div()
         .id(SharedString::from(format!("card-{}", v.id)))
@@ -137,41 +142,60 @@ pub fn render_card<V: 'static>(
         .bg(theme.popover)
         .when(v.resolved.is_some(), |d| d.opacity(QUIET_OPACITY));
 
-    // Marker, title, source.
-    card = card
-        .child(
+    // Session and Ticket, age; then the title and the answer.
+    let muted = theme.muted_foreground;
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .text_size(text::CAPTION)
+        .text_color(muted);
+    if v.kind == CardKind::Info {
+        head = head.child(
             div()
-                .text_size(text::SMALL)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(accent)
-                .child(marker),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .text_size(text::TITLE)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(v.title.clone()),
+                .child("Info"),
         );
-    card = card.child(
+    }
+    head = match v.terminal {
+        Some((_, terminal)) => head.child(
+            Button::new(SharedString::from(format!("card-session-{}", v.id)))
+                .xsmall()
+                .h(HIT_TARGET)
+                .ghost()
+                .label(v.who.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::Focus(terminal), w, cx);
+                })),
+        ),
+        None => head.child(div().min_w_0().child(v.who.clone())),
+    };
+    if v.urgent {
+        head = head.child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child("Urgent"),
+        );
+    }
+    head = head
+        .child(div().flex_1())
+        .child(div().flex_none().child(v.age.clone()));
+    card = card.child(head).child(
         div()
-            .text_size(text::CAPTION)
-            .text_color(theme.muted_foreground)
-            .child(v.source.clone()),
+            .min_w_0()
+            .text_size(text::TITLE)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .child(v.title.clone()),
     );
+    if let Some(answer) = &v.answer {
+        card = card.child(div().text_size(text::BODY).child(answer.clone()));
+    }
 
     // Body: the core markdown block model, condensed unless expanded.
     if !v.body.text.is_empty() {
-        let doc = Doc::parse(&v.body.text);
-        let mut r = DocRender {
-            theme,
-            id: &format!("card-body-{}", v.id),
-            link_clicked: Rc::default(),
-            on_action: None,
-            on_link: None,
-            editing: None,
-        };
-        let mut body = div().text_size(text::SMALL).child(render_doc(&doc, &mut r));
+        let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
         if v.body.truncated {
             body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
         }
@@ -195,6 +219,35 @@ pub fn render_card<V: 'static>(
                 .text_color(theme.muted_foreground)
                 .child(f.clone()),
         );
+    }
+
+    if !v.rows.is_empty() {
+        let mut rows = div().flex().flex_col().gap(space::XS);
+        for row in &v.rows {
+            rows = rows.child(render_row(&v.id, row, theme));
+        }
+        card = card.child(rows);
+    }
+    if let Some(e) = &v.evidence {
+        let toggle = Button::new(SharedString::from(format!("card-evidence-{}", v.id)))
+            .xsmall()
+            .h(HIT_TARGET)
+            .ghost()
+            .label(e.summary())
+            .selected(v.unfolded)
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::ToggleEvidence(id.clone()), w, cx);
+                }
+            }));
+        card = card.child(div().flex().child(toggle));
+        if v.unfolded {
+            card = card.child(wipe_in(
+                SharedString::from(format!("card-evidence-open-{}", v.id)),
+                render_evidence(&v.id, e, theme, cx, on),
+            ));
+        }
     }
 
     if let Some(d) = &v.delivery {
@@ -235,8 +288,13 @@ pub fn render_card<V: 'static>(
             .small()
             .h(HIT_TARGET)
             .label(o.label.clone());
-        // One primary action per card.
-        if v.kind == CardKind::Decision && n == 0 && o.key != script::DISMISS {
+        // One primary action per card: the recommended one, which Enter also picks. A Script
+        // card has no Enter, so its first button leads.
+        let leads = match &v.primary {
+            Some(key) => *key == o.key,
+            None => n == 0 && o.key != script::DISMISS,
+        };
+        if v.kind == CardKind::Decision && leads {
             b = b.primary();
         } else {
             b = b.ghost();
@@ -255,18 +313,6 @@ pub fn render_card<V: 'static>(
                 cx,
             );
         })));
-    }
-    if let Some((number, terminal)) = v.terminal {
-        row = row.child(
-            Button::new(SharedString::from(format!("card-session-{}", v.id)))
-                .small()
-                .h(HIT_TARGET)
-                .ghost()
-                .label(format!("Session {number}"))
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::Focus(terminal), w, cx);
-                })),
-        );
     }
     if v.can_open {
         row = row.child(
@@ -324,6 +370,146 @@ pub fn render_card<V: 'static>(
     card.child(row).into_any_element()
 }
 
+fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
+    let doc = Doc::parse(text_md);
+    let mut r = DocRender {
+        theme,
+        id,
+        link_clicked: Rc::default(),
+        on_action: None,
+        on_link: None,
+        editing: None,
+    };
+    div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
+}
+
+/// An option as a row: a radio mark (nothing is chosen), the label and the "Recommended" tag,
+/// then what it gives up and gets, then what it does. Agent text is drawn as plain text.
+fn render_row(card: &str, row: &OptionRow, theme: &Theme) -> AnyElement {
+    let muted = theme.muted_foreground;
+    let mut top = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::SM)
+        .child(
+            div()
+                .min_w_0()
+                .text_size(text::BODY)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(row.label.clone()),
+        );
+    if row.recommended {
+        top = top.child(
+            div()
+                .flex_none()
+                .px(space::XS)
+                .rounded(radius::SM)
+                .border_1()
+                .border_color(theme.primary)
+                .text_size(text::CAPTION)
+                .text_color(theme.primary)
+                .child("Recommended"),
+        );
+    }
+    let mut lines = div().flex_1().min_w_0().flex().flex_col().child(top);
+    if row.gives.is_some() || row.gets.is_some() {
+        let mut trade = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(space::LG)
+            .text_size(text::SMALL);
+        if let Some(gives) = &row.gives {
+            trade = trade.child(div().min_w_0().child(format!("Gives up {gives}")));
+        }
+        if let Some(gets) = &row.gets {
+            trade = trade.child(div().min_w_0().child(format!("Gets {gets}")));
+        }
+        lines = lines.child(trade);
+    }
+    if let Some(effect) = &row.effect {
+        lines = lines.child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(muted)
+                .child(effect.clone()),
+        );
+    }
+    div()
+        .id(SharedString::from(format!("card-row-{card}-{}", row.key)))
+        .flex()
+        .gap(space::SM)
+        .p(space::SM)
+        .rounded(radius::SM)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_none()
+                .mt(px(3.0))
+                .size(px(12.0))
+                .rounded_full()
+                .border_1()
+                .border_color(muted),
+        )
+        .child(lines)
+        .into_any_element()
+}
+
+/// The last two parts of `path`, with its line.
+fn short_file(path: &str, line: Option<u32>) -> String {
+    let mut parts: Vec<&str> = path.rsplit(['/', '\\']).take(2).collect();
+    parts.reverse();
+    let name = parts.join("/");
+    line.map_or(name.clone(), |l| format!("{name}:{l}"))
+}
+
+/// The folded part, in place: the detail, a button per file, the diff and the image.
+fn render_evidence<V: 'static>(
+    card: &str,
+    e: &EvidenceView,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> gpui::Div {
+    let mut out = div().flex().flex_col().gap(space::SM).w_full().min_w_0();
+    if !e.detail.is_empty() {
+        out = out.child(markdown(&e.detail, &format!("card-detail-{card}"), theme));
+    }
+    let mut links = div().flex().flex_wrap().items_center().gap(space::XS);
+    for (n, file) in e.files.iter().enumerate() {
+        let (path, line) = (PathBuf::from(&file.path), file.line);
+        links = links.child(
+            Button::new(SharedString::from(format!("card-file-{card}-{n}")))
+                .xsmall()
+                .h(HIT_TARGET)
+                .label(short_file(&file.path, file.line))
+                .tooltip(file.path.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    let path = path.clone();
+                    on(this, CardCmd::OpenFile { path, line }, w, cx);
+                })),
+        );
+    }
+    if e.diff {
+        let id = card.to_owned();
+        links = links.child(
+            Button::new(SharedString::from(format!("card-diff-{card}")))
+                .xsmall()
+                .h(HIT_TARGET)
+                .label("Show diff")
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::OpenDiff(id.clone()), w, cx);
+                })),
+        );
+    }
+    out = out.child(links);
+    if let Some(image) = &e.image {
+        out = out.child(img(PathBuf::from(image)).w_full());
+    }
+    out
+}
+
 /// Every line of the command, as plain text that wraps: no markdown, no line limit, no
 /// ellipsis. What is drawn here is what "Save Script" writes.
 fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
@@ -371,6 +557,8 @@ pub struct CardsPanel {
     /// The chip the panel grew from; `None` when the Catch up button opened it.
     origin: Option<&'static str>,
     state: PanelState,
+    /// The card order on screen, kept while a card has the focus.
+    shown: Vec<String>,
     card_focus: HashMap<String, FocusHandle>,
     focus: FocusHandle,
     /// What had focus before the panel opened; Esc gives it back.
@@ -403,6 +591,7 @@ impl CardsPanel {
             view: PanelTarget::Cards(CardFilter::All),
             origin: None,
             state: PanelState::default(),
+            shown: Vec::new(),
             card_focus: HashMap::new(),
             focus: cx.focus_handle(),
             prior: None,
@@ -465,6 +654,7 @@ impl CardsPanel {
         }
         if let PanelTarget::Cards(filter) = target {
             self.state.filter = filter;
+            self.shown.clear();
         }
         self.view = target;
         cx.notify();
@@ -501,7 +691,8 @@ impl CardsPanel {
             .session
             .as_ref()
             .and_then(|s| a.session_terminal(s.as_str()));
-        with_script(with_session(v, c, open, now), c, self.scripts.get(&c.id))
+        v.unfolded = self.state.unfolded.contains(&c.id);
+        with_script(with_session(v, c, open), c, self.scripts.get(&c.id))
     }
 
     pub fn set_filter(&mut self, filter: CardFilter, cx: &mut Context<Self>) {
@@ -548,6 +739,24 @@ impl CardsPanel {
                 self.area.update(cx, |a, acx| a.cancel_delivery(&id, acx));
             }
             CardCmd::ToggleExpand(id) => self.state.toggle_expanded(&id),
+            CardCmd::ToggleEvidence(id) => self.state.toggle_evidence(&id),
+            CardCmd::OpenFile { path, line } => {
+                self.area.update(cx, |a, acx| {
+                    let target = OpenPath {
+                        path,
+                        line,
+                        column: None,
+                    };
+                    a.open_at(&target, acx);
+                    a.set_cards_open(false, acx);
+                });
+            }
+            CardCmd::OpenDiff(id) => {
+                self.area.update(cx, |a, acx| {
+                    a.show_card_diff(&id, acx);
+                    a.set_cards_open(false, acx);
+                });
+            }
             CardCmd::Escape(id) => {
                 if !self.state.collapse(&id) {
                     self.close(cx);
@@ -755,7 +964,17 @@ impl CardsPanel {
             (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
-        let shown = visible(&cards, &self.state, open_ticket.as_deref());
+        let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
+        // The card being read never moves: new ones wait at the end.
+        let reading = !self.focus_first
+            && self
+                .card_focus
+                .values()
+                .any(|f| f.contains_focused(window, cx));
+        if reading {
+            shown = hold_order(shown, &self.shown);
+        }
+        self.shown = shown.iter().map(|c| c.id.clone()).collect();
         for c in &shown {
             self.card_focus
                 .entry(c.id.clone())
