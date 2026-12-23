@@ -286,7 +286,12 @@ impl SessionBar {
             .small()
             .h(BUTTON_HEIGHT)
             .w(BUTTON_WIDTH)
-            .accessibility_label(name);
+            .accessibility_label(name)
+            // Enter and Space reach the focused button only; it stops the click so the box does not start twice.
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start(launch, None, cx);
+            }));
         // One primary action.
         let button = match launch {
             Launch::Claude => button
@@ -501,9 +506,16 @@ impl SessionBar {
             Mark::Diff => file_icon("icons/diff.svg"),
             Mark::Document => file_icon("icons/book-open.svg"),
         };
+        let accessible: SharedString = match mark {
+            Mark::Terminal(kind) => entry_name(kind, number).into(),
+            _ => label.clone(),
+        };
         let row = div()
             .id(group.clone())
             .group(group.clone())
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(accessible)
+            .aria_selected(focused)
             // Room at the left edge for a mark laid over it.
             .relative()
             .flex()
