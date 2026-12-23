@@ -35,6 +35,7 @@ mod cards;
 mod checks;
 mod clipboard;
 mod closing;
+mod drop;
 mod files;
 mod live_card;
 mod no_comments;
