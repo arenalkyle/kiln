@@ -101,7 +101,9 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes, no code comments.
+
+**No code comments** lists repositories where agents are told to write no code comments. **Add repository…** takes any folder inside one, a worktree too, and stores its main checkout; linked worktrees are covered. Up to 10. Nothing is removed from existing code, and it applies to Sessions started from then on. If the paths are too long to name them all to an agent, Settings says so.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 

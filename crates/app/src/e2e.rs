@@ -34,6 +34,7 @@ mod bar;
 mod cards;
 mod checks;
 mod clipboard;
+mod no_comments;
 mod notify;
 mod scroll;
 mod sessions;
