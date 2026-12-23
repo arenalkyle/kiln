@@ -101,6 +101,9 @@ pub(super) fn up(h: &mut Harness, position: Point<Pixels>) {
 fn shell_scrollback_by_wheel_and_scrollbar() {
     let mut h = Harness::new("scroll-shell");
     h.open_workspace();
+    let cwd = h.neutral().to_path_buf();
+    let area = super::sessions::area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
     let (view, t) = open(&mut h, None);
     assert!(
         view.read_with(&h.cx, |v, _| v.thumb().is_none()),

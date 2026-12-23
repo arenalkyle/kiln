@@ -29,10 +29,12 @@ fn claude_with_usage(name: &str, width: f32) -> (Harness, Entity<Ticker>) {
         ..Settings::load_from(&h.dirs).expect("settings")
     };
     let ws = h.root.join("ws");
+    let cwd = h.neutral().to_path_buf();
     h.cx.update(|cx| {
         area.update(cx, |a, cx| {
             let ws = kiln_core::Workspace::open(&ws).expect("Workspace");
             a.set_context(ws, settings);
+            a.set_cwd(cwd);
             a.start(MAIN_WINDOW, Launch::Claude, None, cx);
         });
     });

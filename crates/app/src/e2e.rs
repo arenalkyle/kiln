@@ -11,7 +11,7 @@
 //! PNGs of the last run are in `target/e2e/out/`. `KILN_E2E_BLESS=1` writes the baselines
 //! (refused when `CI` is set). `--smoke` stays: it is the only check of real windows.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,6 +24,7 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeMode};
 use image::RgbaImage;
+use kiln_core::terminal::{ShellSpec, SpawnSpec, default_shell};
 use kiln_core::ticket::{Priority, Ticket};
 use kiln_core::{Dirs, Settings, Workspace};
 
@@ -37,6 +38,45 @@ mod sessions;
 mod shots;
 mod status_bar;
 mod todo;
+
+/// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
+/// tests ran.
+pub(crate) fn neutral_shell() -> ShellSpec {
+    if cfg!(windows) {
+        let mut shell = default_shell();
+        shell.args = match shell.program.as_str() {
+            "cmd.exe" => vec!["/d".into()],
+            _ => vec!["-NoLogo".into(), "-NoProfile".into()],
+        };
+        shell
+    } else {
+        ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-i".into()],
+        }
+    }
+}
+
+/// Fixed prompt, user, host and home for everything a test's terminal runs.
+pub(crate) fn neutral_spawn(spec: &mut SpawnSpec) {
+    if spec.program.is_none() {
+        let shell = neutral_shell();
+        (spec.program, spec.args) = (Some(shell.program), shell.args);
+    }
+    if cfg!(unix) {
+        let vars = [
+            ("PS1", "$ "),
+            ("ENV", ""),
+            ("USER", "kiln"),
+            ("LOGNAME", "kiln"),
+            ("HOSTNAME", "kiln"),
+            ("HOME", "/tmp/kiln-shots"),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+        ];
+        spec.env
+            .extend(vars.map(|(k, v)| (k.to_owned(), v.to_owned())));
+    }
+}
 
 /// Real time a condition may take (watcher threads and shells are real).
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,6 +118,8 @@ struct Harness {
     /// Relative to the package dir (the tests' working dir), so that paths shown in the UI are
     /// the same on every machine.
     root: PathBuf,
+    /// See [`Harness::neutral`].
+    neutral: OnceCell<PathBuf>,
     /// Screenshot mismatches, reported by [`Harness::finish`] so that one run writes every PNG.
     mismatches: Vec<String>,
 }
@@ -119,10 +161,20 @@ impl Harness {
             view,
             dirs,
             root,
+            neutral: OnceCell::new(),
             mismatches: Vec::new(),
         };
         this.settle();
         this
+    }
+
+    /// A folder for what a terminal shows (its folder, the paths typed into it): the same on
+    /// every machine of one OS and without the user's name, unlike [`Harness::root`].
+    fn neutral(&self) -> &Path {
+        self.neutral.get_or_init(|| {
+            let name = self.root.file_name().expect("a name").to_string_lossy();
+            shots::fixture(&format!("{name}-terminal"))
+        })
     }
 
     fn update<R>(&mut self, f: impl FnOnce(&mut gpui::Window, &mut App) -> R) -> R {

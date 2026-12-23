@@ -26,14 +26,16 @@ use crate::terminal_area::TerminalArea;
 
 /// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
 /// it is the same on every machine rather than under the checkout.
-fn fixture(name: &str) -> PathBuf {
-    let dir = if cfg!(windows) {
-        // Absolute, as agents name files.
-        std::path::absolute(format!("../../target/e2e/{name}-fixture")).expect("path")
+pub(super) fn fixture(name: &str) -> PathBuf {
+    // Absolute, as agents name files; `PUBLIC` has no user's name in it.
+    let root = if cfg!(windows) {
+        let public = std::env::var_os("PUBLIC").unwrap_or_else(|| r"C:\Users\Public".into());
+        PathBuf::from(public).join("kiln-shots")
     } else {
-        lock_fixture(name);
-        PathBuf::from("/tmp/kiln-shots").join(name)
+        PathBuf::from("/tmp/kiln-shots")
     };
+    lock_fixture(&root, name);
+    let dir = root.join(name);
     // Git's object files are read-only, which Windows will not remove; a rerun reuses them.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("fixture dir");
@@ -42,13 +44,12 @@ fn fixture(name: &str) -> PathBuf {
 
 /// Two runs on one machine (two CI jobs on one runner) would remove each other's folder: each
 /// holds an exclusive lock beside it until its process exits.
-fn lock_fixture(name: &str) {
+fn lock_fixture(root: &Path, name: &str) {
     static HELD: Mutex<BTreeMap<String, File>> = Mutex::new(BTreeMap::new());
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if held.contains_key(name) {
         return;
     }
-    let root = Path::new("/tmp/kiln-shots");
     fs::create_dir_all(root).expect("shots dir");
     let file = File::options()
         .create(true)

@@ -32,7 +32,7 @@ pub(super) fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalI
 /// A program the process list shows as `claude`, running until it reads `exit` and Enter. On
 /// Windows a copy of `cmd.exe`; elsewhere a script.
 pub(super) fn fake_claude(h: &Harness) -> PathBuf {
-    let dir = std::path::absolute(h.root.join("bin")).expect("scratch path");
+    let dir = h.neutral().join("bin");
     std::fs::create_dir_all(&dir).expect("bin dir");
     #[cfg(windows)]
     {

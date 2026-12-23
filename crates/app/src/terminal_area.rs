@@ -39,7 +39,7 @@ use kiln_core::session::{
     prepare_session_opts, workspace_key_of,
 };
 use kiln_core::terminal::{
-    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService, default_shell,
+    AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
@@ -343,6 +343,15 @@ pub struct AreaSummary {
     pub alive: usize,
     /// Model windows: the main one plus detached ones.
     pub windows: usize,
+}
+
+/// The shell of a new terminal. The e2e tests have a neutral one, as their screenshots are
+/// published.
+fn new_shell() -> ShellSpec {
+    #[cfg(test)]
+    return crate::e2e::neutral_shell();
+    #[cfg(not(test))]
+    kiln_core::terminal::default_shell()
 }
 
 pub struct TerminalArea {
@@ -1691,7 +1700,7 @@ impl TerminalArea {
     }
 
     pub fn default_spec(&self) -> TabSpec {
-        let shell = default_shell();
+        let shell = new_shell();
         let title = std::path::Path::new(&shell.program)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1784,6 +1793,8 @@ impl TerminalArea {
             sp.env
                 .extend(settings.terminal_env(|k| std::env::var_os(k).is_some()));
         }
+        #[cfg(test)]
+        crate::e2e::neutral_spawn(&mut sp);
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));
@@ -2119,7 +2130,7 @@ impl TerminalArea {
                 Launch::Claude => {
                     let result = a.context.clone().ok_or("no Workspace is open".to_owned());
                     let result = result.and_then(|(_, settings)| {
-                        let shell = Some(default_shell());
+                        let shell = Some(new_shell());
                         let binding = Binding::Scratch;
                         a.launch_session(window, &settings, binding, folder, shell, acx)
                     });
@@ -2252,7 +2263,7 @@ impl TerminalArea {
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
         // Typed into a shell, as from the bar: the terminal is still usable when Claude exits.
-        let (cwd, shell) = (self.cwd.clone(), Some(default_shell()));
+        let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
         let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, cx)?;
         self.starting_for.push((binding, id.clone()));
         Ok(id)
