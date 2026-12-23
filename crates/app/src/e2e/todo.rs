@@ -134,6 +134,9 @@ fn todo_priority_is_chosen_beside_the_quick_add_line() {
         .with_borrow(|b| b[0])
         .expect("the H segment");
     assert!(high.size.width >= px(28.0) && high.size.height >= px(28.0));
+    // The line's box is as tall as the selector: a segment and its border.
+    let line = segments::LINE.with_borrow(|b| *b).expect("the line");
+    assert_eq!(line.size.height, high.size.height + px(2.0));
     click(&mut h, high.center());
     assert_eq!(chosen(&h), Band::High);
     add(&mut h, "urgent");
