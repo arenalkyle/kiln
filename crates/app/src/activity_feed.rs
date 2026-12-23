@@ -75,6 +75,8 @@ pub struct ActivityFeed {
     active_at: Instant,
     hovered: bool,
     open: bool,
+    /// The card last drawn had the steps, so a leaving card still has them.
+    logged: bool,
     /// The terminal the log was opened on: with another one focused it closes.
     opened_on: Option<TerminalId>,
     focus: FocusHandle,
@@ -87,7 +89,12 @@ pub struct ActivityFeed {
 impl ActivityFeed {
     pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
         cx.observe(&area, |this, _, cx| {
-            if this.open && this.area.read(cx).active_terminal(this.window) != this.opened_on {
+            let area = this.area.read(cx);
+            // Never open together with the card panel.
+            if this.open
+                && (area.active_terminal(this.window) != this.opened_on
+                    || (area.cards_open() && area.cards_window() == this.window))
+            {
                 this.close(cx);
             }
             let session = this.source(cx).map(|s| s.session).unwrap_or_default();
@@ -141,6 +148,7 @@ impl ActivityFeed {
             active_at: cx.background_executor().now(),
             hovered: false,
             open: false,
+            logged: false,
             opened_on: None,
             focus: cx.focus_handle(),
             prior: None,
@@ -166,6 +174,12 @@ impl ActivityFeed {
         if !self.has_steps(cx) {
             return;
         }
+        let id = self.window;
+        self.area.update(cx, |a, acx| {
+            if a.cards_open() && a.cards_window() == id {
+                a.set_cards_open(false, acx);
+            }
+        });
         self.open = true;
         self.opened_on = self.area.read(cx).active_terminal(self.window);
         self.active_at = cx.background_executor().now();
@@ -226,6 +240,7 @@ impl ActivityFeed {
         if session != self.session || entries != self.entries {
             if session != self.session {
                 self.open = false;
+                self.logged = false;
                 // Only the Sessions of open terminals are worth keeping.
                 let live: HashSet<&str> = self
                     .area
@@ -265,13 +280,18 @@ impl Render for ActivityFeed {
         }
         let current = self.source(cx).map(|s| s.session);
         let (pinned, more) = self.pinned(cx);
+        let warned = !pinned.is_empty();
+        if self.open {
+            self.logged = true;
+        } else if warned {
+            self.logged = false;
+        }
         // The steps read may still be those of the Session focused before.
         let entries: &[ActivityEntry] = if current.as_ref() == Some(&self.session) {
             &self.entries
         } else {
             &[]
         };
-        let warned = !pinned.is_empty();
         let show = warned || (self.open && !entries.is_empty());
         let theme = cx.theme().clone();
         let warnings: &[Warning] = current
@@ -361,7 +381,8 @@ impl Render for ActivityFeed {
             })
             .collect();
         // With warnings up the card stays, so the steps grow inside it; alone they are the card.
-        let steps = if warned {
+        // Steps that were never opened stay collapsed, also while the warnings card leaves.
+        let steps = if warned || !self.logged {
             expand("activity-expand", self.open, steps, window, cx).into_any_element()
         } else {
             steps.into_any_element()

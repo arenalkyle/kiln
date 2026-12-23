@@ -433,6 +433,19 @@ fn activity_feed_of_a_running_session() {
     h.press("escape");
     assert!(!is_open(&h), "Esc closes it");
 
+    // The log and the card panel take each other's place.
+    let cards_open = |h: &Harness| area.read_with(&h.cx, |a, _| a.cards_open());
+    press(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.settle();
+    assert!(!is_open(&h), "the card panel closes the log");
+    press(&mut h);
+    assert!(
+        is_open(&h) && !cards_open(&h),
+        "the log closes the card panel"
+    );
+    press(&mut h);
+
     press(&mut h);
     pass(&mut h, 7000);
     assert!(is_open(&h), "still up short of 8 s");
