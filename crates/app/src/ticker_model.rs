@@ -1,6 +1,7 @@
 //! The status bar's view model (pure, no GPUI): which chips the strip shows, what each one
 //! lists in the card panel, and when a chip has something new.
-//! Order: Sessions that need you, open Decision cards, open Info cards, Tickets awaiting you.
+//! Order: Sessions that need you, open Decision cards, open Info cards, cards put aside, Tickets
+//! awaiting you.
 //! A chip with nothing to show is not there. Usage is [`crate::status_bar_model`]'s.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -9,13 +10,14 @@ use kiln_core::attention::SessionAttention;
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::terminal::TerminalId;
 
-use crate::cards_model::{CardFilter, PanelTarget, open_counts};
+use crate::cards_model::{CardFilter, PanelTarget, is_put_aside, open_counts};
 use crate::chips::Chip;
 
 /// Chip IDs (element IDs, pulse keys and where the panel grows from).
 pub const NEEDS: &str = "needs";
 pub const DECISIONS: &str = "decisions";
 pub const INFO: &str = "info";
+pub const PUT_ASIDE: &str = "put-aside";
 pub const TICKETS: &str = "tickets";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,7 @@ pub enum TickerKind {
     NeedsYou,
     Decisions,
     Info,
+    PutAside,
     Tickets,
 }
 
@@ -138,6 +141,7 @@ pub fn tickets_awaiting(input: &TickerInput<'_>) -> Vec<TicketRow> {
     let mut decisions: BTreeMap<String, (&str, usize)> = BTreeMap::new();
     for card in input.cards {
         if card.is_open()
+            && !card.put_aside
             && card.kind == CardKind::Decision
             && let Some(t) = &card.ticket
         {
@@ -198,6 +202,18 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             text: format!("{infos} info"),
             dot: None,
             action: TickerAction::Open(PanelTarget::Cards(CardFilter::Info)),
+            emphasis: false,
+        });
+    }
+    // Not counted as open, but the way back to them.
+    let aside = input.cards.iter().filter(|c| is_put_aside(c)).count();
+    if aside > 0 {
+        items.push(TickerItem {
+            id: PUT_ASIDE.into(),
+            kind: TickerKind::PutAside,
+            text: format!("{aside} put aside"),
+            dot: None,
+            action: TickerAction::Open(PanelTarget::Cards(CardFilter::All)),
             emphasis: false,
         });
     }
@@ -384,6 +400,23 @@ mod tests {
         let attention = HashMap::from([("a".to_owned(), idle(true))]);
         let cards = [card("3", CardKind::Decision, true)];
         assert!(build(&input(&chips, &attention, &cards)).is_empty());
+    }
+
+    #[test]
+    fn a_card_put_aside_keeps_a_quiet_way_back_and_awaits_nothing() {
+        let mut aside = card("1", CardKind::Decision, false);
+        aside.put_aside = true;
+        aside.ticket = Some("kiln-1".into());
+        let cards = [aside];
+        let none = HashMap::new();
+        let i = input(&[], &none, &cards);
+        let items = build(&i);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].kind, items[0].text.as_str(), items[0].emphasis),
+            (TickerKind::PutAside, "1 put aside", false)
+        );
+        assert!(tickets_awaiting(&i).is_empty());
     }
 
     #[test]

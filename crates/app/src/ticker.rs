@@ -635,6 +635,7 @@ fn chip_id(kind: TickerKind) -> Option<&'static str> {
         TickerKind::NeedsYou => Some(ticker_model::NEEDS),
         TickerKind::Decisions => Some(ticker_model::DECISIONS),
         TickerKind::Info => Some(ticker_model::INFO),
+        TickerKind::PutAside => Some(ticker_model::PUT_ASIDE),
         TickerKind::Tickets => Some(ticker_model::TICKETS),
     }
 }

@@ -24,6 +24,7 @@ use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, Theme};
 use kiln_core::cards::{Card, CardKind, DECISION_META, DECLINE, OTHER};
+use kiln_core::decide::REPLACED;
 use kiln_core::md::Doc;
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
@@ -757,6 +758,8 @@ pub struct CardsPanel {
     pulses: Pulses,
     /// The text box of each open agent card, kept while the panel is closed; never saved.
     notes: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// Typed text whose card was answered or replaced elsewhere, until dismissed.
+    lost: Vec<String>,
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
@@ -792,6 +795,7 @@ impl CardsPanel {
             was_open: false,
             pulses: Pulses::default(),
             notes: HashMap::new(),
+            lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
             _sub: sub,
@@ -1031,17 +1035,44 @@ impl CardsPanel {
             .area
             .update(cx, |a, acx| a.answer_card_option(&id, key, text, acx));
         cx.spawn(async move |this, cx| {
-            if resolved.recv_async().await == Ok(true) {
-                let _ = this.update(cx, |this, cx| {
+            let sent = resolved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                if sent {
                     this.notes.remove(&id);
                     this.state.chosen.remove(&id);
                     this.pulses.fire(format!("card-{id}"));
                     this.pulses.fire("counts");
-                    cx.notify();
-                });
-            }
+                } else {
+                    this.state.answered.remove(&id);
+                }
+                cx.notify();
+            });
         })
         .detach();
+    }
+
+    /// Drops the text boxes of cards that closed without this panel, keeping what was typed.
+    fn drop_stale_notes(&mut self, cards: &[Card], cx: &App) {
+        for card in cards.iter().filter(|c| !c.is_open()) {
+            if self.state.answered.contains(&card.id) {
+                continue;
+            }
+            let Some((input, _)) = self.notes.remove(&card.id) else {
+                continue;
+            };
+            let text = input.read(cx).value().trim().to_owned();
+            if text.is_empty() {
+                continue;
+            }
+            let how = match &card.resolved {
+                Some(r) if r.option_key == REPLACED => "replaced",
+                _ => "answered",
+            };
+            self.lost.push(format!(
+                "\"{}\" was {how} before your text was sent: {text}",
+                card.title
+            ));
+        }
     }
 
     /// The text box of an agent's open card, made when the card is first drawn.
@@ -1052,7 +1083,6 @@ impl CardsPanel {
         cx: &mut Context<Self>,
     ) -> Option<Entity<InputState>> {
         if !card.is_open() || card.meta["type"] != DECISION_META {
-            self.notes.remove(&card.id);
             return None;
         }
         if let Some((input, _)) = self.notes.get(&card.id) {
@@ -1272,6 +1302,7 @@ impl CardsPanel {
             (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
+        self.drop_stale_notes(&cards, cx);
         let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
         // The card being read never moves: new ones wait at the end.
         let reading = !self.focus_first
@@ -1352,6 +1383,32 @@ impl CardsPanel {
         }
 
         let mut list = Vec::new();
+        for (n, message) in self.lost.iter().enumerate() {
+            list.push(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(text::SMALL)
+                    .text_color(theme.warning)
+                    .child(div().flex_1().min_w_0().child(message.clone()))
+                    .child(
+                        Button::new(("cards-lost", n))
+                            .xsmall()
+                            .h(HIT_TARGET)
+                            .ghost()
+                            .label("Dismiss")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if n < this.lost.len() {
+                                    this.lost.remove(n);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if shown.is_empty() {
             list.push(
                 div()
@@ -1403,7 +1460,7 @@ impl CardsPanel {
                     cx.notify();
                 }));
             list.insert(
-                at,
+                self.lost.len() + at,
                 div().flex().flex_none().child(toggle).into_any_element(),
             );
         }
