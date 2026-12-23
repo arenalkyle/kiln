@@ -34,7 +34,7 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 ## Title bar
 
-One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
+One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together; after a rule at the far end, the mute bell and Settings (both icon only, tooltip). The bell is one click, no menu; its icon crossfades to a struck-through bell while muted. Below 820 px of window width every button is icon only, with a tooltip.
 
 ## Restore offer
 

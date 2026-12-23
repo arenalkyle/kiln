@@ -125,6 +125,7 @@ pub struct IconSwap {
     id: ElementId,
     icon: SharedString,
     color: Option<Hsla>,
+    size: Option<Pixels>,
 }
 
 impl IconSwap {
@@ -133,7 +134,14 @@ impl IconSwap {
             id: id.into(),
             icon: icon.path(),
             color: None,
+            size: None,
         }
+    }
+
+    /// The icon's side; the text size without it.
+    pub fn size(mut self, size: Pixels) -> Self {
+        self.size = Some(size);
+        self
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
@@ -167,8 +175,12 @@ impl RenderOnce for IconSwap {
             (swap.previous.clone(), swap.changes)
         });
         let color = self.color;
+        let side = self.size;
         let layer = move |path: SharedString| {
-            let icon = Icon::default().path(path);
+            let mut icon = Icon::default().path(path);
+            if let Some(side) = side {
+                icon = icon.size(side);
+            }
             match color {
                 Some(c) => icon.text_color(c),
                 None => icon,

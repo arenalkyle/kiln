@@ -26,6 +26,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
 | `sound_idle` | boolean | `true` | With the idle alert. |
 | `sound_finished` | boolean | `false` | When Claude finishes a turn. |
+| `muted` | boolean | `false` | No sound and no desktop notification, whatever the keys above say. Set by the bell in the title bar. |
 | `no_comment_repos` | array of strings | `[]` (absent) | Absolute folders of main checkouts where Claude writes no code comments; linked worktrees are covered. Up to 10 (more is a validation error); absolute paths only. Folders that are gone are left out of the Primer. Written only when non-empty. Files without the key read as empty. |
 
 On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).

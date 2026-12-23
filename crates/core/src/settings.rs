@@ -95,6 +95,9 @@ pub struct Settings {
     pub sound_idle: bool,
     /// When Claude finishes a turn (off by default).
     pub sound_finished: bool,
+    /// No sound and no desktop notification, whatever the switches above say; the title bar's
+    /// bell sets it.
+    pub muted: bool,
     /// Main checkouts of repositories where Claude writes no code comments (see the Primer).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_comment_repos: Vec<PathBuf>,
@@ -127,6 +130,7 @@ impl Default for Settings {
             sound_permission: true,
             sound_idle: true,
             sound_finished: false,
+            muted: false,
             no_comment_repos: Vec::new(),
             extra: toml::Table::new(),
         }
@@ -283,6 +287,18 @@ mod tests {
         s.save(&path).unwrap();
         let again = Settings::load(&path).unwrap();
         assert!(again.idle_alert_minutes == 0 && !again.sounds);
+    }
+
+    #[test]
+    fn muted_is_off_until_set_and_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(!s.muted);
+        s.muted = true;
+        s.save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().muted);
     }
 
     #[test]

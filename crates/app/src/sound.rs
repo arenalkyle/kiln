@@ -35,9 +35,10 @@ impl Sound {
         }
     }
 
-    /// Whether Settings has this sound on.
+    /// Whether Settings has this sound on and Kiln is not muted.
     pub fn enabled(self, settings: &Settings) -> bool {
-        settings.sounds
+        !settings.muted
+            && settings.sounds
             && match self {
                 Self::Permission => settings.sound_permission,
                 Self::Idle => settings.sound_idle,
@@ -166,6 +167,16 @@ mod tests {
         assert!(Sound::Permission.enabled(&s) && Sound::Idle.enabled(&s));
         assert!(!Sound::Finished.enabled(&s), "off by default");
         s.sounds = false;
+        assert!(ALL.iter().all(|x| !x.enabled(&s)));
+    }
+
+    #[test]
+    fn muted_silences_every_sound() {
+        let s = Settings {
+            sound_finished: true,
+            muted: true,
+            ..Settings::default()
+        };
         assert!(ALL.iter().all(|x| !x.enabled(&s)));
     }
 
