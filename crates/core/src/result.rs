@@ -292,11 +292,13 @@ pub fn result_card(s: &SessionRecord, result: Option<&ResultText>, facts: &str) 
         card.options.push(CardOption {
             key: "attach".into(),
             label: "Attach to Working Doc".into(),
+            ..Default::default()
         });
     }
     card.options.push(CardOption {
         key: "dismiss".into(),
         label: "Dismiss".into(),
+        ..Default::default()
     });
     card.session = SessionId::parse(&s.id).ok();
     card.ticket = s.binding.id().map(str::to_owned);

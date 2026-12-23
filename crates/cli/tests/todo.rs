@@ -50,11 +50,11 @@ fn add_list_move_and_done() {
     kiln(root, &["todo", "add", "one"]);
     kiln(root, &["todo", "add", "two", "--high"]);
     let list = json(&kiln(root, &["todo", "add", "three", "--low", "--json"]));
-    assert_eq!(texts(&list), ["high two", "normal one", "low three"]);
+    assert_eq!(texts(&list), ["high two", "medium one", "low three"]);
     let list = json(&kiln(root, &["todo", "move", "3", "--to", "1", "--json"]));
-    assert_eq!(texts(&list), ["high three", "high two", "normal one"]);
+    assert_eq!(texts(&list), ["high three", "high two", "medium one"]);
     let list = json(&kiln(root, &["todo", "move", "1", "--low", "--json"]));
-    assert_eq!(texts(&list), ["high two", "normal one", "low three"]);
+    assert_eq!(texts(&list), ["high two", "medium one", "low three"]);
     let list = json(&kiln(root, &["todo", "done", "2", "--json"]));
     assert_eq!(texts(&list), ["high two", "low three"]);
     assert_eq!(list["done"][0]["text"], "one");
@@ -62,4 +62,19 @@ fn add_list_move_and_done() {
     assert!(file.contains("## Done\n\n- [x] one\n"), "{file}");
     assert!(!kiln(root, &["todo", "done", "9"]).status.success());
     assert!(!kiln(root, &["todo", "move", "1"]).status.success());
+}
+
+#[test]
+fn medium_is_the_middle_priority_and_normal_still_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    Workspace::init(root.join("ws"), "kiln").unwrap();
+    kiln(root, &["todo", "add", "one"]);
+    kiln(root, &["todo", "add", "two", "--low"]);
+    let list = json(&kiln(root, &["todo", "move", "2", "--medium", "--json"]));
+    assert_eq!(texts(&list), ["medium one", "medium two"]);
+    let list = json(&kiln(root, &["todo", "move", "2", "--low", "--json"]));
+    assert_eq!(texts(&list), ["medium one", "low two"]);
+    let list = json(&kiln(root, &["todo", "move", "2", "--normal", "--json"]));
+    assert_eq!(texts(&list), ["medium one", "medium two"]);
 }

@@ -79,6 +79,22 @@ pub fn alert_red(dark: bool) -> Hsla {
     gpui::rgb(if dark { 0x00ff_3b30 } else { 0x00d0_021b }).into()
 }
 
+/// The colour of a High todo (its group heading and the chosen segment of the quick-add
+/// selector). Readable on the panel in both themes, like the two below.
+pub fn priority_high(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x00ff_6b5e } else { 0x00b3_261e }).into()
+}
+
+/// The colour of a Medium todo: amber, kept apart from the orange accent and from Low.
+pub fn priority_medium(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x00f2_a63d } else { 0x0096_5800 }).into()
+}
+
+/// The colour of a Low todo.
+pub fn priority_low(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x00d9_e04a } else { 0x0062_6600 }).into()
+}
+
 /// Least size of a clickable area (Fitts's law); may be larger than the visible control.
 pub const HIT_TARGET: Pixels = px(28.0);
 
@@ -227,6 +243,43 @@ mod tests {
                 for (what, fg, bg) in pairs {
                     let ratio = contrast(fg, bg);
                     assert!(ratio >= 4.5, "{mode:?} {what}: {ratio:.2}");
+                }
+            }
+        });
+    }
+
+    /// Degrees round the colour wheel between two colours.
+    fn hue_apart(a: Hsla, b: Hsla) -> f32 {
+        let d = (a.h - b.h).abs() * 360.0;
+        d.min(360.0 - d)
+    }
+
+    #[gpui::test]
+    fn priority_colours_are_readable_and_apart(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = Theme::global(cx);
+                let dark = mode == ThemeMode::Dark;
+                let (high, medium, low) = (
+                    priority_high(dark),
+                    priority_medium(dark),
+                    priority_low(dark),
+                );
+                // The panel is painted in the sidebar colour.
+                for (what, c) in [("high", high), ("medium", medium), ("low", low)] {
+                    let ratio = contrast(c, t.sidebar);
+                    assert!(ratio >= 4.5, "{mode:?} {what}: {ratio:.2}");
+                }
+                for (what, a, b, least) in [
+                    ("medium and low", medium, low, 25.0),
+                    ("high and medium", high, medium, 25.0),
+                    ("medium and the accent", medium, t.primary, 12.0),
+                ] {
+                    let apart = hue_apart(a, b);
+                    assert!(apart >= least, "{mode:?} {what}: {apart:.1}");
                 }
             }
         });

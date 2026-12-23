@@ -26,14 +26,16 @@ use crate::terminal_area::TerminalArea;
 
 /// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
 /// it is the same on every machine rather than under the checkout.
-fn fixture(name: &str) -> PathBuf {
-    let dir = if cfg!(windows) {
-        // Absolute, as agents name files.
-        std::path::absolute(format!("../../target/e2e/{name}-fixture")).expect("path")
+pub(super) fn fixture(name: &str) -> PathBuf {
+    // Absolute, as agents name files; `PUBLIC` has no user's name in it.
+    let root = if cfg!(windows) {
+        let public = std::env::var_os("PUBLIC").unwrap_or_else(|| r"C:\Users\Public".into());
+        PathBuf::from(public).join("kiln-shots")
     } else {
-        lock_fixture(name);
-        PathBuf::from("/tmp/kiln-shots").join(name)
+        PathBuf::from("/tmp/kiln-shots")
     };
+    lock_fixture(&root, name);
+    let dir = root.join(name);
     // Git's object files are read-only, which Windows will not remove; a rerun reuses them.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("fixture dir");
@@ -42,13 +44,12 @@ fn fixture(name: &str) -> PathBuf {
 
 /// Two runs on one machine (two CI jobs on one runner) would remove each other's folder: each
 /// holds an exclusive lock beside it until its process exits.
-fn lock_fixture(name: &str) {
+fn lock_fixture(root: &Path, name: &str) {
     static HELD: Mutex<BTreeMap<String, File>> = Mutex::new(BTreeMap::new());
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     if held.contains_key(name) {
         return;
     }
-    let root = Path::new("/tmp/kiln-shots");
     fs::create_dir_all(root).expect("shots dir");
     let file = File::options()
         .create(true)
@@ -258,6 +259,7 @@ impl Harness {
                 .map(|(key, label)| CardOption {
                     key: (*key).to_owned(),
                     label: (*label).to_owned(),
+                    ..Default::default()
                 })
                 .collect::<Vec<_>>()
         };
@@ -353,6 +355,7 @@ fn activity_feed_of_a_running_session() {
             agent: "claude".to_owned(),
             branch: Some("sign-in-limit".to_owned()),
             pid: Some(std::process::id()),
+            resumed_from: None,
         },
         KilnEvent::TerminalAttached {
             terminal: terminal.0,
@@ -482,4 +485,85 @@ fn todo() {
     });
     h.screenshot_pending("todo");
     h.finish();
+}
+
+/// One card alone in the panel, pictured in both themes.
+fn card_shots(name: &str, card: impl FnOnce(&Workspace) -> Card, answer: Option<&str>) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let card = card(&ws);
+    let id = card.id.clone();
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    let area = h.area();
+    h.wait_for("the card", |h| {
+        area.read_with(&h.cx, |a, _| a.cards().len() == 1)
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.settle();
+    if let Some(key) = answer {
+        // By key, so that the answered card stays in the panel.
+        h.press(if key == "1" { "1" } else { "2" });
+        h.press("enter");
+        h.wait_for("the answer", |h| {
+            area.read_with(&h.cx, |a, _| {
+                a.cards().iter().any(|c| c.id == id && !c.is_open())
+                    && a.delivery_view(&id).is_some()
+            })
+        });
+    }
+    h.screenshot_pending(name);
+    h.update(|window, cx| Theme::change(ThemeMode::Light, Some(window), cx));
+    h.settle();
+    h.screenshot_pending(&format!("{name}-light"));
+    h.finish();
+}
+
+fn question(ws: &Workspace) -> Card {
+    super::cards::agent_card(ws, "sample-card-agent", "Add the backoff now?", 5)
+}
+
+#[test]
+fn decision_card_of_an_agent() {
+    card_shots("card-agent", question, None);
+}
+
+#[test]
+fn decision_card_of_a_finding() {
+    let finding = |ws: &Workspace| {
+        let mut card = Card::new(
+            CardKind::Decision,
+            "Fix this high finding in src/main.rs?",
+            workspace_key_of(ws),
+        );
+        card.id = "sample-card-finding".to_owned();
+        card.created = OffsetDateTime::now_utc() - kiln_core::time::Duration::seconds(750);
+        card.answer = Some("The wait grows without a cap.".to_owned());
+        card.body_md = "`src/main.rs` multiplies the wait by the attempt.".to_owned();
+        let option = |key: &str, label: &str, gives: &str, gets: &str| CardOption {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            gives: Some(gives.to_owned()),
+            gets: Some(gets.to_owned()),
+            recommended: key == "accept",
+            ..Default::default()
+        };
+        card.options = vec![
+            option(
+                "accept",
+                "Fix it",
+                "a little of the agent's time",
+                "a capped wait",
+            ),
+            option("dismiss", "Dismiss", "the cap", "no more work now"),
+        ];
+        card
+    };
+    card_shots("card-finding", finding, None);
+}
+
+#[test]
+fn decision_card_answered() {
+    card_shots("card-resolved", question, Some("2"));
 }

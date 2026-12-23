@@ -256,19 +256,13 @@ pub(super) async fn review_step(
     })
     .await;
     let found: Vec<_> = cards().into_iter().filter(is_finding).collect();
-    let titles: Vec<&str> = found.iter().map(|c| c.title.as_str()).collect();
+    let titles: Vec<&str> = found.iter().filter_map(|c| c.answer.as_deref()).collect();
     let options_ok = found.iter().all(|c| {
         c.kind == CardKind::Decision
             && c.options.iter().map(|o| o.key.as_str()).collect::<Vec<_>>() == ["accept", "dismiss"]
             && c.session.as_ref().map(|s| s.as_str()) == Some(session)
     });
-    if titles
-        != [
-            "[high] Unchecked index can panic",
-            "[low] Result of write is ignored",
-        ]
-        || !options_ok
-    {
+    if titles != ["Unchecked index can panic", "Result of write is ignored"] || !options_ok {
         fail(&format!("unexpected finding cards: {titles:?}"));
     }
     if !out_file.is_file() {
@@ -384,7 +378,7 @@ pub(super) async fn accept_step(
     let find = |part: &str| {
         found
             .iter()
-            .find(|c| c.title.contains(part))
+            .find(|c| c.answer.as_deref().is_some_and(|a| a.contains(part)))
             .cloned()
             .unwrap_or_else(|| fail(&format!("no finding card with {part:?}")))
     };
@@ -459,8 +453,11 @@ pub(super) async fn accept_step(
         finished() > before && !panel.read_with(cx, |p, _| p.reviewing())
     })
     .await;
-    let again: Vec<String> = open_findings().into_iter().map(|c| c.title).collect();
-    if again != ["[high] Unchecked index can panic"] {
+    let again: Vec<String> = open_findings()
+        .into_iter()
+        .filter_map(|c| c.answer)
+        .collect();
+    if again != ["Unchecked index can panic"] {
         fail(&format!("repeated review raised {again:?}"));
     }
     for c in open_findings() {

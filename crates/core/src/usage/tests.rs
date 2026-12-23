@@ -21,7 +21,13 @@ fn write(path: &Path, lines: &[String]) {
 #[test]
 fn a_line_is_parsed_with_missing_fields_as_zero() {
     let line = assistant("2026-12-21T10:00:00.000Z", "msg_1", "req_1", FULL);
-    let (ts, tokens, key) = parse_transcript_line(&line).unwrap();
+    let UsageLine {
+        ts,
+        tokens,
+        key,
+        model,
+    } = parse_transcript_line(&line).unwrap();
+    assert_eq!(model.as_deref(), Some("claude-sonnet-5-5"));
     assert_eq!(ts, t("2026-12-21T10:00:00Z").unix_timestamp());
     assert_eq!(
         tokens,
@@ -36,7 +42,7 @@ fn a_line_is_parsed_with_missing_fields_as_zero() {
     assert_eq!(key.as_deref(), Some("msg_1|req_1"));
 
     let sparse = assistant("2026-12-21T10:00:00Z", "msg_2", "r", r#""output_tokens":7"#);
-    let (_, tokens, _) = parse_transcript_line(&sparse).unwrap();
+    let tokens = parse_transcript_line(&sparse).unwrap().tokens;
     assert_eq!(tokens.total(), 7);
 }
 
@@ -56,7 +62,8 @@ fn other_lines_are_not_usage() {
     }
     // The key is optional.
     let bare = r#"{"type":"assistant","timestamp":"2026-12-21T10:00:00Z","message":{"role":"assistant","usage":{"output_tokens":5}}}"#;
-    assert_eq!(parse_transcript_line(bare).unwrap().2, None);
+    let bare = parse_transcript_line(bare).unwrap();
+    assert_eq!((bare.key, bare.model), (None, None));
 }
 
 #[test]
@@ -140,6 +147,7 @@ fn store_with(samples: &[(&str, u64)]) -> UsageStore {
                 ..Tokens::default()
             },
             key: None,
+            model: None,
         });
     }
     let mut store = UsageStore::default();
@@ -215,6 +223,7 @@ fn sessions_are_summed_separately_in_the_shared_window() {
                     ..Tokens::default()
                 },
                 key: None,
+                model: None,
             }],
         },
     );
@@ -424,6 +433,7 @@ fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
         report.statuses["full"],
         SessionStatus {
             model: Some("Opus".into()),
+            model_id: None,
             context_percentage: Some(42),
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
@@ -443,4 +453,199 @@ fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
             period: Some("daily".into()),
         })
     );
+}
+
+/// An assistant line of `model` with `out` output tokens.
+fn by(model: &str, id: &str, out: u64) -> String {
+    assistant(
+        "2026-12-21T10:00:00Z",
+        id,
+        "r",
+        &format!(r#""output_tokens":{out}"#),
+    )
+    .replace("claude-sonnet-5-5", model)
+}
+
+const NOON: &str = "2026-12-21T12:00:00Z";
+
+#[test]
+fn models_are_counted_apart_and_add_up_to_the_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    let synthetic = by("<synthetic>", "m4", 1);
+    let nameless = by("x", "m5", 2).replace(r#""model":"x","#, "");
+    write(
+        &file,
+        &[
+            by("opus", "m1", 10),
+            by("opus", "m1", 20),
+            by("haiku", "m2", 5),
+            synthetic,
+            nameless,
+        ],
+    );
+    let mut store = UsageStore::default();
+    store.refresh("s1", &file).unwrap();
+    let r = store.report(t(NOON));
+    let out = |m: &BTreeMap<String, Periods>, k: &str| m[k].week.output;
+    assert_eq!(out(&r.models, "opus"), 20);
+    assert_eq!(out(&r.models, "haiku"), 5);
+    assert_eq!(out(&r.models, UNKNOWN_MODEL), 3);
+    assert_eq!(r.total.week.output, 28);
+    assert_eq!(r.sessions[0].models, r.models);
+}
+
+#[test]
+fn sub_agent_files_count_for_their_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    write(&file, &[by("opus", "m1", 10)]);
+    let subagents = dir.path().join("a").join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    // The parent's message repeated, and one of its own.
+    write(
+        &subagents.join("agent-1.jsonl"),
+        &[by("opus", "m1", 10), by("haiku", "m2", 7)],
+    );
+    fs::write(subagents.join("agent-1.meta.json"), "{}").unwrap();
+    let mut store = UsageStore::default();
+    assert!(store.refresh("s1", &file).unwrap());
+    assert!(!store.refresh("s1", &file).unwrap());
+    let r = store.report(t(NOON));
+    assert_eq!(r.sessions.len(), 1);
+    assert_eq!(r.total.week.output, 17);
+    assert_eq!(r.sessions[0].models["haiku"].week.output, 7);
+}
+
+#[test]
+fn rows_without_a_model_are_read_again_when_the_transcript_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    write(&file, &[by("opus", "m1", 10)]);
+    let len = fs::metadata(&file).unwrap().len();
+    let ts = t("2026-12-21T10:00:00Z").unix_timestamp();
+    let cache = dir.path().join("usage.json");
+    let doc = json!({"v": 1, "transcripts": {
+        file.to_string_lossy(): {"session": "s1", "offset": len,
+            "samples": [[ts, 0, 10, 0, 0, "m1|r"]]},
+        dir.path().join("gone.jsonl").to_string_lossy(): {"session": "s2", "offset": 9,
+            "samples": [[ts, 0, 4, 0, 0, "g|r"]]},
+    }});
+    fs::write(&cache, doc.to_string()).unwrap();
+    let store = UsageStore::load(&cache);
+    let r = store.report(t(NOON));
+    assert_eq!(r.models["opus"].week.output, 10);
+    assert_eq!(r.models[UNKNOWN_MODEL].week.output, 4);
+    // Saved with a 7th element, so it is not read again.
+    store.save(&cache).unwrap();
+    fs::write(&file, "").unwrap();
+    assert_eq!(UsageStore::load(&cache).report(t(NOON)), r);
+}
+
+#[test]
+fn efficiency_is_the_cache_read_share_of_all_input() {
+    assert_eq!(Tokens::default().efficiency(), None);
+    let only_output = Tokens {
+        output: 5,
+        ..Tokens::default()
+    };
+    assert_eq!(only_output.efficiency(), None);
+    let tokens = Tokens {
+        input: 10,
+        output: 99,
+        cache_creation: 15,
+        cache_read: 75,
+    };
+    assert_eq!(tokens.input_all(), 100);
+    assert_eq!(tokens.efficiency(), Some(0.75));
+}
+
+#[test]
+fn a_cost_increase_counts_for_the_model_of_its_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = t(NOON);
+    let mut store = store_with(&[("2026-12-21T09:00:00Z", 1)]);
+    for (ts, model, usd) in [
+        ("2026-12-20T09:00:00.000Z", "opus[1m]", 1.0),
+        ("2026-12-21T09:30:00.000Z", "haiku", 1.5),
+        ("2026-12-21T10:00:00.000Z", "opus", 3.5),
+    ] {
+        let payload = format!(
+            r#"{{"session_id":"c","model":{{"id":"{model}"}},"cost":{{"total_cost_usd":{usd}}}}}"#
+        );
+        snapshot(dir.path(), "s1", ts, &payload);
+        store.refresh_reported(dir.path(), now);
+    }
+    let cache = dir.path().join("cache").join("usage.json");
+    fs::create_dir_all(cache.parent().unwrap()).unwrap();
+    store.save(&cache).unwrap();
+    for r in [store.report(now), UsageStore::load(&cache).report(now)] {
+        let cost = |today, window, week| ModelCost {
+            today,
+            window,
+            week,
+        };
+        assert_eq!(r.model_costs["opus"], cost(2_000_000, 2_000_000, 3_000_000));
+        assert_eq!(r.model_costs["haiku"], cost(500_000, 500_000, 500_000));
+    }
+}
+
+#[test]
+fn a_dated_model_id_is_the_same_model() {
+    let line = by("claude-haiku-4-5-20251001", "m1", 1);
+    let model = parse_transcript_line(&line).unwrap().model;
+    assert_eq!(model.as_deref(), Some("claude-haiku-4-5"));
+    let plain = by("claude-haiku-4-5", "m2", 1);
+    assert_eq!(parse_transcript_line(&plain).unwrap().model, model);
+}
+
+#[test]
+fn a_message_in_two_files_is_placed_at_its_earliest_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage = r#""output_tokens":5"#;
+    let yesterday = assistant("2026-12-20T23:59:00Z", "m", "r", usage);
+    let today = assistant("2026-12-21T00:01:00Z", "m", "r", usage);
+    // Several pairs: the files are walked in no fixed order.
+    let mut store = UsageStore::default();
+    for i in 0..8 {
+        let a = dir.path().join(format!("a{i}.jsonl"));
+        let b = dir.path().join(format!("b{i}.jsonl"));
+        write(&a, std::slice::from_ref(&today));
+        write(&b, std::slice::from_ref(&yesterday));
+        let session = format!("s{i}");
+        store.refresh(&session, &a).unwrap();
+        store.refresh(&session, &b).unwrap();
+    }
+    let report = store.report(t("2026-12-21T12:00:00Z"));
+    assert_eq!(report.total.week.output, 40);
+    assert_eq!(report.total.today.output, 0);
+}
+
+#[test]
+fn a_transcript_named_by_two_sessions_counts_once_for_the_newest() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    write(
+        &file,
+        &[assistant(
+            "2026-12-21T10:00:00Z",
+            "msg_1",
+            "r1",
+            r#""output_tokens":10"#,
+        )],
+    );
+    let now = t("2026-12-21T11:00:00Z");
+    for order in [["s1", "s2"], ["s2", "s1"]] {
+        let mut store = UsageStore::default();
+        for session in order {
+            store.refresh(session, &file).unwrap();
+        }
+        for session in order {
+            assert!(!store.refresh(session, &file).unwrap(), "steady");
+        }
+        let report = store.report(now);
+        assert_eq!(report.total.week.total(), 10);
+        let names: Vec<&str> = report.sessions.iter().map(|s| s.session.as_str()).collect();
+        assert_eq!(names, ["s2"]);
+    }
 }

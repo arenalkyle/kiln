@@ -2,6 +2,7 @@
 //! focus, layout metrics); the pty and emulator live in core.
 
 use std::cell::Cell;
+use std::mem;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,6 +112,8 @@ pub struct TerminalView {
     hover: Option<Hover>,
     /// The line and character last looked up, so a still pointer asks the disk once.
     probed: Option<(String, usize)>,
+    /// The terminal's `screen_epoch` this view's state belongs to.
+    epoch: u64,
     _wake: Task<()>,
 }
 
@@ -147,6 +150,7 @@ impl TerminalView {
                 }
             }
         });
+        let handle_epoch = handle.with_model(|m| m.screen_epoch());
         Self {
             handle,
             focus: cx.focus_handle(),
@@ -162,11 +166,26 @@ impl TerminalView {
             pointer: None,
             hover: None,
             probed: None,
+            epoch: handle_epoch,
             _wake: wake,
         }
     }
 
+    /// The terminal swaps screens when a Claude run starts or ends: what belonged to the old
+    /// one goes. The core already clears the selection and shows the live screen.
+    fn sync_screen(&mut self) {
+        let epoch = self.handle.with_model(|m| m.screen_epoch());
+        if mem::replace(&mut self.epoch, epoch) == epoch {
+            return;
+        }
+        self.router.pixel.reset();
+        self.drag = None;
+        self.hover = None;
+        self.probed = None;
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.sync_screen();
         let state = (self.handle.title(), self.handle.exit_status());
         if state != self.reported || self.handle.has_signals() {
             self.reported = state;
@@ -397,6 +416,13 @@ impl TerminalView {
         self.metrics.get().origin.x
     }
 
+    /// The top of the grid and the height of a row, as of the last frame.
+    #[cfg(test)]
+    pub fn rows_at(&self) -> (Pixels, f32) {
+        let m = self.metrics.get();
+        (m.origin.y, m.cell_h)
+    }
+
     pub fn selection_text(&self) -> Option<String> {
         self.handle.with_model(|t| t.selection_text())
     }
@@ -617,6 +643,8 @@ impl TerminalView {
     }
 
     fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // A move can arrive before the wake that reports a screen swap.
+        self.sync_screen();
         let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);

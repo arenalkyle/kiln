@@ -6,14 +6,18 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use gpui::accesskit::{Role, Toggled};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyBinding, Render, SharedString, Subscription, Window, actions, div, prelude::*,
-    px,
+    Hsla, IntoElement, KeyBinding, MouseButton, Render, SharedString, Subscription, Window,
+    actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_component::input::{
+    Escape as InputEscape, Input, InputEvent, InputState, MoveDown, MoveUp,
+};
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use kiln_core::Workspace;
 use kiln_core::ticket::{Priority, create_ticket_with};
@@ -22,7 +26,9 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use crate::motion::{pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::tokens::{
+    HIT_TARGET, priority_high, priority_low, priority_medium, radius, space, text,
+};
 use crate::ui::{Pulses, hit_box, paint_probe};
 use crate::writes::{QUIT_LIMIT, Writes};
 
@@ -101,23 +107,47 @@ fn stamp(path: &Path) -> Stamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// The priority a quick-add line asks for with `!high` or `!low`, and the text without it.
-pub fn parse_quick_add(line: &str) -> (Band, String) {
-    let mut band = Band::Normal;
+/// The priority a quick-add line asks for with `!high`, `!medium`, `!normal` or `!low` (none
+/// when it has no such word), and the text without it.
+pub fn parse_quick_add(line: &str) -> (Option<Band>, String) {
+    let mut band = None;
     let words: Vec<&str> = line
         .split_whitespace()
-        .filter(|w| {
-            let named = Band::ALL.into_iter().find(|b| {
-                w.strip_prefix('!')
-                    .is_some_and(|n| n.eq_ignore_ascii_case(b.title()))
-            });
-            if let Some(b) = named {
-                band = b;
+        .filter(|w| match w.strip_prefix('!').and_then(Band::from_name) {
+            Some(b) => {
+                band = Some(b);
+                false
             }
-            named.is_none()
+            None => true,
         })
         .collect();
     (band, words.join(" "))
+}
+
+/// The colour of a band, on its heading and on its segment of the quick-add selector.
+fn band_colour(band: Band, dark: bool) -> Hsla {
+    match band {
+        Band::High => priority_high(dark),
+        Band::Medium => priority_medium(dark),
+        Band::Low => priority_low(dark),
+    }
+}
+
+/// Width of the border round the priority selector.
+const BANDS_BORDER: f32 = 1.0;
+
+/// Where the selector last drew each segment.
+#[cfg(test)]
+pub(crate) mod segments {
+    use std::cell::RefCell;
+
+    use gpui::{Bounds, Pixels};
+
+    thread_local! {
+        pub(crate) static BOUNDS: RefCell<[Option<Bounds<Pixels>>; 3]> = RefCell::default();
+        /// The box of the quick-add line.
+        pub(crate) static LINE: RefCell<Option<Bounds<Pixels>>> = RefCell::default();
+    }
 }
 
 fn pulse_key(key: &ItemRef) -> String {
@@ -133,6 +163,8 @@ pub struct TodoPanel {
     loaded: bool,
     visible: bool,
     add: Entity<InputState>,
+    /// The priority a quick-add line gets when it names none; Medium again once the panel closes.
+    add_band: Band,
     edit: Entity<InputState>,
     editing: Option<ItemRef>,
     selected: Option<ItemRef>,
@@ -156,7 +188,7 @@ impl TodoPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let add = cx.new(|cx| InputState::new(window, cx).placeholder("Add a todo...  !high !low"));
+        let add = cx.new(|cx| InputState::new(window, cx).placeholder("Add a todo..."));
         let edit = cx.new(|cx| InputState::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&add, window, |this: &mut Self, _, ev, window, cx| {
@@ -193,6 +225,7 @@ impl TodoPanel {
             loaded: false,
             visible: false,
             add,
+            add_band: Band::Medium,
             edit,
             editing: None,
             selected: None,
@@ -313,7 +346,8 @@ impl TodoPanel {
 
     /// Adds what a quick-add line says; false when it holds no text.
     pub fn quick_add(&mut self, line: &str, cx: &mut Context<Self>) -> bool {
-        let (band, text) = parse_quick_add(line);
+        let (typed, text) = parse_quick_add(line);
+        let band = typed.unwrap_or(self.add_band);
         !text.is_empty() && self.run(Op::Add { text, band }, cx).is_some()
     }
 
@@ -425,7 +459,7 @@ impl TodoPanel {
     fn make_ticket(&mut self, item: &Item, cx: &mut Context<Self>) {
         let priority = match item.band {
             Band::High => Some(Priority::High),
-            Band::Normal => None,
+            Band::Medium => None,
             Band::Low => Some(Priority::Low),
         };
         let (ws, title, key) = (self.ws.clone(), item.text().to_owned(), item.key.clone());
@@ -538,7 +572,32 @@ impl TodoPanel {
             self.reload(cx);
         } else {
             self.commit_edit(cx);
+            self.add_band = Band::Medium;
         }
+    }
+
+    #[cfg(test)]
+    pub fn add_band(&self) -> Band {
+        self.add_band
+    }
+
+    fn choose_band(&mut self, band: Band, cx: &mut Context<Self>) {
+        if self.add_band != band {
+            self.add_band = band;
+            cx.notify();
+        }
+    }
+
+    /// Up and Down in the quick-add line: one band higher or lower, stopping at the ends.
+    fn step_add_band(&mut self, up: bool, cx: &mut Context<Self>) {
+        let at = Band::ALL.iter().position(|b| *b == self.add_band);
+        let at = at.unwrap_or_default();
+        let to = if up {
+            at.saturating_sub(1)
+        } else {
+            (at + 1).min(Band::ALL.len() - 1)
+        };
+        self.choose_band(Band::ALL[to], cx);
     }
 
     /// Puts the cursor in the quick-add line.
@@ -681,15 +740,74 @@ impl TodoPanel {
         .into_any_element()
     }
 
+    /// The priority of the next item: one control of three segments, H, M and L.
+    fn render_bands(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (dark, muted, hover) = (theme.is_dark(), theme.muted_foreground, theme.list_hover);
+        let (sidebar, border) = (theme.sidebar, theme.border);
+        let mut control = div()
+            .id("todo-priority")
+            .flex()
+            .flex_none()
+            .rounded(radius::MD)
+            .border(px(BANDS_BORDER))
+            .border_color(border)
+            // A click leaves the cursor in the line.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        for band in Band::ALL {
+            let name: SharedString = format!("{} priority", band.title()).into();
+            let tip = name.clone();
+            let chosen = band == self.add_band;
+            let segment = hit_box()
+                .id(("todo-priority", band as usize))
+                .role(Role::RadioButton)
+                .aria_label(name)
+                .aria_toggled(if chosen {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .rounded(radius::SM)
+                .text_size(text::SMALL)
+                .font_weight(FontWeight::BOLD)
+                .cursor_pointer()
+                .map(|s| {
+                    if chosen {
+                        s.bg(band_colour(band, dark)).text_color(sidebar)
+                    } else {
+                        s.text_color(muted).hover(move |s| s.bg(hover))
+                    }
+                })
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_band(band, cx)))
+                .child(band.title()[..1].to_owned());
+            #[cfg(test)]
+            let segment = segment.relative().child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        segments::BOUNDS.with_borrow_mut(|b| b[band as usize] = Some(bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            );
+            control = control.child(segment);
+        }
+        control.into_any_element()
+    }
+
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, accent) = (theme.muted_foreground, theme.primary);
+        let dark = theme.is_dark();
         let open = self.doc.open();
         let done = self.doc.done();
         let mut list = div().flex().flex_col().px(space::XS).pb(space::MD);
         let mut ix = 0;
         for band in Band::ALL {
-            let colour = if band == Band::High { accent } else { muted };
             list = list.child(
                 div()
                     .id(("todo-band", band as usize))
@@ -700,7 +818,7 @@ impl TodoPanel {
                     .rounded(radius::MD)
                     .text_size(text::CAPTION)
                     .font_weight(FontWeight::BOLD)
-                    .text_color(colour)
+                    .text_color(band_colour(band, dark))
                     .drag_over::<DragTodo>(move |s, _, _, _| s.bg(accent.opacity(0.2)))
                     .on_drop(cx.listener(move |this, d: &DragTodo, _, cx| {
                         this.drop_in(d.key.clone(), band, true, cx);
@@ -786,6 +904,7 @@ impl Focusable for TodoPanel {
 impl Render for TodoPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = self.render_list(cx);
+        let bands = self.render_bands(cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let (sidebar, foreground, border) = (theme.sidebar, theme.foreground, theme.border);
@@ -812,9 +931,40 @@ impl Render for TodoPanel {
             .child(header)
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
                     .px(space::SM)
                     .py(space::XS)
-                    .child(Input::new(&self.add).small()),
+                    // A one-line input leaves Up and Down to whatever is around it.
+                    .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_add_band(true, cx)))
+                    .on_action(
+                        cx.listener(|this, _: &MoveDown, _, cx| this.step_add_band(false, cx)),
+                    )
+                    .child({
+                        // As tall as the selector: its segments and its border. `Input::h` is for
+                        // multi-line inputs only, so the style is set.
+                        let input = gpui::Styled::h(
+                            Input::new(&self.add).small(),
+                            HIT_TARGET + px(2.0 * BANDS_BORDER),
+                        );
+                        let line = div().flex_1().min_w_0().child(input);
+                        #[cfg(test)]
+                        let line = line.relative().child(
+                            gpui::canvas(
+                                |bounds, _, _| {
+                                    segments::LINE.with_borrow_mut(|b| *b = Some(bounds));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        );
+                        line
+                    })
+                    .child(bands),
             )
             .child(
                 div()
@@ -911,13 +1061,13 @@ mod tests {
     fn a_quick_add_line_names_its_priority() {
         assert_eq!(
             parse_quick_add(" fix  it !HIGH "),
-            (Band::High, "fix it".into())
+            (Some(Band::High), "fix it".into())
         );
-        assert_eq!(parse_quick_add("!low later"), (Band::Low, "later".into()));
         assert_eq!(
-            parse_quick_add("wow! !soon"),
-            (Band::Normal, "wow! !soon".into())
+            parse_quick_add("!low later"),
+            (Some(Band::Low), "later".into())
         );
-        assert_eq!(parse_quick_add("!high"), (Band::High, String::new()));
+        assert_eq!(parse_quick_add("wow! !soon"), (None, "wow! !soon".into()));
+        assert_eq!(parse_quick_add("!high"), (Some(Band::High), String::new()));
     }
 }

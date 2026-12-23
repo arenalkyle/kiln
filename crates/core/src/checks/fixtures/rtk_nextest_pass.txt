@@ -1,0 +1,1 @@
+cargo nextest: 4 passed, 1 skipped (2 binaries, 0.018s)

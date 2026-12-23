@@ -22,6 +22,7 @@ use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
+use crate::warnings_model;
 
 const WIDTH: f32 = 176.0;
 
@@ -55,6 +56,17 @@ impl Numbers {
             self.last += 1;
             self.last
         })
+    }
+
+    /// Hands the numbers these terminals hold out again, lowest first, in the order given.
+    pub fn reorder(&mut self, terminals: &[TerminalId]) {
+        let mut numbers: Vec<u32> = terminals.iter().filter_map(|t| self.get(*t)).collect();
+        numbers.sort_unstable();
+        let held = terminals
+            .iter()
+            .filter(|t| self.by_terminal.contains_key(t));
+        let order: Vec<TerminalId> = held.copied().collect();
+        self.by_terminal.extend(order.into_iter().zip(numbers));
     }
 
     pub fn remove(&mut self, terminal: TerminalId) {
@@ -123,25 +135,20 @@ pub fn start_folder(current: Option<PathBuf>, root: &Path) -> PathBuf {
         .unwrap_or_else(|| root.to_path_buf())
 }
 
-/// An entry's short name for a terminal: the Ticket Kiln started it for, else the name of its
-/// folder (`~` at home), else its title.
-fn short_label(
-    session: Option<&str>,
-    folder: Option<&Path>,
-    home: Option<&Path>,
-    title: &str,
-) -> String {
-    if let Some(name) = session.filter(|s| *s != "Scratch") {
-        return name.to_owned();
+/// A terminal's entry name for screen readers: its kind and number, e.g. "Claude 3".
+fn entry_name(kind: Launch, number: Option<u32>) -> String {
+    match number {
+        Some(n) => format!("{} {n}", kind.name()),
+        None => kind.name().to_owned(),
     }
-    match folder {
-        Some(f) if Some(f) == home => "~".to_owned(),
-        Some(f) => f.file_name().map_or_else(
-            || f.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        ),
-        None => title.to_owned(),
-    }
+}
+
+/// A terminal entry's tooltip: kind and title, then the Ticket and the folder when there are any.
+fn terminal_tip(kind: Launch, title: &str, ticket: Option<&str>, folder: Option<&str>) -> String {
+    let mut parts = vec![format!("{}: {title}", kind.name())];
+    parts.extend(ticket.map(str::to_owned));
+    parts.extend(folder.map(str::to_owned));
+    parts.join(" \u{b7} ")
 }
 
 /// A typed folder path, `~/` meaning the home folder.
@@ -186,12 +193,16 @@ struct Entry {
     tip: SharedString,
     /// `Some(open)` while the Session's browser has a page.
     browser: Option<bool>,
+    /// The Session's unseen warnings.
+    warnings: usize,
 }
 
-/// The marks on the Claude and Shell buttons: the whole label, so larger than a text icon.
-const BUTTON_ICON: gpui::Pixels = px(18.0);
-/// The spark fills only half of its box, so its box is larger to read as the same size.
-const SPARK_ICON: gpui::Pixels = px(26.0);
+/// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
+const BUTTON_HEIGHT: gpui::Pixels = px(24.0);
+const BUTTON_WIDTH: gpui::Pixels = px(28.0);
+/// The marks on the Claude and Shell buttons.
+const SHELL_ICON: gpui::Pixels = px(14.0);
+const SPARK_ICON: gpui::Pixels = px(18.0);
 
 pub struct SessionBar {
     area: Entity<TerminalArea>,
@@ -287,24 +298,30 @@ impl SessionBar {
         let name = launch.name();
         let button = Button::new(SharedString::from(format!("bar-{name}")))
             .small()
-            .w_full()
-            .h(px(32.0))
-            .tooltip(name)
+            .h(BUTTON_HEIGHT)
+            .w(BUTTON_WIDTH)
             .accessibility_label(name)
-            .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)));
+            // Enter and Space reach the focused button only; it stops the click so the box does not start twice.
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.start(launch, None, cx);
+            }));
         // One primary action.
         let button = match launch {
             Launch::Claude => button
                 .child(Icon::new(IconName::Asterisk).size(SPARK_ICON))
                 .primary(),
             Launch::Shell => button
-                .child(Icon::new(IconName::SquareTerminal).size(BUTTON_ICON))
+                .child(Icon::new(IconName::SquareTerminal).size(SHELL_ICON))
                 .outline(),
         };
-        div()
+        // The whole 28 px box starts a Session on click; the button inside is only drawn.
+        hit_box()
+            .id(SharedString::from(format!("bar-hit-{name}")))
             .relative()
-            .flex_1()
-            .min_w_0()
+            .cursor_pointer()
+            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
@@ -427,26 +444,25 @@ impl SessionBar {
                 let handle = area.terminal(terminal);
                 let exit = handle.as_ref().and_then(|h| h.exit_status());
                 let (label, mut tip) = match mark {
+                    // A terminal's entry shows only its mark and number; the rest is in the tip.
                     Mark::Terminal(kind) => {
                         let folder = area
                             .header(terminal)
                             .and_then(|h| h.folder.clone())
                             .or_else(|| handle.and_then(|h| h.spec().cwd.clone()));
-                        let label = short_label(
-                            area.session_label(terminal),
-                            folder.as_deref(),
-                            home.as_deref(),
-                            &title,
-                        );
-                        let mut tip = format!("{}: {title}", kind.name());
-                        if let Some(f) = &folder {
-                            let short = short_folder(f, home.as_deref());
-                            tip = format!("{tip} \u{b7} {short}");
-                        }
-                        (label, tip)
+                        let ticket = area.session_label(terminal).filter(|s| *s != "Scratch");
+                        let folder = folder.map(|f| short_folder(&f, home.as_deref()));
+                        let tip = terminal_tip(kind, &title, ticket, folder.as_deref());
+                        (String::new(), tip)
                     }
                     _ => (title.clone(), title),
                 };
+                let warnings = area
+                    .session_in(terminal)
+                    .map_or(0, |s| area.unseen_warnings(&s.id).len());
+                if warnings > 0 {
+                    tip = format!("{tip} \u{b7} {}", warnings_model::count_tip(warnings));
+                }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
@@ -462,6 +478,7 @@ impl SessionBar {
                     browser: area
                         .has_browser(terminal)
                         .then(|| area.browser_panel(terminal).is_some()),
+                    warnings,
                 })
             })
             .collect()
@@ -480,6 +497,7 @@ impl SessionBar {
             label,
             tip,
             browser,
+            warnings,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -489,9 +507,9 @@ impl SessionBar {
         let group = SharedString::from(key.clone());
         let drag = DragTab::new(
             terminal,
-            match number {
-                Some(n) => format!("{n}  {label}").into(),
-                None => label.clone(),
+            match mark {
+                Mark::Terminal(kind) => entry_name(kind, number).into(),
+                _ => label.clone(),
             },
         );
         let count = self.pulses.count(&key);
@@ -510,9 +528,21 @@ impl SessionBar {
             Mark::Diff => file_icon("icons/diff.svg"),
             Mark::Document => file_icon("icons/book-open.svg"),
         };
+        let accessible: SharedString = match mark {
+            Mark::Terminal(kind) => entry_name(kind, number).into(),
+            _ => label.clone(),
+        };
+        let accessible: SharedString = if warnings > 0 {
+            format!("{accessible}, {}", warnings_model::count_tip(warnings)).into()
+        } else {
+            accessible
+        };
         let row = div()
             .id(group.clone())
             .group(group.clone())
+            .role(gpui::accesskit::Role::Button)
+            .aria_label(accessible)
+            .aria_selected(focused)
             // Room at the left edge for a mark laid over it.
             .relative()
             .flex()
@@ -574,6 +604,14 @@ impl SessionBar {
                     .font_family(theme.mono_font_family.clone())
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(n.to_string())
+            }))
+            .children((warnings > 0).then(|| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/triangle-alert.svg")
+                        .xsmall()
+                        .text_color(theme.warning),
+                )
             }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
@@ -716,14 +754,32 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_is_named_for_its_ticket_else_its_folder() {
-        let home = Path::new("/home/me");
-        let at = |s, f: Option<&str>| short_label(s, f.map(Path::new), Some(home), "sh");
-        assert_eq!(at(Some("kiln-12"), Some("/home/me/code")), "kiln-12");
-        assert_eq!(at(Some("Scratch"), Some("/home/me/code/kiln")), "kiln");
-        assert_eq!(at(None, Some("/home/me")), "~");
-        assert_eq!(at(None, Some("/")), "/");
-        assert_eq!(at(None, None), "sh");
+    fn a_terminal_entry_is_named_by_kind_and_number() {
+        assert_eq!(entry_name(Launch::Claude, Some(3)), "Claude 3");
+        assert_eq!(entry_name(Launch::Shell, Some(2)), "Shell 2");
+        assert_eq!(entry_name(Launch::Shell, None), "Shell");
+    }
+
+    #[test]
+    fn a_terminal_tooltip_has_kind_title_ticket_and_folder() {
+        assert_eq!(
+            terminal_tip(
+                Launch::Claude,
+                "Fix a",
+                Some("kiln-12"),
+                Some("~/code/kiln")
+            ),
+            "Claude: Fix a \u{b7} kiln-12 \u{b7} ~/code/kiln"
+        );
+        assert_eq!(terminal_tip(Launch::Shell, "zsh", None, None), "Shell: zsh");
+    }
+
+    #[test]
+    fn bar_buttons_are_smaller_and_the_hit_target_stays_28() {
+        assert_eq!(HIT_TARGET, px(28.0));
+        assert_eq!(BUTTON_HEIGHT, px(24.0));
+        assert!(BUTTON_WIDTH >= HIT_TARGET);
+        assert_eq!((SHELL_ICON, SPARK_ICON), (px(14.0), px(18.0)));
     }
 
     #[test]

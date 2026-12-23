@@ -11,7 +11,7 @@
 //! PNGs of the last run are in `target/e2e/out/`. `KILN_E2E_BLESS=1` writes the baselines
 //! (refused when `CI` is set). `--smoke` stays: it is the only check of real windows.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -24,19 +24,70 @@ use gpui::{
 };
 use gpui_component::{Root, Theme, ThemeMode};
 use image::RgbaImage;
+use kiln_core::terminal::{ShellSpec, SpawnSpec, default_shell};
 use kiln_core::ticket::{Priority, Ticket};
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
 mod bar;
+mod cards;
+mod checks;
 mod clipboard;
+mod no_comments;
 mod notify;
+mod restore;
 mod scroll;
 mod sessions;
 mod shots;
 mod status_bar;
 mod todo;
+mod warnings;
+
+/// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
+/// tests ran.
+pub(crate) fn neutral_shell() -> ShellSpec {
+    if cfg!(windows) {
+        let mut shell = default_shell();
+        shell.args = match shell.program.as_str() {
+            "cmd.exe" => vec!["/d".into()],
+            _ => vec!["-NoLogo".into(), "-NoProfile".into()],
+        };
+        shell
+    } else if cfg!(target_os = "linux") {
+        // Not `sh`: Ubuntu's is dash, which has no Tab completion.
+        ShellSpec {
+            program: "/bin/bash".into(),
+            args: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
+        }
+    } else {
+        ShellSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-i".into()],
+        }
+    }
+}
+
+/// Fixed prompt, user, host and home for everything a test's terminal runs.
+pub(crate) fn neutral_spawn(spec: &mut SpawnSpec) {
+    if spec.program.is_none() {
+        let shell = neutral_shell();
+        (spec.program, spec.args) = (Some(shell.program), shell.args);
+    }
+    if cfg!(unix) {
+        let vars = [
+            ("PS1", "$ "),
+            ("ENV", ""),
+            ("USER", "kiln"),
+            ("LOGNAME", "kiln"),
+            ("HOSTNAME", "kiln"),
+            ("HOME", "/tmp/kiln-shots"),
+            ("BASH_SILENCE_DEPRECATION_WARNING", "1"),
+        ];
+        spec.env
+            .extend(vars.map(|(k, v)| (k.to_owned(), v.to_owned())));
+    }
+}
 
 /// Real time a condition may take (watcher threads and shells are real).
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -78,12 +129,18 @@ struct Harness {
     /// Relative to the package dir (the tests' working dir), so that paths shown in the UI are
     /// the same on every machine.
     root: PathBuf,
+    /// See [`Harness::neutral`].
+    neutral: OnceCell<PathBuf>,
     /// Screenshot mismatches, reported by [`Harness::finish`] so that one run writes every PNG.
     mismatches: Vec<String>,
 }
 
 impl Harness {
     fn new(name: &str) -> Self {
+        Self::sized(name, 1000.0)
+    }
+
+    fn sized(name: &str, width: f32) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
@@ -101,7 +158,7 @@ impl Harness {
         let slot = Rc::new(RefCell::new(None));
         let (out, app_dirs) = (slot.clone(), dirs.clone());
         let window = cx
-            .open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+            .open_window(size(px(width), px(700.0)), move |window, cx| {
                 Theme::change(ThemeMode::Dark, Some(window), cx);
                 let view = cx.new(|cx| AppView::new(app_dirs, window, cx));
                 *out.borrow_mut() = Some(view.clone());
@@ -115,10 +172,20 @@ impl Harness {
             view,
             dirs,
             root,
+            neutral: OnceCell::new(),
             mismatches: Vec::new(),
         };
         this.settle();
         this
+    }
+
+    /// A folder for what a terminal shows (its folder, the paths typed into it): the same on
+    /// every machine of one OS and without the user's name, unlike [`Harness::root`].
+    fn neutral(&self) -> &Path {
+        self.neutral.get_or_init(|| {
+            let name = self.root.file_name().expect("a name").to_string_lossy();
+            shots::fixture(&format!("{name}-terminal"))
+        })
     }
 
     fn update<R>(&mut self, f: impl FnOnce(&mut gpui::Window, &mut App) -> R) -> R {
@@ -250,7 +317,20 @@ impl Harness {
         };
         self.settle();
         let second = self.cx.capture_screenshot(self.window).expect("screenshot");
-        assert!(first == second, "{name}: two captures of one frame differ");
+        if first != second {
+            let (mut min, mut max) = ((u32::MAX, u32::MAX), (0, 0));
+            for (x, y, p) in first.enumerate_pixels() {
+                if second.get_pixel_checked(x, y) != Some(p) {
+                    min = (min.0.min(x), min.1.min(y));
+                    max = (max.0.max(x), max.1.max(y));
+                }
+            }
+            let out = PathBuf::from("../../target/e2e/out");
+            let _ = fs::create_dir_all(&out);
+            let _ = first.save(out.join(format!("{name}-first.png")));
+            let _ = second.save(out.join(format!("{name}-second.png")));
+            panic!("{name}: two captures of one frame differ, within {min:?}..{max:?}");
+        }
         self.mismatches
             .extend(check_image(name, &first, pending).err());
     }

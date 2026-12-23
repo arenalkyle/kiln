@@ -17,7 +17,13 @@ env:
 jobs:
   spike:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ matrix.os != 'macos-latest' && (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,10 +32,20 @@ jobs:
       run:
         working-directory: spike
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        working-directory: .
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /spike/target/
 
       - name: Linux system dependencies (gpui and wry)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         working-directory: .
         run: |
           sudo apt-get update
@@ -47,10 +63,13 @@ jobs:
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install   # reads spike/rust-toolchain.toml
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment == 'github-hosted'
         with:
           workspaces: spike
 
@@ -69,8 +88,9 @@ jobs:
       # The smoke test opens real GPUI windows (and a webview), so it needs a
       # display and a GPU or software rasteriser. Windows and macOS runners
       # have a desktop session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
+      # Not on a self-hosted Windows runner: a service has no desktop, and the run would hang.
       - name: smoke (windows, macos)
-        if: runner.os != 'Linux'
+        if: runner.os == 'macOS' || (runner.os == 'Windows' && runner.environment == 'github-hosted')
         continue-on-error: true
         run: cargo run -- --smoke
 

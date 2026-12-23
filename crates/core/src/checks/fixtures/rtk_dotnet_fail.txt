@@ -1,0 +1,11 @@
+Failed Tests:
+  T.B
+    Error Message:
+    Assert.Null() Failure: Value is not null
+    Expected: null
+    Actual:   "1"
+    Stack Trace:
+    Skipped T.C [1 ms]
+    
+
+fail dotnet test: 1 passed, 1 failed, 1 skipped, 0 warnings in 1 projects (530 ms)

@@ -1,0 +1,47 @@
+# CI
+
+## Where jobs run
+
+| Job | The owner's runs | Anyone else's pull request |
+| --- | --- | --- |
+| lint, test, package, spike (Windows, Linux) | self-hosted (`kiln-windows`, `kiln-linux`) | GitHub-hosted |
+| smoke (Linux) | self-hosted | GitHub-hosted |
+| smoke build (Windows) | self-hosted | GitHub-hosted |
+| smoke (Windows) | GitHub-hosted: runs the built binaries, compiles nothing | GitHub-hosted |
+| everything on macOS | GitHub-hosted | GitHub-hosted |
+
+Windows smoke cannot run on a self-hosted runner: a Windows service has no desktop, so GPUI starts headless and opens no window.
+
+## Keeping other people off the machines
+
+The repository is public, and a pull request can rewrite the workflows, so `runs-on` is only routing. What protects the machines:
+
+1. **GitHub holds fork runs.** Settings, Actions, General: approval is required for all external contributors. Keep it so.
+2. **A gate on each runner** (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, outside the repository). A job runs only if the owner started it and started this attempt, and, for a pull request, wrote it on a branch of this repository. Approving or re-running someone else's run does not get it through. A refused job's runner process is killed, because a failed hook alone still lets `if: always()` steps run.
+3. **A separate Windows account** (`kiln-ci`, not an administrator), denied access to `C:\Development`. It cannot change its gate or runner environment.
+
+On Linux the runners run as the account that ran the setup script, so there the gate is the only barrier.
+
+Third-party actions are pinned to commit hashes. To update one, change the hash and the version comment together.
+
+## Setting up or updating runners
+
+The setup scripts are safe to run again: they rewrite the gate and keep configured runners. Run one again after it changes. Do it while no job is running.
+
+Windows, from an elevated PowerShell signed in to `gh`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .github\scripts\setup-windows-runners.ps1 -Repo arenalkyle/kiln
+```
+
+Linux, from any machine signed in to `gh` (`$box` is `user@host` of the runner machine):
+
+```powershell
+scp .github\scripts\setup-linux-runners.sh "${box}:"
+$token = gh api -X POST repos/arenalkyle/kiln/actions/runners/registration-token -q .token
+ssh -t $box "bash setup-linux-runners.sh arenalkyle/kiln $token 5"
+```
+
+## Package builds
+
+`gh workflow run package.yml --ref <branch>`. The runners of one machine share a release build folder (`package-target`, beside the runner folders). A run with `publish` ticked builds from nothing.

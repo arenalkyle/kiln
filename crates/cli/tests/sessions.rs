@@ -49,6 +49,7 @@ fn seed(e: &Env) {
         agent: "claude".into(),
         branch: Some("main".into()),
         pid: None,
+        resumed_from: None,
     };
     append_line(&log, &kiln_line(id, ts, &started)).unwrap();
     for (sec, payload) in [
@@ -172,6 +173,7 @@ fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
             agent: "claude".into(),
             branch: None,
             pid: None,
+            resumed_from: None,
         };
         append_line(&log, &kiln_line(id, now, &started)).unwrap();
         let line = serde_json::json!({"v": 1, "ts": kiln_core::events::format_ts(now),
@@ -208,4 +210,84 @@ fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
 
     let done = json(&kiln(&e, &["cards", "resolve", id, "dismiss", "--json"]));
     assert_eq!(done["resolved"]["option"], "dismiss");
+}
+
+#[test]
+fn session_checks_shows_a_passing_and_a_failing_run() {
+    let e = env();
+    let config = e.ws.root().join(".kiln").join("config.toml");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("\n[[checks]]\nmatch = \"just ci\"\nkind = \"test\"\n[[checks]]\nkind = \"x\"\n");
+    std::fs::write(&config, text).unwrap();
+    let id = "0000cccccccc00000001";
+    let log = e.dirs.events_dir().join(format!("{id}.jsonl"));
+    let now = OffsetDateTime::now_utc();
+    let started = KilnEvent::SessionStarted {
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(&e.ws),
+        cwd: "/w".into(),
+        agent: "claude".into(),
+        branch: None,
+        pid: None,
+        resumed_from: None,
+    };
+    append_line(&log, &kiln_line(id, now, &started)).unwrap();
+    for (name, command, extra) in [
+        (
+            "PostToolUse",
+            "just ci",
+            serde_json::json!({"tool_response": {"stdout": ""}}),
+        ),
+        (
+            "PostToolUseFailure",
+            "cargo test",
+            serde_json::json!({"error": "Exit code 101\ntest result: FAILED. 2 passed; 1 failed;"}),
+        ),
+    ] {
+        let mut payload = serde_json::json!({"hook_event_name": name, "tool_name": "Bash",
+            "cwd": "/w", "tool_input": {"command": command}});
+        for (k, v) in extra.as_object().unwrap() {
+            payload[k] = v.clone();
+        }
+        let line = serde_json::json!({"v": 1, "ts": kiln_core::events::format_ts(now),
+            "session": id, "payload": payload});
+        append_line(&log, &format!("{line}\n")).unwrap();
+    }
+    let v = json(&kiln(&e, &["session", "checks", id, "--json"]));
+    assert_eq!(v["checks"][0]["outcome"], "fail");
+    assert_eq!(v["checks"][0]["counts"]["total"], 3);
+    assert_eq!(v["checks"][1]["outcome"], "pass");
+    assert_eq!(v["checks"][1]["command"], "just ci");
+    assert_eq!(v["skipped_entries"].as_array().unwrap().len(), 1);
+    let human = kiln(&e, &["session", "checks", id]);
+    assert!(String::from_utf8_lossy(&human.stdout).contains("1/3 failed"));
+}
+
+#[test]
+fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
+    let e = env();
+    seed(&e);
+    let marker = e.root.join("summary-ran");
+    let command = if cfg!(windows) {
+        format!("cmd /c echo ran > \"{}\"", marker.display())
+    } else {
+        format!("touch \"{}\"", marker.display())
+    };
+    std::fs::create_dir_all(e.root.join("config")).unwrap();
+    std::fs::write(
+        e.dirs.settings_file(),
+        format!("summary_command = '{command}'\n"),
+    )
+    .unwrap();
+    let id = "0000aaaaaaaa00000001";
+    let v = json(&kiln(&e, &["session", "card", id, "--json"]));
+    assert_eq!(v["asked"], "hello there");
+    assert_eq!(v["ticket"], "kiln-1");
+    assert_eq!(v["state"], "ended");
+    for absent in ["why", "doing", "permission", "finished", "plan", "changed"] {
+        assert!(v.get(absent).is_none(), "{absent}: {v}");
+    }
+    let text = kiln(&e, &["session", "card", id]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("asked: hello there"));
+    assert!(!marker.exists());
 }

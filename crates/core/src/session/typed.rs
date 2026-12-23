@@ -165,6 +165,16 @@ mod tests {
     }
 
     #[test]
+    fn a_resumed_conversation_is_typed_as_it_is() {
+        for shell in ["pwsh.exe", "cmd.exe", "/bin/bash", "fish"] {
+            assert_eq!(
+                line(shell, "claude", &["--resume", "0a1b-2c"]),
+                "claude --resume 0a1b-2c"
+            );
+        }
+    }
+
+    #[test]
     fn a_quoted_program_is_called_in_powershell() {
         assert_eq!(
             line(r"C:\x\pwsh.exe", r"C:\Program Files\a.exe", &["-v"]),

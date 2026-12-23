@@ -25,6 +25,9 @@
 | `session list [--json]` | This Workspace's Sessions, newest first. |
 | `session show <session> [--json]` | One Session with a summary of its events. |
 | `session events <session> [--json]` | Every event of a Session, in log order. |
+| `session checks <session> [--json]` | The test, build and lint runs the Session ran, newest first, and which `[[checks]]` entries were skipped (`docs/FORMATS.md`, "Proof of checks"). |
+| `session warnings <session> [--json]` | Destructive commands the Session ran or asked to run, and files or a checkout it shares with other live Sessions, newest first (`docs/FORMATS.md`, "Warnings"). |
+| `session card <session> [--json]` | What the live card of the Session says: the last prompt, why, the open call, plan, permission, changed files, checks, warnings or the final message (`docs/FORMATS.md`, "Session card"). Unknown parts are left out. |
 | `session result <session> [--json]` | The agent's final message of a Session (what a result card shows): the last main-agent `Stop` payload's `last_assistant_message`, else the transcript's last assistant text. Exit 1 when there is none. |
 | `session attach <session> [--json]` | Appends that message and a facts line to the Session's Ticket's Working Doc as `## Result: Session <short id> (<date time>)` (to `results.md` beside an HTML or URL Working Doc; see `docs/FORMATS.md`, "Working Doc"). Needs an ended, non-Scratch Session. Resolves the Session's open result card with `attach`. Attaching twice writes once. |
 | `ticket prefs <ID> [--result-cards on\|off] [--json]` | Shows or sets the Ticket's (or External ticket's) preferences, kept in `ticket_prefs.json`: `--result-cards` turns the session result Info card on or off (default off). |
@@ -39,9 +42,47 @@
 | `usage [--json]` | The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
-| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `decide ...` | Raises a Decision card for this Session (see Decide). |
+| `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
+| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
+
+## Decide
+
+An agent asks the user to decide something ([ADR-0014](adr/0014-agents-raise-decision-cards.md)). It raises a Decision card, prints its ID and returns without waiting.
+
+```
+kiln decide --question "Keep the old parser?" --answer "Keep it until the tests pass." \
+  --option "Keep|A smaller diff|No new bugs|I leave the parser as it is" \
+  --option "Replace|More review time|Clearer errors|I rewrite the parser now" \
+  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--replaces <card>]
+kiln decide --json-input <file|->
+```
+
+Both forms take `--check` (validate only, write nothing; prints `ok`) and `--json`. In PowerShell write the command on one line, or pass JSON as a file: Windows PowerShell 5.1 pipes non-ASCII text as `?`. Files may be UTF-8 (with or without BOM) or UTF-16.
+
+```json
+{"question": "Keep the old parser?", "answer": "Keep it until the tests pass.",
+ "options": [
+   {"label": "Keep", "gives": "A smaller diff", "gets": "No new bugs", "effect": "I leave it", "recommended": true},
+   {"label": "Replace", "gives": "More review time", "gets": "Clearer errors", "effect": "I rewrite it"}],
+ "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null}, "replaces": null}
+```
+
+| Field | Rule |
+| --- | --- |
+| question | at most 80 characters, ends in `?` |
+| answer | one sentence, at most 25 words |
+| options | 2 or 3, exactly one recommended |
+| label / gives, gets / effect | at most 40 characters / 12 words each / 25 words |
+| files, image | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB |
+
+- All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
+- The Session comes from `KILN_SESSION`, which Kiln sets in its agent terminals; without it the command fails (exit 1).
+- The same question already open in the same Session returns that card (with `--replaces`, the replaced card is still resolved; retrying a `--replaces` that went through returns its card). A Session has at most 3 open cards raised this way; `--replaces <card>` swaps one of them, keeping its place.
+- Exit 2: a rule is broken (all of them are listed on stderr, nothing is written) or the Session is unknown.
+- `--json` prints the `<card>` (see Cards) plus `"existing": true|false`; with `--check`, `{"ok": true}`.
 
 ## Todo
 
@@ -50,10 +91,10 @@ The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"
 | Command | Effect |
 | --- | --- |
 | `todo [--json]` | Lists the open items: number, priority, text. `--json`: `{"open":[{"n":1,"text":"...","priority":"high","done":false}],"done":[{"n":null,...}]}`. |
-| `todo add "<text>" [--high\|--low] [--json]` | Adds an item at the end of Normal, High or Low. |
+| `todo add "<text>" [--high\|--low] [--json]` | Adds an item at the end of Medium, High or Low. |
 | `todo done <n> [--json]` | Ticks item `n` off (moves it under `## Done`). |
 | `todo move <n> --to <m> [--json]` | Item `n` becomes number `m` and takes the priority of the item that has that number now. |
-| `todo move <n> --high\|--normal\|--low [--json]` | Moves item `n` to the end of that priority. |
+| `todo move <n> --high\|--medium\|--low [--json]` | Moves item `n` to the end of that priority. |
 
 Every change prints the list as it is afterwards.
 
@@ -150,7 +191,59 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
  "subagent": false, "tool": "Bash | null", "summary": "Bash cargo test", "raw": {}}
 ```
 
-`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+`type` is one of `session_start`, `user_prompt`, `pre_tool`, `post_tool`, `tool_failed`, `permission_ask`, `notification`, `stop`, `subagent_stop`, `session_end`, `unknown` (source `hook`; `raw` is the hook payload) or `session_started`, `session_rebound`, `session_ended`, `terminal_attached`, `terminal_exited`, `start_failed` (source `kiln`; `raw` is `null`).
+
+`session checks --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "checks": [{
+    "started_at": "2026-12-23T10:00:00Z", "ended_at": "... | null", "duration_ms": 926,
+    "command": "cargo test", "kind": "test | build | lint", "scope": "kiln/*",
+    "outcome": "pass | fail | running | stopped | unseen",
+    "counts": {"passed": 745, "failed": 0, "skipped": 1, "total": 745},
+    "changed_after": 0, "subagent": false
+  }],
+  "skipped_entries": ["[[checks]] entry 2: no `match`"]
+}
+```
+
+`duration_ms` and `counts` can be `null`.
+
+`session warnings --json` prints:
+
+```json
+{
+  "session": "01a297f1437c943970f2",
+  "warnings": [{
+    "id": "01a297f1437c943970f2:5120:0", "at": "2026-12-23T10:00:00Z",
+    "kind": "git | files | database | same_file | same_checkout",
+    "state": "asked | ran | failed",
+    "command": "git reset --hard", "other_session": null, "path": null,
+    "subagent": false, "text": "Ran `git reset --hard`"
+  }]
+}
+```
+
+`other_session` is set for the two collisions, `path` for `same_file`, whose `command` is empty.
+
+`session card --json` prints, each part present only when known (`session`, `state` and `started_at` always):
+
+```json
+{
+  "session": "01a297f1437c943970f2", "state": "starting | working | waiting | idle | ended",
+  "started_at": "2026-12-23T10:00:00Z", "ended_at": "…", "ticket": "kiln-1", "resumed_from": "…",
+  "asked": "…", "why": ["…"], "doing": { "text": "Run the tests", "subagent_calls": 0 },
+  "plan": [{ "text": "…", "state": "pending | in_progress | done" }],
+  "permission": { "tool": "Bash", "text": "rm -rf out", "subagent": false },
+  "finished": "…",
+  "changed": [{ "path": "src/a.rs", "added": 3, "removed": 1, "also_sessions": [] }],
+  "checks": [], "warnings": []
+}
+```
+
+`checks` and `warnings` items are as in `session checks` and `session warnings`. `added` and `removed` are `null` for a binary file.
 
 ## Git
 
@@ -199,14 +292,20 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 ```json
 {
   "id": "01a297f1437c943970f2", "kind": "decision | info",
-  "title": "Session 01a297f1437c may be working on kiln-2 instead of kiln-1",
-  "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch this Session to kiln-2"}],
+  "title": "Is Session 01a297f1437c now working on kiln-2?",
+  "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch to kiln-2"}],
   "session": "01a297f1437c943970f2 | null", "ticket": "kiln-1 | null",
   "workspace": "/canonical/workspace", "meta": {"type": "drift"},
+  "answer": null, "urgent": false, "evidence": null,
   "created": "2026-12-21T10:00:00Z",
+  "put_aside": false,
   "resolved": null
 }
 ```
+
+`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`.
+
+Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 
 For an open Script card, `cards show` prints every step in full (each line prefixed `  | `), and `cards show --json` adds `"script": {"steps": [{"tool": "Bash", "text": "..."}]}` (or `{"error": "..."}`; `null` for other cards).
 
@@ -214,4 +313,4 @@ For an open Script card, `cards show` prints every step in full (each line prefi
 
 ## Usage
 
-`usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0}` (`total` adds all four). `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. The object also has `"summary"` (the Ticker's text, or `null`), `"limits": {"five_hour", "seven_day", "spend_limit"}` (each `{"used_percentage": 41, "resets_at": "..." | null}` or `null`) and `"estimated_cost_usd": {"today": 0.0, "week": 0.0}`. Without `--json` it prints the summary, reset times and cost, then one line per row with compact counts (`1.5k`, `1.2M`).
+`usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0, "efficiency": null}` (`total` adds all four; `efficiency` is `cache_read` as a share, 0 to 1, of `input` + `cache_creation` + `cache_read`, `null` when that is 0). `"models"` maps each model ID (`unknown` when none was named) to `<periods>` plus `"estimated_cost_usd": {"today": 0.0, "window": 0.0, "week": 0.0}`; each entry of `sessions` has its own `"models"`, without cost. Model tokens add up to `total`; sub-agents are included. Cost per model is approximate: Claude Code reports cost per session, so each increase counts for the model in use at that reading. `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. The object also has `"summary"` (the Ticker's text, or `null`), `"limits": {"five_hour", "seven_day", "spend_limit"}` (each `{"used_percentage": 41, "resets_at": "..." | null}` or `null`) and `"estimated_cost_usd": {"today": 0.0, "week": 0.0}`. Without `--json` it prints the summary, reset times and cost, then one line per row with compact counts (`1.5k`, `1.2M`).

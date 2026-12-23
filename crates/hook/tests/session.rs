@@ -38,7 +38,11 @@ fn fixtures() -> Vec<String> {
 /// Runs only inside a Kiln-started terminal (it is the "agent").
 #[test]
 fn fake_agent() {
-    if std::env::var_os("KILN_SESSION").is_none() {
+    // The tests may themselves run inside Kiln: act only on the data of this file's Session,
+    // which is in a temp dir.
+    let ours = std::env::var_os("KILN_DATA_DIR")
+        .is_some_and(|d| std::path::Path::new(&d).starts_with(std::env::temp_dir()));
+    if std::env::var_os("KILN_SESSION").is_none() || !ours {
         return;
     }
     for payload in fixtures() {

@@ -6,6 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push to a branch makes the older run pointless. Runs on main finish: they save the caches.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
@@ -15,17 +23,33 @@ env:
 jobs:
   lint:
     name: lint (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ matrix.os != 'macos-latest' && (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
@@ -46,17 +70,28 @@ jobs:
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
             xvfb mesa-vulkan-drivers libvulkan1
 
+      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
+      # Visual Studio fails now and then under a service account. So name the compiler.
+      - name: Windows resource compiler
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
+          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
+
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
           # A self-hosted runner may start without rustup's directory on PATH.
           export PATH="$HOME/.cargo/bin:$PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install   # reads rust-toolchain.toml
+          # Runners on one machine share ~/.rustup, and two installs at once break it, so they take turns.
+          lock=(); command -v flock >/dev/null && lock=(flock "$HOME/.rustup-install.lock")
+          ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
-      - uses: Swatinem/rust-cache@v2
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -69,17 +104,33 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ matrix.os != 'macos-latest' && (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
@@ -100,17 +151,28 @@ jobs:
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
             xvfb mesa-vulkan-drivers libvulkan1
 
+      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
+      # Visual Studio fails now and then under a service account. So name the compiler.
+      - name: Windows resource compiler
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
+          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
+
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
           # A self-hosted runner may start without rustup's directory on PATH.
           export PATH="$HOME/.cargo/bin:$PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install   # reads rust-toolchain.toml
+          # Runners on one machine share ~/.rustup, and two installs at once break it, so they take turns.
+          lock=(); command -v flock >/dev/null && lock=(flock "$HOME/.rustup-install.lock")
+          ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
-      - uses: Swatinem/rust-cache@v2
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -120,7 +182,7 @@ jobs:
         if: runner.os == 'Linux'
         run: echo "VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json" >> "$GITHUB_ENV"
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         if: runner.environment == 'github-hosted'
         with:
           tool: nextest@0.9.154
@@ -141,11 +203,13 @@ jobs:
       # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.
       - name: e2e screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-${{ runner.os }}
           path: target/e2e/out
           if-no-files-found: ignore
+          # The repo is public and a screenshot can show a runner's user, host and paths.
+          retention-days: 7
 
       # nextest does not run doctests.
       - name: doctests
@@ -153,21 +217,30 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ matrix.os != 'macos-latest' && (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [macos-latest, ubuntu-latest]
     steps:
-      - uses: actions/checkout@v4
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
 
-      - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
         run: |
-          try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
-          catch { Write-Host "Defender exclusion skipped: $_" }
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -184,17 +257,28 @@ jobs:
             libjavascriptcoregtk-4.1-dev libayatana-appindicator3-dev \
             xvfb mesa-vulkan-drivers libvulkan1
 
+      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
+      # Visual Studio fails now and then under a service account. So name the compiler.
+      - name: Windows resource compiler
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
+          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
+
       - name: Toolchain from rust-toolchain.toml
         shell: bash
         run: |
           # A self-hosted runner may start without rustup's directory on PATH.
           export PATH="$HOME/.cargo/bin:$PATH"
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install   # reads rust-toolchain.toml
+          # Runners on one machine share ~/.rustup, and two installs at once break it, so they take turns.
+          lock=(); command -v flock >/dev/null && lock=(flock "$HOME/.rustup-install.lock")
+          ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
-      - uses: Swatinem/rust-cache@v2
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.environment == 'github-hosted'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -203,10 +287,10 @@ jobs:
       - name: build
         run: cargo build --workspace
 
-      # The smoke run opens real GPUI windows, one process per scenario, several at a time. Windows and macOS runners have a desktop
+      # The smoke run opens real GPUI windows, one process per scenario, several at a time. macOS runners have a desktop
       # session; Linux uses Xvfb with Mesa lavapipe (Vulkan).
-      - name: smoke (windows, macos)
-        if: runner.os != 'Linux'
+      - name: smoke (macos)
+        if: runner.os == 'macOS'
         shell: bash
         env:
           KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
@@ -225,3 +309,82 @@ jobs:
       - name: crash reports (macos, after a failure)
         if: failure() && runner.os == 'macOS'
         run: python3 .github/scripts/macos-crash-reports.py
+
+  # A runner service has no desktop, so GPUI opens no window there (the app starts headless). The
+  # owner's machine compiles; a hosted runner, which has a desktop, only runs the binaries.
+  smoke-windows-build:
+    name: smoke build (windows)
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && 'kiln-windows' || 'windows-latest' }}
+    steps:
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
+
+      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
+      # Visual Studio fails now and then under a service account. So name the compiler.
+      - name: Windows resource compiler
+        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
+          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
+
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup toolchain install   # reads rust-toolchain.toml
+          rustc --version
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment == 'github-hosted'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The scenarios call the kiln CLI and hook binaries next to the app.
+      - name: build
+        shell: bash
+        run: |
+          cargo build --workspace
+          rm -rf target/smoke && mkdir -p target/smoke
+          cp target/debug/{kiln-desktop.exe,kiln.exe,kiln-hook.exe,conpty.dll,OpenConsole.exe} target/smoke/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: smoke-windows
+          path: target/smoke
+          retention-days: 1
+          if-no-files-found: error
+
+  smoke-windows:
+    name: smoke (windows-latest)
+    needs: smoke-windows-build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: smoke-windows
+          path: smoke
+
+      - name: smoke
+        shell: bash
+        env:
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
+        run: smoke/kiln-desktop.exe --smoke

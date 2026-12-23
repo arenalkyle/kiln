@@ -1,0 +1,10 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+────────────
+ Nextest run ID acb15b11-0422-4c2c-9a9d-fb001c27da3b with nextest profile: default
+    Starting 4 tests across 2 binaries (1 test skipped)
+        PASS [   0.010s] (1/4) demo tests::a
+        PASS [   0.014s] (2/4) demo::it works
+        PASS [   0.016s] (3/4) demo tests::b
+        PASS [   0.019s] (4/4) demo::it breaks
+────────────
+     Summary [   0.019s] 4 tests run: 4 passed, 1 skipped

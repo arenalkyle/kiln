@@ -250,10 +250,12 @@ fn card_for(c: &Candidate, steps: &[Step], at: &[StepRef], workspace: &str) -> C
         CardOption {
             key: SAVE.into(),
             label: "Save Script".into(),
+            ..Default::default()
         },
         CardOption {
             key: DISMISS.into(),
             label: "Dismiss".into(),
+            ..Default::default()
         },
     ];
     card.meta = json!({

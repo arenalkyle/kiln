@@ -17,6 +17,7 @@ use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
 use crate::motion::{rubber_clamp, settle};
+use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
@@ -53,6 +54,7 @@ pub struct AppView {
     terminals: Option<Entity<TerminalArea>>,
     main_terminals: Option<Entity<TerminalWindow>>,
     session_bar: Option<Entity<SessionBar>>,
+    restore_bar: Option<Entity<RestoreBar>>,
     /// Only while Settings has Tickets on.
     sidebar: Option<Entity<TicketsSidebar>>,
     todo_panel: Option<Entity<TodoPanel>>,
@@ -129,6 +131,7 @@ impl AppView {
             terminals: None,
             main_terminals: None,
             session_bar: None,
+            restore_bar: None,
             sidebar: None,
             todo_panel: None,
             todo_subs: None,
@@ -192,10 +195,14 @@ impl AppView {
                     if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                         this.set_sidebar_collapsed(false, cx);
                     }
+                    if matches!(ev, AreaEvent::ShowDiff) {
+                        this.set_diff_panel_collapsed(false, cx);
+                    }
                 }));
                 // The Catch up button shows whether its view is open.
                 let panel = main.read(cx).cards_panel().clone();
                 self.panel_sub = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
+                self.restore_bar = Some(cx.new(|cx| RestoreBar::new(area.clone(), cx)));
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
                 let area = self.terminals.clone();
@@ -295,6 +302,11 @@ impl AppView {
             }
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn restore_bar(&self) -> Option<&Entity<RestoreBar>> {
+        self.restore_bar.as_ref()
     }
 
     pub fn sidebar(&self) -> Option<&Entity<TicketsSidebar>> {
@@ -635,7 +647,16 @@ impl Render for AppView {
                         );
                 }
                 if let Some(t) = &self.main_terminals {
-                    main = main.child(div().flex_1().min_w_0().h_full().child(t.clone()));
+                    main = main.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .children(self.restore_bar.clone())
+                            .child(div().flex_1().min_h_0().child(t.clone())),
+                    );
                 }
                 if let (Some(panel), true) = (&self.todo_panel, self.todo_open) {
                     main = main.child(

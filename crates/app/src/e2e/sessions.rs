@@ -9,6 +9,7 @@ use gpui::{
 };
 use kiln_core::Settings;
 use kiln_core::layout::Axis;
+use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::{AgentPhase, TerminalHandle, TerminalId};
 use kiln_core::windows::MAIN_WINDOW;
 
@@ -30,15 +31,16 @@ pub(super) fn active(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalI
 }
 
 /// A program the process list shows as `claude`, running until it reads `exit` and Enter. On
-/// Windows a copy of `cmd.exe`; elsewhere a script.
+/// Windows a copy of `cmd.exe` with its message files; elsewhere a script.
 pub(super) fn fake_claude(h: &Harness) -> PathBuf {
-    let dir = std::path::absolute(h.root.join("bin")).expect("scratch path");
+    let dir = h.neutral().join("bin");
     std::fs::create_dir_all(&dir).expect("bin dir");
     #[cfg(windows)]
     {
         let exe = dir.join("claude.exe");
         let cmd = std::env::var_os("ComSpec").expect("ComSpec");
-        std::fs::copy(cmd, &exe).expect("copy cmd.exe");
+        std::fs::copy(&cmd, &exe).expect("copy cmd.exe");
+        copy_messages(cmd.as_ref(), &dir);
         exe
     }
     #[cfg(unix)]
@@ -49,6 +51,43 @@ pub(super) fn fake_claude(h: &Harness) -> PathBuf {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         script
     }
+}
+
+/// `cmd.exe` reads its texts from `<language>\cmd.exe.mui` beside itself. Without them under its
+/// new name the copy prints "cannot find message text" and does not run properly.
+#[cfg(windows)]
+fn copy_messages(cmd: &std::path::Path, dir: &std::path::Path) {
+    let system = cmd.parent().expect("the folder of cmd.exe");
+    for entry in std::fs::read_dir(system).expect("system folder").flatten() {
+        let messages = entry.path().join("cmd.exe.mui");
+        if messages.is_file() {
+            let language = dir.join(entry.file_name());
+            std::fs::create_dir_all(&language).expect("language dir");
+            std::fs::copy(messages, language.join("claude.exe.mui")).expect("copy messages");
+        }
+    }
+}
+
+/// Waits until the [`fake_claude`] in `t` has greeted and gone quiet: a broken one still shows
+/// in the process list, but its screen holds an error instead. ConPTY hands `cmd.exe`'s greeting
+/// over in several reads, so the prompt after it is waited for: output still on its way would
+/// change the terminal between two captures of a screenshot.
+pub(super) fn wait_greeting(h: &mut Harness, t: &TerminalHandle) {
+    h.wait_for("the fake claude's greeting", |_| {
+        let rows: Vec<String> = t
+            .snapshot(false, &Palette::default())
+            .rows
+            .iter()
+            .map(|r| r.segs.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        if cfg!(windows) {
+            let prompt = rows.iter().rev().find(|r| !r.trim().is_empty());
+            rows.iter().any(|r| r.starts_with("Microsoft Windows ["))
+                && prompt.is_some_and(|r| r.trim_end().ends_with('>'))
+        } else {
+            rows.iter().any(|r| r.starts_with("FAKE-CLAUDE"))
+        }
+    });
 }
 
 /// Kiln looks for `kiln-hook` beside the running program, and a test binary may sit deeper in
@@ -196,14 +235,15 @@ fn only_the_unfocused_pane_is_darkened_and_it_still_takes_the_mouse() {
     let first = focused(&mut h);
     assert_eq!(dimmed(&mut h), [], "a single pane is never darkened");
 
+    // The shell then waits for input, so no late line lands under the scrolled view.
     let print = if cfg!(windows) {
-        "1..200 | % { \"row $_\" }\r"
+        "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {
-        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
     left.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
-        left.with_model(|m| m.has_line_anywhere("row 200"))
+        left.with_model(|m| m.has_line_anywhere("done:"))
     });
     h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
     h.wait_for("the second pane", |h| focused(h) != first);

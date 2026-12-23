@@ -3,6 +3,8 @@
 
 use std::io::Write;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -10,6 +12,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use parking_lot::Mutex;
+
+use super::run_screen::RunState;
 
 /// Lines of scrollback kept per terminal.
 pub const DEFAULT_SCROLLBACK: usize = 20_000;
@@ -52,12 +56,14 @@ pub(crate) type SharedWriter = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 pub struct Listener {
     writer: SharedWriter,
     title: Arc<Mutex<Option<String>>>,
+    /// Set while output is replayed: its queries were answered the first time.
+    pub(super) muted: Arc<AtomicBool>,
 }
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
         match event {
-            Event::PtyWrite(s) => {
+            Event::PtyWrite(s) if !self.muted.load(Ordering::Relaxed) => {
                 if let Some(w) = self.writer.lock().as_mut() {
                     let _ = w.write_all(s.as_bytes());
                     let _ = w.flush();
@@ -71,39 +77,61 @@ impl EventListener for Listener {
 }
 
 pub struct TermModel {
-    term: Term<Listener>,
-    parser: Processor,
-    size: GridSize,
-    writer: SharedWriter,
-    title: Arc<Mutex<Option<String>>>,
+    /// The screen in front.
+    pub(super) term: Term<Listener>,
+    pub(super) parser: Processor,
+    pub(super) size: GridSize,
+    pub(super) scrollback: usize,
+    pub(super) listener: Listener,
+    /// The screen that is not in front, if a run has its own (see `run_screen`).
+    pub(super) run: RunState,
+    pub(super) epoch: u64,
+    /// See [`Self::claude_left`].
+    pub(super) left: bool,
+    /// The process list, not a marker, ended the run: it may have been wrong.
+    pub(super) left_by_list: bool,
+}
+
+pub(super) fn new_term(size: GridSize, scrollback: usize, listener: Listener) -> Term<Listener> {
+    let config = Config {
+        scrolling_history: scrollback,
+        ..Config::default()
+    };
+    Term::new(config, &size, listener)
 }
 
 impl TermModel {
     pub fn new(size: GridSize, scrollback: usize) -> Self {
-        let writer: SharedWriter = Arc::new(Mutex::new(None));
-        let title = Arc::new(Mutex::new(None));
         let listener = Listener {
-            writer: writer.clone(),
-            title: title.clone(),
-        };
-        let config = Config {
-            scrolling_history: scrollback,
-            ..Config::default()
+            writer: Arc::new(Mutex::new(None)),
+            title: Arc::new(Mutex::new(None)),
+            muted: Arc::new(AtomicBool::new(false)),
         };
         Self {
-            term: Term::new(config, &size, listener),
+            term: new_term(size, scrollback, listener.clone()),
             parser: Processor::new(),
             size,
-            writer,
-            title,
+            scrollback,
+            listener,
+            run: RunState::default(),
+            epoch: 0,
+            left: false,
+            left_by_list: false,
         }
     }
 
     pub(crate) fn writer(&self) -> SharedWriter {
-        self.writer.clone()
+        self.listener.writer.clone()
     }
 
+    /// Output for the screen in front. The run markers are read by
+    /// `feed_scanned`, not here.
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_at(bytes, Instant::now());
+    }
+
+    pub(super) fn feed_at(&mut self, bytes: &[u8], now: Instant) {
+        self.buffer_unconfirmed(bytes, now);
         self.parser.advance(&mut self.term, bytes);
     }
 
@@ -111,6 +139,9 @@ impl TermModel {
         if size != self.size {
             self.size = size;
             self.term.resize(size);
+            for other in self.run.parked_mut() {
+                other.resize(size);
+            }
         }
     }
 
@@ -134,13 +165,30 @@ impl TermModel {
         self.term.grid().display_offset()
     }
 
-    /// Lines of scrollback currently stored.
+    /// Bumps each time another screen comes to the front: offsets, drags and selections made
+    /// on the one before do not apply to it.
+    pub fn screen_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// A Claude run ended or paused here and no run has started since: what is in front now is
+    /// the shell (or an editor), even while the process list still shows Claude.
+    pub fn claude_left(&self) -> bool {
+        self.left
+    }
+
+    /// Lines of scrollback currently stored. A run's screen starts where the shell's cursor
+    /// was; the blank rows above that are not counted.
     pub fn history_size(&self) -> usize {
-        self.term.grid().history_size()
+        self.term.grid().history_size() - self.blank_history()
     }
 
     pub fn scroll_lines(&mut self, delta: i32) {
         self.term.scroll_display(Scroll::Delta(delta));
+        let over = self.display_offset().saturating_sub(self.history_size());
+        if over > 0 {
+            self.term.scroll_display(Scroll::Delta(-(over as i32)));
+        }
     }
 
     pub fn scroll_to_bottom(&mut self) {
@@ -148,7 +196,7 @@ impl TermModel {
     }
 
     pub fn title(&self) -> Option<String> {
-        self.title.lock().clone()
+        self.listener.title.lock().clone()
     }
 
     /// Text of grid line `line` (negative = history), trailing blanks trimmed.

@@ -63,6 +63,7 @@ fn start(env: &Env, id: &str, binding: Binding, cwd: &std::path::Path, branch: O
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
+            resumed_from: None,
         },
     );
 }
@@ -108,12 +109,18 @@ fn a_prompt_about_another_ticket_raises_one_decision_card() {
     let cards = sync(&env, &mut index);
     assert_eq!(cards.len(), 1);
     let c = &cards[0];
-    assert!(
-        c.title
-            .ends_with("may be working on kiln-2 instead of kiln-1"),
-        "{}",
-        c.title
+    assert!(c.title.ends_with("now working on kiln-2?"), "{}", c.title);
+    assert_eq!(
+        c.answer.as_deref(),
+        Some("The latest prompt mentions kiln-2, but this Session is on kiln-1.")
     );
+    let recommended: Vec<&str> = c
+        .options
+        .iter()
+        .filter(|o| o.recommended)
+        .map(|o| o.key.as_str())
+        .collect();
+    assert_eq!(recommended, ["keep"], "a mention in a prompt");
     assert!(c.title.contains(&S[..12]));
     let keys: Vec<&str> = c.options.iter().map(|o| o.key.as_str()).collect();
     assert_eq!(keys, ["rebind", "keep", "discovered"]);
@@ -324,6 +331,7 @@ fn pid_start(env: &Env, id: &str, pid: Option<u32>, terminal: Option<u64>) {
             agent: "claude".into(),
             branch: None,
             pid,
+            resumed_from: None,
         },
     );
     if let Some(t) = terminal {
