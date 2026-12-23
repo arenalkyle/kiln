@@ -35,6 +35,9 @@ impl ReviewerCli {
     }
 }
 
+/// Default for Settings `idle_alert_minutes`.
+pub const DEFAULT_IDLE_ALERT_MINUTES: u32 = 50;
+
 /// An External ticket prefix (e.g. `UX`) and the URL template for its tickets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalPrefix {
@@ -82,6 +85,16 @@ pub struct Settings {
     /// Ask Claude Code for its classic renderer in Kiln's terminals, so that the conversation is
     /// in Kiln's scrollback with a real scrollbar (on by default).
     pub claude_scrollback: bool,
+    /// Alert when a Claude Session has had no message for this long; 0 turns it off.
+    pub idle_alert_minutes: u32,
+    /// Kiln's own sounds; the switches below only count while this is on.
+    pub sounds: bool,
+    /// When Claude needs permission or an answer.
+    pub sound_permission: bool,
+    /// With the idle alert.
+    pub sound_idle: bool,
+    /// When Claude finishes a turn (off by default).
+    pub sound_finished: bool,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -106,6 +119,11 @@ impl Default for Settings {
             notifications: true,
             notify_when_finished: true,
             claude_scrollback: true,
+            idle_alert_minutes: DEFAULT_IDLE_ALERT_MINUTES,
+            sounds: true,
+            sound_permission: true,
+            sound_idle: true,
+            sound_finished: false,
             extra: toml::Table::new(),
         }
     }
@@ -246,6 +264,21 @@ mod tests {
         s.save(&path).unwrap();
         let again = Settings::load(&path).unwrap();
         assert!(!again.notifications && !again.notify_when_finished);
+    }
+
+    #[test]
+    fn an_older_file_gets_the_alert_and_sound_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert_eq!(s.idle_alert_minutes, 50);
+        assert!(s.sounds && s.sound_permission && s.sound_idle && !s.sound_finished);
+        s.idle_alert_minutes = 0;
+        s.sounds = false;
+        s.save(&path).unwrap();
+        let again = Settings::load(&path).unwrap();
+        assert!(again.idle_alert_minutes == 0 && !again.sounds);
     }
 
     #[test]

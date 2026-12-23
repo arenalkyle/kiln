@@ -20,6 +20,7 @@ mod e2e;
 mod file_view;
 mod first_run;
 mod frame;
+mod idle_alert;
 mod markdown;
 mod motion;
 mod notifications;
@@ -29,6 +30,7 @@ mod session_bar;
 mod settings_view;
 mod sidebar;
 mod smoke;
+mod sound;
 mod status_bar_model;
 mod terminal_area;
 mod terminal_header;
@@ -142,6 +144,9 @@ fn main() {
             #[cfg(windows)]
             console::adopt_app_id(notifier::WINDOWS_APP_ID);
             cx.set_global(notifier::Desktop(std::sync::Arc::new(notifier::OsNotifier)));
+            cx.set_global(sound::Speaker(std::sync::Arc::new(sound::OsPlayer {
+                dir: dirs.data_dir().join("sounds"),
+            })));
         }
         // A smoke scenario has its own place on screen; the user's window is where it was.
         let (bounds, display_id) = if scenario.is_some() {

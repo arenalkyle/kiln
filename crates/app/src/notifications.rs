@@ -15,6 +15,7 @@ use kiln_core::windows::WindowId;
 
 use crate::notifier::{Desktop, Notice};
 use crate::session_bar::Launch;
+use crate::sound::{self, Sound};
 use crate::terminal_area::TerminalArea;
 
 /// What [`TerminalArea`] keeps for this.
@@ -67,6 +68,7 @@ impl TerminalArea {
             if signal == Signal::Bell && (t.reports_status() || self.kind(id) != Launch::Claude) {
                 continue;
             }
+            self.idle.signalled(id, signal);
             self.signal(id, signal, cx);
         }
     }
@@ -82,7 +84,14 @@ impl TerminalArea {
             gate.busy();
             return;
         };
-        if gate.attention(reason, looking, typed, Instant::now()) {
+        let due = gate.attention(reason, looking, typed, Instant::now());
+        if let Some(sound) = sound_of(reason)
+            && due.sound
+            && self.settings().is_some_and(|s| sound.enabled(&s))
+        {
+            sound::play(sound, cx);
+        }
+        if due.toast {
             self.notify_user(id, reason, cx);
         }
     }
@@ -145,7 +154,26 @@ impl TerminalArea {
         let Some(settings) = self.settings() else {
             return;
         };
-        if !settings.notifications || (reason.is_finish() && !settings.notify_when_finished) {
+        if reason.is_finish() && !settings.notify_when_finished {
+            return;
+        }
+        // Silent where Kiln chimes itself.
+        let silent = sound_of(reason).is_some_and(|s| s.enabled(&settings));
+        self.send_notice(id, silent, cx, |number, folder| {
+            message(reason, number, folder)
+        });
+    }
+
+    /// Shows the notification about terminal `id` that `text` writes from its Session number
+    /// and folder, unless notifications are off.
+    pub(crate) fn send_notice(
+        &mut self,
+        id: TerminalId,
+        silent: bool,
+        cx: &mut Context<Self>,
+        text: impl FnOnce(u32, Option<&str>) -> (String, String),
+    ) {
+        if !self.settings().is_some_and(|s| s.notifications) {
             return;
         }
         let Some(number) = self
@@ -161,14 +189,24 @@ impl TerminalArea {
             .and_then(|h| h.folder.clone())
             .unwrap_or_else(|| self.cwd().to_path_buf());
         let folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
-        let (title, body) = message(reason, number, folder.as_deref());
+        let (title, body) = text(number, folder.as_deref());
         if let Some(desktop) = cx.try_global::<Desktop>() {
             let notice = Notice {
                 terminal: id,
                 title,
                 body,
+                silent,
             };
             desktop.0.clone().show(notice, self.clicked().clone());
         }
+    }
+}
+
+/// Kiln's chime for a reason, if it has one.
+fn sound_of(reason: Reason) -> Option<Sound> {
+    match reason {
+        Reason::Permission | Reason::Input => Some(Sound::Permission),
+        Reason::Finished => Some(Sound::Finished),
+        Reason::Attention | Reason::Failed | Reason::Decision => None,
     }
 }

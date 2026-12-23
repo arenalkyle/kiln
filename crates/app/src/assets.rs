@@ -23,6 +23,29 @@ const ICONS: &[(&str, &str)] = &[
         "icons/asterisk.svg",
         icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
     ),
+    // The bar's other tabs (file, diff, document) and a Session's browser.
+    (
+        "icons/file.svg",
+        icon!(
+            r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/>"#
+        ),
+    ),
+    (
+        "icons/diff.svg",
+        icon!(r#"<path d="M12 4v10"/><path d="M7 9h10"/><path d="M7 20h10"/>"#),
+    ),
+    (
+        "icons/book-open.svg",
+        icon!(
+            r#"<path d="M12 7v13"/><path d="M3 5h6a3 3 0 0 1 3 3 3 3 0 0 1 3-3h6v13h-7a2 2 0 0 0-2 2 2 2 0 0 0-2-2H3z"/>"#
+        ),
+    ),
+    (
+        "icons/globe.svg",
+        icon!(
+            r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#
+        ),
+    ),
     (
         "icons/square-terminal.svg",
         icon!(
@@ -110,6 +133,10 @@ mod tests {
             IconName::WindowRestore,
         ] {
             let path = icon.path();
+            assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+        }
+        for path in ["file", "diff", "book-open", "globe"] {
+            let path = format!("icons/{path}.svg");
             assert!(Assets.load(&path).unwrap().is_some(), "{path}");
         }
     }

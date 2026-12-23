@@ -29,6 +29,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
+mod bar;
 mod clipboard;
 mod notify;
 mod scroll;
