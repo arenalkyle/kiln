@@ -2,6 +2,7 @@
 //! parsing and point mapping here, take-over input in [`input`], the connection in
 //! [`screencast`]. No UI: frames leave as JPEG bytes for the caller to decode.
 
+pub mod capture;
 pub mod fake;
 pub mod input;
 pub mod pages;
@@ -13,6 +14,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+pub use capture::PageCapture;
 pub use input::{Button, InputState, Modifiers};
 pub use pages::{PageWatch, is_content};
 pub use screencast::{Frame, Screencast, Status};

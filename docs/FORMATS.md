@@ -279,6 +279,22 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 
 Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.
 
+## Page screenshots
+
+Local app data, never part of a Workspace (they can show private data): `<local app data>/page-shots/<session id>/` holds PNG pictures of the visible part of the pages the Session opened in its browser, and `index.json`:
+
+```json
+{"version":1,"pages":[{"url":"http://localhost:3000/settings","width":800,"height":600,"first":{"file":"0-first.png","ts":"2026-12-23T10:00:00.25Z","bytes":18234},"latest":{"file":"0-latest.png","ts":"2026-12-23T10:05:00.5Z","bytes":18410}}]}
+```
+
+- One entry per address and picture size. The address has no query, fragment or user name, is at most 300 characters, and only `http`, `https` and `file` pages are kept.
+- `first` is the first picture of the Session and is never replaced. `latest` is absent until a different picture comes; a picture equal to the last one is not kept.
+- A picture is taken when a loaded page has not changed for 1 s, at most once every 3 s per page. A page that never rests has none.
+- At most 20 addresses and 100 MB of pictures a Session; what would go over is not kept.
+- `first` and `latest` are a before and after pair only when the Session changed a file between their times (File activity).
+- A folder whose `index.json` is older than the git snapshots' prune age (twice `done_retention_days`, at least 7 days) is removed when a Session browser's capture starts.
+- Readers leave out pictures whose files are gone, and treat a damaged index or another `version` as empty without writing over it.
+
 ## Event log
 
 Local app data, never part of a Workspace. One spool file per Session: `<local app data>/events/<session id>.jsonl` (`KILN_DATA_DIR` overrides the data folder). Session IDs are 20 lowercase hex digits (12 of Unix milliseconds, 8 random), so they sort by start time; the hook accepts only ASCII letters, digits, `-` and `_`. One JSON object per line, UTF-8, `\n`-terminated, append-only. Readers skip and count lines that are not valid events, leave an unfinished last line for the next read, and resume by byte offset. A line with another `v` is skipped.

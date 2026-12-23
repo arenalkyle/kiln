@@ -58,6 +58,16 @@ impl Dirs {
     }
 
     /// Recovery copies of unsaved edits, see `docs/FORMATS.md`.
+    /// Before and after pictures, one folder per Session: see `docs/FORMATS.md`, "Page
+    /// screenshots".
+    pub fn page_shots_root(&self) -> PathBuf {
+        self.data.join("page-shots")
+    }
+
+    pub fn page_shots_dir(&self, session: &str) -> PathBuf {
+        self.page_shots_root().join(session)
+    }
+
     pub fn recovery_dir(&self) -> PathBuf {
         self.data.join("recovery")
     }
