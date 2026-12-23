@@ -60,7 +60,7 @@ impl SegmentKey {
             Self::TokensToday => 35,
             Self::TokensWeek => 30,
             Self::SpendReset => 25,
-            Self::Cache => 22,
+            Self::Cache => 52,
             Self::Lines => 20,
         }
     }

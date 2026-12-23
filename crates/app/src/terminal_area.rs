@@ -1271,7 +1271,6 @@ impl TerminalArea {
 
     /// Opens the stub of an External ticket in the default editor, creating it first when it
     /// is missing.
-    #[allow(dead_code)] // For the status bar's Ticket button.
     pub fn open_external_stub(&mut self, id: &str, url: &str) -> Result<(), String> {
         let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
         ensure_external_stub(ws, id, url).map_err(|e| e.to_string())?;

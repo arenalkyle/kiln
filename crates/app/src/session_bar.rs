@@ -188,6 +188,11 @@ struct Entry {
     browser: Option<bool>,
 }
 
+/// The marks on the Claude and Shell buttons: the whole label, so larger than a text icon.
+const BUTTON_ICON: gpui::Pixels = px(18.0);
+/// The spark fills only half of its box, so its box is larger to read as the same size.
+const SPARK_ICON: gpui::Pixels = px(26.0);
+
 pub struct SessionBar {
     area: Entity<TerminalArea>,
     window: WindowId,
@@ -289,8 +294,12 @@ impl SessionBar {
             .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)));
         // One primary action.
         let button = match launch {
-            Launch::Claude => button.icon(IconName::Asterisk).primary(),
-            Launch::Shell => button.icon(IconName::SquareTerminal).outline(),
+            Launch::Claude => button
+                .child(Icon::new(IconName::Asterisk).size(SPARK_ICON))
+                .primary(),
+            Launch::Shell => button
+                .child(Icon::new(IconName::SquareTerminal).size(BUTTON_ICON))
+                .outline(),
         };
         div()
             .relative()

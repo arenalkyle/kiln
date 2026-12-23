@@ -41,7 +41,7 @@ const DRAG_SLOP: f32 = 4.0;
 /// How often the time until a limit resets is redrawn.
 const COUNTDOWN_EVERY: Duration = Duration::from_secs(30);
 /// Estimated width of one character of the bar's text, for deciding what fits.
-const CHAR_WIDTH: f32 = 6.8;
+const CHAR_WIDTH: f32 = 6.2;
 const METER_WIDTH: f32 = 36.0;
 const METER_HEIGHT: f32 = 6.0;
 /// Room the chips keep when the rest of the bar would push them out; past it they scroll.
@@ -65,14 +65,16 @@ enum Place {
 
 impl Place {
     /// See [`status_bar_model::SegmentKey::priority`].
+    /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
+    /// actions, so they outlast the usage figures.
     fn priority(self) -> u8 {
         match self {
             Self::Doc => 100,
-            Self::Ticket => 75,
+            Self::Ticket => 96,
+            Self::DocSource => 95,
+            Self::Link => 94,
             Self::Folder => 70,
             Self::Branch => 55,
-            Self::DocSource => 27,
-            Self::Link => 26,
         }
     }
 }
