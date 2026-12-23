@@ -85,9 +85,7 @@ fn double_click_copy_paste_and_tab() {
     });
 }
 
+/// The screen as one string: a wrapped line reads as one.
 fn screen(m: &mut kiln_core::terminal::TermModel) -> String {
-    (0..m.size().lines)
-        .map(|l| m.line_text(l as i32))
-        .collect::<Vec<_>>()
-        .join("\n")
+    (0..m.size().lines).map(|l| m.line_text(l as i32)).collect()
 }
