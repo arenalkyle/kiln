@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::ui_state::{
@@ -650,9 +651,10 @@ impl Render for AppView {
                                         .as_ref()
                                         .is_some_and(|t| t.read(cx).search().is_some()),
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                                     if let Some(t) = &this.main_terminals {
-                                        t.update(cx, |t, cx| t.toggle_search(window, cx));
+                                        let at = ev.position();
+                                        t.update(cx, |t, cx| t.press_search(at, window, cx));
                                     }
                                 })),
                         )

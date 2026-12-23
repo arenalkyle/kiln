@@ -13,8 +13,8 @@ use gpui::{
     SharedString, Subscription, Window, anchored, canvas, deferred, div, img, point, prelude::*,
     px, relative,
 };
-use gpui_component::ActiveTheme;
 use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
@@ -141,6 +141,8 @@ pub struct TerminalWindow {
     quick_open: Option<(Entity<QuickOpenPanel>, Option<FocusHandle>, Subscription)>,
     /// The search box, with the same.
     search: Option<(Entity<SearchPanel>, Option<FocusHandle>, Subscription)>,
+    /// Where the press that closed the search box was.
+    search_closed_at: Option<Point<Pixels>>,
     _subs: Vec<Subscription>,
 }
 
@@ -188,6 +190,7 @@ impl TerminalWindow {
             split_bounds: Rc::default(),
             quick_open: None,
             search: None,
+            search_closed_at: None,
             _subs: subs,
         }
     }
@@ -296,6 +299,41 @@ impl TerminalWindow {
         self.search.as_ref().map(|(panel, ..)| panel)
     }
 
+    /// The title bar's Search button, pressed at `at`: the press that just closed the box
+    /// does not open it again.
+    pub fn press_search(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_closed_at.take() != Some(at) {
+            self.toggle_search(window, cx);
+        }
+    }
+
+    /// The card panel, the activity log, the check log or the usage table of this window is up.
+    fn panel_open(&self, cx: &App) -> bool {
+        let ticker = self.ticker.read(cx);
+        self.cards_panel.read(cx).is_open(cx)
+            || self.feed.read(cx).is_open()
+            || ticker.checks_panel().read(cx).is_open()
+            || ticker.usage_panel().read(cx).is_open()
+    }
+
+    /// The search box is never open together with those.
+    fn close_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cards_panel.read(cx).is_open(cx) {
+            self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
+        }
+        if self.feed.read(cx).is_open() {
+            self.feed.update(cx, |f, cx| f.dismiss(window, cx));
+        }
+        let ticker = self.ticker.read(cx);
+        let (checks, usage) = (ticker.checks_panel().clone(), ticker.usage_panel().clone());
+        if checks.read(cx).is_open() {
+            checks.update(cx, |p, cx| p.dismiss(window, cx));
+        }
+        if usage.read(cx).is_open() {
+            usage.update(cx, |p, cx| p.dismiss(window, cx));
+        }
+    }
+
     /// Opens the search box, or closes it when it is open.
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_some() {
@@ -303,6 +341,7 @@ impl TerminalWindow {
             return;
         }
         self.close_quick_open(true, window, cx);
+        self.close_panels(window, cx);
         let before = window.focused(cx);
         let a = self.area.read(cx);
         let Some(ws) = a.workspace().cloned() else {
@@ -317,6 +356,11 @@ impl TerminalWindow {
                       cx: &mut Context<Self>| match ev {
             SearchEvent::Pick(session) => this.go_to_session(panel, session, window, cx),
             SearchEvent::Dismiss(refocus) => this.close_search(*refocus, window, cx),
+            SearchEvent::Outside(at) => {
+                this.search_closed_at = Some(*at);
+                // A press on the title bar takes no focus of its own.
+                this.close_search(at.y <= TITLE_BAR_HEIGHT, window, cx);
+            }
         };
         let sub = cx.subscribe_in(&panel, window, events);
         self.search = Some((panel, before, sub));
@@ -341,6 +385,7 @@ impl TerminalWindow {
             Some(terminal) => self.area.update(cx, |a, acx| {
                 a.set_cards_open(false, acx);
                 a.activate(terminal, acx);
+                a.raise_window_of(terminal, acx);
             }),
             None => {
                 self.area.update(cx, |a, _| a.ask_session(session));
@@ -845,6 +890,13 @@ impl Focusable for TerminalWindow {
 
 impl Render for TerminalWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(panel) = self.search()
+            && self.panel_open(cx)
+        {
+            // A panel that has not taken the keyboard yet must not remember the box's.
+            let typing = panel.read(cx).has_focus(window, cx);
+            self.close_search(typing, window, cx);
+        }
         let snap = self.snapshot(cx);
         // With no terminal to take the keyboard (none at launch), the window's keys still work.
         // A terminal or file that wants it takes it when it renders, after this.

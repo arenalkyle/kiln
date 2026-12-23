@@ -82,19 +82,22 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
         .expect("main window");
     let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
     let live = panel.read_with(&h.cx, |p, _| p.live().clone());
-    h.focus_app();
-    h.update(|window_, cx| window.update(cx, |w, cx| w.toggle_search(window_, cx)));
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-s"
+    } else {
+        "ctrl-shift-s"
+    };
+    // With nothing focused the terminal area takes the keyboard, as at launch.
+    h.update(|window, cx| window.blur(cx));
     h.settle();
-    let search = window
-        .read_with(&h.cx, |w, _| w.search().cloned())
-        .expect("the search box");
+    let before = h.update(|window, cx| window.focused(cx));
+    assert!(before.is_some());
+    h.press(shortcut);
+    assert!(window.read_with(&h.cx, |w, _| w.search().is_some()));
     h.press("escape");
     assert!(window.read_with(&h.cx, |w, _| w.search().is_none()));
-
-    // The key opens it from the terminal area, which has the keyboard when the box closes.
-    h.update(|window_, cx| window.update(cx, |w, cx| w.toggle_search(window_, cx)));
-    h.settle();
-    drop(search);
+    assert!(h.update(|window, cx| window.focused(cx)) == before);
+    h.press(shortcut);
     let search = window
         .read_with(&h.cx, |w, _| w.search().cloned())
         .expect("the search box");
@@ -108,12 +111,10 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     h.screenshot_pending("search-box-light");
     h.update(|window, cx| Theme::change(ThemeMode::Dark, Some(window), cx));
 
-    // The screenshots take the keyboard away.
+    // The screenshots take the keyboard away, so the box is closed and opened by its key.
     h.update(|window_, cx| window.update(cx, |w, cx| w.toggle_search(window_, cx)));
     h.settle();
-    h.focus_app();
-    h.update(|window_, cx| window.update(cx, |w, cx| w.toggle_search(window_, cx)));
-    h.settle();
+    h.press(shortcut);
     let search = window
         .read_with(&h.cx, |w, _| w.search().cloned())
         .expect("the search box");

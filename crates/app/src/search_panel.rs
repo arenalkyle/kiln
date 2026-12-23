@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, HighlightStyle,
-    KeyBinding, SharedString, StyledText, Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
+    HighlightStyle, KeyBinding, MouseDownEvent, Pixels, Point, SharedString, StyledText,
+    Subscription, Window, actions, div, prelude::*, px,
 };
+use gpui_component::ActiveTheme;
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
 use kiln_core::index::Index;
 use kiln_core::search::{Hit, SearchIndex, SearchQuery, SearchResults, TicketNames};
 use kiln_core::{Dirs, Workspace};
@@ -47,6 +48,10 @@ struct Found {
     /// The index had read everything when it answered.
     complete: bool,
     error: Option<String>,
+    /// Why older Sessions could not be read; no answer takes it away.
+    unread: Option<String>,
+    /// The first question about the words in the box now.
+    typed: u64,
 }
 
 impl Found {
@@ -54,6 +59,16 @@ impl Found {
     fn ask(&mut self) -> u64 {
         self.asked += 1;
         self.asked
+    }
+
+    /// The words changed; [`Self::stale`] until a question asked from here on is answered.
+    fn retype(&mut self) {
+        self.typed = self.asked + 1;
+    }
+
+    /// The list is still that of other words.
+    fn stale(&self) -> bool {
+        self.answered < self.typed
     }
 
     /// Nothing is asked for: the list empties and no answer on its way comes back.
@@ -102,7 +117,7 @@ impl Found {
 
     /// The line under the list. `reading` while older Sessions are still being read.
     fn note(&self, words: &str, reading: bool) -> String {
-        if let Some(e) = &self.error {
+        if let Some(e) = self.error.as_ref().or(self.unread.as_ref()) {
             return e.clone();
         }
         let mut parts = Vec::new();
@@ -123,6 +138,8 @@ pub enum SearchEvent {
     Pick(String),
     /// Closed without a pick; `true` when focus should go back where it was.
     Dismiss(bool),
+    /// Closed by a press outside the box, here.
+    Outside(Point<Pixels>),
 }
 
 /// Stops the reading when the box goes.
@@ -161,7 +178,10 @@ impl SearchPanel {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search past Sessions"));
         let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
             InputEvent::Change => this.changed(cx),
-            InputEvent::PressEnter { .. } => this.accept(this.found.selected, cx),
+            // Not the hit of the words before these.
+            InputEvent::PressEnter { .. } if !this.found.stale() => {
+                this.accept(this.found.selected, cx);
+            }
             _ => {}
         });
         let stop = Arc::new(AtomicBool::new(false));
@@ -194,7 +214,7 @@ impl SearchPanel {
             let _ = this.update(cx, |this, cx| {
                 this.reading = false;
                 if let Err(e) = done {
-                    this.found.error = Some(e.to_string());
+                    this.found.unread = Some(e.to_string());
                     cx.notify();
                     return;
                 }
@@ -217,6 +237,7 @@ impl SearchPanel {
         if self.words(cx).trim().is_empty() {
             self.found.clear();
         } else {
+            self.found.retype();
             self.search(DEBOUNCE, false, cx);
         }
         cx.notify();
@@ -224,6 +245,7 @@ impl SearchPanel {
 
     /// Asks the index after `wait`, unless something else was asked meanwhile.
     fn search(&mut self, wait: Duration, again: bool, cx: &mut Context<Self>) {
+        let again = again && !self.found.stale();
         let n = self.found.ask();
         let (ws, dirs) = self.source.clone();
         let query = SearchQuery {
@@ -262,6 +284,11 @@ impl SearchPanel {
         if let Some(hit) = self.found.hits.get(row) {
             cx.emit(SearchEvent::Pick(hit.session.clone()));
         }
+    }
+
+    /// The keyboard is in the box.
+    pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 
     /// The picked Session is in no list of this Workspace.
@@ -376,11 +403,8 @@ impl Render for SearchPanel {
                 cx.stop_propagation();
                 cx.emit(SearchEvent::Dismiss(true));
             }))
-            .on_mouse_down_out(cx.listener(|_, ev: &gpui::MouseDownEvent, _, cx| {
-                // The title bar's Search button closes the box itself.
-                if ev.position.y > TITLE_BAR_HEIGHT {
-                    cx.emit(SearchEvent::Dismiss(false));
-                }
+            .on_mouse_down_out(cx.listener(|_, ev: &MouseDownEvent, _, cx| {
+                cx.emit(SearchEvent::Outside(ev.position));
             }))
             .child(Input::new(&self.input))
             .children(rows)
@@ -458,6 +482,21 @@ mod tests {
     }
 
     #[test]
+    fn new_words_make_the_list_stale_until_they_are_answered() {
+        let mut f = Found::default();
+        f.retype();
+        let n = f.ask();
+        assert!(f.stale());
+        f.answer(n, results(&["a"], true), false);
+        assert!(!f.stale());
+        f.retype();
+        assert!(f.stale());
+        let n = f.ask();
+        f.answer(n, results(&["b"], true), false);
+        assert!(!f.stale());
+    }
+
+    #[test]
     fn the_line_under_the_list() {
         let mut f = Found::default();
         assert_eq!(
@@ -475,5 +514,9 @@ mod tests {
         let n = f.ask();
         f.answer(n, Err("made by a newer Kiln".into()), false);
         assert_eq!(f.note("x", false), "made by a newer Kiln");
+        f.unread = Some("cannot read the logs".into());
+        let n = f.ask();
+        f.answer(n, results(&["a"], false), false);
+        assert_eq!(f.note("x", false), "cannot read the logs");
     }
 }

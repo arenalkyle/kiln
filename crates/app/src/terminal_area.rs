@@ -1426,7 +1426,7 @@ impl TerminalArea {
     }
 
     /// Brings the window holding `id` to the front.
-    fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
+    pub(crate) fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
         self.raise_window(self.windows.window_of(id), cx);
     }
 
