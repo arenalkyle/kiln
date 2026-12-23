@@ -49,6 +49,7 @@ fn seed(e: &Env) {
         agent: "claude".into(),
         branch: Some("main".into()),
         pid: None,
+        resumed_from: None,
     };
     append_line(&log, &kiln_line(id, ts, &started)).unwrap();
     for (sec, payload) in [
@@ -172,6 +173,7 @@ fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
             agent: "claude".into(),
             branch: None,
             pid: None,
+            resumed_from: None,
         };
         append_line(&log, &kiln_line(id, now, &started)).unwrap();
         let line = serde_json::json!({"v": 1, "ts": kiln_core::events::format_ts(now),
@@ -227,6 +229,7 @@ fn session_checks_shows_a_passing_and_a_failing_run() {
         agent: "claude".into(),
         branch: None,
         pid: None,
+        resumed_from: None,
     };
     append_line(&log, &kiln_line(id, now, &started)).unwrap();
     for (name, command, extra) in [

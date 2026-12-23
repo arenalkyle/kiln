@@ -28,6 +28,7 @@ pub mod proc;
 pub mod quickopen;
 pub mod recovery;
 pub mod repos;
+pub mod restore;
 pub mod result;
 pub mod review;
 pub mod scripts;

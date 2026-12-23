@@ -36,6 +36,7 @@ fn env() -> Env {
         agent: "claude".into(),
         branch: None,
         pid: None,
+        resumed_from: None,
     };
     let log = dirs.events_dir().join(format!("{S}.jsonl"));
     append_line(&log, &kiln_line(S, OffsetDateTime::now_utc(), &started)).unwrap();

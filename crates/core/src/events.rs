@@ -140,6 +140,8 @@ pub enum KilnEvent {
         branch: Option<String>,
         /// Process ID of the Kiln process that started the Session (stale detection).
         pid: Option<u32>,
+        /// The agent conversation this Session resumed.
+        resumed_from: Option<String>,
     },
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
@@ -345,6 +347,7 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .get("pid")
                 .and_then(Value::as_u64)
                 .and_then(|p| u32::try_from(p).ok()),
+            resumed_from: str_of(v, "resumed_from"),
         }),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
@@ -437,10 +440,17 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             agent,
             branch,
             pid,
-        } => json!({
-            "type": "session_started", "binding": binding.to_json(),
-            "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
-        }),
+            resumed_from,
+        } => {
+            let mut v = json!({
+                "type": "session_started", "binding": binding.to_json(),
+                "workspace": workspace, "cwd": cwd, "agent": agent, "branch": branch, "pid": pid,
+            });
+            if let Some(id) = resumed_from {
+                v["resumed_from"] = json!(id);
+            }
+            v
+        }
         KilnEvent::SessionRebound { binding } => {
             json!({"type": "session_rebound", "binding": binding.to_json()})
         }

@@ -6,10 +6,12 @@ mod common;
 use std::fs;
 
 use common::Env;
-use kiln_core::ExternalPrefix;
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::index::Index;
-use kiln_core::session::{Binding, SessionState, workspace_key_of};
+use kiln_core::session::{
+    Binding, SessionState, StartOptions, prepare_session_opts, workspace_key_of,
+};
+use kiln_core::{ExternalPrefix, Settings};
 use time::OffsetDateTime;
 
 fn prefixes() -> Vec<ExternalPrefix> {
@@ -51,6 +53,7 @@ fn start(env: &Env, id: &str, binding: Binding, branch: Option<&str>) {
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
+            resumed_from: None,
         },
     );
 }
@@ -168,6 +171,7 @@ fn other_workspaces_and_foreign_logs_are_ignored() {
             agent: "claude".into(),
             branch: None,
             pid: None,
+            resumed_from: None,
         },
     );
     // No started line first: not ours either.
@@ -236,4 +240,40 @@ fn partial_trailing_line_waits_for_its_end() {
     index.sync_sessions(&env.dirs, &[]).unwrap();
     let s = index.session("e1").unwrap();
     assert_eq!((s.events, s.skipped_lines), (1, 0));
+}
+
+#[test]
+fn a_resumed_conversation_is_on_the_command_line_and_in_the_log() {
+    let env = Env::new();
+    let settings = Settings {
+        playwright_mcp_command: String::new(),
+        ..Settings::default()
+    };
+    let hook = env.ws.root().join("kiln-hook");
+    let start = |resume: &str| {
+        let opts = StartOptions {
+            snapshot: false,
+            resume: Some(resume.to_owned()),
+            ..StartOptions::default()
+        };
+        let cwd = env.ws.root();
+        prepare_session_opts(
+            &env.ws,
+            &env.dirs,
+            &settings,
+            &hook,
+            Binding::Scratch,
+            cwd,
+            &opts,
+        )
+    };
+    assert!(start("a; rm").is_err());
+    let prepared = start("0a1b-2c").unwrap();
+    let args = &prepared.spawn.args;
+    let at = args.iter().position(|a| a == "--resume").unwrap();
+    assert_eq!(args[at + 1], "0a1b-2c");
+    assert!(args.iter().any(|a| a == "--settings"));
+    let id = prepared.id.as_str();
+    let text = fs::read_to_string(log(&env, id)).unwrap();
+    assert!(text.contains(r#""resumed_from":"0a1b-2c""#), "{text}");
 }
