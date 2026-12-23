@@ -340,3 +340,24 @@ fn an_idle_shell_ends_the_run_it_was_read_for() {
     f.model.shell_idle(f.now);
     assert!(f.has("shell 0") && !f.has("run 0"));
 }
+
+#[test]
+fn a_claude_wrongly_listed_gone_counts_again() {
+    let now = Instant::now();
+    let mut f = Fake::running(3, 0);
+    f.model.claude_listed(false, true, now);
+    f.model.claude_listed(true, false, now);
+    assert!(f.model.claude_left());
+    f.model.claude_listed(false, true, now);
+    assert!(!f.model.claude_left());
+    // Its real end, while the list still shows it.
+    f.feed(END);
+    f.model.claude_listed(true, true, now);
+    assert!(f.model.claude_left());
+
+    // First listed only after the end marker: it is on its way out.
+    let mut f = Fake::running(3, 0);
+    f.feed(END);
+    f.model.claude_listed(false, true, now);
+    assert!(f.model.claude_left());
+}

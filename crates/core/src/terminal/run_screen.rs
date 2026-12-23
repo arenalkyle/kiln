@@ -147,7 +147,11 @@ impl TermModel {
                     query();
                 }
                 Found::RunStart => self.run_start(claude, now),
-                Found::RunEnd => self.run_end(),
+                Found::RunEnd => {
+                    // From the Claude the list had wrongly reported gone.
+                    self.left |= mem::take(&mut self.left_by_list);
+                    self.run_end();
+                }
                 Found::Prompt => self.prompt(),
                 Found::Signal(_) | Found::Report => {}
             }
@@ -160,6 +164,7 @@ impl TermModel {
             return;
         }
         self.left = false;
+        self.left_by_list = false;
         self.flush_sync();
         let mode = *self.term.mode();
         // A program inside tmux or an editor: the screen is not the shell's.
@@ -259,6 +264,7 @@ impl TermModel {
     pub(super) fn shell_idle(&mut self, started: Instant) {
         if matches!(self.run, RunState::Run { since, .. } if since == started) {
             self.leave_run(true);
+            self.left_by_list = true;
             self.drop_paused();
         }
     }
@@ -266,6 +272,11 @@ impl TermModel {
     /// What the process list shows now and showed before.
     pub(super) fn claude_listed(&mut self, before: bool, seen: bool, now: Instant) {
         if seen {
+            // Gone and back: Claude never left. A list that only still shows it after the end
+            // marker does not come here.
+            if !before && self.left_by_list {
+                self.left = false;
+            }
             self.confirm_run();
             return;
         }
@@ -273,6 +284,7 @@ impl TermModel {
         // The list lags behind the start of a run: only Claude disappearing from it ends one.
         if before && matches!(self.run, RunState::Run { .. }) {
             self.leave_run(true);
+            self.left_by_list = true;
         }
         self.drop_paused();
     }

@@ -84,7 +84,7 @@ fn enter(t: &TerminalHandle, text: &str) {
 /// The three lines are back and a command answers on the row below it.
 fn shell_is_back(t: &TerminalHandle, tag: u32) {
     settle(t);
-    enter(t, &format!("echo kiln-after-$({tag}+1)"));
+    enter(t, &format!("echo kiln-after-$(({tag}+1))"));
     let answer = format!("kiln-after-{}", tag + 1);
     wait(t, "the echo", |m| m.has_line_anywhere(&answer));
     settle(t);
@@ -122,6 +122,10 @@ fn a_real_run_has_its_own_screen() {
     };
     enter(&t, print);
     wait(&t, "three lines", |m| m.has_line_anywhere("kiln-three"));
+    settle(&t);
+    // As the shell will show it, whatever its prompt is.
+    let prompt = t.with_model(|m| lines(m).into_iter().rfind(|l| !l.is_empty()));
+    let command = format!("{} claude", prompt.unwrap());
 
     enter(&t, "claude");
     wait(&t, "the run's screen", |m| m.screen_epoch() == 1);
@@ -132,11 +136,16 @@ fn a_real_run_has_its_own_screen() {
         assert_eq!(m.screen_epoch(), 1, "the run ended while Claude ran");
         let all = lines(m).join("\n");
         assert!(!all.contains("kiln-one"), "shell text in the run:\n{all}");
-        assert!(!all.contains("> claude"), "the command line:\n{all}");
+        assert!(!all.contains(&command), "the command line:\n{all}");
     });
     enter(&t, "/exit");
     wait(&t, "the shell's screen", |m| m.screen_epoch() == 2);
     shell_is_back(&t, 1);
+    assert!(
+        t.with_model(|m| m.has_line_anywhere(&command)),
+        "no {command:?}:\n{}",
+        dump(&t)
+    );
 
     enter(&t, "claude --resume");
     std::thread::sleep(PAST_CONFIRM);

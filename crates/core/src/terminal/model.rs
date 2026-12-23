@@ -88,6 +88,8 @@ pub struct TermModel {
     pub(super) epoch: u64,
     /// See [`Self::claude_left`].
     pub(super) left: bool,
+    /// The process list, not a marker, ended the run: it may have been wrong.
+    pub(super) left_by_list: bool,
 }
 
 pub(super) fn new_term(size: GridSize, scrollback: usize, listener: Listener) -> Term<Listener> {
@@ -114,6 +116,7 @@ impl TermModel {
             run: RunState::default(),
             epoch: 0,
             left: false,
+            left_by_list: false,
         }
     }
 
