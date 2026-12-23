@@ -212,3 +212,13 @@ fn no_comment_repos_round_trip_through_settings_file() {
             .contains("no_comment_repos")
     );
 }
+
+#[test]
+fn an_unreadable_settings_file_still_gives_a_primer() {
+    let env = Env::new();
+    fs::create_dir_all(env.dirs.settings_file().parent().unwrap()).unwrap();
+    fs::write(env.dirs.settings_file(), "this = = not toml").unwrap();
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert!(text.contains("## Asking the user"), "{text}");
+    assert!(!text.contains("## Code comments"));
+}

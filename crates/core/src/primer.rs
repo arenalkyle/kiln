@@ -189,16 +189,35 @@ const ASKING: &str = r#"
 - `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
 "#;
 
+/// Most bytes the Code comments section may take; folders past it are counted, not listed.
+const COMMENTS_BUDGET: usize = 1024;
+
 /// The no-code-comments section; empty when no repository is listed, so the Primer is unchanged.
 fn comments_section(repos: &[PathBuf]) -> String {
     if repos.is_empty() {
         return String::new();
     }
-    let paths: Vec<String> = repos.iter().map(|p| p.display().to_string()).collect();
-    format!(
-        "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: {}.\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n",
-        paths.join(", ")
-    )
+    const HEAD: &str = "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: ";
+    const TAIL: &str = ".\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n";
+    const MORE_RESERVE: usize = 24; // room for ", and NN more"
+    let mut listed = String::new();
+    let mut omitted = 0usize;
+    for p in repos {
+        let path = p.display().to_string();
+        let sep = if listed.is_empty() { "" } else { ", " };
+        let fits = HEAD.len() + listed.len() + sep.len() + path.len() + TAIL.len() + MORE_RESERVE
+            <= COMMENTS_BUDGET;
+        if listed.is_empty() || fits {
+            listed.push_str(sep);
+            listed.push_str(&path);
+        } else {
+            omitted += 1;
+        }
+    }
+    if omitted > 0 {
+        listed.push_str(&format!(", and {omitted} more"));
+    }
+    format!("{HEAD}{listed}{TAIL}")
 }
 
 fn build_with(
@@ -211,7 +230,9 @@ fn build_with(
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
     let comments = comments_section(repos);
-    let cap = PRIMER_CAP - ASKING.len() - comments.len();
+    let cap = PRIMER_CAP
+        .saturating_sub(ASKING.len())
+        .saturating_sub(comments.len());
     for (body, listed) in steps {
         let (text, _) = render(binding, ticket, scripts, body, listed, tickets);
         if text.len() <= cap {
@@ -359,7 +380,9 @@ fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) ->
     };
     let scripts = read_scripts(ws);
     // Read per Session, whatever folder it starts in; gone folders are left out.
-    let repos: Vec<PathBuf> = Settings::load_from(dirs)?
+    // A settings file that does not parse must not cost the Session its Primer.
+    let repos: Vec<PathBuf> = Settings::load_from(dirs)
+        .unwrap_or_default()
         .no_comment_repos
         .into_iter()
         .filter(|p| p.is_dir())
@@ -550,5 +573,22 @@ mod tests {
             frontmatter_value("---\nname: x\n---\ndescription: late", "description"),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod comments_budget_tests {
+    use super::*;
+
+    #[test]
+    fn long_folder_lists_stay_within_the_cap() {
+        let long: Vec<PathBuf> = (0..10)
+            .map(|i| PathBuf::from(format!("C:/{}{i}", "p".repeat(250))))
+            .collect();
+        let text = build_with(&Binding::Scratch, None, &[], false, &long);
+        assert!(text.len() <= PRIMER_CAP, "{}", text.len());
+        assert!(text.contains("## Code comments"));
+        assert!(text.contains("and "), "{text}");
+        assert!(text.contains("## Asking the user"));
     }
 }
