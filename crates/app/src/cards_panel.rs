@@ -777,6 +777,8 @@ pub struct CardsPanel {
     prior: Option<FocusHandle>,
     /// Take the keyboard at the next render (the panel just opened).
     focus_first: bool,
+    /// A card that was asked for: it leads the list and takes the keyboard at the next draw.
+    asked: Option<String>,
     was_open: bool,
     pulses: Pulses,
     /// The text box of each open agent card, kept while the panel is closed; never saved.
@@ -820,6 +822,7 @@ impl CardsPanel {
             focus: cx.focus_handle(),
             prior: None,
             focus_first: false,
+            asked: None,
             was_open: false,
             pulses: Pulses::default(),
             notes: HashMap::new(),
@@ -933,6 +936,22 @@ impl CardsPanel {
         self.pressed_at = None;
         self.live.update(cx, |l, lcx| l.ask(session, lcx));
         self.show(PanelTarget::Sessions, None, cx);
+    }
+
+    /// The Cards view with the keyboard on the card `id`, open, put aside or answered.
+    pub fn show_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.pressed_at = None;
+        self.show(PanelTarget::Cards(CardFilter::All), None, cx);
+        let card = self.area.read(cx).cards().iter().find(|c| c.id == id);
+        match card {
+            Some(c) if is_put_aside(c) => self.state.show_put_aside = true,
+            // Listed although it is resolved, like one answered here.
+            Some(c) if !c.is_open() => {
+                self.state.answered.insert(id.clone());
+            }
+            _ => {}
+        }
+        self.asked = Some(id);
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -1417,6 +1436,10 @@ impl CardsPanel {
         if reading {
             shown = hold_order(shown, &self.shown);
         }
+        let asked = self.asked.take();
+        if let Some(i) = shown.iter().position(|c| Some(&c.id) == asked.as_ref()) {
+            shown[..=i].rotate_right(1);
+        }
         self.shown = shown.iter().map(|c| c.id.clone()).collect();
         // Put-aside cards wait under their fold, after the open ones.
         let (aside, mut drawn): (Vec<&Card>, Vec<&Card>) =
@@ -1431,6 +1454,13 @@ impl CardsPanel {
             self.card_focus
                 .entry(c.id.clone())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        if let Some(id) = &asked
+            && let Some(focus) = self.card_focus.get(id)
+        {
+            self.focus_first = false;
+            self.prior = window.focused(cx);
+            window.focus(focus, cx);
         }
         if self.focus_first
             && let Some(first) = drawn.first().and_then(|c| self.card_focus.get(&c.id))

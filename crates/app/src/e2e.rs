@@ -49,6 +49,7 @@ mod shots;
 mod split_diff;
 mod status_bar;
 mod ticket_usage;
+mod timeline;
 mod todo;
 mod waiting;
 mod warnings;

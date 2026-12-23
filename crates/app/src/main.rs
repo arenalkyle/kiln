@@ -47,6 +47,7 @@ mod terminal_window;
 mod ticker;
 mod ticker_model;
 mod tickets_model;
+mod timeline_view;
 mod todo_panel;
 mod tokens;
 mod toolbar;

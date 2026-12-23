@@ -155,6 +155,10 @@ pub enum AreaEvent {
     AskingToQuit,
     /// The usage lines have new numbers.
     UsageRead,
+    /// Open the card panel on this card.
+    ShowCard(String),
+    /// Open the card panel on the card of this Session.
+    ShowSessionCard(String),
 }
 
 /// What a Working Doc belongs to.
@@ -1400,6 +1404,22 @@ impl TerminalArea {
     /// A chip was clicked: select its Session's tab.
     pub fn focus_chip(&mut self, chip: &Chip, cx: &mut Context<Self>) {
         self.activate(chip.terminal, cx);
+    }
+
+    /// Where a Session's line leads: its terminal while it has one here, else its card.
+    pub fn show_session(&mut self, session: &str, cx: &mut Context<Self>) {
+        match self.session_terminal(session) {
+            Some((_, terminal)) => self.show_numbered(MAIN_WINDOW, terminal, cx),
+            None => {
+                self.ask_session(session);
+                cx.emit(AreaEvent::ShowSessionCard(session.to_owned()));
+            }
+        }
+    }
+
+    /// Asks the card panel for the card `id`.
+    pub fn show_decision(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.emit(AreaEvent::ShowCard(id.to_owned()));
     }
 
     /// Asks the sidebar to open a Ticket's detail.
