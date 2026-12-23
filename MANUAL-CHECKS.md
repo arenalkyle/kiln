@@ -466,7 +466,7 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 
 ## 12.2 Screencast panel
 
-Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click "Browser" at the right of its tab bar (no button before a page is open).
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click the globe button on its Session bar entry (no button before a page is open).
 
 1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
 2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
@@ -528,7 +528,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag or the keys.
 
 1. **Split and grid.** With two or more tabs, drag one to the right edge of the pane, then another to the bottom edge of a half. Pass: a highlight shows where it will land, the panes split there, and dividers resize them.
-2. **Tab and reorder.** Drag a tab to the middle of another pane, then onto a tab in a tab bar. Pass: it joins that pane, then moves before that tab; the emptied pane closes.
+2. **Move.** Drag an entry from the Session bar to the middle of another pane. Pass: it shows there; a pane left empty closes. There is no tab strip or header above any pane.
 3. **Out and back.** Drag a streaming, scrolled-up terminal tab outside the window. Pass: a new window opens near the pointer, the text does not move and the program keeps running. Drag it back onto an edge of the main window. Pass: the highlight shows in the main window, it splits there, and the empty window closes.
 4. **File tabs.** Repeat 1 to 3 with a File, document and diff tab; unsaved edits survive the moves.
 5. **Cancel.** Release a tab over the sidebar or the Session bar. Pass: nothing changes and no highlight stays.
@@ -543,8 +543,8 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 
 - [ ] **macOS second display.** Place the window off-centre on a second display (try one above or left of the primary, with a different resolution), quit and start. Pass: same display, same place, no offset. Unplug that display and start: wholly visible on the primary. (The fix is from reading GPUI's source; not yet run on a Mac.)
 3. **Sidebars and tabs.** Open both sidebars, set widths, open a File tab and (Tickets on) a Working Doc, restart. Pass: all return. Delete the file behind a tab, restart: that tab is absent.
-4. **Header.** `cd` into another repository and switch branch in PowerShell, cmd, bash and zsh. Pass: folder and branch follow within a few seconds; long paths are shortened and the header stays one line in a narrow split. With Tickets off there is no Ticket or Working Doc.
-5. **Drag with header.** Drag tabs onto the header and the edges. Pass: the drop highlight and splits behave as in 15.1.
+4. **Bar names.** `cd` into another folder in PowerShell, cmd, bash and zsh. Pass: the entry's name follows within a few seconds, long names are cut short, and the hover text has the full title.
+5. **Bar at volume.** Open a dozen tabs, terminals and files, in two windows. Pass: the list scrolls, every tab is reachable from either window, the `x` and middle click close, and a file with unsaved changes asks first.
 
 ## 19.2 Usage and activity feed
 

@@ -40,7 +40,7 @@ The short context a Session's agent receives at start: its Ticket, Working Doc a
 An agent Session with no Ticket, for ad-hoc questions.
 
 **Working Doc**:
-The document a Ticket's agent works from, shown from the header above its terminal; a local file by default, optionally an external link.
+The document a Ticket's agent works from, shown from the status bar; a local file by default, optionally an external link.
 _Avoid_: Artifact, spec
 
 **Script**:
