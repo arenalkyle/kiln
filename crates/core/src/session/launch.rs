@@ -243,6 +243,8 @@ pub struct StartOptions {
     /// Spawn this shell and type the agent command into it, so that the shell stays when the
     /// agent exits. `None` spawns the agent itself.
     pub shell: Option<ShellSpec>,
+    /// Resume this Claude conversation (`--resume <id>`); it is logged as `resumed_from`.
+    pub resume: Option<String>,
 }
 
 impl Default for StartOptions {
@@ -251,6 +253,7 @@ impl Default for StartOptions {
             id: None,
             snapshot: true,
             shell: None,
+            resume: None,
         }
     }
 }
@@ -297,6 +300,13 @@ pub fn prepare_session_opts(
     }
     let program = words.remove(0);
     let claude = is_claude(&program);
+    if let Some(conversation) = &opts.resume
+        && !(claude && crate::restore::is_conversation_id(conversation))
+    {
+        return Err(Error::Session(format!(
+            "cannot resume {conversation:?} with the agent command in Settings"
+        )));
+    }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
     let (mut browser, mut browser_error) = (None, None);
     if claude {
@@ -330,6 +340,10 @@ pub fn prepare_session_opts(
         words.push("--settings".into());
         words.push(file.to_string_lossy().into_owned());
     }
+    if let Some(conversation) = &opts.resume {
+        words.push("--resume".into());
+        words.push(conversation.clone());
+    }
     // Before anything is written, so that a command that cannot be typed leaves no record.
     let (program, words, typed) = match &opts.shell {
         Some(shell) => {
@@ -346,6 +360,7 @@ pub fn prepare_session_opts(
         agent: settings.agent_command.clone(),
         branch: current_branch(cwd),
         pid: Some(std::process::id()),
+        resumed_from: opts.resume.clone(),
     };
     // Best effort: a Session still starts without a Primer.
     crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);

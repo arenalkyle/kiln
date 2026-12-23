@@ -497,8 +497,11 @@ impl UsageStore {
         };
         let key = transcript.to_string_lossy().into_owned();
         let t = self.transcripts.entry(key).or_default();
-        let mut changed = t.session != session;
-        t.session = session.to_owned();
+        // Session IDs sort by start time: the newest of those naming a transcript keeps it.
+        let mut changed = t.session.as_str() < session;
+        if changed {
+            t.session = session.to_owned();
+        }
         if meta.len() < t.offset {
             t.samples.clear();
             t.offset = 0;
@@ -523,7 +526,8 @@ impl UsageStore {
         Ok(changed)
     }
 
-    /// Reads the transcript of every Session in `states` that names one.
+    /// Reads the transcript of every Session in `states` that names one. A transcript named by
+    /// several counts for the newest Session.
     pub fn refresh_all(&mut self, states: &HashMap<String, SessionAttention>) -> bool {
         let mut changed = false;
         for (session, s) in states {

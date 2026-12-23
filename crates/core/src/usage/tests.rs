@@ -620,3 +620,32 @@ fn a_message_in_two_files_is_placed_at_its_earliest_time() {
     assert_eq!(report.total.week.output, 40);
     assert_eq!(report.total.today.output, 0);
 }
+
+#[test]
+fn a_transcript_named_by_two_sessions_counts_once_for_the_newest() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.jsonl");
+    write(
+        &file,
+        &[assistant(
+            "2026-12-21T10:00:00Z",
+            "msg_1",
+            "r1",
+            r#""output_tokens":10"#,
+        )],
+    );
+    let now = t("2026-12-21T11:00:00Z");
+    for order in [["s1", "s2"], ["s2", "s1"]] {
+        let mut store = UsageStore::default();
+        for session in order {
+            store.refresh(session, &file).unwrap();
+        }
+        for session in order {
+            assert!(!store.refresh(session, &file).unwrap(), "steady");
+        }
+        let report = store.report(now);
+        assert_eq!(report.total.week.total(), 10);
+        let names: Vec<&str> = report.sessions.iter().map(|s| s.session.as_str()).collect();
+        assert_eq!(names, ["s2"]);
+    }
+}

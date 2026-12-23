@@ -355,6 +355,7 @@ fn activity_feed_of_a_running_session() {
             agent: "claude".to_owned(),
             branch: Some("sign-in-limit".to_owned()),
             pid: Some(std::process::id()),
+            resumed_from: None,
         },
         KilnEvent::TerminalAttached {
             terminal: terminal.0,

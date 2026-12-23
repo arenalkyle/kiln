@@ -63,6 +63,7 @@ fn start(env: &Env, id: &str, binding: Binding, cwd: &std::path::Path, branch: O
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
+            resumed_from: None,
         },
     );
 }
@@ -330,6 +331,7 @@ fn pid_start(env: &Env, id: &str, pid: Option<u32>, terminal: Option<u64>) {
             agent: "claude".into(),
             branch: None,
             pid,
+            resumed_from: None,
         },
     );
     if let Some(t) = terminal {

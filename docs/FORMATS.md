@@ -267,7 +267,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 {"v":1,"ts":"2026-12-21T10:00:00.000Z","session":"01a297f1437c943970f2","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"/canonical/workspace","cwd":"/work/repo","agent":"claude","branch":"ux-12-fix","pid":4242}}
 ```
 
-- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored.
+- `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored. `resumed_from` (optional, absent for a new conversation; older versions ignore it) is the agent conversation ID the Session was started with `--resume` on ([ADR-0017](adr/0017-restore-last-sessions.md)); the resumed Session is a new one.
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
@@ -605,9 +605,36 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 - `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp.
 - `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
+## Restore file
+
+`<local app data>/restore.json` (`KILN_DATA_DIR` overrides the data folder) records the open terminals for "Restore last Sessions" ([ADR-0017](adr/0017-restore-last-sessions.md)). Written atomically (temp file, then rename). It holds no titles, commands, prompts or terminal text; document, diff and File tabs are in `ui.json`.
+
+```json
+{
+  "version": 1,
+  "pid": 4242,
+  "saved_at": "2026-12-23T10:00:00Z",
+  "windows": [
+    { "kind": "main", "tree": { "split": { "axis": "row", "ratio": 0.5,
+      "first": { "pane": { "active": 0, "tabs": [
+        { "kind": "claude", "cwd": "/work/repo", "session": "01a297f1437c943970f2", "binding": { "kind": "ticket", "id": "kiln-12" } } ] } },
+      "second": { "pane": { "active": 0, "tabs": [ { "kind": "shell", "cwd": "/work" } ] } } } } }
+  ]
+}
+```
+
+- `pid`: the Kiln process that wrote it. While it runs (a process of the same program), another Kiln neither writes the file nor offers anything. `restore.lock` beside it is held while the owner is checked and the file written.
+- `windows`: the main window first; `kind` is `main` or `detached`. A window without terminals is left out.
+- `tree`: `split` (`axis` `row` or `column`, `ratio` the share of `first`, `first`, `second`) or `pane` (`tabs`, `active`).
+- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`).
+- A file whose `pid` is not a living Kiln and that has a terminal in it is moved to `restore-last.json`, replacing the one there, at start (and before the first write of a process that outlived the owner). `restore-last.json` has the same format and is the offer: it stays until it is used, dismissed, or replaced by a later run that had terminals.
+- A file with another `version`, or one that does not parse, offers nothing and is replaced.
+
+The offer reads, per Claude tab, the Session's event log: the conversation is the last main-agent `session_id` (only ASCII letters, digits and `-`), its transcript the `transcript_path` sent with it. A resumed Session without a hook event yet has its `resumed_from` as the conversation, and the transcript another Session's log names for it.
+
 ## Usage file
 
-`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
+`<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads; one named by several Sessions, after a resume, counts once, for the newest Session ID), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
 
 ```json
 {
