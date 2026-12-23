@@ -29,17 +29,24 @@ use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{Pulses, paint_probe};
 
-actions!(kiln_file, [SaveFile]);
+actions!(kiln_file, [SaveFile, ToggleFormatted]);
 
 const POLL: Duration = Duration::from_millis(500);
 
+/// The formatted view is parsed on the UI thread and all of it is laid out on every frame, so
+/// larger files are shown raw only.
+const FORMAT_CAP: usize = 256 * 1024;
+
 pub fn bind_keys(cx: &mut App) {
-    let key = if cfg!(target_os = "macos") {
-        "cmd-s"
+    let (save, toggle) = if cfg!(target_os = "macos") {
+        ("cmd-s", "cmd-shift-m")
     } else {
-        "ctrl-s"
+        ("ctrl-s", "ctrl-shift-m")
     };
-    cx.bind_keys([KeyBinding::new(key, SaveFile, Some("FileView"))]);
+    cx.bind_keys([
+        KeyBinding::new(save, SaveFile, Some("FileView")),
+        KeyBinding::new(toggle, ToggleFormatted, Some("FileView")),
+    ]);
 }
 
 /// What the tab tells the terminal area.
@@ -242,7 +249,13 @@ impl FileView {
             return;
         };
         let text = self.pending.clone().or_else(|| self.text(cx));
-        self.doc = Some(Doc::parse(text.as_deref().unwrap_or(&file.text)));
+        let text = text.as_deref().unwrap_or(&file.text);
+        if text.len() > FORMAT_CAP {
+            self.formatted = false;
+            self.doc = None;
+        } else {
+            self.doc = Some(Doc::parse(text));
+        }
         cx.notify();
     }
 
@@ -273,7 +286,11 @@ impl FileView {
         match loaded {
             Ok(Loaded::Text(file)) => {
                 self.pending = Some(file.text.clone());
-                self.doc = self.formatted.then(|| Doc::parse(&file.text));
+                // The next render parses it, once the editor has the text.
+                if file.text.len() > FORMAT_CAP {
+                    self.formatted = false;
+                    self.doc = None;
+                }
                 self.state = State::Text(file);
             }
             Ok(other) => {
@@ -443,13 +460,24 @@ impl FileView {
 
     /// The Formatted and Raw switch of a markdown file.
     pub fn set_formatted(&mut self, formatted: bool, cx: &mut Context<Self>) {
-        self.formatted = formatted && is_markdown(&self.path);
+        self.formatted = formatted && is_markdown(&self.path) && !self.too_large_to_format(cx);
         self.doc = None;
         if self.formatted {
             self.show_doc(cx);
         }
         self.focus_pending = true;
         cx.notify();
+    }
+
+    fn too_large_to_format(&self, cx: &App) -> bool {
+        let State::Text(file) = &self.state else {
+            return false;
+        };
+        let len = match &self.editor {
+            Some(editor) if self.pending.is_none() => editor.read(cx).value().len(),
+            _ => self.pending.as_ref().unwrap_or(&file.text).len(),
+        };
+        len > FORMAT_CAP
     }
 
     fn open_external(&mut self, cx: &mut Context<Self>) {
@@ -652,6 +680,7 @@ impl FileView {
                     .overflow_hidden()
                     .gap(space::SM)
                     .when(editable && is_markdown(&self.path), |d| {
+                        let large = self.too_large_to_format(cx);
                         let choice = |id: &'static str, label: &'static str, formatted: bool| {
                             Button::new(id)
                                 .small()
@@ -659,6 +688,14 @@ impl FileView {
                                 .ghost()
                                 .label(label)
                                 .selected(self.formatted == formatted)
+                                .disabled(formatted && large)
+                                .tooltip(if formatted && large {
+                                    "Too large to show formatted"
+                                } else if cfg!(target_os = "macos") {
+                                    "Cmd+Shift+M switches"
+                                } else {
+                                    "Ctrl+Shift+M switches"
+                                })
                                 .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                     v.set_formatted(formatted, cx)
                                 }))
@@ -856,6 +893,9 @@ impl Render for FileView {
             .key_context("FileView")
             .track_focus(&self.focus)
             .on_action(cx.listener(|v, _: &SaveFile, _, cx| v.save(false, cx)))
+            .on_action(
+                cx.listener(|v, _: &ToggleFormatted, _, cx| v.set_formatted(!v.formatted, cx)),
+            )
             .relative()
             .size_full()
             .flex()

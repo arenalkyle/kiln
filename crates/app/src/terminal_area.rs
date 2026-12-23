@@ -60,6 +60,7 @@ use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
+use crate::doc_view::OpenSource;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::idle_alert::IdleAlerts;
@@ -1347,6 +1348,23 @@ impl TerminalArea {
         }
     }
 
+    /// [`open_file`](Self::open_file) showing the source: a new tab starts in Raw, one that
+    /// is open keeps its mode and cursor.
+    pub fn open_source(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let open: Vec<TerminalId> = self.files.keys().copied().collect();
+        if let Err(e) = self.open_file(path, cx) {
+            self.notice = Some(e);
+            cx.notify();
+            return;
+        }
+        if let Some(tab) = self.focused_tab().map(|t| t.terminal)
+            && !open.contains(&tab)
+            && let Some(view) = self.files.get(&tab).cloned()
+        {
+            view.update(cx, |v, cx| v.set_formatted(false, cx));
+        }
+    }
+
     /// A clicked notification: its terminal, in front, or the main window for one without a
     /// terminal. Nothing when the terminal was closed meanwhile.
     fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
@@ -1985,6 +2003,10 @@ impl TerminalArea {
             let view = cx.new(|cx| DocView::new(path, cx));
             cx.subscribe(&view, |this, _, ev: &OpenPath, cx| this.open_at(ev, cx))
                 .detach();
+            cx.subscribe(&view, |this, _, ev: &OpenSource, cx| {
+                this.open_source(&ev.0, cx)
+            })
+            .detach();
             let sub = cx.subscribe(&view, move |this, _, ev: &FileEvent, cx| {
                 this.file_event(id, ev, cx)
             });

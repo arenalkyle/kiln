@@ -352,3 +352,34 @@ fn edits_outlive_a_change_on_disk_and_a_line_opens_raw() {
     });
     h.finish();
 }
+
+#[test]
+fn a_large_file_is_raw_and_the_key_switches_a_small_one() {
+    let mut h = Harness::new("file-cap");
+    h.open_workspace();
+    let (path, view) = open_text(&mut h, "small.md", "one\n");
+    let key = if cfg!(target_os = "macos") {
+        "cmd-shift-m"
+    } else {
+        "ctrl-shift-m"
+    };
+    h.press(key);
+    assert!(!view.read_with(&h.cx, |v, _| v.formatted()));
+    // From the editor.
+    h.press(key);
+    assert!(view.read_with(&h.cx, |v, _| v.formatted()));
+
+    // Growing past the cap on disk, then asking for Formatted.
+    let large = "word\n\n".repeat(50_000);
+    rewrite(&mut h, &view, &path, &large);
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_formatted(true, cx)));
+    h.settle();
+    view.read_with(&h.cx, |v, _| {
+        assert!(!v.formatted() && v.doc().is_none());
+    });
+    let (_, view) = open_text(&mut h, "large.md", &large);
+    view.read_with(&h.cx, |v, _| {
+        assert!(!v.formatted() && v.doc().is_none());
+    });
+    h.finish();
+}

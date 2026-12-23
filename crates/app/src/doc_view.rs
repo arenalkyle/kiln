@@ -298,12 +298,7 @@ impl DocView {
     }
 
     fn open_as_file(&mut self, cx: &mut Context<Self>) {
-        cx.emit(OpenPath {
-            path: self.path.clone(),
-            // A line shows the source, not the document formatted again.
-            line: Some(1),
-            column: None,
-        });
+        cx.emit(OpenSource(self.path.clone()));
     }
 
     fn close_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -396,7 +391,11 @@ impl DocView {
     }
 }
 
+/// "Open as file": the document's source.
+pub struct OpenSource(pub PathBuf);
+
 impl EventEmitter<OpenPath> for DocView {}
+impl EventEmitter<OpenSource> for DocView {}
 impl EventEmitter<FileEvent> for DocView {}
 
 impl Focusable for DocView {
