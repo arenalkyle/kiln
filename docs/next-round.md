@@ -164,7 +164,7 @@ Decided by the user; notes marked "To verify" are not checked against the code. 
 
 The items are the user's, and the choices proposed under them were accepted by the user on 2026-12-23. "To verify" is not checked.
 
-**Build order:** P4.1 (it makes Claude Sessions hard to use), then P4.2 to P4.4, then P4.5.
+**Build order:** P4.1 (it makes Claude Sessions hard to use), then P4.2 to P4.4, then P4.5. Split into sub-phases, with the open points decided: [PHASES.md](PHASES.md), Part 4.
 
 ### P4.1 Scrollback of a Claude run (bug)
 
