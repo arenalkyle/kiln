@@ -194,7 +194,7 @@ impl LiveLog {
         }
         match &h.kind {
             HookKind::UserPrompt { text } if !h.subagent => {
-                self.open.retain(|c| c.agent.is_some());
+                self.open.clear();
                 self.permission = None;
                 self.finished = None;
                 self.idle = false;
@@ -230,8 +230,17 @@ impl LiveLog {
                     self.plan_change(tool, input, h.raw.get("tool_response"));
                 }
             }
-            HookKind::ToolFailed { tool, input, .. } => {
-                self.end_call(&call_key(h, tool, input));
+            HookKind::ToolFailed {
+                tool,
+                input,
+                interrupted,
+                ..
+            } => {
+                if *interrupted && !h.subagent {
+                    self.stop_all();
+                } else {
+                    self.end_call(&call_key(h, tool, input));
+                }
             }
             HookKind::PermissionAsk { tool, input } => {
                 let permission = Permission {
@@ -242,7 +251,7 @@ impl LiveLog {
                 self.permission = Some((agent, permission));
             }
             HookKind::Stop if !h.subagent => {
-                self.open.retain(|c| c.agent.is_some());
+                self.open.clear();
                 self.idle = true;
                 self.finished = h
                     .raw
@@ -255,7 +264,7 @@ impl LiveLog {
             HookKind::SubagentStop => self.open.retain(|c| c.agent != agent),
             HookKind::SessionStart { source } => match source.as_deref() {
                 Some("compact") => {}
-                Some("clear") => {
+                Some("clear" | "resume") => {
                     *self = Self {
                         resumed_from: self.resumed_from.take(),
                         transcript: std::mem::take(&mut self.transcript),
@@ -387,18 +396,15 @@ impl LiveLog {
     }
 
     pub(crate) fn live(&self) -> Live {
-        let why = if self.finished.is_some() {
-            Vec::new()
-        } else {
-            self.transcript
+        let why = match self.asked_at {
+            Some(asked) if self.finished.is_none() => self
+                .transcript
                 .texts
                 .iter()
-                .filter(|(at, _)| match (at, self.asked_at) {
-                    (Some(at), Some(asked)) => *at >= asked,
-                    _ => true,
-                })
+                .filter(|(at, _)| at.is_none_or(|at| at >= asked))
                 .map(|(_, text)| text.clone())
-                .collect()
+                .collect(),
+            _ => Vec::new(),
         };
         let text = self
             .open

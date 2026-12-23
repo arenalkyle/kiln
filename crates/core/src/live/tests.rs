@@ -366,3 +366,87 @@ fn changed_files_are_due_every_five_seconds_until_the_end() {
     cache.sessions.get_mut("s").unwrap().ended = true;
     assert!(!cache.is_due("s", true, now + Duration::from_secs(60)));
 }
+
+#[test]
+fn without_a_prompt_of_the_users_there_is_no_why() {
+    let mut log = Log::new();
+    log.text("from the old conversation");
+    log.send(json!({"hook_event_name": "SessionStart", "source": "resume"}));
+    assert!(log.live().why.is_empty());
+    log.prompt("<task-notification>done</task-notification>");
+    log.text("noted");
+    assert!(log.live().why.is_empty());
+}
+
+#[test]
+fn an_interrupted_call_ends_the_turn() {
+    let mut log = Log::new();
+    log.prompt("go");
+    log.send(
+        json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "agent_id": "x",
+        "tool_use_id": "9", "tool_input": {"file_path": "/a"}}),
+    );
+    log.call("PreToolUse", "Bash", "1", json!({"command": "sleep 9"}));
+    log.call(
+        "PermissionRequest",
+        "Bash",
+        "1",
+        json!({"command": "sleep 9"}),
+    );
+    log.send(
+        json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+        "tool_use_id": "1", "tool_input": {"command": "sleep 9"}, "error": "interrupted",
+        "is_interrupt": true}),
+    );
+    let live = log.live();
+    assert!(live.idle);
+    assert_eq!((live.doing, live.permission), (None, None));
+}
+
+#[test]
+fn sub_agent_calls_do_not_outlive_a_prompt_or_a_stop() {
+    let sub = json!({"hook_event_name": "PreToolUse", "tool_name": "Read", "agent_id": "x",
+        "tool_use_id": "9", "tool_input": {"file_path": "/a"}});
+    let mut log = Log::new();
+    log.send(sub.clone());
+    log.prompt("go");
+    assert_eq!(log.live().doing, None);
+    log.send(sub);
+    log.stop("");
+    assert_eq!(log.live().doing, None);
+}
+
+#[test]
+fn clear_and_resume_drop_the_conversation() {
+    for source in ["clear", "resume"] {
+        let mut log = Log::new();
+        log.prompt("go");
+        log.text("working");
+        log.done(
+            "TodoWrite",
+            "1",
+            json!({"todos": [{"content": "a", "status": "pending"}]}),
+            json!({}),
+        );
+        log.stop("done");
+        log.send(json!({"hook_event_name": "SessionStart", "source": source}));
+        let live = log.live();
+        assert_eq!((live.asked, live.finished), (None, None), "{source}");
+        assert!(live.why.is_empty() && live.plan.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn a_truncated_log_or_transcript_is_read_again() {
+    let mut log = Log::new();
+    log.prompt("first");
+    log.text("a long text that is soon gone");
+    assert_eq!(log.live().why.len(), 1);
+    fs::write(log.transcript(), "").unwrap();
+    log.text("new");
+    assert_eq!(log.live().why, ["new"]);
+    fs::write(log.log(), "").unwrap();
+    assert_eq!(log.live().asked, None);
+    log.prompt("second");
+    assert_eq!(log.live().asked.as_deref(), Some("second"));
+}

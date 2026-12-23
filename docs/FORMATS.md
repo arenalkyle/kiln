@@ -388,7 +388,7 @@ What the live card of a Session says. Derived from the event log (the same read 
 - `changed`: files with added and removed lines from the Session's git snapshots, and the other live Sessions that edited them. Read only for a card on screen: at most every 5 s while running, once after the end.
 - `checks` (the latest of each kind) and `warnings`, as above.
 - `state`: `starting`, `working`, `waiting` (a permission is shown), `idle` (the turn is over) or `ended`; start, end, Ticket, and `resumed_from`.
-- `/clear` drops `asked`, `why`, `plan` and `finished`.
+- Without a prompt of the user's there is no `why`. A main-agent call that was interrupted ends the turn. `/clear` and `/resume` drop `asked`, `why`, `plan` and `finished`.
 
 ## Script candidates
 
