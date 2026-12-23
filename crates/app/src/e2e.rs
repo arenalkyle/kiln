@@ -40,6 +40,7 @@ mod no_comments;
 mod notify;
 mod restore;
 mod scroll;
+mod search;
 mod sessions;
 mod shots;
 mod split_diff;

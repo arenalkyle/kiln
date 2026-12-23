@@ -644,6 +644,19 @@ impl Render for AppView {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
+                            button("toggle-search", "icons/search.svg", "Search")
+                                .active(
+                                    self.main_terminals
+                                        .as_ref()
+                                        .is_some_and(|t| t.read(cx).search().is_some()),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(t) = &this.main_terminals {
+                                        t.update(cx, |t, cx| t.toggle_search(window, cx));
+                                    }
+                                })),
+                        )
+                        .child(
                             button("toggle-brief", "icons/history.svg", "Catch up")
                                 .active(self.main_terminals.as_ref().is_some_and(|t| {
                                     let panel = t.read(cx).cards_panel().read(cx);

@@ -309,6 +309,11 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-g",
         mac: "cmd-shift-g",
     },
+    KeyRow {
+        action: "Search past Sessions",
+        other: "ctrl-shift-s",
+        mac: "cmd-shift-s",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -421,6 +426,7 @@ pub struct TerminalArea {
     /// Every Session in the index, as of the last poll.
     sessions: Vec<SessionRecord>,
     cards_open: bool,
+    asked_session: Option<String>,
     cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
@@ -730,6 +736,7 @@ impl TerminalArea {
             detail_ticket: None,
             sessions: Vec::new(),
             cards_open: false,
+            asked_session: None,
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
@@ -1092,6 +1099,27 @@ impl TerminalArea {
             std::process::id(),
             OffsetDateTime::now_utc(),
             |id| self.session_terminal(id).map(|(n, _)| n),
+            self.asked_session.as_deref(),
+        )
+    }
+
+    /// The Session of this Workspace the Sessions view was asked for, however old: it has a card
+    /// until the panel closes.
+    pub fn ask_session(&mut self, session: &str) {
+        self.asked_session = Some(session.to_owned());
+    }
+
+    /// The terminal of `session` while it lives, `Some(None)` once it has none; `None` when this
+    /// Workspace has no such Session.
+    pub fn living_terminal(&self, session: &str) -> Option<Option<TerminalId>> {
+        let record = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session && s.workspace == self.workspace_key)?;
+        Some(
+            (record.state != SessionState::Ended)
+                .then(|| self.session_terminal(session).map(|(_, t)| t))
+                .flatten(),
         )
     }
 
@@ -1583,6 +1611,7 @@ impl TerminalArea {
             self.open_cards_in(MAIN_WINDOW, cx);
         } else if self.cards_open {
             self.cards_open = false;
+            self.asked_session = None;
             cx.notify();
         }
     }

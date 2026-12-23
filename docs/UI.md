@@ -42,6 +42,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together; after a rule at the far end, the mute bell and Settings (both icon only, tooltip). The bell is one click, no menu; its icon crossfades to a struck-through bell while muted. Below 820 px of window width every button is icon only, with a tooltip.
 
+## Search
+
+**Search** (magnifier) is the first of the title bar's panel buttons; Ctrl+Shift+S (Cmd+Shift+S) does the same. One box opens where quick-open does, in whichever window has the keys, and never beside it (`app/src/search_panel.rs`). Results come 150 ms after the last key, and an older answer never replaces a newer one. A row is Session, Ticket and date, muted, over the best excerpt with its match in bold, two lines at most. Up, Down, Enter and Esc; a press outside closes it. The line under the list says what can be searched, "Nothing found" or "Still reading older Sessions". No filters. Enter on a living Session focuses its terminal; on an ended one it opens its card in the Sessions view, first in the list and with the keyboard, however long ago it ended, until the panel closes.
+
 ## Restore offer
 
 One line above the panes of the main window, revealed with a mask, when the last run left terminals: what there was, what the next message in each Claude conversation re-reads and whether the cache has expired, then **Restore last Sessions**, **Choose…** and a close button, whose tooltip says the offer does not come back. **Choose…** grows the list out of the line: a check box per terminal; one that cannot come back is off and says why, and the button reads **Restore selected**. While it runs the line says "Restoring 2 of 5". Nothing is started without a click.

@@ -42,13 +42,15 @@ pub const FOLD_AFTER: usize = 5;
 const PERMISSION_HEIGHT: f32 = 120.0;
 
 /// The Sessions that have a card: running ones of this process first, by `number`, then those
-/// that ended in the last 24 hours, the latest first.
+/// that ended in the last 24 hours, the latest first. The one `asked` for comes before them all,
+/// however long ago it ended.
 pub fn listed<'a>(
     records: &'a [SessionRecord],
     workspace: &str,
     own_pid: u32,
     now: OffsetDateTime,
     number: impl Fn(&str) -> Option<u32>,
+    asked: Option<&str>,
 ) -> Vec<&'a SessionRecord> {
     let mut running = Vec::new();
     let mut ended = Vec::new();
@@ -64,6 +66,13 @@ pub fn listed<'a>(
     running.sort_by_key(|r| (number(&r.id).unwrap_or(u32::MAX), r.started_at));
     ended.sort_by_key(|r| std::cmp::Reverse(r.ended_at));
     running.append(&mut ended);
+    if let Some(found) = records
+        .iter()
+        .find(|r| r.workspace == workspace && Some(r.id.as_str()) == asked)
+    {
+        running.retain(|r| r.id != found.id);
+        running.insert(0, found);
+    }
     running
 }
 
@@ -232,6 +241,8 @@ pub struct LivePanel {
     ticking: bool,
     /// The order on screen.
     shown: Vec<String>,
+    /// The card that takes the keyboard when it is next drawn.
+    focus_next: Option<String>,
     focus: HashMap<String, FocusHandle>,
     /// The lists unfolded past [`FOLD_AFTER`], by Session and list.
     unfolded: HashSet<(String, &'static str)>,
@@ -257,6 +268,7 @@ impl LivePanel {
             active: false,
             ticking: false,
             shown: Vec::new(),
+            focus_next: None,
             focus: HashMap::new(),
             unfolded: HashSet::new(),
             ended: HashMap::new(),
@@ -307,6 +319,14 @@ impl LivePanel {
         self.open = Some(session);
         self.refresh(cx);
         cx.notify();
+    }
+
+    /// [`Self::open_session`] for one that was searched for: it leads the list and has the
+    /// keyboard.
+    pub fn ask(&mut self, session: String, cx: &mut Context<Self>) {
+        self.shown.clear();
+        self.focus_next = Some(session.clone());
+        self.open_session(session, cx);
     }
 
     /// The Session whose card is open.
@@ -810,6 +830,10 @@ impl Render for LivePanel {
         if self.open.is_none() {
             self.open.clone_from(&open);
         }
+        if let Some(focus) = self.focus_next.as_ref().and_then(|id| self.focus.get(id)) {
+            window.focus(&focus.clone(), cx);
+            self.focus_next = None;
+        }
         let rows: Vec<AnyElement> = cards
             .iter()
             .filter_map(|c| {
@@ -873,12 +897,19 @@ mod tests {
             "two" => Some(2),
             _ => None,
         };
-        let ids: Vec<&str> = listed(&records, "w", 1, now, number)
+        let ids: Vec<&str> = listed(&records, "w", 1, now, number, None)
             .iter()
             .map(|r| r.id.as_str())
             .collect();
         assert_eq!(ids, ["one", "two", "last-ended", "first-ended"]);
-        assert!(listed(&records, "other", 1, now, number).is_empty());
+        assert!(listed(&records, "other", 1, now, number, None).is_empty());
+        let later = now + Duration::from_secs(1_000_000);
+        let asked: Vec<&str> = listed(&records, "w", 1, later, number, Some("old"))
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(asked, ["old", "one", "two"]);
+        assert!(listed(&records, "other", 1, later, number, Some("old")).is_empty());
     }
 
     #[test]
