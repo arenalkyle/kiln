@@ -551,9 +551,7 @@ fn file_tabs_edit_and_preview() {
     };
     open(&mut h, &source);
     h.screenshot_pending("file-editor");
-    let preview = open(&mut h, &readme);
-    h.cx.update(|cx| preview.update(cx, |v, cx| v.toggle_preview(cx)));
-    h.settle();
+    open(&mut h, &readme);
     h.screenshot_pending("file-preview");
     h.finish();
 }

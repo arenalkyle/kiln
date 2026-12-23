@@ -1,6 +1,7 @@
-//! A File tab: one text file in a code editor, saved with Ctrl/Cmd+S, with a markdown preview
-//! and "Open in external editor". Loading and saving (`kiln_core::textfile`) run off the UI
-//! thread; a file that changed on disk is never overwritten without asking.
+//! A File tab: one text file in a code editor, saved with Ctrl/Cmd+S, markdown shown formatted
+//! or raw, and "Open in external editor". Loading and saving (`kiln_core::textfile`) run off
+//! the UI thread. The file is read again when it changes on disk; unsaved edits are never
+//! overwritten without asking.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -9,8 +10,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    IntoElement, KeyBinding, Render, SharedString, Subscription, Window, WindowId, actions, div,
-    prelude::*, relative,
+    IntoElement, KeyBinding, Pixels, Point, Render, SharedString, Subscription, Window, WindowId,
+    actions, div, prelude::*, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent, Position};
@@ -47,7 +48,7 @@ pub enum FileEvent {
     DirtyChanged(bool),
     /// Close the tab now: the edits are saved or were discarded.
     Close,
-    /// A file link in the preview.
+    /// A file link in formatted markdown.
     Open(OpenPath),
 }
 
@@ -81,8 +82,15 @@ pub struct FileView {
     pending: Option<String>,
     focus_pending: bool,
     dirty: bool,
-    /// The markdown preview, when it is shown.
-    preview: Option<Doc>,
+    /// Markdown is shown formatted, not as its source.
+    formatted: bool,
+    /// What the formatted view shows: the editor's text, unsaved edits included.
+    doc: Option<Doc>,
+    /// The cursor and scroll position to give the editor back after a reload.
+    keep: Option<(Position, Point<Pixels>)>,
+    /// Where the top of the formatted text was last painted.
+    #[cfg(test)]
+    doc_top: Rc<Cell<Pixels>>,
     prompt: Option<Prompt>,
     saving: bool,
     close_after_save: bool,
@@ -133,7 +141,11 @@ impl FileView {
             pending: None,
             focus_pending: true,
             dirty: false,
-            preview: None,
+            formatted: is_markdown(path),
+            doc: None,
+            keep: None,
+            #[cfg(test)]
+            doc_top: Rc::default(),
             prompt: None,
             saving: false,
             close_after_save: false,
@@ -193,8 +205,9 @@ impl FileView {
             line.saturating_sub(1),
             column.saturating_sub(1),
         ));
-        // Lines are those of the source, not of a markdown preview.
-        self.preview = None;
+        // Lines are those of the source.
+        self.formatted = false;
+        self.doc = None;
         self.focus_pending = true;
         cx.notify();
     }
@@ -218,6 +231,19 @@ impl FileView {
             _ => return,
         };
         self.set_dirty(dirty, cx);
+        if self.formatted {
+            self.show_doc(cx);
+        }
+    }
+
+    /// Parses the text as it stands for the formatted view.
+    fn show_doc(&mut self, cx: &mut Context<Self>) {
+        let State::Text(file) = &self.state else {
+            return;
+        };
+        let text = self.pending.clone().or_else(|| self.text(cx));
+        self.doc = Some(Doc::parse(text.as_deref().unwrap_or(&file.text)));
+        cx.notify();
     }
 
     /// Reads the file again, discarding edits.
@@ -239,17 +265,24 @@ impl FileView {
     fn apply(&mut self, loaded: kiln_core::Result<Loaded>, cx: &mut Context<Self>) {
         self.prompt = None;
         self.error = None;
-        self.preview = None;
+        // With text still pending, the editor does not yet hold the position to keep.
+        if let (Some(editor), None) = (&self.editor, &self.pending) {
+            let editor = editor.read(cx);
+            self.keep = Some((editor.cursor_position(), editor.scroll_offset()));
+        }
         match loaded {
             Ok(Loaded::Text(file)) => {
                 self.pending = Some(file.text.clone());
+                self.doc = self.formatted.then(|| Doc::parse(&file.text));
                 self.state = State::Text(file);
             }
             Ok(other) => {
+                self.keep = None;
                 self.editor = None;
                 self.state = State::Unreadable(unreadable(&other).unwrap_or_default());
             }
             Err(e) => {
+                self.keep = None;
                 self.editor = None;
                 self.state = State::Unreadable(e.to_string());
             }
@@ -260,6 +293,7 @@ impl FileView {
 
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
+            let mut waiting = None;
             loop {
                 cx.background_executor().timer(POLL).await;
                 let Ok((path, stamp)) = this.update(cx, |v, _| (v.path.clone(), v.stamp)) else {
@@ -270,7 +304,7 @@ impl FileView {
                     .background_executor()
                     .spawn(async move { stamp_of(&seen) })
                     .await;
-                if now == stamp {
+                if !settled(&mut waiting, stamp, now) {
                     continue;
                 }
                 let loaded = cx
@@ -298,13 +332,22 @@ impl FileView {
         if self.saving {
             return;
         }
+        // A writer can hold the file for a moment: keep what is shown and try again.
+        if loaded.is_err() && stamp.is_some() && matches!(self.state, State::Text(_)) {
+            return;
+        }
         self.stamp = stamp;
         let State::Text(file) = &self.state else {
             self.apply(loaded, cx);
             return;
         };
         match &loaded {
-            Ok(Loaded::Text(new)) if new.disk == file.disk => {}
+            // Back as it was read: nothing to ask about any more.
+            Ok(Loaded::Text(new)) if new.disk == file.disk => {
+                if matches!(self.prompt, Some(Prompt::Changed | Prompt::Missing)) {
+                    self.dismiss(cx);
+                }
+            }
             _ if stamp.is_none() => {
                 self.prompt = Some(Prompt::Missing);
                 cx.notify();
@@ -398,11 +441,13 @@ impl FileView {
         cx.notify();
     }
 
-    pub fn toggle_preview(&mut self, cx: &mut Context<Self>) {
-        self.preview = match self.preview {
-            Some(_) => None,
-            None => self.text(cx).map(|t| Doc::parse(&t)),
-        };
+    /// The Formatted and Raw switch of a markdown file.
+    pub fn set_formatted(&mut self, formatted: bool, cx: &mut Context<Self>) {
+        self.formatted = formatted && is_markdown(&self.path);
+        self.doc = None;
+        if self.formatted {
+            self.show_doc(cx);
+        }
         self.focus_pending = true;
         cx.notify();
     }
@@ -460,7 +505,23 @@ impl FileView {
             }
         }
         if let (Some(editor), Some(value)) = (self.editor.clone(), self.pending.take()) {
+            let last = value.matches('\n').count();
             editor.update(cx, |s, cx| s.set_value(value, window, cx));
+            if let Some((mut position, scroll)) = self.keep.take()
+                && self.goto.is_none()
+            {
+                position.line = position.line.min(u32::try_from(last).unwrap_or(u32::MAX));
+                // Moving the cursor focuses the editor; a reload must not take the focus.
+                let focused = window.focused(cx);
+                editor.update(cx, |s, cx| {
+                    s.set_cursor_position(position, window, cx);
+                    s.set_scroll_offset(scroll, cx);
+                });
+                match focused {
+                    Some(focused) => window.focus(&focused, cx),
+                    None => window.blur(cx),
+                }
+            }
             self.refresh_dirty(cx);
         }
         if let Some(editor) = self.editor.clone()
@@ -470,7 +531,7 @@ impl FileView {
         }
     }
 
-    /// Opens the file a preview link names, when it exists.
+    /// Opens the file a link in formatted markdown names, when it exists.
     fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
         let this = cx.entity();
         let base = self
@@ -591,16 +652,22 @@ impl FileView {
                     .overflow_hidden()
                     .gap(space::SM)
                     .when(editable && is_markdown(&self.path), |d| {
-                        d.child(
-                            Button::new("file-preview")
+                        let choice = |id: &'static str, label: &'static str, formatted: bool| {
+                            Button::new(id)
                                 .small()
                                 .h(HIT_TARGET)
                                 .ghost()
-                                .label("Preview")
-                                .selected(self.preview.is_some())
-                                .on_click(
-                                    cx.listener(|v, _: &ClickEvent, _, cx| v.toggle_preview(cx)),
-                                ),
+                                .label(label)
+                                .selected(self.formatted == formatted)
+                                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                    v.set_formatted(formatted, cx)
+                                }))
+                        };
+                        d.child(
+                            div()
+                                .flex()
+                                .child(choice("file-formatted", "Formatted", true))
+                                .child(choice("file-raw", "Raw", false)),
                         )
                     })
                     .when(editable, |d| {
@@ -638,6 +705,36 @@ impl FileView {
             )
             .into_any_element()
     }
+}
+
+/// What the end-to-end tests look at.
+#[cfg(test)]
+impl FileView {
+    pub fn formatted(&self) -> bool {
+        self.formatted
+    }
+
+    pub fn doc(&self) -> Option<&Doc> {
+        self.doc.as_ref()
+    }
+
+    pub fn doc_top(&self) -> Pixels {
+        self.doc_top.get()
+    }
+
+    pub fn editor(&self) -> Option<Entity<EditorState>> {
+        self.editor.clone()
+    }
+}
+
+/// A changed file is read once its time and size held still for one poll, so that one written
+/// in pieces is not shown half done. `read` is the stamp of what is shown.
+fn settled(waiting: &mut Option<Option<Stamp>>, read: Option<Stamp>, now: Option<Stamp>) -> bool {
+    if now == read {
+        *waiting = None;
+        return false;
+    }
+    waiting.replace(now) == Some(now)
 }
 
 /// Runs the Settings editor command, else the system's default application.
@@ -699,7 +796,7 @@ impl Render for FileView {
         self.sync_editor(window, cx);
         if self.focus_pending && !matches!(self.state, State::Loading) {
             self.focus_pending = false;
-            match (&self.editor, &self.preview) {
+            match (&self.editor, &self.doc) {
                 (Some(editor), None) => editor.update(cx, |s, cx| s.focus(window, cx)),
                 _ => window.focus(&self.focus, cx),
             }
@@ -712,7 +809,7 @@ impl Render for FileView {
                 .child(message.to_owned())
                 .into_any_element()
         };
-        let body = match (&self.state, &self.preview, &self.editor) {
+        let body = match (&self.state, &self.doc, &self.editor) {
             (State::Loading, ..) => note("Opening\u{2026}"),
             (State::Unreadable(why), ..) => note(why),
             (State::Text(_), Some(doc), _) => {
@@ -725,12 +822,17 @@ impl Render for FileView {
                     on_link: Some(self.link_handler(cx)),
                     editing: None,
                 };
-                div()
+                let body = div()
                     .id("file-preview-body")
                     .flex_1()
                     .min_h_0()
-                    .p(space::MD)
-                    .child(render_doc(doc, &mut r))
+                    .p(space::MD);
+                #[cfg(test)]
+                let body = body.child({
+                    let top = self.doc_top.clone();
+                    gpui::canvas(move |bounds, _, _| top.set(bounds.top()), |_, _, _, _| {})
+                });
+                body.child(render_doc(doc, &mut r))
                     .overflow_y_scrollbar()
                     .scroll_bounce(true)
                     .into_any_element()
@@ -785,6 +887,27 @@ mod tests {
         assert_eq!(language(Path::new("a/b.RS")), "rs");
         assert_eq!(language(Path::new("a/Makefile")), "makefile");
         assert!(is_markdown(Path::new("x.MD")) && !is_markdown(Path::new("x.rs")));
+    }
+
+    #[test]
+    fn a_change_is_read_once_the_file_holds_still() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.md");
+        let write = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            stamp_of(&path)
+        };
+        let read = write("a");
+        let mut waiting = None;
+        assert!(!settled(&mut waiting, read, read));
+        let first = write("ab");
+        assert!(!settled(&mut waiting, read, first));
+        let second = write("abc");
+        assert!(!settled(&mut waiting, read, second));
+        assert!(settled(&mut waiting, read, second));
+        // Deleting it waits the same.
+        assert!(!settled(&mut waiting, second, None));
+        assert!(settled(&mut waiting, second, None));
     }
 
     #[test]

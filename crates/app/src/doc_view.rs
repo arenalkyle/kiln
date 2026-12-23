@@ -300,7 +300,8 @@ impl DocView {
     fn open_as_file(&mut self, cx: &mut Context<Self>) {
         cx.emit(OpenPath {
             path: self.path.clone(),
-            line: None,
+            // A line shows the source, not the document formatted again.
+            line: Some(1),
             column: None,
         });
     }

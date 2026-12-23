@@ -1,14 +1,18 @@
 //! A file opened from a terminal of the real app: it takes its own pane and leaves the terminal.
 
-use gpui::{Entity, MouseUpEvent};
+use std::path::{Path, PathBuf};
+
+use gpui::{Entity, MouseUpEvent, ScrollDelta, ScrollEvent};
 use gpui::{Focusable, Modifiers, MouseButton, MouseDownEvent, PlatformInput, point, px};
+use gpui_component::input::Position;
 use kiln_core::layout::TabSpec;
+use kiln_core::md::Doc;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::sessions::area;
-use crate::file_view::Prompt;
+use crate::file_view::{FileView, Prompt};
 use crate::terminal_area::TerminalArea;
 
 /// A left click on the `x` at the right end of the header of the File tab `file`.
@@ -209,4 +213,142 @@ fn a_tab_brought_up_never_covers_a_terminal() {
     });
     h.settle();
     check(&mut h, file);
+}
+
+/// Opens `name` with `text` in a File tab and waits for it.
+fn open_text(h: &mut Harness, name: &str, text: &str) -> (PathBuf, Entity<FileView>) {
+    let path = h.neutral().join(name);
+    std::fs::write(&path, text).expect("a file");
+    let area = area(h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(&path, cx)))
+        .expect("a File tab");
+    h.settle();
+    let view = area
+        .read_with(&h.cx, |a, _| {
+            a.file_view(a.active_terminal(MAIN_WINDOW)?).cloned()
+        })
+        .expect("file view");
+    h.wait_for("the file", |h| {
+        view.read_with(&h.cx, |v, cx| v.text(cx).is_some())
+    });
+    (path, view)
+}
+
+/// Changes the file behind the tab's back and waits for the tab to hold `text`.
+fn rewrite(h: &mut Harness, view: &Entity<FileView>, path: &Path, text: &str) {
+    std::fs::write(path, text).expect("a file");
+    h.wait_for("the reload", |h| {
+        view.read_with(&h.cx, |v, cx| v.text(cx).as_deref() == Some(text))
+    });
+    h.settle();
+}
+
+fn lines(count: usize, word: &str) -> String {
+    (1..=count).map(|n| format!("{word} {n}\n\n")).collect()
+}
+
+#[test]
+fn a_formatted_file_reloads_without_a_jump() {
+    let mut h = Harness::new("file-formatted");
+    h.open_workspace();
+    let (path, view) = open_text(&mut h, "notes.md", &lines(60, "line"));
+    assert!(view.read_with(&h.cx, |v, _| v.formatted()));
+    let start = view.read_with(&h.cx, |v, _| v.doc_top());
+    let area = area(&mut h);
+    let pane = area.read_with(&h.cx, |a, _| {
+        let id = a.active_terminal(MAIN_WINDOW).expect("a tab");
+        let pane = a.layout().pane_of(id).expect("a pane");
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
+    });
+    h.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position: pane.center(),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))),
+                ..ScrollEvent::default()
+            }),
+            cx,
+        )
+    });
+    h.settle();
+    let scrolled = view.read_with(&h.cx, |v, _| v.doc_top());
+    assert!(scrolled < start, "not scrolled");
+
+    let focused = h.update(|window, cx| window.focused(cx));
+    let longer = lines(80, "line");
+    rewrite(&mut h, &view, &path, &longer);
+    view.read_with(&h.cx, |v, _| {
+        assert!(v.formatted());
+        assert_eq!(v.doc(), Some(&Doc::parse(&longer)));
+        assert_eq!(v.doc_top(), scrolled);
+    });
+    assert!(h.update(|window, cx| window.focused(cx)) == focused);
+
+    // Deleted, then back as it was: nothing is left to ask.
+    std::fs::remove_file(&path).expect("removed");
+    h.wait_for("the question", |h| {
+        view.read_with(&h.cx, |v, _| v.prompt()) == Some(Prompt::Missing)
+    });
+    std::fs::write(&path, &longer).expect("a file");
+    h.wait_for("no question", |h| {
+        view.read_with(&h.cx, |v, _| v.prompt()).is_none()
+    });
+    assert!(view.read_with(&h.cx, |v, _| v.formatted()));
+    h.finish();
+}
+
+#[test]
+fn a_raw_file_reloads_at_its_cursor_and_scroll() {
+    let mut h = Harness::new("file-raw");
+    h.open_workspace();
+    let (path, view) = open_text(&mut h, "notes.md", &lines(60, "line"));
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_formatted(false, cx)));
+    h.settle();
+    let editor = view.read_with(&h.cx, |v, _| v.editor()).expect("editor");
+    h.update(|window, cx| {
+        editor.update(cx, |s, cx| {
+            s.set_cursor_position(Position::new(40, 2), window, cx)
+        })
+    });
+    h.settle();
+    let at = |h: &Harness| editor.read_with(&h.cx, |s, _| (s.cursor_position(), s.scroll_offset()));
+    let before = at(&h);
+    assert!(before.1.y < px(0.0), "not scrolled");
+    h.focus_app();
+    let focused = h.update(|window, cx| window.focused(cx));
+
+    rewrite(&mut h, &view, &path, &lines(70, "word"));
+    assert_eq!(at(&h), before);
+    assert!(!view.read_with(&h.cx, |v, _| v.formatted()));
+    assert!(h.update(|window, cx| window.focused(cx)) == focused);
+
+    // Shorter than the cursor's line: the last line.
+    rewrite(&mut h, &view, &path, "one\ntwo\nthree");
+    assert_eq!(at(&h).0.line, 2);
+    h.finish();
+}
+
+#[test]
+fn edits_outlive_a_change_on_disk_and_a_line_opens_raw() {
+    let mut h = Harness::new("file-edits");
+    h.open_workspace();
+    let (path, view) = open_text(&mut h, "notes.md", "one\n");
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_text("mine\n", window, cx)));
+    h.settle();
+    std::fs::write(&path, "theirs, longer\n").expect("a file");
+    h.wait_for("the question", |h| {
+        view.read_with(&h.cx, |v, _| v.prompt()) == Some(Prompt::Changed)
+    });
+    view.read_with(&h.cx, |v, cx| {
+        assert_eq!(v.unsaved_text(cx).as_deref(), Some("mine\n"));
+        assert!(v.formatted());
+        assert_eq!(v.doc(), Some(&Doc::parse("mine\n")));
+    });
+    h.cx.update(|cx| view.update(cx, |v, cx| v.goto(1, 1, cx)));
+    h.settle();
+    view.read_with(&h.cx, |v, cx| {
+        assert!(!v.formatted() && v.doc().is_none());
+        assert_eq!(v.text(cx).as_deref(), Some("mine\n"));
+    });
+    h.finish();
 }
