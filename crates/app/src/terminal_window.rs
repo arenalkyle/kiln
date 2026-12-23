@@ -40,6 +40,7 @@ use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
 use crate::tokens::{radius, space, split_line, term, text};
+use crate::waiting::pane_mark;
 
 struct Drag {
     path: Vec<bool>,
@@ -644,6 +645,16 @@ impl TerminalWindow {
                 let line = place_line(self.area.read(cx).header(t), home.as_deref());
                 render_place_line(t, line, theme.muted_foreground)
             });
+        // A terminal in front says what its Session waits for, over the shade of an unfocused pane.
+        let waiting = place.is_some().then_some(active).flatten().and_then(|t| {
+            let w = self.area.read(cx).waiting_for(t)?;
+            let beside = if snap.panels.contains_key(&t) {
+                0.5
+            } else {
+                0.0
+            };
+            Some(pane_mark(w, theme.is_dark(), PLACE_LINE, beside))
+        });
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -681,6 +692,7 @@ impl TerminalWindow {
                     .children(preview),
             )
             .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
+            .children(waiting)
             .into_any_element()
     }
 }
