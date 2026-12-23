@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
-use std::sync::OnceLock;
 
 use serde_json::Value;
 
@@ -14,12 +13,6 @@ struct Graph {
 }
 
 impl Graph {
-    /// Parsed once per test process: `cargo metadata` is slow, and every test needs the same graph.
-    fn load() -> &'static Self {
-        static GRAPH: OnceLock<Graph> = OnceLock::new();
-        GRAPH.get_or_init(Self::read)
-    }
-
     fn read() -> Self {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let out = Command::new(cargo)
@@ -86,9 +79,17 @@ fn is_gpui(name: &str) -> bool {
     name.starts_with("gpui")
 }
 
+// One test: nextest runs each test in its own process, and `cargo metadata` is slow.
 #[test]
-fn core_has_no_gpui_and_no_sibling_crates() {
-    let g = Graph::load();
+fn dependency_direction() {
+    let g = Graph::read();
+    core_has_no_gpui_and_no_sibling_crates(&g);
+    cli_and_hook_have_no_gpui(&g);
+    binaries_depend_only_on_core_among_kiln_crates(&g);
+    hook_stays_small(&g);
+}
+
+fn core_has_no_gpui_and_no_sibling_crates(g: &Graph) {
     let all = g.closure("kiln-core");
     let bad: Vec<_> = all
         .iter()
@@ -97,18 +98,14 @@ fn core_has_no_gpui_and_no_sibling_crates() {
     assert!(bad.is_empty(), "kiln-core must not depend on {bad:?}");
 }
 
-#[test]
-fn cli_and_hook_have_no_gpui() {
-    let g = Graph::load();
+fn cli_and_hook_have_no_gpui(g: &Graph) {
     for pkg in ["kiln-cli", "kiln-hook"] {
         let bad: Vec<_> = g.closure(pkg).into_iter().filter(|n| is_gpui(n)).collect();
         assert!(bad.is_empty(), "{pkg} must not depend on {bad:?}");
     }
 }
 
-#[test]
-fn binaries_depend_only_on_core_among_kiln_crates() {
-    let g = Graph::load();
+fn binaries_depend_only_on_core_among_kiln_crates(g: &Graph) {
     for pkg in ["kiln-app", "kiln-cli", "kiln-hook"] {
         let kiln: BTreeSet<_> = g
             .direct(pkg)
@@ -123,9 +120,7 @@ fn binaries_depend_only_on_core_among_kiln_crates() {
     }
 }
 
-#[test]
-fn hook_stays_small() {
-    let g = Graph::load();
+fn hook_stays_small(g: &Graph) {
     let heavy = [
         "clap",
         "tokio",

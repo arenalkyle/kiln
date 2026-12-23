@@ -6,6 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A newer push to a branch makes the older run pointless. Runs on main finish: they save the caches.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
@@ -22,7 +27,18 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows'
@@ -76,7 +92,18 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows'
@@ -154,7 +181,18 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
     steps:
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows'
