@@ -14,10 +14,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::image_view::{MarkdownImage, card_image};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Point, Render, SharedString, StyledImage, Subscription, Window, actions, div, img,
-    prelude::*, px,
+    Pixels, Point, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -702,18 +702,17 @@ fn render_evidence<V: 'static>(
     out = out.child(links);
     if let Some(image) = &e.image {
         let muted = theme.muted_foreground;
-        out = out.child(
-            img(PathBuf::from(image))
-                .w(image_width())
-                .max_w_full()
-                .with_fallback(move || {
-                    div()
-                        .text_size(text::CAPTION)
-                        .text_color(muted)
-                        .child("Image not available")
-                        .into_any_element()
-                }),
-        );
+        let missing = div()
+            .text_size(text::CAPTION)
+            .text_color(muted)
+            .child("Image not available");
+        out = out.child(match card_image(image) {
+            Some(path) => div().w(image_width()).max_w_full().child(MarkdownImage {
+                path,
+                link: missing.into_any_element(),
+            }),
+            None => missing,
+        });
     }
     out
 }

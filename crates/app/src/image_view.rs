@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use data_url::DataUrl;
 use gpui::{
     AnyElement, App, Bounds, Corners, Global, IntoElement, Pixels, RenderImage, RenderOnce,
     SvgRenderer, Window, canvas, div, fill, img, point, prelude::*, px, size,
@@ -90,8 +91,58 @@ fn broken(why: impl std::fmt::Display) -> String {
     format!("This image could not be read: {why}")
 }
 
+/// Whether `path` is on a server or a device, not on a local drive.
+fn is_remote(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(p))
+            if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
+}
+
+/// `path` with its links resolved one by one, so that none is followed to a server or a device.
+fn followable(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_path_buf();
+    'links: for _ in 0..8 {
+        let mut at = PathBuf::new();
+        let mut parts = path.components();
+        while let Some(part) = parts.next() {
+            at.push(part);
+            if !matches!(part, Component::Normal(_))
+                || !std::fs::symlink_metadata(&at).ok()?.is_symlink()
+            {
+                continue;
+            }
+            let target = std::fs::read_link(&at).ok()?;
+            if is_remote(&target) {
+                return None;
+            }
+            at.pop();
+            path = at.join(target).join(parts.as_path());
+            continue 'links;
+        }
+        return Some(at);
+    }
+    None
+}
+
+fn guarded_stamp(path: &Path) -> Option<Stamp> {
+    followable(path).and_then(|p| stamp_of(&p))
+}
+
+/// The file a card's evidence names, when it may be shown: cards are written by agents, so only
+/// a full path on a local drive, reached without a link to a server.
+pub fn card_image(path: &str) -> Option<PathBuf> {
+    let path = Path::new(path);
+    if !path.has_root() || is_remote(path) {
+        return None;
+    }
+    followable(path)
+}
+
 /// Reads and decodes the picture at `path`. Blocks: call it off the UI thread.
 pub fn load(path: &Path, svg: &SvgRenderer) -> Result<Picture, String> {
+    let path = &followable(path).ok_or_else(|| broken("no such local file"))?;
     let meta = std::fs::metadata(path).map_err(broken)?;
     if !meta.is_file() {
         return Err(broken("not a file"));
@@ -174,8 +225,20 @@ pub fn decode(bytes: &[u8], svg: bool, renderer: &SvgRenderer) -> Result<Picture
 }
 
 /// Refuses an SVG that names another file: the renderer would read it, and a `\\server\share`
-/// name goes to the network. Returns the size the SVG declares.
+/// name goes to the network. Pictures inside it are held to [`MAX_PIXELS`] together. Returns the
+/// size the SVG declares.
 fn check_svg(bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
+    check_nested_svg(bytes, 0, &mut 0)
+}
+
+fn check_nested_svg(
+    bytes: &[u8],
+    depth: u8,
+    pixels: &mut u64,
+) -> Result<Option<(u32, u32)>, String> {
+    if depth > 3 {
+        return Err(broken("too many SVGs inside one another"));
+    }
     if bytes.starts_with(&[0x1f, 0x8b]) {
         return Err(broken("compressed SVG is not shown"));
     }
@@ -186,17 +249,23 @@ fn check_svg(bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
         ..Default::default()
     };
     let doc = roxmltree::Document::parse_with_options(text, options).map_err(broken)?;
-    let outside = doc
+    let hrefs = doc
         .descendants()
         .filter(|n| matches!(n.tag_name().name(), "image" | "feImage"))
         .flat_map(|n| n.attributes())
-        .filter(|a| a.name() == "href")
-        .any(|a| {
-            let v = a.value().trim();
-            !(v.starts_with('#') || v.starts_with("data:"))
-        });
-    if outside {
-        return Err("This SVG is not shown: it links to another file.".into());
+        .filter(|a| a.name() == "href");
+    for href in hrefs {
+        if href.value().starts_with('#') {
+            continue;
+        }
+        // Told apart as the renderer does it: anything else is a file name to it.
+        let Ok(url) = DataUrl::process(href.value()) else {
+            return Err("This SVG is not shown: it links to another file.".into());
+        };
+        let (data, _) = url
+            .decode_to_vec()
+            .map_err(|_| broken("a picture inside it is damaged"))?;
+        check_embedded(&data, depth, pixels)?;
     }
     let root = doc.root_element();
     let view: Vec<f64> = root
@@ -213,6 +282,31 @@ fn check_svg(bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
             .map(|v| v.round() as u32)
     };
     Ok(side("width", 2).zip(side("height", 3)))
+}
+
+/// Checks a picture inside an SVG, which the renderer decodes with no limit of its own.
+fn check_embedded(data: &[u8], depth: u8, pixels: &mut u64) -> Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    match image::guess_format(data) {
+        Ok(
+            kind @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::WebP),
+        ) => {
+            let (w, h) = ImageReader::with_format(Cursor::new(data), kind)
+                .into_dimensions()
+                .map_err(broken)?;
+            *pixels = pixels.saturating_add(u64::from(w) * u64::from(h));
+            if *pixels > MAX_PIXELS {
+                return Err(
+                    "This image is too large to show (the pictures inside it pass 100 megapixels)."
+                        .into(),
+                );
+            }
+            Ok(())
+        }
+        _ => check_nested_svg(data, depth + 1, pixels).map(|_| ()),
+    }
 }
 
 /// An SVG length in pixels; `None` for a relative one.
@@ -268,7 +362,12 @@ pub fn local_image(url: &str, dir: &Path) -> Option<PathBuf> {
     }
     let root = dir
         .ancestors()
-        .find(|a| a.join(".git").exists() || a.join(".kiln").exists())
+        .find(|a| {
+            // Not `exists`, which follows a link.
+            [".git", ".kiln"]
+                .iter()
+                .any(|n| std::fs::symlink_metadata(a.join(n)).is_ok())
+        })
         .unwrap_or(dir);
     let mut parts: Vec<_> = dir.strip_prefix(root).ok()?.iter().collect();
     for part in url.split(['/', '\\']) {
@@ -357,12 +456,14 @@ struct Cache {
 
 impl Global for Cache {}
 
+fn data_bytes(picture: &Picture) -> usize {
+    let s = picture.data.size(0);
+    (s.width.0.max(0) as usize) * (s.height.0.max(0) as usize) * 4
+}
+
 fn pixel_bytes(entry: &Entry) -> usize {
     match &entry.picture {
-        Some(Ok(p)) => {
-            let s = p.data.size(0);
-            (s.width.0.max(0) as usize) * (s.height.0.max(0) as usize) * 4
-        }
+        Some(Ok(p)) => data_bytes(p),
         _ => 0,
     }
 }
@@ -381,27 +482,36 @@ fn fetch(path: PathBuf, cx: &mut App) {
                 .default_global::<Cache>()
                 .entries
                 .get_mut(&path)
-                .and_then(|e| e.picture.replace(loaded));
+                .and_then(|e| e.picture.take());
             if let Some(Ok(old)) = old {
                 cx.drop_image(old.data, None);
             }
-            trim(cx);
+            let loaded = loaded.and_then(|p| {
+                if trim(data_bytes(&p), cx) {
+                    Ok(p)
+                } else {
+                    Err("Too many images are on screen.".into())
+                }
+            });
+            if let Some(e) = cx.default_global::<Cache>().entries.get_mut(&path) {
+                e.picture = Some(loaded);
+            }
             cx.refresh_windows();
         });
     })
     .detach();
 }
 
-/// Drops the pictures not drawn lately while the cache is over its size.
-fn trim(cx: &mut App) {
+/// Drops pictures not drawn lately until `need` more bytes fit; false when they do not.
+fn trim(need: usize, cx: &mut App) -> bool {
     let cache = cx.default_global::<Cache>();
     let mut total: usize = cache.entries.values().map(pixel_bytes).sum();
     let mut dropped = Vec::new();
-    while total > CACHE_BYTES {
+    while total + need > CACHE_BYTES {
         let oldest = cache
             .entries
             .iter()
-            .filter(|(_, e)| e.used.elapsed() > POLL * 4)
+            .filter(|(_, e)| pixel_bytes(e) > 0 && e.used.elapsed() > POLL * 4)
             .min_by_key(|(_, e)| e.used)
             .map(|(path, _)| path.clone());
         let Some(entry) = oldest.and_then(|p| cache.entries.remove(&p)) else {
@@ -415,6 +525,7 @@ fn trim(cx: &mut App) {
     for data in dropped {
         cx.drop_image(data, None);
     }
+    total + need <= CACHE_BYTES
 }
 
 /// Watches the files of the cached pictures: a changed one is read again, as text is (30.2).
@@ -435,7 +546,7 @@ fn poll(cx: &mut App) {
                     paths
                         .into_iter()
                         .map(|p| {
-                            let stamp = stamp_of(&p);
+                            let stamp = guarded_stamp(&p);
                             (p, stamp)
                         })
                         .collect::<Vec<_>>()
@@ -473,7 +584,7 @@ fn cached(path: &Path, cx: &mut App) -> Option<Picture> {
         Some(picture) => picture?.ok(),
         None => {
             let entry = Entry {
-                stamp: stamp_of(path),
+                stamp: guarded_stamp(path),
                 waiting: None,
                 picture: None,
                 used: Instant::now(),
@@ -606,6 +717,71 @@ mod tests {
         }
         let fine = svg("<a href=\"https://x.test\"><image href=\"data:image/png;base64,\"/></a>");
         assert_eq!(check_svg(fine.as_bytes()), Ok(Some((4, 4))));
+    }
+
+    #[test]
+    fn pictures_inside_an_svg_are_checked() {
+        let svg = |href: &str| {
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">\
+                 <image href=\"{href}\"/></svg>"
+            )
+        };
+        let data = |mime: &str, bytes: &[u8]| {
+            let body: String = bytes.iter().map(|b| format!("%{b:02x}")).collect();
+            format!("data:{mime},{body}")
+        };
+        let small = data("image/png", &encoded(ImageFormat::Png, 2, 2));
+        assert!(check_svg(svg(&small).as_bytes()).is_ok());
+        let mut gif = encoded(ImageFormat::Gif, 1, 1);
+        gif[6..10].copy_from_slice(&[0x30, 0x75, 0x30, 0x75]);
+        let why = check_svg(svg(&data("image/gif", &gif)).as_bytes()).unwrap_err();
+        assert!(why.contains("100 megapixels"), "{why}");
+        let inner = svg(r"\\host.invalid\s\a.png");
+        let nested = svg(&data("image/svg+xml", inner.as_bytes()));
+        assert!(check_svg(nested.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_card_image_is_a_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap().join("shot.png");
+        std::fs::write(&path, "x").unwrap();
+        assert_eq!(card_image(&path.to_string_lossy()), Some(path));
+        for bad in [
+            "",
+            "shot.png",
+            "file:///shot.png",
+            "https://host.invalid/a.png",
+        ] {
+            assert_eq!(card_image(bad), None, "{bad}");
+        }
+        #[cfg(windows)]
+        for bad in [
+            r"\\host.invalid\share\a.svg",
+            "//host.invalid/share/a.svg",
+            r"\\?\UNC\host.invalid\share\a.svg",
+            r"\\.\pipe\a.png",
+            r"C:a.png",
+        ] {
+            assert_eq!(card_image(bad), None, "{bad}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_links_are_resolved_and_loops_are_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir(root.join("a")).unwrap();
+        std::fs::write(root.join("a/x.png"), "x").unwrap();
+        std::os::unix::fs::symlink("a", root.join("l")).unwrap();
+        std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+        assert_eq!(
+            followable(&root.join("l/x.png")),
+            Some(root.join("a/x.png"))
+        );
+        assert_eq!(followable(&root.join("loop")), None);
     }
 
     #[test]

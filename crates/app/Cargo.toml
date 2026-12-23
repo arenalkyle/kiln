@@ -29,6 +29,9 @@ flume = "0.12"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 # Finds the files an SVG names before GPUI renders it (41.1); already in the tree for usvg.
 roxmltree = "0.21"
+# Reads the `data:` pictures inside an SVG as usvg does (41.1), to check them; already in the
+# tree for usvg.
+data-url = "0.3"
 # The webview exists only in the HTML helper process (same binary, ADR-0003, ADR-0004).
 wry = "0.58"
 tao = "0.38"
