@@ -42,6 +42,7 @@ mod restore;
 mod scroll;
 mod sessions;
 mod shots;
+mod split_diff;
 mod status_bar;
 mod todo;
 mod waiting;

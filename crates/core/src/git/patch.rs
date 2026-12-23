@@ -251,6 +251,100 @@ pub fn rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<Row> {
     out
 }
 
+/// A side of the two column view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// One painted row of the two column view. Headers and gaps go across both columns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitRow {
+    Hunk {
+        hunk: usize,
+    },
+    Gap {
+        hunk: usize,
+        line: usize,
+        hidden: usize,
+    },
+    /// Lines of hunk `hunk`; an empty side has none.
+    Pair {
+        hunk: usize,
+        left: Option<usize>,
+        right: Option<usize>,
+    },
+}
+
+/// [`rows`] in two columns: removed lines left, added ones right, a run of removals paired with
+/// the additions after it by position, unchanged lines on both sides. A "no newline" marker stays
+/// on the side of the line before it.
+pub fn split_rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<SplitRow> {
+    fn flush(out: &mut Vec<SplitRow>, hunk: usize, left: &mut Vec<usize>, right: &mut Vec<usize>) {
+        out.extend((0..left.len().max(right.len())).map(|i| SplitRow::Pair {
+            hunk,
+            left: left.get(i).copied(),
+            right: right.get(i).copied(),
+        }));
+        left.clear();
+        right.clear();
+    }
+    let mut out = Vec::new();
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    let mut current = 0;
+    for row in rows(patch, expanded) {
+        let Row::Line { hunk, line } = row else {
+            flush(&mut out, current, &mut left, &mut right);
+            out.push(match row {
+                Row::Gap { hunk, line, hidden } => SplitRow::Gap { hunk, line, hidden },
+                Row::Hunk { hunk } | Row::Line { hunk, .. } => SplitRow::Hunk { hunk },
+            });
+            continue;
+        };
+        current = hunk;
+        let lines = &patch.hunks[hunk].lines;
+        let before = |i: usize| i.checked_sub(1).map(|i| lines[i].kind);
+        let (kind, marker) = match lines[line].kind {
+            LineKind::NoNewline => (before(line).unwrap_or(LineKind::Context), true),
+            kind => (kind, false),
+        };
+        match kind {
+            LineKind::Removed => {
+                // A removal after additions starts the next block.
+                if !marker && !right.is_empty() {
+                    flush(&mut out, hunk, &mut left, &mut right);
+                }
+                left.push(line);
+            }
+            LineKind::Added => right.push(line),
+            LineKind::Context | LineKind::NoNewline => {
+                flush(&mut out, hunk, &mut left, &mut right);
+                out.push(SplitRow::Pair {
+                    hunk,
+                    left: Some(line),
+                    right: Some(line),
+                });
+            }
+        }
+    }
+    flush(&mut out, current, &mut left, &mut right);
+    out
+}
+
+/// The line of the new file to open for line `line` of hunk `hunk`: its own, or for a removed
+/// line the one that now stands in its place.
+pub fn open_line(patch: &FilePatch, hunk: usize, line: usize) -> u32 {
+    let Some(h) = patch.hunks.get(hunk) else {
+        return 1;
+    };
+    let next = h.lines.iter().skip(line).find_map(|l| l.new_no);
+    let previous = || h.lines.iter().take(line).rev().find_map(|l| l.new_no);
+    next.or_else(|| previous().map(|n| n + 1))
+        .unwrap_or(h.new_start)
+        .max(1)
+}
+
 /// The width in characters needed for the line numbers of `patch`.
 pub fn number_width(patch: &FilePatch) -> usize {
     let max = patch
@@ -466,6 +560,153 @@ mod tests {
             line: 5,
             hidden: 4
         }));
+    }
+
+    fn texts(p: &FilePatch) -> Vec<(Option<&str>, Option<&str>)> {
+        split_rows(p, &HashSet::new())
+            .into_iter()
+            .filter_map(|r| match r {
+                SplitRow::Pair { hunk, left, right } => {
+                    let t = |i: Option<usize>| i.map(|i| p.hunks[hunk].lines[i].text.as_str());
+                    Some((t(left), t(right)))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hunks(body: &str) -> FilePatch {
+        parse(&format!("diff --git a/f b/f\n--- a/f\n+++ b/f\n{body}"))
+    }
+
+    #[test]
+    fn replacements_pair_by_position_and_the_rest_is_empty() {
+        let p = hunks("@@ -1,4 +1,3 @@\n k\n-a\n-b\n-c\n+A\n+B\n");
+        assert_eq!(
+            texts(&p),
+            [
+                (Some("k"), Some("k")),
+                (Some("a"), Some("A")),
+                (Some("b"), Some("B")),
+                (Some("c"), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn additions_and_removals_alone_keep_their_side() {
+        let add = hunks("@@ -1 +1,3 @@\n k\n+x\n+y\n");
+        assert_eq!(texts(&add)[1..], [(None, Some("x")), (None, Some("y"))]);
+        let del = hunks("@@ -1,3 +1 @@\n-x\n-y\n k\n");
+        assert_eq!(texts(&del)[..2], [(Some("x"), None), (Some("y"), None)]);
+        let apart = hunks("@@ -1,2 +1,2 @@\n+x\n k\n-y\n");
+        assert_eq!(
+            texts(&apart),
+            [(None, Some("x")), (Some("k"), Some("k")), (Some("y"), None)]
+        );
+    }
+
+    #[test]
+    fn several_hunks_get_their_own_headers_and_no_pair_crosses_them() {
+        let p = hunks("@@ -1 +0,0 @@\n-a\n@@ -9,0 +9 @@\n+b\n");
+        assert_eq!(
+            split_rows(&p, &HashSet::new()),
+            [
+                SplitRow::Hunk { hunk: 0 },
+                SplitRow::Pair {
+                    hunk: 0,
+                    left: Some(0),
+                    right: None
+                },
+                SplitRow::Hunk { hunk: 1 },
+                SplitRow::Pair {
+                    hunk: 1,
+                    left: None,
+                    right: Some(0)
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_newline_stays_under_its_line() {
+        let p = hunks(
+            "@@ -1 +1 @@\n-a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n",
+        );
+        let marker = Some("\u{20}No newline at end of file");
+        let got = texts(&p);
+        assert_eq!(got[0], (Some("a"), Some("b")));
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[1], (marker, marker));
+        let added = hunks("@@ -1 +1 @@\n-a\n+b\n\\ No newline at end of file\n");
+        assert_eq!(texts(&added)[1].0, None);
+    }
+
+    #[test]
+    fn new_and_deleted_files_have_one_empty_column() {
+        let new = hunks("@@ -0,0 +1,2 @@\n+a\n+b\n");
+        assert_eq!(texts(&new), [(None, Some("a")), (None, Some("b"))]);
+        let gone = hunks("@@ -1,2 +0,0 @@\n-a\n-b\n");
+        assert_eq!(texts(&gone), [(Some("a"), None), (Some("b"), None)]);
+    }
+
+    #[test]
+    fn both_views_hold_the_same_lines_and_gaps() {
+        let mut body = String::from("@@ -1,25 +1,26 @@\n");
+        for i in 0..10 {
+            body.push_str(&format!(" c{i}\n"));
+        }
+        body.push_str("-a\n+A\n+B\n\\ No newline at end of file\n-z\n+Z\n");
+        for i in 0..10 {
+            body.push_str(&format!(" d{i}\n"));
+        }
+        let p = hunks(&body);
+        for open in [HashSet::new(), HashSet::from([(0, 0)])] {
+            let one = rows(&p, &open);
+            let two = split_rows(&p, &open);
+            let mut lines: Vec<(usize, usize)> = one
+                .iter()
+                .filter_map(|r| match *r {
+                    Row::Line { hunk, line } => Some((hunk, line)),
+                    _ => None,
+                })
+                .collect();
+            let mut both: Vec<(usize, usize)> = two
+                .iter()
+                .flat_map(|r| match *r {
+                    SplitRow::Pair { hunk, left, right } => [left, right]
+                        .into_iter()
+                        .flatten()
+                        .map(|line| (hunk, line))
+                        .collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            both.sort_unstable();
+            both.dedup();
+            lines.sort_unstable();
+            assert_eq!(both, lines);
+            let across = one
+                .iter()
+                .filter(|r| !matches!(r, Row::Line { .. }))
+                .count();
+            let split_across = two
+                .iter()
+                .filter(|r| !matches!(r, SplitRow::Pair { .. }))
+                .count();
+            assert_eq!(across, split_across);
+        }
+    }
+
+    #[test]
+    fn opening_a_removed_line_gives_the_line_in_its_place() {
+        let p = hunks("@@ -4,3 +4,2 @@\n k\n-a\n m\n");
+        assert_eq!(open_line(&p, 0, 0), 4);
+        assert_eq!(open_line(&p, 0, 1), 5);
+        let tail = hunks("@@ -4,2 +4 @@\n k\n-a\n");
+        assert_eq!(open_line(&tail, 0, 1), 5);
+        let gone = hunks("@@ -1 +0,0 @@\n-a\n");
+        assert_eq!(open_line(&gone, 0, 0), 1);
     }
 
     #[test]
