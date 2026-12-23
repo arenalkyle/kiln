@@ -184,8 +184,8 @@ pub struct TimelineView {
     error: Option<String>,
     known: HashSet<String>,
     limit: usize,
-    /// The edits line last pressed, with its files as they were then.
-    grown: Option<(String, Vec<String>)>,
+    /// The edits line last pressed.
+    grown: Option<String>,
     grown_open: bool,
     hovered: bool,
     /// The header was on screen at the last paint: the list is not scrolled into.
@@ -219,7 +219,12 @@ impl TimelineView {
             return;
         }
         self.open = open;
-        self.known.clear();
+        // Closing keeps the lines, for the collapse; opening reads afresh.
+        if open {
+            self.known.clear();
+            self.data = None;
+            self.error = None;
+        }
         self.task = open.then(|| self.reading_loop(cx));
         cx.notify();
     }
@@ -239,11 +244,26 @@ impl TimelineView {
             .collect()
     }
 
+    /// The open section has read and found no line to show (tests).
+    #[cfg(test)]
+    pub fn says_nothing_yet(&self) -> bool {
+        self.data.is_some() && self.lines().is_empty()
+    }
+
     fn reading_loop(&self, cx: &mut Context<Self>) -> Task<()> {
         let (ws, dirs, ticket) = (self.ws.clone(), self.dirs.clone(), self.ticket.clone());
         cx.spawn(async move |this, cx| {
             let mut reader = Reader::default();
             loop {
+                // Nothing is read for a sidebar that is collapsed.
+                match this.update(cx, |this, cx| this.area.read(cx).sidebar_hidden()) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        cx.background_executor().timer(EVERY).await;
+                        continue;
+                    }
+                    Err(_) => break,
+                }
                 let (ws, dirs, ticket) = (ws.clone(), dirs.clone(), ticket.clone());
                 let (back, got) = cx
                     .background_executor()
@@ -276,10 +296,10 @@ impl TimelineView {
 
     /// Where a line leads, but for edits, which grow.
     fn follow(&mut self, entry: &TimelineEntry, cx: &mut Context<Self>) {
-        if let TimelineKind::Edits { files } = &entry.kind {
-            let same = self.grown.as_ref().is_some_and(|(id, _)| *id == entry.id);
+        if let TimelineKind::Edits { .. } = &entry.kind {
+            let same = self.grown.as_ref() == Some(&entry.id);
             self.grown_open = !(same && self.grown_open);
-            self.grown = Some((entry.id.clone(), files.clone()));
+            self.grown = Some(entry.id.clone());
             cx.notify();
             return;
         }
@@ -298,7 +318,9 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let number = self.area.read(cx).session_terminal(&entry.session);
+        let area = self.area.read(cx);
+        let living = area.living_terminal(&entry.session).flatten();
+        let number = living.and_then(|_| area.session_terminal(&entry.session));
         let (name, number) = match number {
             Some((n, _)) => (format!("Session {n}"), format!("#{n}")),
             None => {
@@ -347,8 +369,9 @@ impl TimelineView {
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.follow(&followed, cx);
             }));
-        let Some((_, files)) = self.grown.as_ref().filter(|(id, _)| *id == entry.id) else {
-            return button.into_any_element();
+        let files = match &entry.kind {
+            TimelineKind::Edits { files } if self.grown.as_ref() == Some(&entry.id) => files,
+            _ => return button.into_any_element(),
         };
         let root = self
             .data

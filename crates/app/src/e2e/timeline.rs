@@ -11,6 +11,7 @@ use crate::cards_model::PanelTarget;
 
 const A: &str = "0000aaaaaaaa00000001";
 const B: &str = "0000bbbbbbbb00000002";
+const C: &str = "0000cccccccc00000003";
 const DAY: i64 = 86_400;
 /// 2027-01-15, 08:00 UTC.
 const START: i64 = 1_800_000_000;
@@ -117,8 +118,36 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
     });
     h.screenshot_pending("ticket-timeline");
 
+    // Closed and opened again, it reads afresh instead of showing an empty list.
+    h.cx.update(|cx| timeline.update(cx, |t, cx| t.set_open(false, cx)));
+    timeline.read_with(&h.cx, |t, _| {
+        assert_eq!(t.lines(), story, "kept to collapse")
+    });
+    h.cx.update(|cx| {
+        timeline.update(cx, |t, cx| {
+            t.set_open(true, cx);
+            assert!(!t.says_nothing_yet());
+        });
+    });
+    h.wait_for("the story again", |h| {
+        timeline.read_with(&h.cx, |t, _| t.lines() == story)
+    });
+
+    // Nothing is read while the sidebar is collapsed.
+    let view = h.view.clone();
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_sidebar_collapsed(true, cx)));
+    // Past the read that was already waiting.
+    h.cx.advance_clock(std::time::Duration::from_secs(5));
+    h.settle();
+
     // A line that comes in later is read while the section stays open.
     prompt(B, 2 * DAY + 50, "One more");
+    for _ in 0..3 {
+        h.cx.advance_clock(std::time::Duration::from_secs(5));
+        h.settle();
+    }
+    timeline.read_with(&h.cx, |t, _| assert_eq!(t.lines(), story));
+    h.cx.update(|cx| view.update(cx, |v, cx| v.set_sidebar_collapsed(false, cx)));
     h.wait_for("the new line", |h| {
         h.cx.advance_clock(std::time::Duration::from_secs(5));
         timeline.read_with(&h.cx, |t, _| {
@@ -141,6 +170,34 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
     h.wait_for("the Session card", |h| {
         panel.read_with(&h.cx, |p, cx| {
             p.showing(PanelTarget::Sessions, cx) && p.live().read(cx).opened(cx) == Some(id.clone())
+        })
+    });
+    // An ended Session whose terminal is still open (a newer one may be in it) leads to its
+    // card too.
+    let shell = h.fake_shell(&repo, &["ready"]);
+    let own = KilnEvent::SessionStarted {
+        binding: Binding::Ticket("kiln-99".into()),
+        workspace: workspace_key_of(&ws),
+        cwd: cwd.clone(),
+        agent: "claude".into(),
+        branch: None,
+        pid: Some(std::process::id()),
+        resumed_from: None,
+    };
+    log(C, kiln_line(C, at(3 * DAY), &own));
+    let attached = KilnEvent::TerminalAttached { terminal: shell.0 };
+    log(C, kiln_line(C, at(3 * DAY + 1), &attached));
+    log(C, kiln_line(C, at(3 * DAY + 2), &ended));
+    h.wait_for("the ended Session in the index", |h| {
+        h.cx.advance_clock(std::time::Duration::from_secs(5));
+        area.read_with(&h.cx, |a, _| {
+            a.session_terminal(C).is_some() && a.living_terminal(C) == Some(None)
+        })
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.show_session(C, cx)));
+    h.wait_for("the ended Session's card", |h| {
+        panel.read_with(&h.cx, |p, cx| {
+            p.live().read(cx).opened(cx).as_deref() == Some(C)
         })
     });
     h.finish();

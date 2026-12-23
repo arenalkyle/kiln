@@ -169,7 +169,7 @@ impl Harness {
     }
 
     /// A tab whose "shell" prints `lines` and then waits, in `cwd`.
-    fn fake_shell(&mut self, cwd: &Path, lines: &[&str]) -> TerminalId {
+    pub(super) fn fake_shell(&mut self, cwd: &Path, lines: &[&str]) -> TerminalId {
         let (program, args) = if cfg!(windows) {
             // `echo.` is an empty line; a bare `>` would redirect.
             let echo: String = lines

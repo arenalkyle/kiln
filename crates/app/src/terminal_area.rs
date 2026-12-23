@@ -1256,6 +1256,11 @@ impl TerminalArea {
         )
     }
 
+    /// The Ticket sidebar is collapsed.
+    pub fn sidebar_hidden(&self) -> bool {
+        self.sidebar_hidden
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.cards
     }
@@ -1408,8 +1413,9 @@ impl TerminalArea {
 
     /// Where a Session's line leads: its terminal while it has one here, else its card.
     pub fn show_session(&mut self, session: &str, cx: &mut Context<Self>) {
-        match self.session_terminal(session) {
-            Some((_, terminal)) => self.show_numbered(MAIN_WINDOW, terminal, cx),
+        // Not `session_terminal`: an ended Session's terminal may host a newer one.
+        match self.living_terminal(session).flatten() {
+            Some(terminal) => self.show_numbered(MAIN_WINDOW, terminal, cx),
             None => {
                 self.ask_session(session);
                 cx.emit(AreaEvent::ShowSessionCard(session.to_owned()));
