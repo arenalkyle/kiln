@@ -548,7 +548,7 @@ impl Ticker {
     }
 }
 
-fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
+pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
     let color = match level(p) {
         Level::Normal => theme.success,
         Level::Warning => theme.warning,

@@ -13,10 +13,13 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
+use kiln_core::clock::Clock;
 use kiln_core::terminal::{AgentPhase, TerminalId};
+use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::cards_panel::CardsPanel;
+use crate::live_card::{vitals_line, vitals_of};
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
@@ -193,6 +196,8 @@ struct Entry {
     mark: Mark,
     label: SharedString,
     tip: SharedString,
+    /// The Session's clock and context, for the tooltip's second line.
+    vitals: (Option<Clock>, Option<u32>),
     /// `Some(open)` while the Session's browser has a page.
     browser: Option<bool>,
     /// The Session's unseen warnings.
@@ -493,6 +498,13 @@ impl SessionBar {
                         .then(|| area.browser_panel(terminal).is_some()),
                     warnings,
                     waiting,
+                    vitals: match mark {
+                        Mark::Terminal(Launch::Claude) => area
+                            .session_in(terminal)
+                            .map(|s| vitals_of(area, s))
+                            .unwrap_or_default(),
+                        _ => (None, None),
+                    },
                     card: match mark {
                         Mark::Terminal(Launch::Claude) => {
                             area.session_in(terminal).map(|s| s.id.clone())
@@ -536,6 +548,7 @@ impl SessionBar {
             mark,
             label,
             tip,
+            vitals,
             browser,
             warnings,
             card,
@@ -621,7 +634,15 @@ impl SessionBar {
             .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            // Worded when it shows, so the time is current.
+            .tooltip(move |window, cx| {
+                let (clock, context) = vitals;
+                let tip = match vitals_line(clock, context, OffsetDateTime::now_utc()) {
+                    Some(line) => format!("{tip}\n{line}").into(),
+                    None => tip.clone(),
+                };
+                Tooltip::new(tip).build(window, cx)
+            })
             // Onto a pane to split or move, or out of the window.
             .on_drag(drag, DragTab::ghost)
             // The click must not move the focus to the bar.
