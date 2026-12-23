@@ -248,11 +248,15 @@ impl Render for ActivityFeed {
                 )
         };
         let rows: Vec<_> = entries.iter().map(row).collect();
+        let terminal = self.area.read(cx).active_terminal(self.window);
         let pins: Vec<_> = pinned
             .into_iter()
-            .enumerate()
-            .map(|(ix, (id, words))| {
+            .map(|(id, words)| {
                 let area = self.area.clone();
+                let session = current.clone().unwrap_or_default();
+                // By warning, so a row's state never passes to the one that moves up.
+                let row_id = SharedString::from(format!("warning-{id}"));
+                let seen_id = SharedString::from(format!("warning-seen-{id}"));
                 let words = SharedString::from(words);
                 let full = words.clone();
                 div()
@@ -263,7 +267,7 @@ impl Render for ActivityFeed {
                     .child(div().flex_none().child(triangle()))
                     .child(
                         div()
-                            .id(("warning", ix))
+                            .id(row_id)
                             .flex_1()
                             .min_w_0()
                             .line_clamp(3)
@@ -273,14 +277,22 @@ impl Render for ActivityFeed {
                             .child(words),
                     )
                     .child(
-                        Button::new(("warning-seen", ix))
+                        Button::new(seen_id)
                             .small()
                             .h(HIT_TARGET)
                             .label("Seen")
                             .on_click(move |_, _, cx| {
                                 // Not also a click on the card, which opens it.
                                 cx.stop_propagation();
-                                area.update(cx, |a, acx| a.mark_warning_seen(&id, acx));
+                                area.update(cx, |a, acx| {
+                                    a.mark_warning_seen(&id, acx);
+                                    // The last button is gone: typing goes to the terminal.
+                                    if let Some(t) = terminal
+                                        && a.unseen_warnings(&session).is_empty()
+                                    {
+                                        a.activate(t, acx);
+                                    }
+                                });
                             }),
                     )
             })

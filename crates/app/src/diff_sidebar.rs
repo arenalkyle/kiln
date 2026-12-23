@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, IntoElement, Render, SharedString,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px, uniform_list,
+    UniformListScrollHandle, Window, actions, div, prelude::*, px, relative, uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable};
@@ -774,7 +774,9 @@ impl DiffSidebar {
                     )
                     .children(also.map(|words| {
                         div()
-                            .flex_none()
+                            .min_w_0()
+                            .max_w(relative(0.4))
+                            .truncate()
                             .text_size(text::CAPTION)
                             .text_color(muted)
                             .child(words)
