@@ -416,6 +416,13 @@ impl TerminalView {
         self.metrics.get().origin.x
     }
 
+    /// The top of the grid and the height of a row, as of the last frame.
+    #[cfg(test)]
+    pub fn rows_at(&self) -> (Pixels, f32) {
+        let m = self.metrics.get();
+        (m.origin.y, m.cell_h)
+    }
+
     pub fn selection_text(&self) -> Option<String> {
         self.handle.with_model(|t| t.selection_text())
     }

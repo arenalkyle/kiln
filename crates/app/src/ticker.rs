@@ -27,7 +27,7 @@ use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::motion::{pulse, rubber_band, settle};
 use crate::status_bar_model::{self, Level, Segment, fit, level};
 use crate::terminal_area::{TerminalArea, doc_target};
-use crate::terminal_header::{Header, short_folder};
+use crate::terminal_header::Header;
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
@@ -52,11 +52,9 @@ struct Drag {
     start_offset: f32,
 }
 
-/// The focused terminal's parts at the left of the bar, in display order.
+/// The focused terminal's buttons at the left of the bar, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
-    Folder,
-    Branch,
     Ticket,
     Link,
     DocSource,
@@ -73,8 +71,6 @@ impl Place {
             Self::Ticket => 96,
             Self::DocSource => 95,
             Self::Link => 94,
-            Self::Folder => 70,
-            Self::Branch => 55,
         }
     }
 }
@@ -335,7 +331,7 @@ impl Ticker {
     }
 }
 
-/// The text of a part of the focused terminal's place, `None` when it is not there.
+/// The text of one of the focused terminal's buttons, `None` when it is not there.
 fn place_label(place: Place, f: &Focused) -> Option<String> {
     let header = &f.header;
     let bound = f
@@ -343,11 +339,6 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
         .as_ref()
         .filter(|(_, binding, _)| doc_target(binding).is_some());
     match place {
-        Place::Folder => header
-            .folder
-            .as_deref()
-            .map(|f| short_folder(f, std::env::home_dir().as_deref())),
-        Place::Branch => header.branch.as_ref().map(|b| format!("\u{2387} {b}")),
         Place::Ticket => bound.map(|(.., name)| name.clone()),
         Place::Link => bound.and_then(|(_, binding, _)| match binding {
             Binding::External { url, .. } if crate::markdown::safe_url(url) => {
@@ -368,7 +359,7 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
     }
 }
 
-/// Longest a folder, branch or Ticket name may get.
+/// Longest a Ticket name may get.
 const PLACE_MAX: f32 = 220.0;
 
 fn text_width(text: &str) -> f32 {
@@ -379,25 +370,10 @@ fn text_width(text: &str) -> f32 {
 }
 
 impl Ticker {
-    /// A folder or branch as text, the rest as buttons with the actions of the former
-    /// per-terminal header.
-    fn render_place(
-        &self,
-        place: Place,
-        label: String,
-        f: &Focused,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// A button with an action of the focused terminal's Session. The folder and branch are on
+    /// the line above the terminal.
+    fn render_place(&self, place: Place, label: String, f: &Focused) -> AnyElement {
         let id = f.id.0;
-        if matches!(place, Place::Folder | Place::Branch) {
-            return div()
-                .max_w(px(PLACE_MAX))
-                .truncate()
-                .text_size(text::SMALL)
-                .text_color(cx.theme().muted_foreground)
-                .child(label)
-                .into_any_element();
-        }
         let key = SharedString::from(format!("status-{place:?}-{id}"));
         let button = Button::new(key).xsmall().h(HIT_TARGET).max_w(px(PLACE_MAX));
         let button = if place == Place::Doc {
@@ -443,7 +419,7 @@ impl Ticker {
                             a.set_notice(format!("Working Doc: {e}"), acx);
                         }
                     }
-                    Place::Folder | Place::Branch | Place::Link => {}
+                    Place::Link => {}
                 });
             })
             .into_any_element()
@@ -567,28 +543,16 @@ impl Render for Ticker {
 
         // What fits beside the chips, from the width the bar had when last painted.
         let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
-            [
-                Place::Folder,
-                Place::Branch,
-                Place::Ticket,
-                Place::Link,
-                Place::DocSource,
-                Place::Doc,
-            ]
-            .into_iter()
-            .filter_map(|p| Some((p, place_label(p, f)?)))
-            .collect()
+            [Place::Ticket, Place::Link, Place::DocSource, Place::Doc]
+                .into_iter()
+                .filter_map(|p| Some((p, place_label(p, f)?)))
+                .collect()
         });
         let gap = space::SM.as_f32();
         let widths: Vec<(u8, f32)> = places
             .iter()
             .map(|(p, text)| {
-                let padding = if matches!(p, Place::Folder | Place::Branch) {
-                    0.0
-                } else {
-                    2.0 * gap
-                };
-                let width = (text_width(text) + padding).min(PLACE_MAX);
+                let width = (text_width(text) + 2.0 * gap).min(PLACE_MAX);
                 (p.priority(), width + gap)
             })
             .chain(segments.iter().map(|s| {
@@ -618,7 +582,7 @@ impl Render for Ticker {
                 .into_iter()
                 .zip(place_shown)
                 .filter(|(_, shown)| **shown)
-                .map(|((place, label), _)| self.render_place(place, label, f, cx))
+                .map(|((place, label), _)| self.render_place(place, label, f))
                 .collect(),
             None => Vec::new(),
         };

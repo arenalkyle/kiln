@@ -1,5 +1,8 @@
-//! The status bar with a Claude Session and the usage Claude Code reports for it.
+//! The status bar with a Claude Session and the usage Claude Code reports for it, and the folder
+//! line above each terminal.
 
+use gpui::px;
+use kiln_core::layout::Axis;
 use kiln_core::settings::Settings;
 use kiln_core::terminal::AgentPhase;
 use kiln_core::time::OffsetDateTime;
@@ -8,6 +11,8 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::Harness;
 use super::sessions::{active, area, fake_claude, hook_beside_this_test};
 use crate::session_bar::Launch;
+use crate::terminal_header::{PLACE_LINE, place_line};
+use crate::tokens::space;
 
 #[test]
 fn usage_of_the_focused_claude_session_is_in_the_bar() {
@@ -75,5 +80,68 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
         assert!(shown.iter().any(|t| t == want), "{want} in {shown:?}");
     }
     h.screenshot_pending("status-bar");
+    h.finish();
+}
+
+#[test]
+fn each_pane_shows_its_folder_above_the_terminal() {
+    let mut h = Harness::new("place-line");
+    h.open_workspace();
+    let area = area(&mut h);
+    let dirs = [h.root.join("alpha-folder"), h.root.join("beta-folder")]
+        .map(|d| std::path::absolute(d).expect("absolute"));
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).expect("folder");
+    }
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    let first = active(&mut h, &area);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
+    h.wait_for("the second terminal", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.active_terminal(MAIN_WINDOW) != Some(first.0)
+        })
+    });
+    let second = active(&mut h, &area);
+    for ((_, t), dir) in [&first, &second].into_iter().zip(&dirs) {
+        t.write(format!("cd \"{}\"\r", dir.display()).as_bytes());
+    }
+    let folder =
+        |h: &Harness, id| area.read_with(&h.cx, |a, _| place_line(a.header(id), None).folder);
+    h.wait_for("both folders", |h| {
+        [(first.0, "alpha-folder"), (second.0, "beta-folder")]
+            .into_iter()
+            .all(|(id, name)| folder(h, id).is_some_and(|f| f.ends_with(name)))
+    });
+    h.settle();
+
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
+    let bar = ticker.read_with(&h.cx, |t, cx| t.segments(cx));
+    assert!(
+        bar.iter().all(|s| !s.text.contains("-folder")),
+        "no folder in the status bar: {bar:?}"
+    );
+
+    // The line takes its height off the top of the grid and off its rows. The pane bounds are
+    // those inside its border.
+    for (id, terminal) in [&first, &second] {
+        let (pane, view) = area.read_with(&h.cx, |a, _| {
+            let pane = a.layout().pane_of(*id).expect("pane");
+            let bounds = a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)];
+            (bounds, a.terminal_view(*id).expect("view"))
+        });
+        let (top, cell) = view.read_with(&h.cx, |v, _| v.rows_at());
+        let above = PLACE_LINE + space::SM.as_f32();
+        assert_eq!(top, pane.top() + px(above));
+        let height = pane.size.height.as_f32() - above - space::SM.as_f32();
+        // A display-sized count of rows.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let rows = (height / cell) as usize;
+        assert_eq!(terminal.with_model(|m| m.size().lines), rows);
+    }
     h.finish();
 }
