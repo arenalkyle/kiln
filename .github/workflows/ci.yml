@@ -208,6 +208,8 @@ jobs:
           name: e2e-${{ runner.os }}
           path: target/e2e/out
           if-no-files-found: ignore
+          # The repo is public and a screenshot can show a runner's user, host and paths.
+          retention-days: 7
 
       # nextest does not run doctests.
       - name: doctests
