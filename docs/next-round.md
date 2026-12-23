@@ -13,8 +13,9 @@ _Written 2026-12-22. Planned work, not started. Nothing here is built. Add to it
 | 21.1 Proof of checks | Yes. Status bar shows what was tested, plus a log of the runs. |
 | 21.2 Warnings | Yes. Destructive commands at the top of the activity section and on cards; collision warnings too. |
 | 22.1 Live Session card | Yes. Always updating, small button to open it at any time. |
-| No comments in code | Yes, for the user's applications. The card carries the explanation instead. |
-| 22.2 Restore Sessions after a restart | Yes. |
+| No comments in code | Yes, set per repository, not for all of Kiln. Turn it on for the Kiln repository. The card carries the explanation instead. |
+| 22.2 Restore Sessions after a restart | Yes, with a "Restore last Sessions" button. Nothing comes back by itself. |
+| Sound for destructive commands | No. |
 
 Dropped: comments on diff lines, a "since you last reviewed" queue, a separate needs-you inbox (cards, sounds and the blinking alert cover it).
 
@@ -47,22 +48,34 @@ The user's words: "showing on the little taskbar thing basically what was tested
 - One card per Session. It updates while the Session works, and stays after it ends.
 - Shows: what changed and why, the latest checks (21.1), warnings (21.2), and the exact command Claude is asking permission for.
 - A small button opens it at any time (Session bar entry, status bar, or both).
+- **No extra tokens.** The card never asks a model for anything while the Session works. It is built from what Claude has already written and Kiln already receives:
+  - What was asked: the user's last prompt (`UserPromptSubmit` hook).
+  - Why: the short text Claude writes between tool calls, read from the Session's transcript. Kiln already reads that file for usage and results (`crates/core/src/usage.rs`, `result.rs`).
+  - Doing now: the current tool call; shell commands carry Claude's own one-line `description`.
+  - Plan: Claude's own task list, when it keeps one (from its tool calls).
+  - What changed: files and line counts from Kiln's git snapshots.
+  - Checks and warnings: 21.1 and 21.2.
+  - At the end: Claude's final message (`last_assistant_message` of the `Stop` hook), which replaces the running text.
+  - Limits: the "why" is only as good as what Claude writes as it goes, and the transcript format is not a contract, so a missing part is left out. Text is shown as Claude wrote it, shortened, never reworded.
+  - The existing `claude -p` summary (`summary_command`) does use tokens. It must not run for the live card.
 - It grows out of the existing card panel; do not add a second kind of panel.
-- **No comments in code**: a Setting makes the Primer tell agents not to write code comments and to explain on the card instead. Existing comments are not removed. Doc comments, licence headers and lines a tool needs (`// SAFETY:`, `#[allow]` reasons, lint directives) need a rule.
+- **No comments in code**: a switch per repository, off by default and on for the Kiln repository. It makes the Primer tell agents not to write code comments and to explain on the card instead. Existing comments are not removed. Doc comments, licence headers and lines a tool needs (`// SAFETY:`, `#[allow]` reasons, lint directives) need a rule.
+  - Decide where the switch is stored (a file in the repository travels with it; Kiln's settings keep it private to this PC). A new file format needs an ADR.
+  - A Session can touch several repositories: the rule follows the repository of the file being edited, so the Primer must name which repositories it covers.
+  - The instruction adds a line or two to the Primer, the only token cost of this item.
 
 ### 22.2 Restore Sessions after a restart
 
-- Reopen terminals in their folders and layout, and resume Claude conversations with `claude --resume`.
+- A "Restore last Sessions" button, offered on launch when there is something to restore. Nothing is restored without a click.
+- It reopens terminals in their folders and layout, and resumes Claude conversations with `claude --resume`.
 - Needs an ADR first: [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) removed layout restore, because a restored shell looks like the old work and is not. The new ADR must answer that.
 - Kiln already records each Claude session ID, folder, number and Ticket.
 - Work in flight when Kiln closed is still lost. Resuming a large conversation after its prompt cache expired re-reads all of it, which costs usage: show that before resuming.
 
 ## Open questions for the user
 
-1. Restore: bring everything back automatically, or offer "Restore last Sessions" on launch? Suggested: offer it, because resuming can cost usage.
-2. No comments: on for every Workspace by default, or switched on per Workspace? Do doc comments count?
-3. Who writes the "why" on the live card: the agent as it works (uses tokens), or only Kiln's own facts until the Session ends?
-4. Should a destructive command also play the permission sound?
+1. No comments: do doc comments (the ones that generate documentation, `///` in Rust) count as comments? Suggested: keep them on public items only.
+2. Kiln's own code already has many comments. The rule covers new code; should a clean-up of the existing ones be its own task?
 
 ## Not decided, worth considering
 
