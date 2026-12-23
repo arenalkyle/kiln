@@ -86,5 +86,19 @@ Each phase splits into two sub-phases (N.1, N.2), each about half a context, one
 - **19.1** One card panel grown from the chip, Catch-up inside it, empty features hidden.
 - **19.2** Usage via statusline with cost fallback; activity feed.
 
+## Phase 20: Feedback round 2 (user, 2026-12-22)
+- **20.1** Terminal and layout: Shift+Enter newline, normal copy/paste/editing keys, scrollbar in Claude Sessions, icon-only Claude and Shell buttons side by side, Session bar as the only tab list, one status bar with usage, cache countdown, folder and branch.
+- **20.2** Todo list (`todo.md`), title-bar button look, 50-minute idle alert (red blink, notification, sound), permission sound. Then README and artifact with the real look; Progress and Overhaul tabs removed from the artifact.
+
+## Phase 21: Know what happened (user, 2026-12-22)
+- **21.1** Proof of checks: detect test, build and lint runs in a Session; the status bar shows the latest result with its scope, e.g. `745/745 pass (kiln/tests/*)`, and marks it out of date once files change after it; opens a log of the runs. Counts only as the tool printed them, never guessed.
+- **21.2** Warnings: destructive commands pinned at the top of the activity section and shown on cards; collision warnings when two Sessions edit the same files or one runs destructive git in a checkout another uses.
+
+## Phase 22: Live Session card and restore (user, 2026-12-22)
+- **22.1** One card per Session that updates while it works (what changed and why, checks, warnings), opened at any time by a small button. It replaces explanations in code: a Setting tells agents, through the Primer, not to write code comments and to explain on the card instead. Existing comments are left alone.
+- **22.2** Restore Sessions after a restart: reopen terminals in their folders and layout and resume Claude conversations (`claude --resume`). Reverses part of 14.1 and 15.2, so it needs an ADR.
+
+Decided against for now: comments on diff lines, a "since you last reviewed" queue, a separate needs-you inbox (cards and alerts cover it), mobile app, plugin marketplace, worktree management, auto-approval.
+
 ## Later
 Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

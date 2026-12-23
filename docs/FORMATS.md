@@ -20,6 +20,13 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
+| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long blinks in the Session bar, with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `sounds` | boolean | `true` | Kiln's own sounds. The three keys below count only while it is on. A desktop notification for an event Kiln plays a sound for is silent. |
+| `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
+| `sound_idle` | boolean | `true` | With the idle alert. |
+| `sound_finished` | boolean | `false` | When Claude finishes a turn. |
+
+On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
 
 ## Workspace layout
 
@@ -581,7 +588,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ## Statusline snapshots
 
-`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
+`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}`, `cost.total_cost_usd` and, for the idle notification's text, `prompt_cache.{warm,expires_at}` (`expires_at` in unix seconds; ignored when past or more than 65 minutes ahead). Files older than 7 days are deleted.
 
 Hook handlers on Windows use exec form (`command` is the bare path, `args` is `[]`; Claude Code 2.1.139 or newer), so no shell reads the path; on macOS and Linux `command` is the quoted path, run by `sh`. `statusLine` has no `args` field, so it is a shell string: unquoted when the path needs none, else `'<path>' statusline` for Git Bash and `sh`, or `& '<path>' statusline` when Windows has no Git Bash (PowerShell).
 

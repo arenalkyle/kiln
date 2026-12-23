@@ -14,6 +14,7 @@ use super::Harness;
 use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_kind};
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
+use crate::sound::{Player, Sound, Speaker};
 use crate::terminal_area::TerminalArea;
 
 #[derive(Default)]
@@ -39,10 +40,26 @@ impl Fake {
 const PERMISSION: &str = "Claude needs your permission.";
 const FINISHED: &str = "Claude finished its turn.";
 
+#[derive(Default)]
+struct Chimes(Mutex<Vec<Sound>>);
+
+impl Player for Chimes {
+    fn play(&self, sound: Sound) {
+        self.0.lock().expect("sounds").push(sound);
+    }
+}
+
+impl Chimes {
+    fn played(&self) -> Vec<Sound> {
+        self.0.lock().expect("sounds").clone()
+    }
+}
+
 struct Setup {
     h: Harness,
     area: Entity<TerminalArea>,
     fake: Arc<Fake>,
+    chimes: Arc<Chimes>,
 }
 
 fn setup(name: &str) -> Setup {
@@ -50,9 +67,19 @@ fn setup(name: &str) -> Setup {
     h.open_workspace();
     let fake = Arc::new(Fake::default());
     let desktop = Desktop(fake.clone());
-    h.cx.update(|cx| cx.set_global(desktop));
+    let chimes = Arc::new(Chimes::default());
+    let speaker = Speaker(chimes.clone());
+    h.cx.update(|cx| {
+        cx.set_global(desktop);
+        cx.set_global(speaker);
+    });
     let area = area(&mut h);
-    Setup { h, area, fake }
+    Setup {
+        h,
+        area,
+        fake,
+        chimes,
+    }
 }
 
 impl Setup {
@@ -178,6 +205,91 @@ fn the_settings_switches_silence_notifications() {
     assert_eq!(s.fake.bodies(), [PERMISSION]);
     let stored = Settings::load_from(&s.h.dirs).expect("settings");
     assert!(!stored.notifications && stored.notify_when_finished);
+}
+
+#[test]
+fn a_permission_prompt_sounds_even_in_front_of_the_user() {
+    let mut s = setup("notify-sound");
+    let (_, t) = s.new_tab();
+    s.set_active(true);
+    let working = report("state=working");
+    let blocked = report("state=blocked:kind=permission");
+    let done = report("state=done");
+
+    s.print(&t, &[&working, &blocked, &blocked]);
+    assert_eq!(s.chimes.played(), [Sound::Permission]);
+    assert_eq!(s.fake.bodies(), [] as [&str; 0]);
+    // The finished chime is off by default.
+    s.print(&t, &[&working, &done]);
+    assert_eq!(s.chimes.played(), [Sound::Permission]);
+
+    // Out of sight: the notification leaves the sound to Kiln.
+    s.set_active(false);
+    s.print(&t, &[&working, &blocked]);
+    assert_eq!(s.chimes.played(), [Sound::Permission, Sound::Permission]);
+    assert!(s.fake.shown.lock().expect("notices")[0].silent);
+}
+
+#[test]
+fn a_claude_left_idle_alerts_once_until_a_new_message() {
+    let mut s = setup("notify-idle");
+    let fake = fake_claude(&s.h);
+    let (shell, _) = s.new_tab();
+    let (id, t) = s.new_tab();
+    let path = fake.display();
+    t.write(
+        if cfg!(windows) {
+            format!("& '{path}'\r")
+        } else {
+            format!("'{path}'\r")
+        }
+        .as_bytes(),
+    );
+    let area = s.area.clone();
+    wait_kind(&mut s.h, &area, id, Launch::Claude);
+    // In front of the user all the same.
+    s.set_active(true);
+    let check = |s: &mut Setup, minutes: i64| {
+        let now = kiln_core::time::OffsetDateTime::now_utc()
+            + kiln_core::time::Duration::minutes(minutes);
+        let area = s.area.clone();
+        s.h.cx.update(|cx| {
+            area.update(cx, |a, cx| {
+                a.check_idle(now, cx);
+                (a.idle_alerting(id), a.idle_alerting(shell))
+            })
+        })
+    };
+
+    assert_eq!(check(&mut s, 0), (false, false));
+    assert_eq!(check(&mut s, 49), (false, false));
+    assert_eq!(check(&mut s, 51), (true, false), "never the shell");
+    assert_eq!(check(&mut s, 120), (true, false));
+    s.h.settle();
+    assert_eq!(s.fake.bodies(), ["Idle for 50 minutes."]);
+    assert_eq!(s.chimes.played(), [Sound::Idle]);
+
+    // A message, typed now.
+    t.write_user(b"x");
+    assert_eq!(check(&mut s, 0), (false, false));
+    assert_eq!(check(&mut s, 51), (true, false));
+    assert_eq!(s.chimes.played(), [Sound::Idle, Sound::Idle]);
+
+    // 0 in Settings turns the alert off.
+    let view = s.h.view.clone();
+    s.h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    let settings =
+        s.h.view
+            .read_with(&s.h.cx, |v, _| v.settings_view().cloned())
+            .expect("settings view");
+    s.h.update(|window, cx| {
+        settings.update(cx, |v, cx| {
+            v.set_idle_minutes("0", window, cx);
+            v.save(cx);
+        });
+    });
+    s.h.settle();
+    assert_eq!(check(&mut s, 500), (false, false));
 }
 
 #[test]

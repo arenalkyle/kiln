@@ -26,6 +26,7 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 ## Terminals
 
 - A terminal is marked as **Claude** (spark, accent colour, round number) or **shell** (prompt, grey, square number) in the Session bar, its tab and its header, by what runs in it now. The marks crossfade.
+- A Claude Session left without a message (the idle alert) has a red ring and left edge on its Session bar entry, blinking about once a second; with reduced motion it is steady.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
 
 ## Title bar

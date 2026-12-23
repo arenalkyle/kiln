@@ -371,6 +371,12 @@ impl SessionBar {
             }))
             .child(kind_icon(terminal, "bar-kind", kind, &theme))
             .child(number.to_string())
+            .children(crate::idle_alert::overlay(
+                self.area.read(cx),
+                terminal,
+                kind,
+                &theme,
+            ))
             .children(pulse("bar-pulse-number", count, theme.foreground))
             .into_any_element()
     }
