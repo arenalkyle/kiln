@@ -20,7 +20,7 @@ The repository is public, and a pull request can rewrite the workflows, so `runs
 2. **A gate on each runner** (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, outside the repository). A job runs only if the owner started it and started this attempt, and, for a pull request, wrote it on a branch of this repository. Approving or re-running someone else's run does not get it through. A refused job's runner process is killed, because a failed hook alone still lets `if: always()` steps run.
 3. **A separate Windows account** (`kiln-ci`, not an administrator), denied access to `C:\Development`. It cannot change its gate or runner environment.
 
-On Linux the runners run as the account that ran the setup script, so there the gate is the only barrier.
+On Linux the runners run as `kiln-ci` too, without sudo. The gate and each runner's `.env` belong to root. A job can still alter the runner's own program files, which `kiln-ci` must own for self-updates. Network and SSH hardening of the machine is not part of the setup script.
 
 Third-party actions are pinned to commit hashes. To update one, change the hash and the version comment together.
 
