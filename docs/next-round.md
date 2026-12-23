@@ -16,6 +16,8 @@ _Written 2026-12-22. Planned work, not started. Nothing here is built. Add to it
 | No comments in code | Yes, set per repository, not for all of Kiln. Turn it on for the Kiln repository. The card carries the explanation instead. |
 | 22.2 Restore Sessions after a restart | Yes, with a "Restore last Sessions" button. Nothing comes back by itself. |
 | Sound for destructive commands | No. |
+| Doc comments (`///`, `//!`) | They stay. The rule is about ordinary comments. |
+| Existing comments in Kiln's code | Clean them out, as its own task (22.3). |
 
 Dropped: comments on diff lines, a "since you last reviewed" queue, a separate needs-you inbox (cards, sounds and the blinking alert cover it).
 
@@ -59,7 +61,7 @@ The user's words: "showing on the little taskbar thing basically what was tested
   - Limits: the "why" is only as good as what Claude writes as it goes, and the transcript format is not a contract, so a missing part is left out. Text is shown as Claude wrote it, shortened, never reworded.
   - The existing `claude -p` summary (`summary_command`) does use tokens. It must not run for the live card.
 - It grows out of the existing card panel; do not add a second kind of panel.
-- **No comments in code**: a switch per repository, off by default and on for the Kiln repository. It makes the Primer tell agents not to write code comments and to explain on the card instead. Existing comments are not removed. Doc comments, licence headers and lines a tool needs (`// SAFETY:`, `#[allow]` reasons, lint directives) need a rule.
+- **No comments in code**: a switch per repository, off by default and on for the Kiln repository. It makes the Primer tell agents not to write code comments and to explain on the card instead. Turning it on removes nothing by itself. Doc comments stay. Licence headers and lines a tool needs (`// SAFETY:`, `#[allow]` reasons, lint directives) need a rule.
   - Decide where the switch is stored (a file in the repository travels with it; Kiln's settings keep it private to this PC). A new file format needs an ADR.
   - A Session can touch several repositories: the rule follows the repository of the file being edited, so the Primer must name which repositories it covers.
   - The instruction adds a line or two to the Primer, the only token cost of this item.
@@ -72,10 +74,14 @@ The user's words: "showing on the little taskbar thing basically what was tested
 - Kiln already records each Claude session ID, folder, number and Ticket.
 - Work in flight when Kiln closed is still lost. Resuming a large conversation after its prompt cache expired re-reads all of it, which costs usage: show that before resuming.
 
-## Open questions for the user
+### 22.3 Clean the comments out of Kiln's code
 
-1. No comments: do doc comments (the ones that generate documentation, `///` in Rust) count as comments? Suggested: keep them on public items only.
-2. Kiln's own code already has many comments. The rule covers new code; should a clean-up of the existing ones be its own task?
+- Its own task and its own commits, with no behaviour change mixed in. Do it when no other branch is open: it touches nearly every file and would conflict with all of them.
+- Remove ordinary `//` and `/* */` comments in `crates/`. Keep doc comments, `// SAFETY:` notes, reasons on `#[allow]`, licence headers and anything a tool reads.
+- Before removing a comment that records a reason someone could undo by mistake (an OS bug, a race, a format quirk), move the reason to a test name, a doc comment, an ADR or `docs/`. Do not lose it.
+- Leave `vendor/` and `spike/` alone.
+- One crate per commit; build, tests, clippy and fmt after each.
+- Update the project `CLAUDE.md` so agents working on Kiln follow the rule from then on.
 
 ## Not decided, worth considering
 
