@@ -49,27 +49,27 @@ fn todo_list_by_keyboard_and_from_outside() {
     h.press("enter");
     assert_eq!(
         open_items(&mut h, &panel),
-        named(&[("two", Band::High), ("one", Band::Normal)])
+        named(&[("two", Band::High), ("one", Band::Medium)])
     );
     let text = fs::read_to_string(&file).expect("todo.md");
     assert!(text.contains("## High\n\n- [ ] two\n"), "{text}");
 
-    // Into the list: the first item moves down a place and into Normal.
+    // Into the list: the first item moves down a place and into Medium.
     h.press("escape");
     h.press("down");
     h.press("alt-down");
     assert_eq!(
         open_items(&mut h, &panel),
-        named(&[("two", Band::Normal), ("one", Band::Normal)])
+        named(&[("two", Band::Medium), ("one", Band::Medium)])
     );
     h.press("alt-down");
     assert_eq!(
         open_items(&mut h, &panel),
-        named(&[("one", Band::Normal), ("two", Band::Normal)])
+        named(&[("one", Band::Medium), ("two", Band::Medium)])
     );
 
     h.press("space");
-    assert_eq!(open_items(&mut h, &panel), named(&[("one", Band::Normal)]));
+    assert_eq!(open_items(&mut h, &panel), named(&[("one", Band::Medium)]));
     h.press("down");
     h.press("delete");
     assert!(open_items(&mut h, &panel).is_empty());
@@ -78,7 +78,7 @@ fn todo_list_by_keyboard_and_from_outside() {
     } else {
         "ctrl-z"
     });
-    assert_eq!(open_items(&mut h, &panel), named(&[("one", Band::Normal)]));
+    assert_eq!(open_items(&mut h, &panel), named(&[("one", Band::Medium)]));
 
     // Another program adds a line; the panel picks it up and keeps it through its own writes.
     let text = fs::read_to_string(&file).expect("todo.md");

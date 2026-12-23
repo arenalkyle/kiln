@@ -62,18 +62,18 @@ fn parsing_reads_the_four_sections_and_keeps_every_byte() {
         names(&d.open()),
         [
             ("a", Band::High),
-            ("b", Band::Normal),
-            ("c", Band::Normal),
+            ("b", Band::Medium),
+            ("c", Band::Medium),
             ("d", Band::Low)
         ]
     );
-    assert_eq!(names(&d.done()), [("e", Band::Normal)]);
+    assert_eq!(names(&d.done()), [("e", Band::Medium)]);
 }
 
 #[test]
-fn items_above_the_first_heading_are_normal_and_fences_are_not_read() {
+fn items_above_the_first_heading_are_medium_and_fences_are_not_read() {
     let d = TodoDoc::parse("- [ ] loose\n```\n- [ ] code\n```\n- not a task\n- [ ] \n");
-    assert_eq!(names(&d.items()), [("loose", Band::Normal)]);
+    assert_eq!(names(&d.items()), [("loose", Band::Medium)]);
 }
 
 #[test]
@@ -83,12 +83,12 @@ fn adding_to_an_empty_list_writes_the_whole_layout() {
         &mut d,
         Op::Add {
             text: "  first\nline ".into(),
-            band: Band::Normal,
+            band: Band::Medium,
         },
     );
     assert_eq!(
         d.text(),
-        "# Todo\n\n## High\n\n## Normal\n\n- [ ] first line\n\n## Low\n\n## Done\n"
+        "# Todo\n\n## High\n\n## Medium\n\n- [ ] first line\n\n## Low\n\n## Done\n"
     );
     run(
         &mut d,
@@ -97,7 +97,7 @@ fn adding_to_an_empty_list_writes_the_whole_layout() {
             band: Band::High,
         },
     );
-    assert!(d.text().contains("## High\n\n- [ ] urgent\n\n## Normal"));
+    assert!(d.text().contains("## High\n\n- [ ] urgent\n\n## Medium"));
     let item = key(&d, "urgent");
     run(&mut d, Op::SetDone { item, done: true });
     assert!(
@@ -137,7 +137,7 @@ fn a_missing_section_is_made_in_its_place() {
 }
 
 #[test]
-fn ticking_moves_to_done_with_its_notes_and_unticking_returns_to_normal() {
+fn ticking_moves_to_done_with_its_notes_and_unticking_returns_to_medium() {
     let mut d = doc();
     let a = key(&d, "a");
     let done = run(
@@ -172,7 +172,7 @@ fn moving_changes_the_priority_with_the_place() {
         &mut d,
         Op::Move {
             item,
-            band: Band::Normal,
+            band: Band::Medium,
             before,
         },
     );
@@ -180,9 +180,9 @@ fn moving_changes_the_priority_with_the_place() {
         names(&d.open()),
         [
             ("a", Band::High),
-            ("d", Band::Normal),
-            ("b", Band::Normal),
-            ("c", Band::Normal)
+            ("d", Band::Medium),
+            ("b", Band::Medium),
+            ("c", Band::Medium)
         ]
     );
     let item = key(&d, "a");
@@ -211,9 +211,9 @@ fn stepping_walks_through_every_place_and_back() {
     assert_eq!(
         seen,
         [
-            (0, Band::Normal),
-            (1, Band::Normal),
-            (2, Band::Normal),
+            (0, Band::Medium),
+            (1, Band::Medium),
+            (2, Band::Medium),
             (2, Band::Low),
             (3, Band::Low),
             (3, Band::Low),
@@ -259,7 +259,7 @@ fn equal_texts_are_told_apart() {
         &mut d,
         Op::Move {
             item: second,
-            band: Band::Normal,
+            band: Band::Medium,
             before: Some(first),
         },
     );
@@ -282,6 +282,50 @@ fn a_numbered_move_lands_on_that_number() {
     assert!(doc().move_to_number(0, 1).is_err());
 }
 
+#[test]
+fn normal_is_read_as_medium_and_never_rewritten() {
+    assert_eq!(Band::from_name("Normal"), Some(Band::Medium));
+    assert_eq!(Band::from_name(" medium "), Some(Band::Medium));
+    assert_eq!(Band::from_name("LOW"), Some(Band::Low));
+    assert_eq!(Band::from_name("done"), None);
+
+    let text = "# Todo\n\n## High\n\n## Normal\n\n- [ ] one\n- [ ] two\n\n## Low\n\n## Done\n";
+    let mut d = TodoDoc::parse(text);
+    run(
+        &mut d,
+        Op::Add {
+            text: "three".into(),
+            band: Band::Medium,
+        },
+    );
+    assert_eq!(
+        d.text(),
+        text.replace("- [ ] two\n", "- [ ] two\n- [ ] three\n")
+    );
+}
+
+#[test]
+fn both_headings_are_medium_in_file_order() {
+    let d = TodoDoc::parse("## Medium\n\n- [ ] a\n\n## Normal\n\n- [ ] b\n\n## Low\n");
+    assert_eq!(
+        names(&d.items()),
+        [("a", Band::Medium), ("b", Band::Medium),]
+    );
+    let mut d = d;
+    run(
+        &mut d,
+        Op::Add {
+            text: "c".into(),
+            band: Band::Medium,
+        },
+    );
+    assert!(
+        d.text().contains("## Medium\n\n- [ ] a\n- [ ] c\n"),
+        "{}",
+        d.text()
+    );
+}
+
 fn workspace(dir: &tempfile::TempDir) -> Workspace {
     Workspace::init(dir.path(), "KLN").unwrap()
 }
@@ -293,7 +337,7 @@ fn a_change_keeps_line_endings_and_what_another_program_wrote() {
     assert_eq!(load(&ws).unwrap(), TodoDoc::default());
     let add = |text: &str| Op::Add {
         text: text.into(),
-        band: Band::Normal,
+        band: Band::Medium,
     };
     let (mine, _) = change(&ws, &add("one")).unwrap();
     // Another program rewrites the file with CRLF and a line of its own.

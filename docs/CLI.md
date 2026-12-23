@@ -50,10 +50,10 @@ The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"
 | Command | Effect |
 | --- | --- |
 | `todo [--json]` | Lists the open items: number, priority, text. `--json`: `{"open":[{"n":1,"text":"...","priority":"high","done":false}],"done":[{"n":null,...}]}`. |
-| `todo add "<text>" [--high\|--low] [--json]` | Adds an item at the end of Normal, High or Low. |
+| `todo add "<text>" [--high\|--low] [--json]` | Adds an item at the end of Medium, High or Low. |
 | `todo done <n> [--json]` | Ticks item `n` off (moves it under `## Done`). |
 | `todo move <n> --to <m> [--json]` | Item `n` becomes number `m` and takes the priority of the item that has that number now. |
-| `todo move <n> --high\|--normal\|--low [--json]` | Moves item `n` to the end of that priority. |
+| `todo move <n> --high\|--medium\|--low [--json]` | Moves item `n` to the end of that priority. |
 
 Every change prints the list as it is afterwards.
 

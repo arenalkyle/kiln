@@ -101,20 +101,17 @@ fn stamp(path: &Path) -> Stamp {
     Some((meta.modified().ok()?, meta.len()))
 }
 
-/// The priority a quick-add line asks for with `!high` or `!low`, and the text without it.
+/// The priority a quick-add line asks for with `!high`, `!medium`, `!normal` or `!low`, and the text without it.
 pub fn parse_quick_add(line: &str) -> (Band, String) {
-    let mut band = Band::Normal;
+    let mut band = Band::Medium;
     let words: Vec<&str> = line
         .split_whitespace()
-        .filter(|w| {
-            let named = Band::ALL.into_iter().find(|b| {
-                w.strip_prefix('!')
-                    .is_some_and(|n| n.eq_ignore_ascii_case(b.title()))
-            });
-            if let Some(b) = named {
+        .filter(|w| match w.strip_prefix('!').and_then(Band::from_name) {
+            Some(b) => {
                 band = b;
+                false
             }
-            named.is_none()
+            None => true,
         })
         .collect();
     (band, words.join(" "))
@@ -425,7 +422,7 @@ impl TodoPanel {
     fn make_ticket(&mut self, item: &Item, cx: &mut Context<Self>) {
         let priority = match item.band {
             Band::High => Some(Priority::High),
-            Band::Normal => None,
+            Band::Medium => None,
             Band::Low => Some(Priority::Low),
         };
         let (ws, title, key) = (self.ws.clone(), item.text().to_owned(), item.key.clone());
@@ -916,7 +913,7 @@ mod tests {
         assert_eq!(parse_quick_add("!low later"), (Band::Low, "later".into()));
         assert_eq!(
             parse_quick_add("wow! !soon"),
-            (Band::Normal, "wow! !soon".into())
+            (Band::Medium, "wow! !soon".into())
         );
         assert_eq!(parse_quick_add("!high"), (Band::High, String::new()));
     }

@@ -477,7 +477,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 - [ ] Renew the certificate
   Indented lines belong to the item above and move with it.
 
-## Normal
+## Medium
 
 - [ ] Back off between attempts
 
@@ -488,8 +488,9 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 - [x] Write the release notes
 ```
 
-- An item is a line `- [ ] text` or `- [x] text` (also `*` or `+`) with no indent and some text, under `## High`, `## Normal`, `## Low` or `## Done` (any case), or above the first `## ` heading (read as Normal). Indented lines right below it belong to it.
-- Ticking moves the item to the top of `## Done` as `- [x]`; unticking it there moves it to the end of `## Normal`. An item ticked by hand inside a priority section counts as done and stays there; a `[ ]` line under `## Done` counts as open, Normal.
+- An item is a line `- [ ] text` or `- [x] text` (also `*` or `+`) with no indent and some text, under `## High`, `## Medium`, `## Low` or `## Done` (any case), or above the first `## ` heading (read as Medium). Indented lines right below it belong to it.
+- `## Normal` is the old name of `## Medium` and is read as the same priority, never rewritten (ADR-0013). A file with both is read as Medium in file order; new items go under the first. A new file or one without the middle heading gets `## Medium`.
+- Ticking moves the item to the top of `## Done` as `- [x]`; unticking it there moves it to the end of `## Medium`. An item ticked by hand inside a priority section counts as done and stays there; a `[ ]` line under `## Done` counts as open, Medium.
 - Every other line (frontmatter, notes, other headings and everything under them, code fences) is kept as it is. A missing section is added in its place when first needed; an empty file or none gets all four.
 - Items have no ID. An edit names one by its text, whether it is ticked and which of several equal ones it is, and is applied to the file as it is at that moment, so lines another program added or moved stay. When the item is gone, nothing is written.
 - Writes hold the Workspace lock, keep the BOM and line endings, replace the file atomically (temp file and rename) and are retried when another program wrote meanwhile. Files over 2 MiB, binary or not UTF-8 are not read.
