@@ -35,10 +35,15 @@ pub const WEEK_DAYS: i64 = 7;
 /// The model of a message or cost that names none.
 pub const UNKNOWN_MODEL: &str = "unknown";
 
-/// A model ID as usage is grouped: without a context suffix (`[1m]`), `None` when missing or
-/// `<synthetic>`.
+/// A model ID as usage is grouped: without a context suffix (`[1m]`) or a date suffix
+/// (`-20251001`), so that the transcripts and the statusline name one model alike. `None` when
+/// missing or `<synthetic>`.
 fn model_id(raw: Option<&str>) -> Option<String> {
     let id = raw?.split('[').next()?.trim();
+    let id = match id.rsplit_once('-') {
+        Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,
+        _ => id,
+    };
     (!id.is_empty() && id != "<synthetic>" && id != UNKNOWN_MODEL).then(|| id.to_owned())
 }
 
@@ -396,7 +401,7 @@ impl UsageStore {
                                     cache_read: n(r.get(4)?),
                                 },
                                 key: r.get(5).and_then(Value::as_str).map(str::to_owned),
-                                model: r.get(6).and_then(Value::as_str).map(str::to_owned),
+                                model: model_id(r.get(6).and_then(Value::as_str)),
                             })
                         })
                         .collect()
@@ -568,6 +573,8 @@ impl UsageStore {
                     match seen.entry((&t.session, key)) {
                         Entry::Occupied(at) => {
                             let kept = &mut samples[*at.get()];
+                            // Not by the order of the map the files are kept in.
+                            kept.1 = kept.1.min(s.ts);
                             kept.2.max(&s.tokens);
                             kept.3 = kept.3.or(model);
                             continue;

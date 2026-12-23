@@ -433,6 +433,7 @@ fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
         report.statuses["full"],
         SessionStatus {
             model: Some("Opus".into()),
+            model_id: None,
             context_percentage: Some(42),
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
@@ -587,4 +588,35 @@ fn a_cost_increase_counts_for_the_model_of_its_reading() {
         assert_eq!(r.model_costs["opus"], cost(2_000_000, 2_000_000, 3_000_000));
         assert_eq!(r.model_costs["haiku"], cost(500_000, 500_000, 500_000));
     }
+}
+
+#[test]
+fn a_dated_model_id_is_the_same_model() {
+    let line = by("claude-haiku-4-5-20251001", "m1", 1);
+    let model = parse_transcript_line(&line).unwrap().model;
+    assert_eq!(model.as_deref(), Some("claude-haiku-4-5"));
+    let plain = by("claude-haiku-4-5", "m2", 1);
+    assert_eq!(parse_transcript_line(&plain).unwrap().model, model);
+}
+
+#[test]
+fn a_message_in_two_files_is_placed_at_its_earliest_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let usage = r#""output_tokens":5"#;
+    let yesterday = assistant("2026-12-20T23:59:00Z", "m", "r", usage);
+    let today = assistant("2026-12-21T00:01:00Z", "m", "r", usage);
+    // Several pairs: the files are walked in no fixed order.
+    let mut store = UsageStore::default();
+    for i in 0..8 {
+        let a = dir.path().join(format!("a{i}.jsonl"));
+        let b = dir.path().join(format!("b{i}.jsonl"));
+        write(&a, std::slice::from_ref(&today));
+        write(&b, std::slice::from_ref(&yesterday));
+        let session = format!("s{i}");
+        store.refresh(&session, &a).unwrap();
+        store.refresh(&session, &b).unwrap();
+    }
+    let report = store.report(t("2026-12-21T12:00:00Z"));
+    assert_eq!(report.total.week.output, 40);
+    assert_eq!(report.total.today.output, 0);
 }

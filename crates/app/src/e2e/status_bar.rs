@@ -1,37 +1,51 @@
 //! The status bar with a Claude Session and the usage Claude Code reports for it, and the folder
 //! line above each terminal.
 
-use gpui::px;
+use gpui::{Entity, KeyDownEvent, KeyUpEvent, PlatformInput, point, px};
+use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::layout::Axis;
+use kiln_core::session::{Binding, workspace_key_of};
 use kiln_core::settings::Settings;
 use kiln_core::terminal::AgentPhase;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
+use super::scroll::{down, up};
 use super::sessions::{active, area, fake_claude, hook_beside_this_test};
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
+use crate::ticker::Ticker;
 use crate::tokens::space;
 
-#[test]
-fn usage_of_the_focused_claude_session_is_in_the_bar() {
+/// A window `width` wide with a Claude Session whose statusline has reported.
+fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Entity<Ticker>) {
     hook_beside_this_test();
-    let mut h = Harness::new("status-bar");
+    let mut h = Harness::sized(name, width);
     h.open_workspace();
     let fake = fake_claude(&h);
     let area = area(&mut h);
     let settings = Settings {
         agent_command: format!("\"{}\"", fake.display()),
         playwright_mcp_command: String::new(),
+        // Without Tickets every Session reads as Scratch.
+        tickets_enabled: binding != Binding::Scratch,
         ..Settings::load_from(&h.dirs).expect("settings")
     };
     let ws = h.root.join("ws");
+    let cwd = h.neutral().to_path_buf();
     h.cx.update(|cx| {
         area.update(cx, |a, cx| {
             let ws = kiln_core::Workspace::open(&ws).expect("Workspace");
             a.set_context(ws, settings);
-            a.start(MAIN_WINDOW, Launch::Claude, None, cx);
+            a.set_cwd(cwd);
+            match binding {
+                Binding::Scratch => a.start(MAIN_WINDOW, Launch::Claude, None, cx),
+                binding => {
+                    a.start_session(MAIN_WINDOW, binding, cx)
+                        .expect("a Session");
+                }
+            }
         });
     });
     h.wait_for("the Session's tab", |h| {
@@ -49,7 +63,7 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     // Times that round to the same words for the next minute.
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let payload = format!(
-        r#"{{"session_id":"c1","model":{{"display_name":"Opus 5.6"}},"context_window":{{"used_percentage":78}},"cost":{{"total_cost_usd":1.25,"total_lines_added":156,"total_lines_removed":23}},"prompt_cache":{{"warm":true,"ttl":"1h","expires_at":{}}},"rate_limits":{{"five_hour":{{"used_percentage":93,"resets_at":{}}},"seven_day":{{"used_percentage":41,"resets_at":{}}}}}}}"#,
+        r#"{{"session_id":"c1","model":{{"id":"claude-opus-5-6","display_name":"Opus 5.6"}},"context_window":{{"used_percentage":78}},"cost":{{"total_cost_usd":1.25,"total_lines_added":156,"total_lines_removed":23}},"prompt_cache":{{"warm":true,"ttl":"1h","expires_at":{}}},"rate_limits":{{"five_hour":{{"used_percentage":93,"resets_at":{}}},"seven_day":{{"used_percentage":41,"resets_at":{}}}}}}}"#,
         now + 42 * 60,
         now + 135 * 60,
         now + 76 * 3600,
@@ -69,17 +83,126 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
     let texts = |h: &Harness| -> Vec<String> {
         ticker.read_with(&h.cx, |t, cx| {
-            t.segments(cx).into_iter().map(|s| s.text).collect()
+            t.segments(cx).into_iter().map(|s| s.text()).collect()
         })
     };
     h.wait_for("the Session's usage", |h| {
         texts(h).iter().any(|t| t == "context 78%")
     });
+    (h, ticker)
+}
+
+#[test]
+fn a_900_px_window_has_no_overlap() {
+    // Bound, so that the bar has its place buttons, and with a card, so that it has a chip.
+    let binding = Binding::External {
+        id: "EXT-1".to_owned(),
+        url: "https://example.com/1".to_owned(),
+    };
+    let (mut h, ticker) = claude_with_usage("status-narrow", 900.0, binding);
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let card = Card::new(CardKind::Decision, "Pick one", workspace_key_of(&ws));
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    h.wait_for("the chip and the buttons", |h| {
+        ticker.read_with(&h.cx, |t, cx| {
+            !t.items(cx).is_empty() && t.painted("places").is_some()
+        })
+    });
+    // What fits is decided from the last paint.
+    h.settle();
+    h.settle();
+    let painted = |key: &str| {
+        ticker
+            .read_with(&h.cx, |t, _| t.painted(key))
+            .unwrap_or_else(|| panic!("{key} is not painted"))
+    };
+    let chip_id = ticker.read_with(&h.cx, |t, cx| t.items(cx)[0].id.clone());
+    let (strip, places) = (painted("strip"), painted("places"));
+    let (chips, usage) = (painted("chips"), painted("usage"));
+    let chip = painted(&chip_id);
+    assert!(strip.right() <= px(900.0), "strip {strip:?}");
+    assert!(
+        places.left() >= strip.left() && places.right() <= chips.left(),
+        "places {places:?}, chips {chips:?}"
+    );
+    assert!(
+        chips.right() <= usage.left() && usage.right() <= strip.right(),
+        "chips {chips:?}, usage {usage:?} in {strip:?}"
+    );
+    assert!(
+        chip.left() >= chips.left() && chip.right() <= chips.right(),
+        "chip {chip:?} in {chips:?}"
+    );
+    h.screenshot_pending("status-bar-narrow");
+    h.finish();
+}
+
+#[test]
+fn usage_of_the_focused_claude_session_is_in_the_bar() {
+    let (mut h, ticker) = claude_with_usage("status-bar", 1000.0, Binding::Scratch);
+    let texts = |h: &Harness| -> Vec<String> {
+        ticker.read_with(&h.cx, |t, cx| {
+            t.segments(cx).iter().map(|s| s.text()).collect()
+        })
+    };
     let shown = texts(&h);
-    for want in ["Opus 5.6", "cache 42m", "5h 93%", "resets in 2h 15m"] {
+    for want in ["Opus 5.6", "cache 42m", "5h 93%"] {
         assert!(shown.iter().any(|t| t == want), "{want} in {shown:?}");
     }
+    let resets = ticker.read_with(&h.cx, |t, cx| t.segments(cx)[0].reset.clone());
+    assert_eq!(resets.as_deref(), Some("resets in 2h 15m"));
     h.screenshot_pending("status-bar");
+
+    // The models open the usage table; Esc, and then a press elsewhere, close it.
+    let panel = ticker.read_with(&h.cx, |t, _| t.usage_panel().clone());
+    let is_open = |h: &Harness| panel.read_with(&h.cx, |p, _| p.is_open());
+    let models = ticker
+        .read_with(&h.cx, |t, _| t.painted("usage-models"))
+        .expect("the models in the bar")
+        .center();
+    let click = |h: &mut Harness, at| {
+        down(h, at);
+        up(h, at);
+    };
+    click(&mut h, models);
+    assert!(is_open(&h), "a click opens the table");
+    h.press("escape");
+    assert!(!is_open(&h), "Esc closes it");
+    click(&mut h, models);
+    click(&mut h, models);
+    assert!(!is_open(&h), "a second click closes it");
+    click(&mut h, models);
+    click(&mut h, point(px(500.0), px(200.0)));
+    assert!(!is_open(&h), "a press outside closes it");
+
+    // By keyboard: Tab to it, then Enter.
+    h.focus_app();
+    let mut tabs = 0;
+    while !is_open(&h) {
+        assert!(tabs < 40, "the models are no tab stop");
+        h.update(|window, cx| window.focus_next(cx));
+        h.settle();
+        // A keyboard click is the key going down and up.
+        let key = gpui::Keystroke::parse("enter").expect("keystroke");
+        h.update(|window, cx| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: key.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke: key }), cx);
+        });
+        h.settle();
+        tabs += 1;
+    }
+    h.press("escape");
+    assert!(!is_open(&h));
+
     h.finish();
 }
 
@@ -122,7 +245,7 @@ fn each_pane_shows_its_folder_above_the_terminal() {
     let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
     let bar = ticker.read_with(&h.cx, |t, cx| t.segments(cx));
     assert!(
-        bar.iter().all(|s| !s.text.contains("-folder")),
+        bar.iter().all(|s| !s.text().contains("-folder")),
         "no folder in the status bar: {bar:?}"
     );
 

@@ -62,7 +62,7 @@ fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
     );
 }
 
-fn down(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn down(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseDown(MouseDownEvent {
@@ -85,7 +85,7 @@ fn drag_to(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
-fn up(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn up(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseUp(MouseUpEvent {
@@ -101,6 +101,9 @@ fn up(h: &mut Harness, position: Point<Pixels>) {
 fn shell_scrollback_by_wheel_and_scrollbar() {
     let mut h = Harness::new("scroll-shell");
     h.open_workspace();
+    let cwd = h.neutral().to_path_buf();
+    let area = super::sessions::area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
     let (view, t) = open(&mut h, None);
     assert!(
         view.read_with(&h.cx, |v, _| v.thumb().is_none()),

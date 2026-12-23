@@ -133,6 +133,9 @@ fn band_colour(band: Band, dark: bool) -> Hsla {
     }
 }
 
+/// Width of the border round the priority selector.
+const BANDS_BORDER: f32 = 1.0;
+
 /// Where the selector last drew each segment.
 #[cfg(test)]
 pub(crate) mod segments {
@@ -142,6 +145,8 @@ pub(crate) mod segments {
 
     thread_local! {
         pub(crate) static BOUNDS: RefCell<[Option<Bounds<Pixels>>; 3]> = RefCell::default();
+        /// The box of the quick-add line.
+        pub(crate) static LINE: RefCell<Option<Bounds<Pixels>>> = RefCell::default();
     }
 }
 
@@ -745,7 +750,7 @@ impl TodoPanel {
             .flex()
             .flex_none()
             .rounded(radius::MD)
-            .border_1()
+            .border(px(BANDS_BORDER))
             .border_color(border)
             // A click leaves the cursor in the line.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
@@ -936,12 +941,29 @@ impl Render for TodoPanel {
                     .on_action(
                         cx.listener(|this, _: &MoveDown, _, cx| this.step_add_band(false, cx)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.add).small()),
-                    )
+                    .child({
+                        // As tall as the selector: its segments and its border. `Input::h` is for
+                        // multi-line inputs only, so the style is set.
+                        let input = gpui::Styled::h(
+                            Input::new(&self.add).small(),
+                            HIT_TARGET + px(2.0 * BANDS_BORDER),
+                        );
+                        let line = div().flex_1().min_w_0().child(input);
+                        #[cfg(test)]
+                        let line = line.relative().child(
+                            gpui::canvas(
+                                |bounds, _, _| {
+                                    segments::LINE.with_borrow_mut(|b| *b = Some(bounds));
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                        );
+                        line
+                    })
                     .child(bands),
             )
             .child(
