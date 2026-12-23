@@ -22,6 +22,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
 | `claude_scrollback` | boolean | `true` | Terminals Kiln opens get `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (Claude Code's classic renderer, so Kiln has the scrollback; each run's scrollback holds only that run), unless that variable or `CLAUDE_CODE_NO_FLICKER` is already set. |
 | `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long is marked in the Session bar (not after `/clear` until a prompt), with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `keep_awake` | boolean | `true` | Keeps the computer awake, the screen free to turn off, while a Claude works, and 30 s longer. |
 | `sounds` | boolean | `true` | Kiln's own sounds. The three keys below count only while it is on. A desktop notification for an event Kiln plays a sound for is silent. |
 | `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
 | `sound_idle` | boolean | `true` | With the idle alert. |

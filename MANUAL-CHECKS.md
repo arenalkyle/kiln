@@ -631,3 +631,11 @@ The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program
 1. **Second start.** With Kiln open, minimised or behind another window, start it again from the Start menu, a taskbar pin, `kiln-desktop` itself and a terminal (macOS: the binary; Linux: menu and terminal). Pass: one Kiln process, its window in front (Wayland may only mark it); the second exits 0.
 2. **Raising on Linux.** On X11 and on Wayland (GNOME and KDE), start a second Kiln while the first is minimised, behind another window and on another workspace. Pass: the first comes to the front, or where the desktop forbids that, its entry is marked. Note which.
 3. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
+
+## 31.1 Keep awake
+
+List what keeps the computer awake with `powercfg /requests` (Windows, as administrator), `pmset -g assertions` (macOS) or `systemd-inhibit --list` (Linux).
+
+- [ ] While a real Claude Session works, Kiln is listed (`caffeinate` on macOS). The screen still turns off.
+- [ ] 30 s after the turn ends it is gone. It is not listed for an idle Claude, a Claude that waits for permission, or `npm run dev` in a shell.
+- [ ] With "Keep the computer awake while Claude works" off it is never listed. Quitting or killing Kiln while Claude works removes it at once.

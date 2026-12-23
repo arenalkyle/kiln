@@ -51,6 +51,7 @@ pub mod usage;
 pub mod validate;
 pub mod warnings;
 pub mod windows;
+pub mod work;
 pub mod workdoc;
 pub mod workspace;
 

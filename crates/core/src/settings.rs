@@ -87,6 +87,8 @@ pub struct Settings {
     pub claude_scrollback: bool,
     /// Alert when a Claude Session has had no message for this long; 0 turns it off.
     pub idle_alert_minutes: u32,
+    /// Keep the computer awake while a Claude works.
+    pub keep_awake: bool,
     /// Kiln's own sounds; the switches below only count while this is on.
     pub sounds: bool,
     /// When Claude needs permission or an answer.
@@ -126,6 +128,7 @@ impl Default for Settings {
             notify_when_finished: true,
             claude_scrollback: true,
             idle_alert_minutes: DEFAULT_IDLE_ALERT_MINUTES,
+            keep_awake: true,
             sounds: true,
             sound_permission: true,
             sound_idle: true,
@@ -287,6 +290,18 @@ mod tests {
         s.save(&path).unwrap();
         let again = Settings::load(&path).unwrap();
         assert!(again.idle_alert_minutes == 0 && !again.sounds);
+    }
+
+    #[test]
+    fn keep_awake_is_on_until_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
+        let mut s = Settings::load(&path).unwrap();
+        assert!(s.keep_awake);
+        s.keep_awake = false;
+        s.save(&path).unwrap();
+        assert!(!Settings::load(&path).unwrap().keep_awake);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 mod activity_feed;
 mod app;
 mod assets;
+mod awake;
 mod brief_panel;
 mod browser_panel;
 mod cards_model;

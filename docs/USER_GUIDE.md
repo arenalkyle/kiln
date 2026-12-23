@@ -138,7 +138,9 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes, no code comments.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+
+**Keep the computer awake while Claude works** (on by default) stops the computer from sleeping by itself while any Session works, and for 30 s after the last one stopped; the screen may still turn off. A Claude that is idle or waits for you, and a command in a shell such as a dev server, do not count. Linux needs `systemd-inhibit`.
 
 **No code comments** lists repositories where agents are told to write no code comments. **Add repository…** takes any folder inside one, a worktree too, and stores its main checkout; linked worktrees are covered. Up to 10. Nothing is removed from existing code, and it applies to Sessions started from then on. If the paths are too long to name them all to an agent, Settings says so.
 

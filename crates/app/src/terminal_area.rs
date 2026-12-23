@@ -56,6 +56,7 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
 
+use crate::awake::Awake;
 use crate::browser_panel::BrowserPanel;
 use crate::chips::{self, Chip, title_key};
 use crate::diff_view::DiffView;
@@ -439,6 +440,7 @@ pub struct TerminalArea {
     notice: Option<String>,
     pub(crate) notifications: Notifications,
     pub(crate) idle: IdleAlerts,
+    pub(crate) awake: Awake,
     /// Where a clicked notification reports its terminal.
     clicked: flume::Sender<Option<TerminalId>>,
     /// OS windows of detached windows (the main one is owned by the app root).
@@ -691,6 +693,7 @@ impl TerminalArea {
             this.save_tabs();
             this.save_usage();
             this.restore_quit();
+            this.awake.release();
             this.service.close_all();
             std::future::ready(())
         });
@@ -738,6 +741,7 @@ impl TerminalArea {
             notice: None,
             notifications: Notifications::default(),
             idle: IdleAlerts::default(),
+            awake: Awake::default(),
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
@@ -893,6 +897,7 @@ impl TerminalArea {
         let cards = self.cards.clone();
         self.decision_signals(&cards, cx);
         self.check_idle(OffsetDateTime::now_utc(), cx);
+        self.check_awake();
         self.usage = result.usage;
         self.check_limit(cx);
         changed |= result.titles != self.titles;

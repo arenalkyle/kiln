@@ -35,6 +35,8 @@ pub struct Header {
     pub html_doc: Option<PathBuf>,
     /// Claude Code runs in the terminal, however it was started.
     pub claude: bool,
+    /// The shell has a child process.
+    pub child: bool,
 }
 
 /// The branch of each folder asked about, and when.
@@ -80,6 +82,9 @@ impl HeaderJob {
                 *id,
                 Header {
                     claude: terminal.live_pid().is_some_and(|p| table.has_claude(p)),
+                    child: terminal
+                        .live_pid()
+                        .is_some_and(|p| !table.children(p).is_empty()),
                     folder,
                     branch,
                     has_doc: doc.is_some(),
