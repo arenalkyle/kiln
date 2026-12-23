@@ -14,6 +14,7 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use super::Harness;
 use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_agent, wait_kind};
+use crate::awake::{Awake, Holder};
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
 use crate::sound::{Player, Sound, Speaker};
@@ -662,4 +663,33 @@ fn the_5_hour_limit_warns_once_per_window() {
     five_hour_at(&mut s, 90, reset + 7200);
     assert!(notice(&s).is_some_and(|n| n.starts_with("90% ")));
     assert_eq!(s.fake.bodies().len(), 1);
+}
+
+#[test]
+fn keep_awake_is_checked_without_a_successful_poll() {
+    struct Held(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Holder for Held {
+        fn hold(&mut self) {
+            self.0.set(true);
+        }
+        fn release(&mut self) {
+            self.0.set(false);
+        }
+    }
+    let mut s = setup("keep-awake");
+    let held = std::rc::Rc::default();
+    let holder = Held(std::rc::Rc::clone(&held));
+    let area = s.area.clone();
+    s.h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.awake = Awake::new(Box::new(holder));
+            a.awake.update(true, true, std::time::Instant::now());
+            // No poll can run now, and without settings nothing may be held.
+            a.context = None;
+        })
+    });
+    assert!(held.get());
+    s.h.cx.advance_clock(std::time::Duration::from_secs(5));
+    s.h.settle();
+    assert!(!held.get());
 }

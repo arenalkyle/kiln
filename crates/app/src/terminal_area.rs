@@ -396,7 +396,7 @@ pub struct TerminalArea {
     cwd: PathBuf,
     dirs: Dirs,
     /// Open Workspace and Settings, for starting Sessions.
-    context: Option<(Workspace, Settings)>,
+    pub(crate) context: Option<(Workspace, Settings)>,
     /// [`workspace_key_of`] the context's Workspace: it reads the disk, which render must not.
     workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
@@ -437,6 +437,8 @@ pub struct TerminalArea {
     delivery_pump: deliver::Pump,
     /// A poll has come in, so what the chips hold is real.
     polled: bool,
+    /// When the last poll succeeded.
+    pub(crate) polled_at: Instant,
     notice: Option<String>,
     pub(crate) notifications: Notifications,
     pub(crate) idle: IdleAlerts,
@@ -735,6 +737,7 @@ impl TerminalArea {
             seen_warnings: Seen::new(OffsetDateTime::now_utc()),
             ticker: Arc::default(),
             polled: false,
+            polled_at: Instant::now(),
             deliveries: Vec::new(),
             delivery_verdicts: HashMap::new(),
             delivery_pump: deliver::Pump::default(),
@@ -839,7 +842,11 @@ impl TerminalArea {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_EVERY).await;
-                let Ok(job) = this.update(cx, |a, _| a.poll_job()) else {
+                // Here and not after the poll, which may keep failing.
+                let Ok(job) = this.update(cx, |a, _| {
+                    a.check_awake(Instant::now());
+                    a.poll_job()
+                }) else {
                     break;
                 };
                 let Some(job) = job else { continue };
@@ -871,6 +878,7 @@ impl TerminalArea {
 
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
         let Some(result) = result else { return };
+        self.polled_at = Instant::now();
         let tickets = self.tickets_enabled();
         let cards = visible_cards(result.cards, tickets);
         let attention_before = self.attention.clone();
@@ -897,7 +905,6 @@ impl TerminalArea {
         let cards = self.cards.clone();
         self.decision_signals(&cards, cx);
         self.check_idle(OffsetDateTime::now_utc(), cx);
-        self.check_awake();
         self.usage = result.usage;
         self.check_limit(cx);
         changed |= result.titles != self.titles;

@@ -13,10 +13,17 @@ use crate::terminal_area::TerminalArea;
 /// does not flap between two turns.
 const LINGER: Duration = Duration::from_secs(30);
 
+/// Hook state older than this, because polls fail, no longer counts.
+const STALE: Duration = Duration::from_secs(30);
+
 /// Asks the system to stay awake.
 pub trait Holder {
     fn hold(&mut self);
     fn release(&mut self);
+    /// Whether what [`Holder::hold`] asked for still stands.
+    fn holding(&mut self) -> bool {
+        true
+    }
 }
 
 /// When to hold and release a [`Holder`].
@@ -43,6 +50,9 @@ impl Awake {
 
     /// `working` is whether any Session works at `now`, `enabled` the setting.
     pub fn update(&mut self, working: bool, enabled: bool, now: Instant) {
+        if self.held && !self.holder.holding() {
+            self.held = false;
+        }
         if !enabled {
             self.release();
         } else if working {
@@ -75,8 +85,9 @@ impl Drop for Awake {
 }
 
 impl TerminalArea {
-    /// What terminal `id` is busy with.
-    pub fn work(&self, id: TerminalId) -> Work {
+    /// What terminal `id` is busy with. Without `fresh` the hooks are left out, as a failing
+    /// poll no longer updates them.
+    pub fn work(&self, id: TerminalId, fresh: bool) -> Work {
         let claude = self.kind(id) == Launch::Claude;
         let session = self.sessions().iter().find(|s| {
             s.state != SessionState::Ended
@@ -84,7 +95,7 @@ impl TerminalArea {
         });
         let hooks = session
             .and_then(|s| self.attention().get(&s.id))
-            .filter(|a| a.last_event.is_some());
+            .filter(|a| fresh && a.last_event.is_some());
         let reported = self
             .idle
             .last_signal(id)
@@ -93,16 +104,17 @@ impl TerminalArea {
         Work::of(claude, reported, hooks, child)
     }
 
-    /// Holds or releases the computer's sleep as of now.
-    pub(crate) fn check_awake(&mut self) {
+    /// Holds or releases the computer's sleep as of `now`.
+    pub(crate) fn check_awake(&mut self, now: Instant) {
+        let fresh = now.duration_since(self.polled_at) <= STALE;
         let enabled = self.settings().is_some_and(|s| s.keep_awake);
         let working = enabled
             && self
                 .service()
                 .ids()
                 .into_iter()
-                .any(|id| self.work(id) == Work::Working);
-        self.awake.update(working, enabled, Instant::now());
+                .any(|id| self.work(id, fresh) == Work::Working);
+        self.awake.update(working, enabled, now);
     }
 }
 
@@ -211,6 +223,7 @@ fn systemd_inhibit() -> std::process::Command {
 struct ChildHolder {
     command: std::process::Command,
     child: Option<std::process::Child>,
+    reported: bool,
 }
 
 #[cfg(any(unix, test))]
@@ -219,6 +232,17 @@ impl ChildHolder {
         Self {
             command,
             child: None,
+            reported: false,
+        }
+    }
+}
+
+#[cfg(any(unix, test))]
+impl ChildHolder {
+    /// Once, as holding is tried again on every check.
+    fn report(&mut self, problem: &dyn std::fmt::Display) {
+        if !std::mem::replace(&mut self.reported, true) {
+            eprintln!("kiln: cannot keep the computer awake: {problem}");
         }
     }
 }
@@ -228,8 +252,20 @@ impl Holder for ChildHolder {
     fn hold(&mut self) {
         match self.command.stdin(std::process::Stdio::piped()).spawn() {
             Ok(child) => self.child = Some(child),
-            Err(e) => eprintln!("kiln: cannot keep the computer awake: {e}"),
+            Err(e) => self.report(&e),
         }
+    }
+
+    fn holding(&mut self) -> bool {
+        let Some(child) = &mut self.child else {
+            return false;
+        };
+        let Ok(Some(status)) = child.try_wait() else {
+            return true;
+        };
+        self.child = None;
+        self.report(&format_args!("the program ended early ({status})"));
+        false
     }
 
     fn release(&mut self) {
@@ -245,14 +281,14 @@ impl Holder for ChildHolder {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::process::{Command, Stdio};
     use std::rc::Rc;
 
     use super::*;
 
     #[derive(Clone, Default)]
-    struct Fake(Rc<RefCell<Vec<&'static str>>>);
+    struct Fake(Rc<RefCell<Vec<&'static str>>>, Rc<Cell<bool>>);
 
     impl Holder for Fake {
         fn hold(&mut self) {
@@ -260,6 +296,9 @@ mod tests {
         }
         fn release(&mut self) {
             self.0.borrow_mut().push("release");
+        }
+        fn holding(&mut self) -> bool {
+            !self.1.get()
         }
     }
 
@@ -350,8 +389,27 @@ mod tests {
     fn a_missing_program_is_only_reported() {
         let mut holder = ChildHolder::new(Command::new("kiln-no-such-program"));
         holder.hold();
-        assert!(holder.child.is_none());
+        assert!(!holder.holding() && holder.reported);
         holder.release();
+    }
+
+    #[test]
+    fn a_program_that_ends_early_is_reaped_and_started_again() {
+        let mut holder = ChildHolder::new(helper_process("quitter"));
+        holder.hold();
+        let started = Instant::now();
+        while holder.holding() {
+            assert!(started.elapsed() < Duration::from_secs(30), "still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(holder.child.is_none() && holder.reported);
+
+        let fake = Fake::default();
+        fake.1.set(true);
+        let mut awake = Awake::new(Box::new(fake.clone()));
+        awake.update(true, true, started);
+        awake.update(true, true, started);
+        assert_eq!(fake.calls(), ["hold", "hold"]);
     }
 
     const HELPER: &str = "KILN_TEST_AWAKE_HELPER";
@@ -374,6 +432,9 @@ mod tests {
             assert!(holder.child.is_some());
             holder
         });
+        if role == "quitter" {
+            return;
+        }
         println!("ready {role}");
         std::thread::sleep(Duration::from_secs(60));
     }
