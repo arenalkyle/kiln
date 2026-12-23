@@ -6,9 +6,11 @@ use anyhow::Result;
 use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::activity::context_for;
+use kiln_core::checks::CheckEntry;
 use kiln_core::checks::{CheckRun, Outcome};
-use kiln_core::digest::{DigestCache, DigestTracker};
+use kiln_core::digest::{Digest, DigestCache, DigestTracker};
 use kiln_core::events::{Entry, HookKind, Record, format_ts, read_log};
+use kiln_core::live::{LiveCard, changed_files};
 use kiln_core::session::{Binding, SessionRecord, short_id};
 use kiln_core::warnings::Warning;
 use serde_json::{Value, json};
@@ -46,6 +48,12 @@ pub enum SessionCmd {
         #[arg(long)]
         json: bool,
     },
+    /// What the live card of a Session says.
+    Card {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// The agent's final message of a Session (what a result card shows).
     Result {
         id: String,
@@ -68,6 +76,7 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: SessionCmd) -> Result<()> {
         SessionCmd::Events { id, json } => events(&s, dirs, &id, json),
         SessionCmd::Checks { id, json } => checks(&s, dirs, &id, json),
         SessionCmd::Warnings { id, json } => warnings(&s, dirs, &id, json),
+        SessionCmd::Card { id, json } => card(&s, dirs, &id, json),
         SessionCmd::Result { id, json } => result(&s, dirs, &id, json),
         SessionCmd::Attach { id, json } => attach(&s, dirs, &id, json),
     }
@@ -329,17 +338,28 @@ fn warning_json(w: &Warning) -> Result<Value> {
     }))
 }
 
-fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
-    let record = s.index.session(id)?;
+/// The digest of `record`, with what it shares with the other Sessions that have not ended.
+fn digest_of(
+    s: &Session,
+    dirs: &Dirs,
+    record: &SessionRecord,
+    entries: &[CheckEntry],
+) -> Result<Digest> {
     let mut others = s.index.sessions()?;
     others.retain(|o| o.id != record.id && o.ended_at.is_none() && record.ended_at.is_none());
     let mut cache = DigestCache::default();
-    let mut digest = Default::default();
-    for r in others.iter().chain([&record]) {
+    let mut digest = Digest::default();
+    for r in others.iter().chain([record]) {
         let root = context_for(&s.index, r).root;
         let log = dirs.events_dir().join(format!("{}.jsonl", r.id));
-        digest = cache.refreshed(&r.id, &log, &root, &[])?.digest();
+        digest = cache.refreshed(&r.id, &log, &root, entries)?.digest();
     }
+    Ok(digest)
+}
+
+fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let record = s.index.session(id)?;
+    let digest = digest_of(s, dirs, &record, &[])?;
     if json {
         let items = digest
             .warnings
@@ -353,6 +373,146 @@ fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     }
     for w in &digest.warnings {
         println!("{}  {}", stamp(w.ts)?, warning_text(w));
+    }
+    Ok(())
+}
+
+fn card_json(card: &LiveCard) -> Result<Value> {
+    let live = &card.live;
+    let mut out = serde_json::Map::new();
+    let mut put = |key: &str, value: Value| {
+        out.insert(key.to_owned(), value);
+    };
+    put("session", json!(card.session));
+    put("state", json!(card.state.as_str()));
+    put("started_at", json!(stamp(card.started)?));
+    if let Some(ended) = card.ended {
+        put("ended_at", json!(stamp(ended)?));
+    }
+    if let Some(ticket) = &card.ticket {
+        put("ticket", json!(ticket));
+    }
+    if let Some(id) = &live.resumed_from {
+        put("resumed_from", json!(id));
+    }
+    if let Some(asked) = &live.asked {
+        put("asked", json!(asked));
+    }
+    if !live.why.is_empty() {
+        put("why", json!(live.why));
+    }
+    if let Some(doing) = &live.doing {
+        put(
+            "doing",
+            json!({ "text": doing.text, "subagent_calls": doing.subagent_calls }),
+        );
+    }
+    if !live.plan.is_empty() {
+        let items: Vec<Value> = live
+            .plan
+            .iter()
+            .map(|p| json!({ "text": p.text, "state": p.state.as_str() }))
+            .collect();
+        put("plan", json!(items));
+    }
+    if let Some(p) = &live.permission {
+        put(
+            "permission",
+            json!({ "tool": p.tool, "text": p.text, "subagent": p.subagent }),
+        );
+    }
+    if let Some(finished) = &live.finished {
+        put("finished", json!(finished));
+    }
+    if !card.changed.is_empty() {
+        let items: Vec<Value> = card
+            .changed
+            .iter()
+            .map(|f| {
+                json!({
+                    "path": f.path, "added": f.added, "removed": f.removed,
+                    "also_sessions": f.others,
+                })
+            })
+            .collect();
+        put("changed", json!(items));
+    }
+    if !card.checks.is_empty() {
+        let items = card
+            .checks
+            .iter()
+            .map(check_json)
+            .collect::<Result<Vec<_>>>()?;
+        put("checks", json!(items));
+    }
+    if !card.warnings.is_empty() {
+        let items = card
+            .warnings
+            .iter()
+            .map(warning_json)
+            .collect::<Result<Vec<_>>>()?;
+        put("warnings", json!(items));
+    }
+    Ok(Value::Object(out))
+}
+
+fn card(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let record = s.index.session(id)?;
+    let (entries, _) = s.ws.checks();
+    let digest = digest_of(s, dirs, &record, &entries)?;
+    let changed = changed_files(&s.index, &record, &digest.touched)?;
+    let card = LiveCard::new(&record, &digest, changed);
+    if json {
+        return print_json(&card_json(&card)?);
+    }
+    let ticket = card.ticket.as_deref().unwrap_or("Scratch");
+    println!(
+        "{}  {ticket}  {}",
+        short_id(&card.session),
+        card.state.as_str()
+    );
+    let live = &card.live;
+    if let Some(p) = &live.permission {
+        println!("permission: {} {}", p.tool, p.text);
+    }
+    for w in &card.warnings {
+        println!("warning: {}", warning_text(w));
+    }
+    if let Some(asked) = &live.asked {
+        println!("asked: {asked}");
+    }
+    for why in &live.why {
+        println!("why: {why}");
+    }
+    if let Some(doing) = &live.doing {
+        let subagents = match doing.subagent_calls {
+            0 => String::new(),
+            n if doing.text.is_none() => format!("{n} in sub-agents"),
+            n => format!(" and {n} in sub-agents"),
+        };
+        println!("doing: {}{subagents}", doing.text.as_deref().unwrap_or(""));
+    }
+    if let Some(finished) = &live.finished {
+        println!("finished: {finished}");
+    }
+    for p in &live.plan {
+        println!("plan: [{}] {}", p.state.as_str(), p.text);
+    }
+    for f in &card.changed {
+        let lines = match (f.added, f.removed) {
+            (Some(a), Some(r)) => format!("+{a} -{r}"),
+            _ => "binary".to_owned(),
+        };
+        let also: Vec<&str> = f.others.iter().map(|o| short_id(o)).collect();
+        let also = if also.is_empty() {
+            String::new()
+        } else {
+            format!("  (also Session {})", also.join(", "))
+        };
+        println!("changed: {} {lines}{also}", f.path);
+    }
+    for run in &card.checks {
+        println!("check: {}", check_line(run));
     }
     Ok(())
 }

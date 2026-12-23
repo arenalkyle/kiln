@@ -375,6 +375,21 @@ Derived from the event logs with the same read as "Proof of checks", and never s
 - The ID is made of the Session and where the log line starts (plus the other Session for a collision).
 - Not seen: edits made by shell commands, git aliases, and what scripts do.
 
+## Session card
+
+What the live card of a Session says. Derived from the event log (the same read as "Proof of checks") and from the transcript the log names, never stored, and without a model call. Each part is left out when it is not known.
+
+- `asked`: the last main-agent `UserPromptSubmit`, at most 400 characters. A prompt that is one `<name>…</name>` block is Claude Code's own and is skipped.
+- `why`: the last three text blocks Claude wrote since that prompt, from the transcript, at most 600 characters each, cut at a word with `…`. No thinking, tool calls or sub-agent lines. The transcript is read by offset, whole lines only, the first time from its last 1 MiB.
+- `doing`: the main agent's latest open call (its `description`, else tool and target) and the number of open calls in sub-agents.
+- `plan`: the main agent's `TodoWrite` `todos` (`content`, `status`), or `TaskCreate` (`tool_input.subject`, `tool_response.task.id`) and `TaskUpdate` (`taskId`, `status`, `subject`; `deleted` removes). States `pending`, `in_progress`, `done` (`completed`).
+- `permission`: tool and whole command or path of the last `PermissionRequest`, never shortened, until a later event of that agent (`Notification` does not count, except `idle_prompt`), a new prompt or the end.
+- `finished`: `last_assistant_message` of the main agent's `Stop`. It takes the place of `why` and `doing` until the next prompt.
+- `changed`: files with added and removed lines from the Session's git snapshots, and the other live Sessions that edited them. Read only for a card on screen: at most every 5 s while running, once after the end.
+- `checks` (the latest of each kind) and `warnings`, as above.
+- `state`: `starting`, `working`, `waiting` (a permission is shown), `idle` (the turn is over) or `ended`; start, end, Ticket, and `resumed_from`.
+- `/clear` drops `asked`, `why`, `plan` and `finished`.
+
 ## Script candidates
 
 Derived from event logs and never stored (`kiln_core::scripts`). Only main-agent `PostToolUse` lines count (a call that failed or was denied has none). A prompt, or a tool other than `Bash`, `PowerShell`, `Read`, `Glob`, `Grep` or `TodoWrite`, ends a run.

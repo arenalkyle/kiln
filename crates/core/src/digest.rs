@@ -16,6 +16,7 @@ use crate::checks::{self, CheckEntry, CheckRun, Evidence, Exit, Outcome, Recogni
 use crate::error::Result;
 use crate::events::{Entry, HookEvent, HookKind, KilnEvent, Record, read_from};
 use crate::folders::hook_folders;
+use crate::live::{Live, LiveLog};
 use crate::shellcmd::{self, Part, Shell, program};
 use crate::warnings::{self, Affected, Touched, Warning, WarningKind, WarningState};
 
@@ -36,6 +37,8 @@ pub struct Digest {
     pub warnings: Vec<Warning>,
     /// Every file the Session edited, by path.
     pub touched: Vec<Touched>,
+    /// What the card of the Session says ([`crate::live`]).
+    pub live: Live,
 }
 
 /// A destructive command, with what is needed to follow its call.
@@ -268,6 +271,7 @@ fn git_change(words: &[String], dir: &str) -> Option<String> {
 /// A Session's digest, grown incrementally from its event log.
 #[derive(Debug, Clone, Default)]
 pub struct DigestTracker {
+    live: LiveLog,
     root: String,
     entries: Vec<CheckEntry>,
     offset: u64,
@@ -314,6 +318,7 @@ impl DigestTracker {
             .collect();
         warnings.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| b.id.cmp(&a.id)));
         Digest {
+            live: self.live.live(),
             changed_file: self.changed_file,
             checks: self.runs.iter().rev().map(|r| r.check.clone()).collect(),
             warnings,
@@ -338,6 +343,7 @@ impl DigestTracker {
         let len = fs::metadata(log).map_or(0, |m| m.len());
         if len < self.offset {
             self.offset = 0;
+            self.live = LiveLog::default();
             self.runs.clear();
             self.warnings.clear();
             self.files.clear();
@@ -355,12 +361,14 @@ impl DigestTracker {
             }
             self.offset = tail.next_offset;
         }
+        self.live.read_transcript();
         self.poll();
         Ok(())
     }
 
     /// Takes one event of the log.
     pub fn push(&mut self, rec: &Record) {
+        self.live.push(rec);
         match &rec.entry {
             Entry::Kiln(
                 KilnEvent::TerminalExited { .. }

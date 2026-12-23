@@ -262,3 +262,32 @@ fn session_checks_shows_a_passing_and_a_failing_run() {
     let human = kiln(&e, &["session", "checks", id]);
     assert!(String::from_utf8_lossy(&human.stdout).contains("1/3 failed"));
 }
+
+#[test]
+fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
+    let e = env();
+    seed(&e);
+    let marker = e.root.join("summary-ran");
+    let command = if cfg!(windows) {
+        format!("cmd /c echo ran > \"{}\"", marker.display())
+    } else {
+        format!("touch \"{}\"", marker.display())
+    };
+    std::fs::create_dir_all(e.root.join("config")).unwrap();
+    std::fs::write(
+        e.dirs.settings_file(),
+        format!("summary_command = '{command}'\n"),
+    )
+    .unwrap();
+    let id = "0000aaaaaaaa00000001";
+    let v = json(&kiln(&e, &["session", "card", id, "--json"]));
+    assert_eq!(v["asked"], "hello there");
+    assert_eq!(v["ticket"], "kiln-1");
+    assert_eq!(v["state"], "ended");
+    for absent in ["why", "doing", "permission", "finished", "plan", "changed"] {
+        assert!(v.get(absent).is_none(), "{absent}: {v}");
+    }
+    let text = kiln(&e, &["session", "card", id]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("asked: hello there"));
+    assert!(!marker.exists());
+}
