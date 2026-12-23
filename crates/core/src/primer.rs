@@ -4,14 +4,15 @@
 //! Building the text is a pure function; [`primer_for`] gathers the inputs from the Workspace.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::dirs::Dirs;
 use crate::error::Result;
 use crate::index::Index;
 use crate::session::{Binding, SessionId};
-use crate::settings::write_atomic;
+use crate::settings::{Settings, write_atomic};
 use crate::ticket::{State, Ticket};
+use crate::validate::MAX_NO_COMMENT_REPOS;
 use crate::workspace::Workspace;
 
 /// Upper bound on the Primer, in bytes.
@@ -175,7 +176,7 @@ pub fn build_primer(
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
 ) -> String {
-    build_with(binding, ticket, scripts, true)
+    build_with(binding, ticket, scripts, true, &[])
 }
 
 /// Every Primer ends with this (ADR-0014); the rest is cut to leave room for it.
@@ -188,26 +189,40 @@ const ASKING: &str = r#"
 - `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
 "#;
 
+/// The no-code-comments section; empty when no repository is listed, so the Primer is unchanged.
+fn comments_section(repos: &[PathBuf]) -> String {
+    if repos.is_empty() {
+        return String::new();
+    }
+    let paths: Vec<String> = repos.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: {}.\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n",
+        paths.join(", ")
+    )
+}
+
 fn build_with(
     binding: &Binding,
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
     tickets: bool,
+    repos: &[PathBuf],
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
-    let cap = PRIMER_CAP - ASKING.len();
+    let comments = comments_section(repos);
+    let cap = PRIMER_CAP - ASKING.len() - comments.len();
     for (body, listed) in steps {
         let (text, _) = render(binding, ticket, scripts, body, listed, tickets);
         if text.len() <= cap {
-            return text + ASKING;
+            return text + &comments + ASKING;
         }
         last = text;
     }
     let target = binding.id().unwrap_or("<id>");
     let note = format!("\n\n(truncated; run `kiln show {target}` for the rest)\n");
     let keep = cut_bytes(&last, cap.saturating_sub(note.len()));
-    format!("{}{note}{ASKING}", keep.trim_end())
+    format!("{}{note}{comments}{ASKING}", keep.trim_end())
 }
 
 /// One `- name: description (machine: x)` list line.
@@ -343,7 +358,20 @@ fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) ->
         _ => None,
     };
     let scripts = read_scripts(ws);
-    Ok(build_with(binding, ticket.as_ref(), &scripts, tickets))
+    // Read per Session, whatever folder it starts in; gone folders are left out.
+    let repos: Vec<PathBuf> = Settings::load_from(dirs)?
+        .no_comment_repos
+        .into_iter()
+        .filter(|p| p.is_dir())
+        .take(MAX_NO_COMMENT_REPOS)
+        .collect();
+    Ok(build_with(
+        binding,
+        ticket.as_ref(),
+        &scripts,
+        tickets,
+        &repos,
+    ))
 }
 
 /// Where the hook looks for a Session's Primer.
@@ -396,7 +424,7 @@ mod tests {
 
     #[test]
     fn with_tickets_off_a_scratch_primer_does_not_mention_them() {
-        let text = build_with(&Binding::Scratch, None, &[], false);
+        let text = build_with(&Binding::Scratch, None, &[], false, &[]);
         assert!(
             !text.contains("Ticket") && !text.contains("kiln create"),
             "{text}"
