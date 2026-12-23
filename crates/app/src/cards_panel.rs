@@ -565,6 +565,7 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
         on_action: None,
         on_link: None,
         editing: None,
+        dir: None,
     };
     div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
 }

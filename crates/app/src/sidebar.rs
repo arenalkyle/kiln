@@ -1680,6 +1680,7 @@ impl TicketsSidebar {
                 on_action: None,
                 on_link: None,
                 editing: None,
+                dir: d.path.parent(),
             };
             col = col.child(
                 div()

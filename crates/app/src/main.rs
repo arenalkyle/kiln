@@ -24,6 +24,7 @@ mod file_view;
 mod first_run;
 mod frame;
 mod idle_alert;
+mod image_view;
 mod live_card;
 mod markdown;
 mod motion;

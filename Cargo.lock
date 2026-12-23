@@ -4013,6 +4013,7 @@ dependencies = [
  "image",
  "kiln-core",
  "notify-rust",
+ "roxmltree",
  "serde_json",
  "tao",
  "tauri-winrt-notification",

@@ -450,6 +450,7 @@ impl Render for DocView {
                     on_action: Some(on_action),
                     on_link: Some(self.link_handler(cx)),
                     editing,
+                    dir: self.path.parent(),
                 };
                 render_doc(f.doc(), &mut r).into_any_element()
             }
