@@ -6,8 +6,7 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, Sizable, TitleBar};
+use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
     clamp_sidebar_width,
@@ -23,7 +22,9 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
-use crate::tokens::{HIT_TARGET, space, text};
+use crate::todo_panel::{self, CloseTodo, TodoPanel};
+use crate::tokens::{space, text};
+use crate::toolbar::{COMPACT_BELOW, ToolbarButton, separator};
 use crate::ui::{paint_probe, screen};
 use crate::window_state;
 use kiln_core::windows::MAIN_WINDOW;
@@ -54,7 +55,11 @@ pub struct AppView {
     session_bar: Option<Entity<SessionBar>>,
     /// Only while Settings has Tickets on.
     sidebar: Option<Entity<TicketsSidebar>>,
-    /// The Workspace the diff panel and ticket sidebar were made for.
+    todo_panel: Option<Entity<TodoPanel>>,
+    todo_subs: Option<[Subscription; 2]>,
+    /// Not remembered: the Todo panel starts closed.
+    todo_open: bool,
+    /// The Workspace the diff panel, Todo panel and ticket sidebar were made for.
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
     sidebar_drag: bool,
@@ -125,6 +130,9 @@ impl AppView {
             main_terminals: None,
             session_bar: None,
             sidebar: None,
+            todo_panel: None,
+            todo_subs: None,
+            todo_open: false,
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
@@ -197,8 +205,8 @@ impl AppView {
         }
     }
 
-    /// Creates the diff panel for the open Workspace (again when the Workspace changed) and,
-    /// while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
+    /// Creates the diff and Todo panels for the open Workspace (again when the Workspace changed)
+    /// and, while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
     fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(ws), Some(area)) = (&self.workspace, &self.terminals) else {
             return;
@@ -209,10 +217,26 @@ impl AppView {
             self.sidebar = None;
             let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
             let visible = !self.diff_state.collapsed;
-            let diff = cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx));
+            let diff = {
+                let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
+                cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx))
+            };
             // Unfolding a file widens the sidebar, which the layout here decides.
             self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
             self.diff_panel = Some(diff);
+            let todo = {
+                let (ws, area) = (ws.clone(), area.clone());
+                cx.new(|cx| TodoPanel::new(ws, area, window, cx))
+            };
+            todo.update(cx, |p, cx| p.set_visible(self.todo_open, cx));
+            self.todo_subs = Some([
+                // The button shows how many are open.
+                cx.observe(&todo, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&todo, window, |this, _, _: &CloseTodo, window, cx| {
+                    this.set_todo_open(false, window, cx);
+                }),
+            ]);
+            self.todo_panel = Some(todo);
         }
         if !self.settings.tickets_enabled {
             self.sidebar = None;
@@ -241,6 +265,36 @@ impl AppView {
 
     pub fn toggle_diff_panel(&mut self, cx: &mut Context<Self>) {
         self.set_diff_panel_collapsed(!self.diff_state.collapsed, cx);
+    }
+
+    #[cfg(test)]
+    pub fn todo_panel(&self) -> Option<&Entity<TodoPanel>> {
+        self.todo_panel.as_ref()
+    }
+
+    /// Opening puts the cursor in the quick-add line; closing gives the focus back.
+    pub fn set_todo_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.todo_panel.clone() else {
+            return;
+        };
+        self.todo_open = open;
+        panel.update(cx, |p, cx| {
+            p.set_visible(open, cx);
+            if open {
+                p.focus_add(window, cx);
+            }
+        });
+        if !open {
+            let terminal = self.terminals.as_ref().and_then(|a| {
+                let a = a.read(cx);
+                a.view(a.active_terminal(MAIN_WINDOW)?).cloned()
+            });
+            match terminal {
+                Some(view) => window.focus(&view.focus_handle(cx), cx),
+                None => window.focus(&self.focus, cx),
+            }
+        }
+        cx.notify();
     }
 
     pub fn sidebar(&self) -> Option<&Entity<TicketsSidebar>> {
@@ -485,13 +539,11 @@ impl Render for AppView {
                     .workspace
                     .as_ref()
                     .map_or(String::new(), |w| w.root().display().to_string());
+                let compact = window.viewport_size().width.as_f32() < COMPACT_BELOW;
+                let button = |id, icon, label| ToolbarButton::new(id, icon, label).compact(compact);
                 let tickets_button = self.settings.tickets_enabled.then(|| {
-                    Button::new("toggle-sidebar")
-                        .ghost()
-                        .small()
-                        .h(HIT_TARGET)
-                        .label("Tickets")
-                        .selected(!self.sidebar_state.collapsed)
+                    button("toggle-sidebar", "icons/ticket.svg", "Tickets")
+                        .active(!self.sidebar_state.collapsed)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
                 });
                 heading = heading.child(
@@ -513,12 +565,8 @@ impl Render for AppView {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            Button::new("toggle-brief")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Catch up")
-                                .selected(self.main_terminals.as_ref().is_some_and(|t| {
+                            button("toggle-brief", "icons/history.svg", "Catch up")
+                                .active(self.main_terminals.as_ref().is_some_and(|t| {
                                     let panel = t.read(cx).cards_panel().read(cx);
                                     panel.showing(PanelTarget::CatchUp, cx)
                                 }))
@@ -529,21 +577,27 @@ impl Render for AppView {
                                 })),
                         )
                         .child(
-                            Button::new("toggle-diff-panel")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Diff")
-                                .selected(!self.diff_state.collapsed)
+                            button("toggle-diff-panel", "icons/file-diff.svg", "Diff")
+                                .active(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
                         )
                         .children(tickets_button)
                         .child(
-                            Button::new("open-settings")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Settings")
+                            button("toggle-todo", "icons/list-todo.svg", "Todo")
+                                .active(self.todo_open)
+                                .count(
+                                    self.todo_panel
+                                        .as_ref()
+                                        .map_or(0, |p| p.read(cx).open_count()),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.set_todo_open(!this.todo_open, window, cx);
+                                })),
+                        )
+                        .child(separator(cx))
+                        .child(
+                            ToolbarButton::new("open-settings", "icons/settings.svg", "Settings")
+                                .compact(true)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
                                 })),
@@ -582,6 +636,17 @@ impl Render for AppView {
                 }
                 if let Some(t) = &self.main_terminals {
                     main = main.child(div().flex_1().min_w_0().h_full().child(t.clone()));
+                }
+                if let (Some(panel), true) = (&self.todo_panel, self.todo_open) {
+                    main = main.child(
+                        div()
+                            .flex_none()
+                            .h_full()
+                            .w(px(todo_panel::WIDTH))
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .child(panel.clone()),
+                    );
                 }
                 if let (Some(panel), false) = (&self.diff_panel, self.diff_state.collapsed) {
                     main = main

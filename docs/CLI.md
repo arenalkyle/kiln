@@ -43,6 +43,20 @@
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
+## Todo
+
+The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"). Open items are numbered from 1, highest priority first; the order is the priority. Numbers are read from the file at the moment of the command, so list again after any change.
+
+| Command | Effect |
+| --- | --- |
+| `todo [--json]` | Lists the open items: number, priority, text. `--json`: `{"open":[{"n":1,"text":"...","priority":"high","done":false}],"done":[{"n":null,...}]}`. |
+| `todo add "<text>" [--high\|--low] [--json]` | Adds an item at the end of Normal, High or Low. |
+| `todo done <n> [--json]` | Ticks item `n` off (moves it under `## Done`). |
+| `todo move <n> --to <m> [--json]` | Item `n` becomes number `m` and takes the priority of the item that has that number now. |
+| `todo move <n> --high\|--normal\|--low [--json]` | Moves item `n` to the end of that priority. |
+
+Every change prints the list as it is afterwards.
+
 ## Catch-up
 
 Without `--summarize` no agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.

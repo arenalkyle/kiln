@@ -891,6 +891,45 @@ impl TerminalArea {
         }
     }
 
+    /// Types `text` into the focused terminal of `window` without submitting it, when that
+    /// terminal is a Claude Session's agent and the text cannot answer a prompt (see
+    /// [`deliver::decide`]). Returns the terminal, or why nothing was typed.
+    pub fn type_into_claude(
+        &mut self,
+        window: WindowId,
+        text: &str,
+    ) -> Result<TerminalId, &'static str> {
+        let id = self
+            .active_terminal(window)
+            .ok_or("no terminal is focused")?;
+        let own_pid = std::process::id();
+        let session = self
+            .sessions
+            .iter()
+            .filter(|s| s.terminal == Some(id.0) && s.pid.is_none_or(|p| p == own_pid))
+            .filter(|s| s.state != SessionState::Ended)
+            .max_by_key(|s| s.started_at)
+            .ok_or("the focused terminal is not a Claude Session")?;
+        let verdict = deliver::decide(&deliver::Facts {
+            session: Some(session),
+            attention: self.attention.get(&session.id),
+            term: deliver::Terminals::facts(&self.service, id.0, &session.id),
+            inputs: &[],
+            own_pid,
+            now: OffsetDateTime::now_utc(),
+            last_sent: None,
+            // Nothing is submitted, so a busy agent or a draft is no reason to hold back.
+            force: true,
+        });
+        if verdict != Verdict::Send {
+            return Err(verdict.label());
+        }
+        let terminal = self.service.get(id).ok_or("the terminal is closed")?;
+        // A paste by the user: it counts as their draft, so no finding is sent on top of it.
+        terminal.paste(&deliver::clean(text, deliver::FINDING_CHARS).replace('\n', " "));
+        Ok(id)
+    }
+
     /// What the card of an accepted finding shows about its delivery.
     pub fn delivery_view(&self, card: &str) -> Option<crate::cards_model::DeliveryView> {
         let d = self.deliveries.iter().find(|d| d.id == card)?;
