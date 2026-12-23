@@ -503,19 +503,22 @@ impl PreparedSession {
     }
 }
 
-/// Types `line` once the shell has printed something and gone quiet (or after five seconds).
+/// Types `line` once a view has sized the terminal and the shell has printed something and gone
+/// quiet, or after five seconds (a Session no window shows). A line echoed at the spawn size and
+/// then resized is redrawn over itself by some shells (macOS `sh`).
 /// Not [`TerminalHandle::write_user`]: it is not the user's draft.
 fn type_line(terminal: TerminalHandle, line: String) {
     let _ = std::thread::Builder::new()
         .name("session-type".into())
         .spawn(move || {
             let start = Instant::now();
-            let (mut seen, mut since) = (0, start);
+            let (mut seen, mut sized, mut since) = (0, false, start);
             while start.elapsed() < Duration::from_secs(5) && terminal.is_alive() {
-                let now = terminal.generation();
-                if now != seen {
-                    (seen, since) = (now, Instant::now());
-                } else if seen > 0 && since.elapsed() >= Duration::from_millis(300) {
+                let now = (terminal.generation(), terminal.is_sized());
+                // The size counts as a change too: the shell gets quiet time to take it.
+                if now != (seen, sized) {
+                    ((seen, sized), since) = (now, Instant::now());
+                } else if sized && seen > 0 && since.elapsed() >= Duration::from_millis(300) {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(50));
@@ -560,6 +563,28 @@ pub fn start_session(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_session_line_waits_for_the_terminal_to_get_its_size() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let service = crate::terminal::TerminalService::new();
+        let id = service
+            .spawn(crate::terminal::SpawnSpec {
+                cwd: Some(tmp.path().to_path_buf()),
+                ..Default::default()
+            })
+            .expect("shell");
+        let terminal = service.get(id).expect("terminal");
+        super::type_line(terminal.clone(), "echo kiln-typed".into());
+        let typed = |wait| terminal.wait_for(wait, |m| m.screen_has_line("kiln-typed"));
+        // No view has sized it: a prompt that has long gone quiet is not enough.
+        assert!(!typed(std::time::Duration::from_secs(3)), "typed unsized");
+        terminal.resize(crate::terminal::GridSize {
+            cols: 81,
+            lines: 30,
+        });
+        assert!(typed(std::time::Duration::from_secs(30)), "never typed");
+    }
+
     #[test]
     fn path_gets_the_cli_folder_first_only_when_the_cli_is_there() {
         let tmp = tempfile::tempdir().expect("tempdir");
