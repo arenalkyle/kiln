@@ -40,7 +40,8 @@ icacls $Root /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)
 Assert-Exit 'icacls'
 try { Add-MpPreference -ExclusionPath $Root } catch { Write-Warning "Defender exclusion skipped: $_" }
 
-# Rust and nextest, shared by the runners and separate from yours.
+# Rust and nextest, separate from yours. CARGO_HOME is shared; each runner gets its own RUSTUP_HOME,
+# because toolchain installs at the same moment into one folder break it.
 $env:RUSTUP_HOME = "$Root\rustup"
 $env:CARGO_HOME = "$Root\cargo"
 if (-not (Test-Path "$env:CARGO_HOME\bin\rustup.exe")) {
@@ -83,7 +84,7 @@ foreach ($i in 1..$Count) {
     $dir = "$Root\$name"
     if (Test-Path "$dir\.runner") { Write-Host "$name is already configured"; continue }
     Expand-Archive $zip $dir -Force
-    $envLines = "PATH=$path", "RUSTUP_HOME=$env:RUSTUP_HOME", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
+    $envLines = "PATH=$path", "RUSTUP_HOME=$dir\rustup", "RUSTUP_SELF_UPDATE=disable", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
     [IO.File]::WriteAllLines("$dir\.env", [string[]]$envLines)
     $token = gh api -X POST "repos/$Repo/actions/runners/registration-token" -q .token
     Assert-Exit 'gh api (registration token)'
