@@ -68,19 +68,25 @@ fn copy_messages(cmd: &std::path::Path, dir: &std::path::Path) {
     }
 }
 
-/// Waits until the [`fake_claude`] in `t` has greeted: a broken one still shows in the process
-/// list, but its screen holds an error instead.
+/// Waits until the [`fake_claude`] in `t` has greeted and gone quiet: a broken one still shows
+/// in the process list, but its screen holds an error instead. ConPTY hands `cmd.exe`'s greeting
+/// over in several reads, so the prompt after it is waited for: output still on its way would
+/// change the terminal between two captures of a screenshot.
 pub(super) fn wait_greeting(h: &mut Harness, t: &TerminalHandle) {
-    let greeting = if cfg!(windows) {
-        "Microsoft Windows ["
-    } else {
-        "FAKE-CLAUDE"
-    };
     h.wait_for("the fake claude's greeting", |_| {
-        t.snapshot(false, &Palette::default()).rows.iter().any(|r| {
-            let text: String = r.segs.iter().map(|s| s.text.as_str()).collect();
-            text.starts_with(greeting)
-        })
+        let rows: Vec<String> = t
+            .snapshot(false, &Palette::default())
+            .rows
+            .iter()
+            .map(|r| r.segs.iter().map(|s| s.text.as_str()).collect())
+            .collect();
+        if cfg!(windows) {
+            let prompt = rows.iter().rev().find(|r| !r.trim().is_empty());
+            rows.iter().any(|r| r.starts_with("Microsoft Windows ["))
+                && prompt.is_some_and(|r| r.trim_end().ends_with('>'))
+        } else {
+            rows.iter().any(|r| r.starts_with("FAKE-CLAUDE"))
+        }
     });
 }
 

@@ -313,7 +313,20 @@ impl Harness {
         };
         self.settle();
         let second = self.cx.capture_screenshot(self.window).expect("screenshot");
-        assert!(first == second, "{name}: two captures of one frame differ");
+        if first != second {
+            let (mut min, mut max) = ((u32::MAX, u32::MAX), (0, 0));
+            for (x, y, p) in first.enumerate_pixels() {
+                if second.get_pixel_checked(x, y) != Some(p) {
+                    min = (min.0.min(x), min.1.min(y));
+                    max = (max.0.max(x), max.1.max(y));
+                }
+            }
+            let out = PathBuf::from("../../target/e2e/out");
+            let _ = fs::create_dir_all(&out);
+            let _ = first.save(out.join(format!("{name}-first.png")));
+            let _ = second.save(out.join(format!("{name}-second.png")));
+            panic!("{name}: two captures of one frame differ, within {min:?}..{max:?}");
+        }
         self.mismatches
             .extend(check_image(name, &first, pending).err());
     }

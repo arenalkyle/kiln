@@ -40,7 +40,7 @@ use crate::markdown::{DocRender, render_doc};
 use crate::motion::{busy_after, pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::OpenPath;
-use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
+use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
 
 actions!(kiln_cards, [CardPrimary, CardLater, CardEscape, ClosePanel]);
@@ -216,8 +216,7 @@ pub fn render_card<V: 'static>(
                 theme.border
             },
         )
-        .bg(theme.popover)
-        .when(v.resolved.is_some(), |d| d.opacity(QUIET_OPACITY));
+        .bg(theme.popover);
 
     // Session and Ticket, age; then the title and the answer.
     let muted = theme.muted_foreground;
@@ -264,6 +263,8 @@ pub fn render_card<V: 'static>(
             .min_w_0()
             .text_size(text::TITLE)
             .font_weight(gpui::FontWeight::SEMIBOLD)
+            // A resolved card steps back by colour: fading it whole would cost its contrast.
+            .when(v.resolved.is_some(), |d| d.text_color(muted))
             .child(v.title.clone()),
     );
     if let Some(answer) = &v.answer {
@@ -411,7 +412,7 @@ pub fn render_card<V: 'static>(
     if v.expandable {
         row = row.child(
             Button::new(SharedString::from(format!("card-expand-{}", v.id)))
-                .xsmall()
+                .small()
                 .h(HIT_TARGET)
                 .ghost()
                 .label(if v.expanded { "Show less" } else { "Show full" })
@@ -483,7 +484,7 @@ pub fn render_card<V: 'static>(
     if v.can_open {
         row = row.child(
             Button::new(SharedString::from(format!("card-open-{}", v.id)))
-                .xsmall()
+                .small()
                 .h(HIT_TARGET)
                 .ghost()
                 .label("Open")
@@ -497,7 +498,7 @@ pub fn render_card<V: 'static>(
         if d.can_send_now {
             row = row.child(
                 Button::new(SharedString::from(format!("card-send-{}", v.id)))
-                    .xsmall()
+                    .small()
                     .h(HIT_TARGET)
                     .label(d.send_label)
                     .on_click(cx.listener({
@@ -511,7 +512,7 @@ pub fn render_card<V: 'static>(
         if d.can_cancel {
             row = row.child(
                 Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
-                    .xsmall()
+                    .small()
                     .h(HIT_TARGET)
                     .ghost()
                     .ml(space::DESTRUCTIVE)
