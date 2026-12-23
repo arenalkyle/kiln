@@ -5,6 +5,7 @@
 //! [`scroll`] and [`snapshot`].
 
 pub mod colors;
+mod input;
 pub mod keys;
 pub mod linktext;
 mod model;
@@ -395,7 +396,7 @@ impl TerminalHandle {
             .map_err(|e| err("cannot write the pty", &e))?;
 
         let model = TermModel::new(size, scrollback);
-        *model.writer().lock() = Some(pty_writer);
+        *model.writer().lock() = Some(Box::new(input::PtyInput::new(pty_writer)));
         let writer = model.writer();
         let inner = Arc::new(Inner {
             id,
@@ -580,6 +581,7 @@ impl TerminalHandle {
         self.exit_status().is_none()
     }
 
+    /// In the order of the calls. More than 16 KB leaves on another thread and returns at once.
     pub fn write(&self, bytes: &[u8]) {
         if let Some(w) = self.0.writer.lock().as_mut() {
             let _ = w.write_all(bytes);

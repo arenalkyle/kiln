@@ -618,3 +618,10 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 
 1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight and shows "Selection kept"; Ctrl+C (Cmd+C) copies what was selected without interrupting, and the next Ctrl+C interrupts.
 2. **Wrapped lines and wide characters.** In each shell (on Windows also `cmd` and PowerShell), print a line longer than the window that holds accents, CJK, an emoji with a skin tone and a tab, and put a CJK character where it does not fit on the first row. Copy it and paste into an editor: one line, the same letters (a shell or ConPTY may itself turn the tab into spaces). Do it again after changing the window width.
+
+## 29.2 Exact paste
+
+The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program reads exactly what was pasted. Wrong letters seen after that come from the program.
+
+1. **Claude Code.** In `claude`, paste lines with accents, CJK, an emoji with a skin tone and box drawing, then a paste of several hundred lines. Send it and ask Claude to repeat it. If the input box shows other letters but Claude repeats the right ones, it is Claude Code's screen drawing; do the same in another terminal to compare. Kiln changes nothing for it.
+2. **Large paste.** Paste 1 MB into a shell running `cat > file`, type right after it, and check that the window stays responsive, the file holds the whole text and the typing comes last.
