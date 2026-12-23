@@ -1,4 +1,4 @@
-//! Copy gives the exact letters that were selected, or nothing.
+//! Copy gives the exact letters that were selected.
 
 use super::{SelectAt, SelectBy};
 use crate::terminal::{GridSize, TermModel};
@@ -27,12 +27,35 @@ fn drag(m: &mut TermModel, from: (usize, usize), to: (usize, usize)) -> Option<S
 }
 
 #[test]
-fn an_overwrite_takes_the_selection_with_it() {
+fn an_overwrite_takes_the_highlight_and_keeps_the_text() {
     let mut m = model(COLS, "old text");
     assert_eq!(drag(&mut m, (0, 0), (0, 2)).as_deref(), Some("old"));
     m.feed(b"\rnew");
-    assert_eq!(m.selection_text(), None, "never something else");
-    assert!(m.term().selection.is_none(), "the highlight goes too");
+    assert_eq!(
+        m.selection_text().as_deref(),
+        Some("old"),
+        "never something else"
+    );
+    assert!(m.term().selection.is_none(), "the highlight goes");
+    assert!(m.held());
+    m.feed(b"\x1b[2J");
+    assert!(!m.extend_selection(at(0, 1, true)), "nothing left to drag");
+    assert_eq!(m.selection_text().as_deref(), Some("old"));
+    m.clear_selection();
+    assert!(!m.held());
+    assert_eq!(m.selection_text(), None);
+}
+
+#[test]
+fn a_new_click_lets_the_held_text_go() {
+    let mut m = model(COLS, "old text");
+    drag(&mut m, (0, 0), (0, 2));
+    assert!(!m.held(), "the highlight still shows it");
+    m.feed(b"\x1b[2J");
+    assert!(m.held());
+    m.start_selection(at(0, 0, false), SelectBy::Character);
+    assert!(!m.held());
+    assert_eq!(m.selection_text(), None);
 }
 
 #[test]
@@ -216,7 +239,8 @@ fn after_a_resize() {
     let mut m = model(COLS, "abcdefghijklm\r\nnext");
     drag(&mut m, (0, 0), (0, 2));
     m.resize(GridSize { cols: 6, lines: 4 });
-    assert_eq!(m.selection_text(), None, "the lines were wrapped anew");
+    assert_eq!(m.selection_text().as_deref(), Some("abc"));
+    assert!(m.held(), "the lines were wrapped anew");
     m.scroll_lines(100);
     assert_eq!(
         drag(&mut m, (0, 0), (3, 3)).as_deref(),

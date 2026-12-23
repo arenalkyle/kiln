@@ -610,5 +610,5 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 
 ## 29.1 Exact copy
 
-1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight, and the clipboard keeps what it had.
+1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight and shows "Selection kept"; Ctrl+C (Cmd+C) copies what was selected without interrupting, and the next Ctrl+C interrupts.
 2. **Wrapped lines and wide characters.** In each shell (on Windows also `cmd` and PowerShell), print a line longer than the window that holds accents, CJK, an emoji with a skin tone and a tab, and put a CJK character where it does not fit on the first row. Copy it and paste into an editor: one line, the same letters (a shell or ConPTY may itself turn the tab into spaces). Do it again after changing the window width.

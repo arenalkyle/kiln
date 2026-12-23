@@ -1,8 +1,9 @@
 //! Selecting text in a terminal, scrollback included, on alacritty's own selection (which
 //! follows the text as output scrolls it).
 //!
-//! What is copied is what was selected: the text is taken at each step of the selection, and
-//! once the cells under it hold something else, the selection goes.
+//! What is copied is what was selected: the text is taken at each step of the selection and
+//! held. Once the cells under it hold something else, the highlight goes and the text stays
+//! held until it is cleared or a new selection starts.
 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line, Point, Side};
@@ -79,21 +80,22 @@ impl TermModel {
         self.picked = None;
     }
 
-    /// The selected text; `None` when nothing is selected.
+    /// The text that was selected; `None` when nothing is. It can be held without a highlight.
     pub fn selection_text(&self) -> Option<String> {
-        // Checked here as well: not every change of the grid comes through `feed_at`.
-        let text = self
-            .picked
-            .as_ref()
-            .filter(|_| self.under_selection() == self.picked);
-        text.filter(|s| !s.is_empty()).cloned()
+        self.picked.clone().filter(|s| !s.is_empty())
     }
 
-    /// Ends the selection when its cells no longer hold the text that was selected. Moving
+    /// Whether selected text is held although its highlight is gone.
+    pub fn held(&self) -> bool {
+        self.term().selection.is_none() && self.picked.as_ref().is_some_and(|s| !s.is_empty())
+    }
+
+    /// Ends the highlight when its cells no longer hold the text that was selected. Moving
     /// with the scrolled text is not a change.
     pub(super) fn drop_stale_selection(&mut self) {
-        if self.picked.is_some() && self.under_selection() != self.picked {
-            self.clear_selection();
+        let shown = self.term().selection.is_some();
+        if shown && self.picked.is_some() && self.under_selection() != self.picked {
+            self.term_mut().selection = None;
         }
     }
 

@@ -29,6 +29,7 @@ use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
+use crate::motion;
 use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
 // Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
@@ -966,8 +967,34 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(self.handle.with_model(|m| m.held()).then(|| held_chip(cx)))
             .children(self.menu.map(|pos| self.render_menu(pos, cx)))
     }
+}
+
+/// Says that a selection whose highlight a repaint took can still be copied. It takes no input.
+fn held_chip(cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let key = if cfg!(target_os = "macos") {
+        "Cmd+C"
+    } else {
+        "Ctrl+C"
+    };
+    let chip = div()
+        .px(space::SM)
+        .py(space::XS)
+        .rounded(radius::MD)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_size(text::CAPTION)
+        .text_color(theme.muted_foreground)
+        .child(format!("Selection kept · {key} copies"));
+    div()
+        .absolute()
+        .right(px(GUTTER))
+        .bottom(space::XS)
+        .child(motion::wipe_in("selection-kept", chip))
 }
 
 /// See [`TerminalView::relative_thumb`].

@@ -380,13 +380,15 @@ fn copy_is_exact_on_both_sides_of_a_run() {
     assert_eq!(f.model.selection_text().as_deref(), Some("shell é"));
     f.feed(START);
     f.feed(CONFIRM);
-    assert_eq!(f.model.selection_text(), None);
+    assert_eq!(f.model.selection_text().as_deref(), Some("shell é"));
+    assert!(f.model.held());
     f.feed("\x1b[H\x1b[2Jrun 👍x");
     pick(&mut f.model, 0);
     assert_eq!(f.model.selection_text().as_deref(), Some("run 👍x"));
     f.feed(END);
     f.feed(PROMPT);
-    assert_eq!(f.model.selection_text(), None);
+    assert_eq!(f.model.selection_text().as_deref(), Some("run 👍x"));
+    assert!(f.model.held());
     let top = f.model.history_size();
     f.model.scroll_lines(i32::try_from(top).unwrap());
     let row = (0..SIZE.lines).find(|&r| {
