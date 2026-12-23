@@ -8,10 +8,10 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    SharedString, Subscription, Window, anchored, canvas, deferred, div, img, point, prelude::*,
-    px, relative,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas, deferred, div,
+    img, point, prelude::*, px, relative,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
@@ -878,14 +878,29 @@ fn dim_overlay(dimmed: DimmedPanes, key: (WindowId, PaneId)) -> Div {
         )
 }
 
-/// The dark surface around a terminal's cells.
+/// The dark surface around a terminal's cells. Files dragged over it wear the accent border,
+/// and dropped on it they are typed into this terminal.
 fn terminal_surface(view: Entity<TerminalView>) -> Div {
+    let dropped = view.clone();
+    // The border is an overlay, so the terminal's size does not change while a file is over it.
+    let frame = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .border_2()
+        .border_color(gpui::transparent_black())
+        .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_color(cx.theme().primary));
     div()
         .size_full()
         .px(space::MD)
         .py(space::SM)
         .bg(gpui::rgb(term::BG))
         .child(view)
+        .child(frame)
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            dropped.update(cx, |v, cx| v.drop_files(paths.paths(), window, cx));
+        })
 }
 
 impl Focusable for TerminalWindow {

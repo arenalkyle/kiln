@@ -648,3 +648,14 @@ Do each on Windows and one other system.
 2. **Shells.** Paste a screenshot into PowerShell, `cmd` and a POSIX shell. Pass: one path, quoted when it needs to be, nothing run.
 3. **Typing meanwhile.** Paste a full-screen screenshot and type at once. Pass: what you typed follows the path.
 4. **Text beside a picture.** Copy cells in a spreadsheet and paste. Pass: the text. On Linux under X11 the picture may win: GPUI reads it first there.
+
+## 36.2 Drop a file on a terminal
+
+Do each from Explorer (Windows), Finder (macOS) and one Linux file manager.
+
+1. **One file.** Drag a file with a space in its name onto a `claude` terminal. Pass: its path, quoted, appears in the prompt with a space after it; nothing is sent; the pane's accent border shows while the file is over it and goes after the drop; the terminal takes the focus.
+2. **Several files.** Drag three files onto a PowerShell (or `cmd`, or a POSIX shell) terminal. Pass: all three paths, each quoted by that shell's rules, a space between and after.
+3. **Split panes.** Split the window, drop a file on the right pane. Pass: it lands in the right pane's terminal and not the left one's.
+4. **Other panes.** Drop a file on a File tab, a diff and a document. Pass: nothing happens.
+5. **Tab drag.** Drag a terminal tab onto a pane. Pass: it moves as before.
+6. **Copied files.** Copy files in the file manager, focus a terminal, press `Ctrl+V` (`Cmd+V`). Pass: their paths, as for a drop.

@@ -64,6 +64,27 @@ pub fn type_path(path: &str, reader: PathReader) -> Option<String> {
     })
 }
 
+/// The text for files dropped on, or pasted as, a terminal: each path through [`type_path`],
+/// with a space between and after them, and no Enter. Returns the text and how many paths were
+/// refused. `None` when no path can be typed.
+pub fn type_paths<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    reader: PathReader,
+) -> Option<(String, usize)> {
+    let mut typed = Vec::new();
+    let mut refused = 0;
+    for path in paths {
+        match type_path(path, reader) {
+            Some(text) => typed.push(text),
+            None => refused += 1,
+        }
+    }
+    if typed.is_empty() {
+        return None;
+    }
+    Some((format!("{} ", typed.join(" ")), refused))
+}
+
 /// A paste's place in a terminal's input: what is typed after [`TerminalHandle::hold_paste`]
 /// waits until this is filled or dropped.
 pub struct HeldPaste {
@@ -166,6 +187,22 @@ mod tests {
             }
         }
         assert_eq!(type_path("a\"b", PathReader::Cmd), None);
+    }
+
+    #[test]
+    fn dropped_files_are_typed_with_spaces_around_and_no_enter() {
+        let one = type_paths(["/a/b c.png"], PathReader::Posix);
+        assert_eq!(one, Some(("'/a/b c.png' ".to_owned(), 0)));
+        let several = type_paths(["/a/b.png", "/c d/e.txt"], PathReader::Claude);
+        assert_eq!(several, Some(("/a/b.png \"/c d/e.txt\" ".to_owned(), 0)));
+    }
+
+    #[test]
+    fn a_refused_path_is_left_out_and_counted() {
+        let one_refused = type_paths(["/a/b.png", "a\nb", "/c.txt"], PathReader::Posix);
+        assert_eq!(one_refused, Some(("/a/b.png /c.txt ".to_owned(), 1)));
+        assert_eq!(type_paths(["a\nb"], PathReader::Posix), None);
+        assert_eq!(type_paths(std::iter::empty(), PathReader::Posix), None);
     }
 
     #[test]

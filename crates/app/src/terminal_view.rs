@@ -28,6 +28,7 @@ use kiln_core::terminal::scroll::{
 };
 use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
+use kiln_core::terminal::type_path::type_paths;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
 use crate::motion;
@@ -471,16 +472,22 @@ impl TerminalView {
     }
 
     /// Pastes the clipboard's text. A picture without text is saved, and its path is pasted.
+    /// Copied files are pasted as their paths.
     fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
         let text = item.text().filter(|t| !t.is_empty());
-        let image = item.into_entries().find_map(|e| match e {
-            ClipboardEntry::Image(image) => Some(image),
-            _ => None,
-        });
-        if text.is_none() && image.is_none() {
+        let mut files = Vec::new();
+        let mut image = None;
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().to_vec()),
+                ClipboardEntry::Image(picture) if image.is_none() => image = Some(picture),
+                _ => {}
+            }
+        }
+        if text.is_none() && image.is_none() && files.is_empty() {
             return;
         }
         self.handle.with_model(|t| {
@@ -489,9 +496,35 @@ impl TerminalView {
         });
         self.router.pixel.reset();
         match (text, image) {
+            _ if !files.is_empty() => self.type_files(&files, cx),
             (Some(text), _) => self.handle.paste(&text),
             (None, Some(image)) => self.paste_image(image, cx),
             (None, None) => {}
+        }
+        cx.notify();
+    }
+
+    /// Types the paths of files dropped on this terminal, or pasted as files: quoted for what
+    /// runs here, a space between and after, no Enter. A path that cannot be typed is left out,
+    /// with a notice.
+    fn type_files(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let reader = self.handle.path_reader();
+        let paths: Vec<&str> = files.iter().filter_map(|p| p.to_str()).collect();
+        let unnamed = files.len() - paths.len();
+        match type_paths(paths.iter().copied(), reader) {
+            Some((text, refused)) => {
+                self.handle.paste(&text);
+                let refused = refused + unnamed;
+                if refused > 0 {
+                    let notice =
+                        TerminalNotice(format!("{refused} dropped file(s) could not be typed"));
+                    cx.emit(notice);
+                }
+            }
+            None => {
+                let notice = TerminalNotice("Dropped files could not be typed".to_owned());
+                cx.emit(notice);
+            }
         }
         cx.notify();
     }
@@ -522,6 +555,17 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// Files dropped from the system on this terminal: it takes the focus, then types them.
+    pub(crate) fn drop_files(
+        &mut self,
+        files: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.type_files(files, cx);
     }
 
     fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
