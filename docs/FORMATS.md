@@ -46,9 +46,29 @@ todo.md         Your todo list (Todo list, below); made on the first add
   config.toml   Workspace config (below)
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
   lock          Exclusive advisory lock file (empty); held while writing shared state
+  usage/        One usage record per Claude Session (Usage record, below); made with the first
 ```
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
+
+## Usage record
+
+`.kiln/usage/<session id>.json` (ADR-0018) is what one Claude Session used, counted from its whole transcripts, sub-agents included:
+
+```json
+{
+  "v": 1,
+  "session": "01a297f1437c943970f2",
+  "ticket": "kiln-12",
+  "updated": "2026-12-23T10:00:00Z",
+  "models": { "claude-opus-5-6": { "input": 1200, "output": 5400, "cache_write": 80000, "cache_read": 910000 } }
+}
+```
+
+- Token counts only. `ticket` is the binding when written (an External ticket ID too), and is left out for a Scratch Session; where the Session's event log is at hand, its binding wins.
+- Repeats of a message count once, with their largest values. A message belongs to the newest Session that names its transcript and had started by its time.
+- Written by the Kiln that runs the Session, atomically: at most every 5 minutes while it runs, when it ends and at quit. Ended Sessions without one get it at a later start, if their transcripts still exist.
+- No count ever goes down. Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is "not recorded".
 
 ## .kiln/config.toml
 

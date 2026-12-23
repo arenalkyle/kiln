@@ -7,16 +7,26 @@ use anyhow::Result;
 use clap::Args;
 use kiln_core::Dirs;
 use kiln_core::attention::AttentionCache;
+use kiln_core::error::Error;
+use kiln_core::restore::is_conversation_id;
+use kiln_core::session::SessionRecord;
+use kiln_core::ticket_usage::{ModelTokens, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::{
     Limit, ModelCost, Periods, Tokens, UsageReport, UsageStore, format_cost, format_tokens,
 };
 use serde_json::{Value, json};
 
-use crate::tickets::{Session, print_json, stamp};
+use crate::tickets::{Session, pref_id, print_json, stamp};
 
 #[derive(Args)]
 pub struct UsageArgs {
+    /// What the Sessions of a Ticket (or External ticket) used, all time.
+    #[arg(long, conflicts_with = "session")]
+    ticket: Option<String>,
+    /// What one Session used, all time (ID or unique prefix).
+    #[arg(long)]
+    session: Option<String>,
     #[arg(long)]
     json: bool,
 }
@@ -82,10 +92,125 @@ fn reset(limit: Limit) -> Result<Option<String>> {
         .transpose()
 }
 
+fn counts_json(models: &ModelTokens) -> Value {
+    models
+        .iter()
+        .map(|(model, t)| (model.clone(), tokens_json(t)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn total_of(models: &ModelTokens) -> Tokens {
+    let mut total = Tokens::default();
+    for t in models.values() {
+        total.input += t.input;
+        total.output += t.output;
+        total.cache_creation += t.cache_creation;
+        total.cache_read += t.cache_read;
+    }
+    total
+}
+
+fn print_counts(models: &ModelTokens) {
+    let line = |label: &str, t: &Tokens| {
+        println!(
+            "{label:<20} input {:>7}  output {:>7}  cache write {:>7}  cache read {:>7}",
+            format_tokens(t.input),
+            format_tokens(t.output),
+            format_tokens(t.cache_creation),
+            format_tokens(t.cache_read),
+        );
+    };
+    line("total", &total_of(models));
+    for (model, t) in models {
+        line(model, t);
+    }
+}
+
+fn ticket(
+    s: &Session,
+    dirs: &Dirs,
+    sessions: &[SessionRecord],
+    text: &str,
+    json: bool,
+) -> Result<()> {
+    let id = pref_id(s, text)?;
+    let t = UsageCounter::default().ticket_total(&s.ws, dirs, sessions, &id);
+    // Nothing recorded is not zero.
+    let known = t.sessions > t.unrecorded;
+    if json {
+        return print_json(&json!({
+            "ticket": id,
+            "total": known.then(|| tokens_json(&t.total())),
+            "models": counts_json(&t.models),
+            "sessions": t.sessions,
+            "unrecorded": t.unrecorded,
+        }));
+    }
+    println!(
+        "{id}  {} Sessions, {} not recorded",
+        t.sessions, t.unrecorded
+    );
+    if known {
+        print_counts(&t.models);
+    } else {
+        println!("not recorded");
+    }
+    Ok(())
+}
+
+fn one_session(
+    s: &Session,
+    dirs: &Dirs,
+    sessions: &[SessionRecord],
+    text: &str,
+    json: bool,
+) -> Result<()> {
+    let mut counter = UsageCounter::default();
+    let (id, ticket, models) = match s.index.session(text) {
+        Ok(found) => {
+            let models = counter.session_total(&s.ws, dirs, sessions, &found.id);
+            (found.id, found.binding.id().map(str::to_owned), models)
+        }
+        // A Session of another computer has its record only.
+        Err(e @ Error::SessionNotFound(_)) => {
+            let id = text.trim();
+            let models = is_conversation_id(id)
+                .then(|| counter.session_total(&s.ws, dirs, sessions, id))
+                .flatten();
+            match models {
+                Some(models) => (id.to_owned(), None, Some(models)),
+                None => return Err(e.into()),
+            }
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if json {
+        return print_json(&json!({
+            "session": id,
+            "ticket": ticket,
+            "total": models.as_ref().map(|m| tokens_json(&total_of(m))),
+            "models": models.as_ref().map(counts_json),
+        }));
+    }
+    println!("{id}  {}", ticket.as_deref().unwrap_or("Scratch"));
+    match &models {
+        Some(models) => print_counts(models),
+        None => println!("not recorded"),
+    }
+    Ok(())
+}
+
 pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let now = OffsetDateTime::now_utc();
     let sessions = s.index.sessions()?;
+    if let Some(id) = &args.ticket {
+        return ticket(s, dirs, &sessions, id, args.json);
+    }
+    if let Some(id) = &args.session {
+        return one_session(s, dirs, &sessions, id, args.json);
+    }
     let mut attention = AttentionCache::default();
     attention.refresh(dirs, &sessions, now);
     let mut store = UsageStore::load(&dirs.usage_file());

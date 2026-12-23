@@ -96,3 +96,46 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     assert_eq!(v["limits"]["seven_day"]["used_percentage"], 41);
     assert!(v["limits"]["five_hour"].is_null());
 }
+
+#[test]
+fn usage_of_a_ticket_and_of_a_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    std::fs::create_dir_all(ws.usage_dir()).unwrap();
+    // A record from another computer.
+    let id = "0000aaaaaaaa00000001";
+    std::fs::write(
+        ws.usage_dir().join(format!("{id}.json")),
+        r#"{"v":1,"session":"0000aaaaaaaa00000001","ticket":"kiln-1","models":{"m":{"input":1,"output":2,"cache_write":3,"cache_read":4}}}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(args)
+            .arg("--workspace")
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .output()
+            .unwrap()
+    };
+    let json = |args: &[&str]| {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    assert!(run(&["create", "A ticket"]).status.success());
+    let v = json(&["usage", "--ticket", "kiln-1", "--json"]);
+    assert_eq!(v["total"]["total"], 10);
+    assert_eq!(v["models"]["m"]["cache_creation"], 3);
+    assert_eq!((&v["sessions"], &v["unrecorded"]), (&1.into(), &0.into()));
+    let v = json(&["usage", "--session", id, "--json"]);
+    assert_eq!(v["total"]["output"], 2);
+    let missing = run(&["usage", "--session", "0000ffff"]);
+    assert_eq!(missing.status.code(), Some(2));
+}

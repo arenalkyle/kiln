@@ -47,6 +47,7 @@ use kiln_core::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
+use kiln_core::ticket_usage::UsageCounter;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
@@ -487,6 +488,8 @@ struct TickerState {
     /// Loaded from `usage.json` by the first poll.
     usage: Option<UsageStore>,
     unsaved: bool,
+    /// The Workspace's lasting usage records (ADR-0018).
+    records: UsageCounter,
     saved_at: Option<Instant>,
 }
 
@@ -502,6 +505,7 @@ impl TickerState {
     /// Ticker needs: each Session's state and the usage totals.
     fn update(
         &mut self,
+        ws: &Workspace,
         dirs: &Dirs,
         sessions: &[SessionRecord],
         now: OffsetDateTime,
@@ -514,6 +518,8 @@ impl TickerState {
         self.unsaved |= store.refresh_all(&states);
         self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
         store.prune(now);
+        self.records
+            .record_due(ws, dirs, sessions, std::process::id(), now);
         let due = self
             .saved_at
             .is_none_or(|at| at.elapsed() >= USAGE_SAVE_EVERY);
@@ -603,7 +609,7 @@ impl PollJob {
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
         let (attention, usage) =
-            lock(&self.ticker).update(&self.dirs, &sessions, OffsetDateTime::now_utc());
+            lock(&self.ticker).update(&self.ws, &self.dirs, &sessions, OffsetDateTime::now_utc());
         let labels = sessions
             .iter()
             .filter(|s| s.pid.is_none_or(|p| p == own))
@@ -1199,9 +1205,20 @@ impl TerminalArea {
         &self.digests
     }
 
-    /// Writes `usage.json` when it has unsaved changes.
+    /// Writes `usage.json` when it has unsaved changes, and the running Sessions' usage
+    /// records.
     fn save_usage(&self) {
-        lock(&self.ticker).save(&self.dirs);
+        let mut ticker = lock(&self.ticker);
+        ticker.save(&self.dirs);
+        if let Some((ws, _)) = &self.context {
+            ticker.records.record_running(
+                ws,
+                &self.dirs,
+                &self.sessions,
+                std::process::id(),
+                OffsetDateTime::now_utc(),
+            );
+        }
     }
 
     /// Shows `message` in the notice line.

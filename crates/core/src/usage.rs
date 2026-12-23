@@ -13,7 +13,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
@@ -74,7 +74,7 @@ impl Tokens {
         Some(self.input_all()).filter(|all| *all > 0).map(share)
     }
 
-    fn add(&mut self, o: &Self) {
+    pub(crate) fn add(&mut self, o: &Self) {
         self.input += o.input;
         self.output += o.output;
         self.cache_creation += o.cache_creation;
@@ -82,7 +82,7 @@ impl Tokens {
     }
 
     /// Field-wise maximum: a streamed message's later lines only ever grow.
-    fn max(&mut self, o: &Self) {
+    pub(crate) fn max(&mut self, o: &Self) {
         self.input = self.input.max(o.input);
         self.output = self.output.max(o.output);
         self.cache_creation = self.cache_creation.max(o.cache_creation);
@@ -182,6 +182,18 @@ pub fn parse_transcript_line(line: &str) -> Option<UsageLine> {
         key,
         model: model_id(message.get("model").and_then(Value::as_str)),
     })
+}
+
+/// The transcripts of the sub-agents of `transcript`'s conversation.
+pub(crate) fn subagent_transcripts(transcript: &Path) -> Vec<PathBuf> {
+    let dir = transcript.with_extension("").join("subagents");
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect()
 }
 
 impl Transcript {
@@ -480,13 +492,9 @@ impl UsageStore {
     /// sample changed.
     pub fn refresh(&mut self, session: &str, transcript: &Path) -> Result<bool> {
         let mut changed = self.refresh_file(session, transcript)?;
-        let subagents = transcript.with_extension("").join("subagents");
-        for entry in fs::read_dir(subagents).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|x| x == "jsonl") {
-                // One unreadable sub-agent file must not hide the others.
-                changed |= self.refresh_file(session, &path).unwrap_or(false);
-            }
+        for path in subagent_transcripts(transcript) {
+            // One unreadable sub-agent file must not hide the others.
+            changed |= self.refresh_file(session, &path).unwrap_or(false);
         }
         Ok(changed)
     }

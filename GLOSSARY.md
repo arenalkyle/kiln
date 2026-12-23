@@ -33,6 +33,10 @@ _Avoid_: Linear ticket, synced ticket
 One numbered terminal, running an agent or a plain shell, optionally linked to one Ticket. An agent's result may be a diff, an answer, or research for another Session.
 _Avoid_: Run, chat
 
+**Usage record**:
+The tokens one Claude Session used, per model, kept in the Workspace. A Ticket's total is the sum over its Sessions; a Session without a record is "not recorded", never zero.
+_Avoid_: Cost, spend
+
 **Session card**:
 The live view of one agent Session in the card panel: what was asked, what it is doing, what it changed and what it waits for. Derived from the event log and transcript, never stored, and not a Card: it is not in the card log or any count.
 _Avoid_: Status card, live card
