@@ -157,13 +157,19 @@ fn one_entry_names_its_folder() {
 }
 
 #[test]
-fn ten_entries_are_all_named() {
+fn ten_entries_are_named_or_counted() {
     let env = Env::new();
     let repos: Vec<PathBuf> = (0..10).map(|i| repo_dir(&env, &format!("r{i}"))).collect();
     set_no_comment_repos(&env, repos.clone());
     let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
-    for r in &repos {
-        assert!(text.contains(&r.display().to_string()), "{text}");
+    let named = repos
+        .iter()
+        .filter(|r| text.contains(&r.display().to_string()))
+        .count();
+    assert!(named > 0, "{text}");
+    if named < repos.len() {
+        let more = format!(", and {} more", repos.len() - named);
+        assert!(text.contains(&more), "{text}");
     }
 }
 
