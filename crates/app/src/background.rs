@@ -33,6 +33,8 @@ struct Background {
     /// The terminals, while there is no window.
     area: Option<Entity<TerminalArea>>,
     opening: bool,
+    /// A second start can reach this Kiln, so it may go on without a window.
+    reachable: bool,
     #[cfg(test)]
     quit: bool,
 }
@@ -40,7 +42,8 @@ struct Background {
 impl Global for Background {}
 
 pub fn init(cx: &mut App) {
-    cx.default_global::<Background>();
+    // Tests have no instance channel and act as if they had one.
+    set_reachable(cfg!(test), cx);
     // Otherwise the last window to close would end every terminal.
     cx.set_quit_mode(QuitMode::Explicit);
     cx.bind_keys([KeyBinding::new(QUIT_KEY, QuitKiln, None)]);
@@ -53,6 +56,15 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+pub fn set_reachable(reachable: bool, cx: &mut App) {
+    cx.default_global::<Background>().reachable = reachable;
+}
+
+/// Without a way back a windowless Kiln could not be seen or quit. macOS has the Dock icon.
+fn may_hide(cx: &App) -> bool {
+    cfg!(target_os = "macos") || cx.global::<Background>().reachable
 }
 
 /// A new app view: the window to bring forward from now on.
@@ -224,6 +236,14 @@ impl AppView {
             quit_now(cx);
             return true;
         };
+        // Closing quits then, and asks as Quit does.
+        if !may_hide(cx) {
+            let quit = self.confirm_quit(cx);
+            if quit {
+                quit_now(cx);
+            }
+            return quit;
+        }
         if area.update(cx, |a, cx| a.ask_all_unsaved(cx)) {
             self.show_main(cx);
             return false;

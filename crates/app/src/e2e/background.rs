@@ -172,6 +172,23 @@ fn a_command_younger_than_the_poll_keeps_kiln() {
     assert!(!has_quit(&mut h));
 }
 
+/// macOS hides all the same: the Dock icon brings the window back.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_kiln_no_second_start_reaches_asks_instead_of_hiding() {
+    let mut h = Harness::new("background-unreachable");
+    h.open_workspace();
+    let area = area(&mut h);
+    h.cx.update(|cx| background::set_reachable(false, cx));
+    let (_, _t) = start_command(&mut h, &area);
+    assert!(!close(&mut h));
+    h.wait_for("the question", |h| {
+        area.read_with(&h.cx, |a, _| a.asking_to_quit())
+    });
+    assert_eq!(windows(&mut h), 1);
+    assert!(!has_quit(&mut h));
+}
+
 #[test]
 fn unsaved_edits_keep_the_window() {
     let mut h = Harness::new("background-unsaved");

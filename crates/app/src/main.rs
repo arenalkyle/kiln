@@ -185,11 +185,13 @@ fn main() {
             .map_err(|e| eprintln!("kiln: instance channel: {e}"))
             .ok()
     });
+    let reachable = _held.is_some();
     let app = application().with_assets(assets::Assets);
     // The Dock icon on macOS.
     app.on_reopen(|cx| background::show(cx).detach());
     app.run(move |cx: &mut App| {
         init_app(cx);
+        background::set_reachable(reachable, cx);
         // Smoke runs show none.
         if scenario.is_none() {
             #[cfg(windows)]
