@@ -683,6 +683,27 @@ impl TerminalHandle {
         self.0.sized.store(true, Ordering::Release);
     }
 
+    /// Tells the terminal's foreground processes to read its size again. A shell that was still
+    /// starting when the size changed can miss the signal and keep wrapping at the old width.
+    /// Nothing to do on Windows, where the size is not announced by a signal.
+    pub(crate) fn announce_size(&self) {
+        #[cfg(unix)]
+        {
+            use rustix::process::{Pid, Signal, kill_process_group};
+            let group = self
+                .0
+                .master
+                .lock()
+                .as_ref()
+                .and_then(|master| master.process_group_leader())
+                .and_then(Pid::from_raw);
+            if let Some(group) = group {
+                // Best effort: the group may be gone already.
+                let _ = kill_process_group(group, Signal::WINCH);
+            }
+        }
+    }
+
     /// Whether [`Self::resize`] has run: until then the size is [`SpawnSpec::size`], a guess.
     pub(crate) fn is_sized(&self) -> bool {
         self.0.sized.load(Ordering::Acquire)

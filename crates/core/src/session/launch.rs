@@ -505,7 +505,8 @@ impl PreparedSession {
 
 /// Types `line` once a view has sized the terminal and the shell has printed something and gone
 /// quiet, or after five seconds (a Session no window shows). A line echoed at the spawn size and
-/// then resized is redrawn over itself by some shells (macOS `sh`).
+/// then resized is redrawn over itself by some shells (macOS `sh`), and so is one typed into a
+/// shell that missed the resize while starting: the size is announced again first.
 /// Not [`TerminalHandle::write_user`]: it is not the user's draft.
 fn type_line(terminal: TerminalHandle, line: String) {
     let _ = std::thread::Builder::new()
@@ -523,6 +524,9 @@ fn type_line(terminal: TerminalHandle, line: String) {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
+            // The shell has printed its prompt, so it listens by now; it handles the signal
+            // before it reads the line.
+            terminal.announce_size();
             terminal.write(format!("{line}\r").as_bytes());
         });
 }
@@ -583,6 +587,39 @@ mod tests {
             lines: 30,
         });
         assert!(typed(std::time::Duration::from_secs(30)), "never typed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_that_missed_the_resize_learns_the_size_before_its_line() {
+        // Stands in for a starting shell: it reads the size, and only later listens for changes.
+        const SHELL: &str = r#"size=$(stty size); echo start; read go
+            trap 'size=$(stty size)' WINCH; echo ready; read line; echo "believes $size""#;
+        let service = crate::terminal::TerminalService::new();
+        let id = service
+            .spawn(crate::terminal::SpawnSpec {
+                program: Some("/bin/bash".into()),
+                args: ["--noprofile", "--norc", "-c", SHELL]
+                    .map(Into::into)
+                    .to_vec(),
+                ..Default::default()
+            })
+            .expect("bash");
+        let terminal = service.get(id).expect("terminal");
+        let shows = |line: &str| {
+            terminal.wait_for(std::time::Duration::from_secs(30), |m| {
+                m.screen_has_line(line)
+            })
+        };
+        assert!(shows("start"), "never started");
+        terminal.resize(crate::terminal::GridSize {
+            cols: 81,
+            lines: 30,
+        });
+        terminal.write(b"go\r");
+        assert!(shows("ready"), "never listened");
+        super::type_line(terminal.clone(), "x".into());
+        assert!(shows("believes 30 81"), "kept the old size");
     }
 
     #[test]
