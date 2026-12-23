@@ -1,0 +1,21 @@
+FAIL [   0.020s] (4/4) demo::it breaks
+  stdout ───
+
+    running 1 test
+    test breaks ... FAILED
+
+    failures:
+
+    failures:
+        breaks
+
+    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s
+
+  stderr ───
+
+    thread 'breaks' (3880) panicked at tests\it.rs:2:58:
+    boom
+    note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+Cancelling due to test failure
+cargo nextest: 3 passed, 1 failed, 1 skipped (2 binaries, 0.021s)

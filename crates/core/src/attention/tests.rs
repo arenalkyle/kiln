@@ -323,3 +323,27 @@ fn sub_agent_tool_calls_are_not_open_calls_and_the_last_prompt_is_kept() {
     t.push(&rec(3, base("Stop")));
     assert_eq!(t.state().last_prompt, Some(at));
 }
+
+#[test]
+fn a_failed_call_closes_its_tool_and_a_permission_request_changes_nothing() {
+    let mut tracker = AttentionTracker::default();
+    let input = json!({"command": "cargo test"});
+    tracker.push(&pre(1, "Bash", input.clone()));
+    let open = tracker.state.clone();
+    tracker.push(&rec(
+        2,
+        with(
+            "PermissionRequest",
+            json!({"tool_name": "Bash", "tool_input": input}),
+        ),
+    ));
+    assert_eq!(tracker.state, open);
+    tracker.push(&rec(
+        3,
+        with(
+            "PostToolUseFailure",
+            json!({"tool_name": "Bash", "tool_input": input, "error": "Exit code 1"}),
+        ),
+    ));
+    assert!(tracker.pending.is_empty());
+}

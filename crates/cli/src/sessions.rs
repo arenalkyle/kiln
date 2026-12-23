@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 use clap::Subcommand;
 use kiln_core::Dirs;
+use kiln_core::activity::context_for;
+use kiln_core::checks::{CheckRun, Outcome};
+use kiln_core::digest::DigestTracker;
 use kiln_core::events::{Entry, HookKind, Record, format_ts, read_log};
 use kiln_core::session::{Binding, SessionRecord};
 use serde_json::{Value, json};
@@ -30,6 +33,12 @@ pub enum SessionCmd {
         #[arg(long)]
         json: bool,
     },
+    /// The test, build and lint runs of a Session, newest first.
+    Checks {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// The agent's final message of a Session (what a result card shows).
     Result {
         id: String,
@@ -50,6 +59,7 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: SessionCmd) -> Result<()> {
         SessionCmd::List { json } => list(&s, json),
         SessionCmd::Show { id, json } => show(&s, dirs, &id, json),
         SessionCmd::Events { id, json } => events(&s, dirs, &id, json),
+        SessionCmd::Checks { id, json } => checks(&s, dirs, &id, json),
         SessionCmd::Result { id, json } => result(&s, dirs, &id, json),
         SessionCmd::Attach { id, json } => attach(&s, dirs, &id, json),
     }
@@ -222,6 +232,73 @@ fn events(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     }
     if tail.skipped > 0 {
         eprintln!("note: {} unreadable log lines skipped", tail.skipped);
+    }
+    Ok(())
+}
+
+fn check_json(run: &CheckRun) -> Result<Value> {
+    Ok(json!({
+        "started_at": stamp(run.started)?,
+        "ended_at": opt_stamp(run.ended)?,
+        "duration_ms": run.duration.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        "command": run.command,
+        "kind": run.kind.as_str(),
+        "scope": run.scope,
+        "outcome": run.outcome.as_str(),
+        "counts": run.counts.map(|c| json!({
+            "passed": c.passed, "failed": c.failed, "skipped": c.skipped, "total": c.total(),
+        })),
+        "changed_after": run.changed_after,
+        "subagent": run.subagent,
+    }))
+}
+
+fn check_line(run: &CheckRun) -> String {
+    let result = match (run.outcome, run.counts) {
+        (Outcome::Pass, Some(c)) if c.total() == 0 => "0 tests ran".to_owned(),
+        (Outcome::Pass, Some(c)) => format!("{}/{} pass", c.passed, c.total()),
+        (Outcome::Fail, Some(c)) if c.failed > 0 => format!("{}/{} failed", c.failed, c.total()),
+        (Outcome::Pass, None) => "pass".to_owned(),
+        (Outcome::Fail, _) => "failed".to_owned(),
+        (Outcome::Running, _) => "running".to_owned(),
+        (Outcome::Stopped, _) => "stopped".to_owned(),
+        (Outcome::Unseen, _) => "result not seen".to_owned(),
+    };
+    let changed = match run.changed_after {
+        0 => String::new(),
+        1 => "  (1 file changed since)".to_owned(),
+        n => format!("  ({n} files changed since)"),
+    };
+    let command = run.command.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!(
+        "{:<5} {:<16} {}{changed}  {command}",
+        run.kind.as_str(),
+        result,
+        run.scope
+    )
+}
+
+fn checks(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let record = s.index.session(id)?;
+    let (entries, skipped) = s.ws.checks();
+    let root = context_for(&s.index, &record).root;
+    let mut tracker = DigestTracker::new(&root, entries);
+    tracker.refresh(&dirs.events_dir().join(format!("{}.jsonl", record.id)))?;
+    let runs = tracker.digest().checks;
+    if json {
+        let items = runs.iter().map(check_json).collect::<Result<Vec<_>>>()?;
+        return print_json(&json!({
+            "session": record.id, "checks": items, "skipped_entries": skipped,
+        }));
+    }
+    for entry in &skipped {
+        eprintln!("skipped {entry}");
+    }
+    if runs.is_empty() {
+        println!("no test, build or lint run seen");
+    }
+    for run in &runs {
+        println!("{}", check_line(run));
     }
     Ok(())
 }

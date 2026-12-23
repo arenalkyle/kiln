@@ -1,0 +1,22 @@
+FAIL j/a.test.js
+  √ a (1 ms)
+  × b (2 ms)
+  ○ skipped c
+
+  ● b
+
+    expect(received).toBeUndefined()
+
+    Received: "1"
+
+      1 | test("a",()=>{});
+    > 2 | test("b",()=>{expect(process.env.FAIL).toBeUndefined()});
+        |                                        ^
+      3 | test.skip("c",()=>{});
+      4 |
+
+Test Suites: 1 failed, 1 total
+Tests:       1 failed, 1 skipped, 1 passed, 3 total
+Snapshots:   0 total
+Time:        0.513 s, estimated 1 s
+Ran all test suites.

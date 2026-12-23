@@ -37,6 +37,18 @@ pub enum HookKind {
         /// Short text form of `tool_response` (at most [`SUMMARY_CHARS`] characters).
         response: Option<String>,
     },
+    /// A tool call that ran and failed (`PostToolUseFailure`).
+    ToolFailed {
+        tool: String,
+        input: Value,
+        error: String,
+        interrupted: bool,
+    },
+    /// The agent asks the user to allow a tool call (`PermissionRequest`).
+    PermissionAsk {
+        tool: String,
+        input: Value,
+    },
     Notification {
         message: Option<String>,
     },
@@ -62,6 +74,8 @@ impl HookKind {
             Self::UserPrompt { .. } => "user_prompt",
             Self::PreTool { .. } => "pre_tool",
             Self::PostTool { .. } => "post_tool",
+            Self::ToolFailed { .. } => "tool_failed",
+            Self::PermissionAsk { .. } => "permission_ask",
             Self::Notification { .. } => "notification",
             Self::Stop => "stop",
             Self::SubagentStop => "subagent_stop",
@@ -72,7 +86,10 @@ impl HookKind {
 
     pub fn tool(&self) -> Option<&str> {
         match self {
-            Self::PreTool { tool, .. } | Self::PostTool { tool, .. } => Some(tool),
+            Self::PreTool { tool, .. }
+            | Self::PostTool { tool, .. }
+            | Self::ToolFailed { tool, .. }
+            | Self::PermissionAsk { tool, .. } => Some(tool),
             _ => None,
         }
     }
@@ -281,6 +298,19 @@ fn parse_hook(payload: Value) -> HookEvent {
             tool: tool(),
             input: input(),
             response: payload.get("tool_response").and_then(response_summary),
+        },
+        "PostToolUseFailure" => HookKind::ToolFailed {
+            tool: tool(),
+            input: input(),
+            error: str_of(&payload, "error").unwrap_or_default(),
+            interrupted: payload
+                .get("is_interrupt")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        },
+        "PermissionRequest" => HookKind::PermissionAsk {
+            tool: tool(),
+            input: input(),
         },
         "Notification" => HookKind::Notification {
             message: str_of(&payload, "message"),
@@ -549,6 +579,10 @@ impl HookEvent {
             HookKind::UserPrompt { text } => format!("prompt: {}", one(text)),
             HookKind::PreTool { tool, input } => format!("{tool} {}", target(input)),
             HookKind::PostTool { tool, input, .. } => format!("{tool} done {}", target(input)),
+            HookKind::ToolFailed { tool, input, .. } => format!("{tool} failed {}", target(input)),
+            HookKind::PermissionAsk { tool, input } => {
+                format!("permission asked: {tool} {}", target(input))
+            }
             HookKind::Notification { message } => {
                 format!(
                     "notification: {}",

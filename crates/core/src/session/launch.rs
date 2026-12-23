@@ -27,11 +27,13 @@ use crate::workspace::Workspace;
 const NEVER_STARTED: Duration = Duration::from_secs(30);
 
 /// Claude Code hook events registered for every Session.
-pub const AGENT_HOOK_EVENTS: [&str; 8] = [
+pub const AGENT_HOOK_EVENTS: [&str; 10] = [
     "SessionStart",
     "UserPromptSubmit",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
     "Notification",
     "Stop",
     "SubagentStop",
@@ -80,15 +82,23 @@ fn hook_entry(hook: &Path, windows: bool) -> Value {
     }
 }
 
+/// True for the events that are matched by tool name.
+fn takes_matcher(event: &str) -> bool {
+    matches!(
+        event,
+        "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest"
+    )
+}
+
 /// Contents of the `--settings` file: `kiln-hook` registered for [`AGENT_HOOK_EVENTS`] (only
-/// tool events carry a matcher) and as the `statusLine`, with the user's other `statusLine`
+/// [`takes_matcher`] events carry one) and as the `statusLine`, with the user's other `statusLine`
 /// `keys`.
 pub fn agent_settings_json(hook: &Path, keys: &serde_json::Map<String, Value>) -> String {
     let entry = hook_entry(hook, cfg!(windows));
     let mut hooks = serde_json::Map::new();
     for event in AGENT_HOOK_EVENTS {
         let mut group = serde_json::Map::new();
-        if event.ends_with("ToolUse") {
+        if takes_matcher(event) {
             group.insert("matcher".into(), json!("*"));
         }
         group.insert("hooks".into(), json!([entry]));
@@ -592,7 +602,13 @@ mod tests {
             assert_eq!(inner[0]["type"], "command");
             let hook = Path::new("/opt/kiln/kiln-hook");
             assert_eq!(inner[0], hook_entry(hook, cfg!(windows)));
-            let tool_event = matches!(event, "PreToolUse" | "PostToolUse");
+            let tool_event = [
+                "PreToolUse",
+                "PostToolUse",
+                "PostToolUseFailure",
+                "PermissionRequest",
+            ]
+            .contains(&event);
             assert_eq!(groups[0].get("matcher").is_some(), tool_event, "{event}");
         }
     }
