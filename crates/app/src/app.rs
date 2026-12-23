@@ -299,6 +299,8 @@ impl AppView {
             ]);
             self.todo_panel = Some(todo);
         }
+        let hidden = self.sidebar_state.collapsed;
+        area.update(cx, |a, _| a.set_sidebar_hidden(hidden));
         if !self.settings.tickets_enabled {
             self.sidebar = None;
             area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
@@ -380,6 +382,9 @@ impl AppView {
         if self.sidebar_state.collapsed != collapsed {
             self.sidebar_state.collapsed = collapsed;
             self.save_sidebar_state();
+            if let Some(area) = &self.terminals {
+                area.update(cx, |a, _| a.set_sidebar_hidden(collapsed));
+            }
             cx.notify();
         }
     }

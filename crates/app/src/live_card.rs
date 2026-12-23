@@ -30,6 +30,7 @@ use crate::chips;
 use crate::motion::{expand, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::usage_line::{Subject, usage_line};
 use crate::{checks_panel, warnings_model};
 
 /// How long an ended Session keeps its card.
@@ -178,6 +179,7 @@ fn vitals_view(line: String, theme: &Theme) -> gpui::Div {
 struct Shown {
     card: LiveCard,
     header: String,
+    binding: kiln_core::session::Binding,
     terminal: Option<kiln_core::terminal::TerminalId>,
 }
 
@@ -288,6 +290,8 @@ impl LivePanel {
         self.active = on;
         if !on {
             self.shown.clear();
+            let window = self.window;
+            self.area.update(cx, |a, _| a.show_usage_card(window, None));
             return;
         }
         self.refresh(cx);
@@ -430,6 +434,7 @@ impl LivePanel {
                 Shown {
                     card,
                     header,
+                    binding: record.binding.clone(),
                     terminal,
                 }
             })
@@ -552,6 +557,37 @@ impl LivePanel {
             );
         }
         let mut body = card_box(id, focus, &theme).child(head);
+        // The Session's own tokens, then its Ticket's.
+        let ticket = chips::shown_binding(&shown.binding, self.area.read(cx).tickets_enabled())
+            .id()
+            .map(str::to_owned);
+        let own = (Subject::Session(id.clone()), None, "usage-own");
+        let of_ticket = ticket
+            .as_deref()
+            .map(|t| (Subject::Ticket(t.to_owned()), Some(t), "usage-ticket"));
+        for (subject, prefix, part) in std::iter::once(own).chain(of_ticket) {
+            let Some(total) = self.area.read(cx).usage_totals().get(&subject).cloned() else {
+                continue;
+            };
+            let key = (id.clone(), part);
+            let grown = self.unfolded.contains(&key);
+            let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if !this.unfolded.remove(&key) {
+                    this.unfolded.insert(key.clone());
+                }
+                cx.notify();
+            });
+            body = body.child(usage_line(
+                &format!("live-{part}-{id}"),
+                &subject,
+                &total,
+                prefix,
+                grown,
+                toggle,
+                window,
+                cx,
+            ));
+        }
 
         if let Some(p) = &live.permission {
             let who = if p.subagent { " (sub-agent)" } else { "" };
@@ -834,6 +870,8 @@ impl Render for LivePanel {
             window.focus(&focus.clone(), cx);
             self.focus_next = None;
         }
+        let (of, card) = (self.window, open.clone());
+        self.area.update(cx, |a, _| a.show_usage_card(of, card));
         let rows: Vec<AnyElement> = cards
             .iter()
             .filter_map(|c| {

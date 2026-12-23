@@ -51,6 +51,7 @@ mod todo_panel;
 mod tokens;
 mod toolbar;
 mod ui;
+mod usage_line;
 mod usage_panel;
 mod waiting;
 mod warnings_model;

@@ -48,6 +48,7 @@ mod sessions;
 mod shots;
 mod split_diff;
 mod status_bar;
+mod ticket_usage;
 mod todo;
 mod waiting;
 mod warnings;

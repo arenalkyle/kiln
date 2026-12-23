@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::image_view::{MarkdownImage, card_image};
+use crate::usage_line::{Subject, usage_line};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
     Pixels, Point, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
@@ -784,6 +785,8 @@ pub struct CardsPanel {
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
+    /// The Tickets whose usage line is grown into its counts.
+    usage_open: HashSet<String>,
     _sub: Subscription,
 }
 
@@ -822,6 +825,7 @@ impl CardsPanel {
             lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
+            usage_open: HashSet::new(),
             _sub: sub,
         }
     }
@@ -1481,6 +1485,33 @@ impl CardsPanel {
             );
         }
 
+        // Under the header of a Ticket's cards: what its Sessions used.
+        let usage = open_ticket
+            .as_ref()
+            .filter(|_| self.state.ticket_only)
+            .and_then(|t| {
+                let subject = Subject::Ticket(t.clone());
+                let total = self.area.read(cx).usage_totals().get(&subject)?.clone();
+                let key = t.clone();
+                let grown = self.usage_open.contains(t);
+                let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.usage_open.remove(&key) {
+                        this.usage_open.insert(key.clone());
+                    }
+                    cx.notify();
+                });
+                Some(usage_line(
+                    "cards-usage",
+                    &subject,
+                    &total,
+                    Some(t),
+                    grown,
+                    toggle,
+                    window,
+                    cx,
+                ))
+            });
+
         let mut list = Vec::new();
         for (n, message) in self.lost.iter().enumerate() {
             list.push(
@@ -1584,6 +1615,7 @@ impl CardsPanel {
                     )),
             )
             .child(header)
+            .children(usage)
             .child(scrolling(list))
             .into_any_element()
     }
