@@ -376,6 +376,17 @@ Other tools are ignored. A `Pre` and the `Post` or `PostToolUseFailure` of the s
 
 Paths use `/`. They are relative to the repository root of the Session's start snapshot (its folder outside git); relative paths from the agent are taken from the Session's `cwd`; `.` and `..` are resolved; a path outside the root stays absolute. Windows drive paths match case-insensitively, and `\` and `/` are equivalent.
 
+## Timeline
+
+Derived and not stored: built from the event logs, the digest (check runs) and the card log each time it is asked for. No git call and no model. It covers every Session bound to the Ticket now, so a rebound Session brings its whole history. Entries are oldest first, at most the newest 2,000.
+
+- Session started, and ended when it has. A missing log leaves only these and the decisions.
+- A prompt of the user, cut after 400 characters.
+- Edits: the files of the edits of one Session between two of its other entries, at the time of the first. Failed edits, reads, searches and other commands are left out.
+- A check run, at the time it started.
+- A commit: a `git commit` part of a command. Hash and subject come from git's `[branch hash] subject` line, the hash alone from the `ok hash` that `rtk` prints. A successful one that printed neither is "committed" without a hash, when the command's exit proves it. A commit made outside an agent is not in the logs.
+- A decision raised with `kiln decide`, asked and answered.
+
 ## Proof of checks
 
 Which tests, builds and lints a Session ran, and what they showed. Derived from the event log (read once, from a byte offset) and never stored.

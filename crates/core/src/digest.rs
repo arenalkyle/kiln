@@ -175,7 +175,7 @@ fn evaluate(
 }
 
 /// The last [`OUTPUT_TAIL`] bytes of a file, and whether there was more.
-fn tail_of(path: &Path) -> Option<(String, bool)> {
+pub(crate) fn tail_of(path: &Path) -> Option<(String, bool)> {
     if !fs::metadata(path).ok()?.is_file() {
         return None;
     }
