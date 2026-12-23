@@ -1,10 +1,11 @@
-//! What a Session's event log says beyond its activity, read once from a byte offset: for now
-//! the check runs ([`crate::checks`]). Nothing is stored.
+//! What a Session's event log says beyond its activity, read once from a byte offset: the check
+//! runs ([`crate::checks`]) and the warnings ([`crate::warnings`]). Nothing is stored.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -14,12 +15,16 @@ use crate::activity::{normalize_path, relative_to};
 use crate::checks::{self, CheckEntry, CheckRun, Evidence, Exit, Outcome, Recognised, Tool};
 use crate::error::Result;
 use crate::events::{Entry, HookEvent, HookKind, KilnEvent, Record, read_from};
+use crate::folders::hook_folders;
 use crate::shellcmd::{self, Part, Shell, program};
+use crate::warnings::{self, Affected, Touched, Warning, WarningKind, WarningState};
 
 /// How much of an output file is read, from its end.
 const OUTPUT_TAIL: u64 = 64 * 1024;
 /// Older runs are forgotten.
 const MAX_RUNS: usize = 200;
+/// Older warnings are forgotten.
+const MAX_WARNINGS: usize = 200;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Digest {
@@ -27,6 +32,30 @@ pub struct Digest {
     pub checks: Vec<CheckRun>,
     /// The Session, sub-agents included, has edited a file.
     pub changed_file: bool,
+    /// Newest first; calls that were refused are left out.
+    pub warnings: Vec<Warning>,
+    /// Every file the Session edited, by path.
+    pub touched: Vec<Touched>,
+}
+
+/// A destructive command, with what is needed to follow its call.
+#[derive(Debug, Clone)]
+pub(crate) struct Noted {
+    pub(crate) warning: Warning,
+    /// The working tree it changes.
+    pub(crate) affected: Option<Affected>,
+    /// The key, and tool and input, of a call without a result yet.
+    open: Option<(String, String)>,
+    asked: bool,
+}
+
+/// A file the Session edited.
+#[derive(Debug, Clone)]
+pub(crate) struct Edited {
+    pub(crate) path: String,
+    /// Where the log line of the first edit starts.
+    pub(crate) at: u64,
+    pub(crate) latest: OffsetDateTime,
 }
 
 /// A call that has a `PreToolUse` and nothing after it yet.
@@ -57,7 +86,9 @@ struct Background {
 struct Run {
     check: CheckRun,
     repo: String,
-    edited: HashSet<String>,
+    /// The last edit before the run started, and the files edited in `repo` since.
+    since: u64,
+    edited: u32,
     git_changed: bool,
     open: Option<Open>,
     background: Option<Background>,
@@ -177,7 +208,7 @@ fn shell_of(tool: &str) -> Option<Shell> {
 }
 
 /// `dir` as an absolute forward-slash path, reading `raw` from `base`.
-fn resolve(raw: &str, base: &str) -> String {
+pub(crate) fn resolve(raw: &str, base: &str) -> String {
     let bytes = raw.as_bytes();
     let drive_form = bytes.len() >= 2
         && bytes[0] == b'/'
@@ -244,6 +275,22 @@ pub struct DigestTracker {
     repos: HashMap<String, String>,
     ended: bool,
     changed_file: bool,
+    /// Where the log line of the event being taken starts.
+    line: u64,
+    pub(crate) warnings: Vec<Noted>,
+    pub(crate) files: BTreeMap<String, Edited>,
+    /// Folders the Session worked in, with when each was first seen.
+    pub(crate) folders: BTreeMap<String, OffsetDateTime>,
+    /// Payload folders already looked at.
+    seen: HashSet<(String, String)>,
+    /// Collisions with other Sessions, as of the last [`DigestCache::refreshed`].
+    collisions: Vec<Warning>,
+    /// Number of the last edit of each file, counted over the Session.
+    edits: HashMap<String, u64>,
+    edit_count: u64,
+    /// The last command read, as `Pre` and `Post` carry the same one.
+    parsed: Option<(String, Shell, Arc<[Part]>)>,
+    shared: HashMap<String, Vec<String>>,
 }
 
 impl DigestTracker {
@@ -257,9 +304,27 @@ impl DigestTracker {
     }
 
     pub fn digest(&self) -> Digest {
+        let mut warnings: Vec<Warning> = self
+            .warnings
+            .iter()
+            .map(|n| &n.warning)
+            .filter(|w| w.state != WarningState::NotRun)
+            .chain(&self.collisions)
+            .cloned()
+            .collect();
+        warnings.sort_by(|a, b| b.ts.cmp(&a.ts).then_with(|| b.id.cmp(&a.id)));
         Digest {
             changed_file: self.changed_file,
             checks: self.runs.iter().rev().map(|r| r.check.clone()).collect(),
+            warnings,
+            touched: self
+                .files
+                .iter()
+                .map(|(key, f)| Touched {
+                    path: f.path.clone(),
+                    others: self.shared.get(key).cloned().unwrap_or_default(),
+                })
+                .collect(),
         }
     }
 
@@ -274,12 +339,18 @@ impl DigestTracker {
         if len < self.offset {
             self.offset = 0;
             self.runs.clear();
+            self.warnings.clear();
+            self.files.clear();
+            self.edits.clear();
+            self.folders.clear();
+            self.seen.clear();
             self.ended = false;
             self.changed_file = false;
         }
         if len > self.offset {
             let tail = read_from(log, self.offset)?;
-            for rec in &tail.records {
+            for (rec, at) in tail.records.iter().zip(&tail.offsets) {
+                self.line = *at;
                 self.push(rec);
             }
             self.offset = tail.next_offset;
@@ -297,15 +368,34 @@ impl DigestTracker {
                 | KilnEvent::SessionEnded { .. },
             ) => self.end(rec.ts),
             Entry::Kiln(_) => {}
-            Entry::Hook(h) => self.hook(h, rec.ts),
+            Entry::Hook(h) => {
+                self.note_folders(h, rec.ts);
+                self.hook(h, &rec.session, rec.ts);
+            }
         }
     }
 
-    fn hook(&mut self, h: &HookEvent, ts: OffsetDateTime) {
+    fn note_folders(&mut self, h: &HookEvent, ts: OffsetDateTime) {
+        let input = h.raw.get("tool_input");
+        let file = input
+            .and_then(|i| text(i, "file_path").or_else(|| text(i, "notebook_path")))
+            .and_then(|p| p.rsplit_once(['/', '\\']))
+            .map_or("", |(dir, _)| dir);
+        let cwd = text(&h.raw, "cwd").unwrap_or("");
+        if self.seen.insert((cwd.to_owned(), file.to_owned())) {
+            for folder in hook_folders(&h.raw) {
+                let folder = resolve(&folder.to_string_lossy(), "");
+                self.folders.entry(folder).or_insert(ts);
+            }
+        }
+    }
+
+    fn hook(&mut self, h: &HookEvent, session: &str, ts: OffsetDateTime) {
         match &h.kind {
             HookKind::PreTool { tool, input } => {
                 if let Some(shell) = shell_of(tool) {
                     self.start(h, ts, tool, input, shell);
+                    self.warn(h, session, ts, tool, input, shell, WarningState::Asked);
                 }
             }
             HookKind::PermissionAsk { tool, input } => {
@@ -313,12 +403,16 @@ impl DigestTracker {
                 for open in self.runs.iter_mut().filter_map(|r| r.open.as_mut()) {
                     open.asked |= open.call == call;
                 }
+                for noted in &mut self.warnings {
+                    noted.asked |= noted.open.as_ref().is_some_and(|(_, c)| *c == call);
+                }
             }
             HookKind::PostTool { tool, input, .. } => {
                 if let Some(shell) = shell_of(tool) {
                     self.finish(h, ts, tool, input, shell, None);
+                    self.warn(h, session, ts, tool, input, shell, WarningState::Ran);
                 } else {
-                    self.other_tool(h, tool, input);
+                    self.other_tool(h, ts, tool, input);
                 }
             }
             HookKind::ToolFailed {
@@ -330,16 +424,22 @@ impl DigestTracker {
                 if let Some(shell) = shell_of(tool) {
                     let failure = Some((error.as_str(), *interrupted));
                     self.finish(h, ts, tool, input, shell, failure);
+                    self.warn(h, session, ts, tool, input, shell, WarningState::Failed);
                 }
             }
-            HookKind::UserPrompt { .. } => self.abandon(ts, false),
+            HookKind::UserPrompt { .. } => {
+                self.abandon(ts, false);
+                self.close_warnings(false, true);
+            }
             HookKind::Stop => {
                 self.abandon(ts, false);
+                self.close_warnings(false, true);
                 self.release(&h.raw);
             }
             HookKind::SessionStart { source } => {
                 if source.as_deref() != Some("compact") {
                     self.abandon(ts, true);
+                    self.close_warnings(true, false);
                 }
                 self.ended = false;
             }
@@ -355,6 +455,81 @@ impl DigestTracker {
     fn end(&mut self, ts: OffsetDateTime) {
         self.ended = true;
         self.abandon(ts, true);
+        self.close_warnings(true, false);
+    }
+
+    /// Calls that will never report back. At the end of a turn that means they were refused;
+    /// when the Session is cut off, only those that waited for permission are known to be.
+    fn close_warnings(&mut self, subagents_too: bool, turn_ended: bool) {
+        for noted in &mut self.warnings {
+            if noted.open.is_none() || (noted.warning.subagent && !subagents_too) {
+                continue;
+            }
+            noted.open = None;
+            if turn_ended || noted.asked {
+                noted.warning.state = WarningState::NotRun;
+            }
+        }
+    }
+
+    /// Notes the destructive commands of a call, or what became of the ones noted before it.
+    #[allow(clippy::too_many_arguments)]
+    fn warn(
+        &mut self,
+        h: &HookEvent,
+        session: &str,
+        ts: OffsetDateTime,
+        tool: &str,
+        input: &Value,
+        shell: Shell,
+        state: WarningState,
+    ) {
+        let Some(command) = text(input, "command") else {
+            return;
+        };
+        let key = Self::key(h, tool, input);
+        if state != WarningState::Asked {
+            let mut known = false;
+            for noted in &mut self.warnings {
+                if noted.open.as_ref().is_some_and(|(k, _)| *k == key) {
+                    noted.open = None;
+                    noted.warning.state = state;
+                    known = true;
+                }
+            }
+            if known {
+                return;
+            }
+        }
+        let mut dir = self.cwd(h);
+        let parts = self.parse(command, shell);
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(to) = folder_change(&part.words) {
+                dir = resolve(to, &dir);
+            }
+            let Some(found) = warnings::destructive(&parts, i, &dir, shell) else {
+                continue;
+            };
+            let open =
+                (state == WarningState::Asked).then(|| (key.clone(), format!("{tool}\0{input}")));
+            self.warnings.push(Noted {
+                warning: Warning {
+                    id: format!("{session}:{}:{i}", self.line),
+                    ts,
+                    session: session.to_owned(),
+                    subagent: h.subagent,
+                    kind: WarningKind::Destructive(found.kind),
+                    command: found.command,
+                    state,
+                },
+                affected: found.affected,
+                open,
+                asked: false,
+            });
+            if self.warnings.len() > MAX_WARNINGS {
+                self.warnings.remove(0);
+            }
+        }
     }
 
     /// Calls that will never report back.
@@ -389,7 +564,7 @@ impl DigestTracker {
         }
     }
 
-    fn other_tool(&mut self, h: &HookEvent, tool: &str, input: &Value) {
+    fn other_tool(&mut self, h: &HookEvent, ts: OffsetDateTime, tool: &str, input: &Value) {
         match tool {
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
                 let Some(raw) = text(input, "file_path")
@@ -400,9 +575,21 @@ impl DigestTracker {
                 };
                 let path = resolve(raw, &self.cwd(h));
                 self.changed_file = true;
+                let file = self
+                    .files
+                    .entry(warnings::file_key(&path))
+                    .or_insert_with(|| Edited {
+                        path: path.clone(),
+                        at: self.line,
+                        latest: ts,
+                    });
+                file.latest = ts;
+                self.edit_count += 1;
+                let last = self.edits.insert(path.clone(), self.edit_count);
                 for run in &mut self.runs {
-                    if relative_to(&path, &run.repo).is_some() {
-                        run.edited.insert(path.clone());
+                    let new = last.is_none_or(|n| n <= run.since);
+                    if new && relative_to(&path, &run.repo).is_some() {
+                        run.edited += 1;
                         run.check.changed_after = run.changed();
                     }
                 }
@@ -456,6 +643,17 @@ impl DigestTracker {
         text(&h.raw, "tool_use_id").map_or_else(|| format!("{tool}\0{input}"), str::to_owned)
     }
 
+    fn parse(&mut self, command: &str, shell: Shell) -> Arc<[Part]> {
+        match &self.parsed {
+            Some((c, s, parts)) if c == command && *s == shell => parts.clone(),
+            _ => {
+                let parts: Arc<[Part]> = shellcmd::parts(command, shell).into();
+                self.parsed = Some((command.to_owned(), shell, parts.clone()));
+                parts
+            }
+        }
+    }
+
     fn checks_in(&self, parts: &[Part]) -> Vec<(usize, Recognised)> {
         parts
             .iter()
@@ -495,7 +693,8 @@ impl DigestTracker {
                 subagent: h.subagent,
             },
             repo,
-            edited: HashSet::new(),
+            since: self.edit_count,
+            edited: 0,
             git_changed: false,
             open: None,
             background: None,
@@ -520,7 +719,7 @@ impl DigestTracker {
         let Some(command) = text(input, "command") else {
             return;
         };
-        let parts = shellcmd::parts(command, shell);
+        let parts = self.parse(command, shell);
         let found = self.checks_in(&parts);
         let cwd = self.cwd(h);
         let mut dir = cwd.clone();
@@ -559,14 +758,16 @@ impl DigestTracker {
         let mut started = ts;
         let mut asked = false;
         let mut before = None;
-        let mut edited = HashSet::new();
+        let mut since = self.edit_count;
+        let mut edited: HashMap<String, u32> = HashMap::new();
         let mut git_changed = false;
         self.runs.retain_mut(|run| match &run.open {
             Some(open) if open.key == key => {
                 started = run.check.started;
                 asked = open.asked;
                 before = Some(open.cwd.clone());
-                edited.extend(run.edited.drain());
+                since = run.since;
+                edited.insert(run.repo.clone(), run.edited);
                 git_changed |= run.git_changed;
                 false
             }
@@ -621,7 +822,7 @@ impl DigestTracker {
                     .flatten()
             });
 
-        let parts = shellcmd::parts(command, shell);
+        let parts = self.parse(command, shell);
         let found = self.checks_in(&parts);
         let mut dir = before.unwrap_or_else(|| self.cwd(h));
         let mut n = 0;
@@ -638,14 +839,15 @@ impl DigestTracker {
             }
             while let Some((at, check)) = found.get(n).filter(|(at, _)| *at == i) {
                 let mut run = self.new_run(h, started, command, check, &dir);
-                run.edited.clone_from(&edited);
+                run.since = since;
+                run.edited = edited.get(&run.repo).copied().unwrap_or(0);
                 run.git_changed = git_changed;
                 run.check.changed_after = run.changed();
                 if let Some(task) = background {
                     run.background = Some(Background {
                         task: task.to_owned(),
                         output: output.map(PathBuf::from).unwrap_or_default(),
-                        parts: parts.clone(),
+                        parts: parts.to_vec(),
                         at: *at,
                         checks: found.clone(),
                         released: false,
@@ -704,8 +906,7 @@ impl DigestTracker {
 
 impl Run {
     fn changed(&self) -> u32 {
-        let files = u32::try_from(self.edited.len()).unwrap_or(u32::MAX);
-        files.max(u32::from(self.git_changed))
+        self.edited.max(u32::from(self.git_changed))
     }
 }
 
@@ -713,6 +914,7 @@ impl Run {
 #[derive(Debug, Default)]
 pub struct DigestCache {
     sessions: HashMap<String, DigestTracker>,
+    git: warnings::Asked,
 }
 
 impl DigestCache {
@@ -732,7 +934,24 @@ impl DigestCache {
             *tracker = DigestTracker::new(root, entries.to_vec());
         }
         tracker.refresh(log)?;
-        Ok(tracker)
+        self.collide(session);
+        Ok(&self.sessions[session])
+    }
+
+    /// Sets what `session` shares with the other cached Sessions that have not ended.
+    fn collide(&mut self, session: &str) {
+        let Some(mut tracker) = self.sessions.remove(session) else {
+            return;
+        };
+        let (collisions, shared) = if tracker.is_ended() {
+            (Vec::new(), HashMap::new())
+        } else {
+            let others = self.sessions.iter().filter(|(_, t)| !t.is_ended());
+            warnings::collisions(session, &tracker, others, &mut self.git)
+        };
+        tracker.collisions = collisions;
+        tracker.shared = shared;
+        self.sessions.insert(session.to_owned(), tracker);
     }
 
     /// Drops the Sessions `keep` says no to.

@@ -523,11 +523,15 @@ impl TickerState {
     ) -> HashMap<String, Digest> {
         self.digests
             .retain(|id| sessions.iter().any(|(s, _)| s == id));
+        let log = |id: &str| dirs.events_dir().join(format!("{id}.jsonl"));
+        // A collision shows only against cached Sessions, so all are read before any digest.
+        for (id, root) in sessions {
+            let _ = self.digests.refreshed(id, &log(id), root, entries);
+        }
         sessions
             .iter()
             .filter_map(|(id, root)| {
-                let log = dirs.events_dir().join(format!("{id}.jsonl"));
-                let tracker = self.digests.refreshed(id, &log, root, entries).ok()?;
+                let tracker = self.digests.refreshed(id, &log(id), root, entries).ok()?;
                 Some((id.clone(), tracker.digest()))
             })
             .collect()

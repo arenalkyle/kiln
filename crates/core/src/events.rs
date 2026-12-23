@@ -490,6 +490,8 @@ pub fn append_line(path: &Path, line: &str) -> Result<()> {
 #[derive(Debug, Default)]
 pub struct Tail {
     pub records: Vec<Record>,
+    /// Where each record's line starts in the file, in the order of `records`.
+    pub offsets: Vec<u64>,
     /// Complete lines that were not valid events.
     pub skipped: usize,
     /// Where the next read starts: after the last consumed line.
@@ -532,7 +534,10 @@ pub fn read_from(path: &Path, offset: u64) -> Result<Tail> {
             break;
         }
         match parse_line(text) {
-            Ok(rec) => tail.records.push(rec),
+            Ok(rec) => {
+                tail.records.push(rec);
+                tail.offsets.push(offset + pos as u64);
+            }
             Err(_) if complete => tail.skipped += 1,
             Err(_) => {
                 tail.partial = true;

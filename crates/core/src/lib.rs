@@ -43,6 +43,7 @@ pub mod todo;
 pub mod ui_state;
 pub mod usage;
 pub mod validate;
+pub mod warnings;
 pub mod windows;
 pub mod workdoc;
 pub mod workspace;

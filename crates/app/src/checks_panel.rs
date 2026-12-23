@@ -58,7 +58,10 @@ impl Mark {
     }
 }
 
-/// The check button's parts; a narrow bar leaves out the scope, then the changed count.
+/// What stays of the changed count in a narrow bar, so a stale run never reads as current.
+pub const STALE_SHORT: &str = " \u{b7} stale";
+
+/// The check button's parts; a narrow bar leaves out the scope, then shortens the changed count.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label {
     pub mark: Mark,
@@ -78,8 +81,8 @@ impl Label {
             out.push(' ');
             out.push_str(s);
         }
-        if let Some(c) = self.changed.as_ref().filter(|_| changed) {
-            out.push_str(c);
+        if let Some(c) = &self.changed {
+            out.push_str(if changed { c } else { STALE_SHORT });
         }
         out
     }
@@ -430,7 +433,7 @@ mod tests {
     fn of(checks: Vec<CheckRun>) -> Digest {
         Digest {
             checks,
-            changed_file: false,
+            ..Digest::default()
         }
     }
 
@@ -510,15 +513,15 @@ mod tests {
             "3/3 pass (kiln/*) \u{b7} 3 files changed since"
         );
         assert_eq!(l.text(false, true), "3/3 pass \u{b7} 3 files changed since");
-        assert_eq!(l.text(false, false), "3/3 pass");
+        assert_eq!(l.text(false, false), "3/3 pass \u{b7} stale");
     }
 
     #[test]
     fn without_a_run_only_a_session_that_changed_a_file_says_so() {
         assert_eq!(label(&Digest::default()), None);
         let d = Digest {
-            checks: Vec::new(),
             changed_file: true,
+            ..Digest::default()
         };
         let l = label(&d).expect("a label");
         assert_eq!(l.text(true, true), "no test run seen");

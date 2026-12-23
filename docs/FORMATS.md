@@ -360,6 +360,21 @@ Which tests, builds and lints a Session ran, and what they showed. Derived from 
 - Scope: `<repository folder>/*`, with a subfolder when the command ran in one (`<repository>/<folder>/*`), `<repository>/<path>`, `<repository>: <package>` or `<repository>: "<filter>"`.
 - `changed_after`: files the Session, sub-agents included, edited in that repository since the run started; at least 1 after `git checkout`, `switch`, `pull`, `merge`, `rebase`, `reset`, `restore` or `stash`.
 
+## Warnings
+
+Derived from the event logs with the same read as "Proof of checks", and never stored. They are advisory: nothing is blocked, and a warning can come after the command ran.
+
+- Destructive commands, main agent and sub-agents alike, split as for checks (heredoc bodies are read only for databases):
+  - `git`, past `-C` and `-c`: `reset --hard`; `checkout` with `--`, `.`, `-f` or a path (a single word is a path only when it is a file in the command's folder); `switch -f`/`--discard-changes`; `restore` unless only `--staged`; `clean -f` without `-n`; `stash` except `list` and `show`; `push` with `--force*`, `-f`, `--delete`, `--mirror` or a `+` refspec, without `--dry-run`; `branch -d`, `-D`, `--delete`; `worktree remove --force`.
+  - Files: `rm` with a recursive flag, `Remove-Item` and its aliases with `-Recurse` (not with `-WhatIf`), `rd /s`, `del /s`, `find -delete`. Not when every target is inside `target`, `node_modules`, `dist`, `build`, `.next`, `__pycache__` or the system's temporary folder.
+  - Databases: `DROP TABLE|DATABASE|SCHEMA` or `TRUNCATE` in the arguments or heredoc of `psql`, `mysql`, `sqlite3`, `sqlcmd`.
+- State: `asked` (no result yet), `ran`, `failed`, or `not_run` (the turn ended without a result, so it was refused; not listed). A Session cut off mid-command keeps `asked`, unless it was waiting for permission.
+- Collisions, only between Sessions that have not ended:
+  - `same_file`: both edited the file (`Edit`, `MultiEdit`, `Write`, `NotebookEdit`) and `git log -1 --format=%ct -- <path>` shows no commit as new as the earlier of their latest edits. Outside git, or without an answer in 2 s, there is none. Listed on both.
+  - `same_checkout`: one ran a destructive git command that changes a working tree the other had worked in by then. A linked worktree is its own tree. Listed on both.
+- The ID is made of the Session and where the log line starts (plus the other Session for a collision).
+- Not seen: edits made by shell commands, git aliases, and what scripts do.
+
 ## Script candidates
 
 Derived from event logs and never stored (`kiln_core::scripts`). Only main-agent `PostToolUse` lines count (a call that failed or was denied has none). A prompt, or a tool other than `Bash`, `PowerShell`, `Read`, `Glob`, `Grep` or `TodoWrite`, ends a run.

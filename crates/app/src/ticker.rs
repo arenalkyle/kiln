@@ -857,11 +857,15 @@ impl Render for Ticker {
             }))
             .chain(check.iter().flat_map(|(label, _)| {
                 let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t));
-                let button = text_width(&label.result) + ICON_WIDTH + 3.0 * gap;
+                let stale = label
+                    .changed
+                    .as_ref()
+                    .map_or(0.0, |_| text_width(checks_panel::STALE_SHORT));
+                let button = text_width(&label.result) + stale + ICON_WIDTH + 3.0 * gap;
                 [
                     (CHECKS_PRIORITY, button),
                     (SCOPE_PRIORITY, part(&label.scope) + space::XS.as_f32()),
-                    (CHANGED_PRIORITY, part(&label.changed)),
+                    (CHANGED_PRIORITY, (part(&label.changed) - stale).max(0.0)),
                 ]
             }))
             .collect();
