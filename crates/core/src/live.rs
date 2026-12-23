@@ -18,6 +18,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::activity::context_for;
 use crate::attention::tool_label;
 use crate::checks::CheckRun;
+use crate::clock::Clock;
 use crate::digest::Digest;
 use crate::error::Result;
 use crate::events::{Entry, HookEvent, HookKind, KilnEvent, Record};
@@ -575,6 +576,10 @@ pub struct LiveCard {
     /// The latest run of each kind, newest first.
     pub checks: Vec<CheckRun>,
     pub warnings: Vec<Warning>,
+    /// How long the Session has been in its phase; `None` without a prompt.
+    pub clock: Option<Clock>,
+    /// How full the context window is, as Claude Code reports it; `None` when not reported.
+    pub context_percentage: Option<u32>,
 }
 
 impl LiveCard {
@@ -609,6 +614,8 @@ impl LiveCard {
             changed,
             checks,
             warnings: digest.warnings.clone(),
+            clock: None,
+            context_percentage: None,
         }
     }
 }

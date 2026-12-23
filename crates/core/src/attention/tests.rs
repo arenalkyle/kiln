@@ -1,4 +1,5 @@
 use super::*;
+use crate::clock::{self, Phase};
 use crate::events::parse_line;
 use serde_json::json;
 
@@ -381,4 +382,37 @@ fn a_resumed_conversation_is_held_until_its_first_prompt() {
     assert!(t.state().resumed_unprompted);
     t.push(&rec(2, with("UserPromptSubmit", json!({"prompt": "go"}))));
     assert!(!t.state().resumed_unprompted);
+}
+
+#[test]
+fn the_clock_follows_prompt_permission_and_turn_end() {
+    use time::macros::datetime;
+    let mut t = AttentionTracker::default();
+    let phase = |t: &AttentionTracker| clock::of(t.state()).map(|c| (c.phase, c.since));
+    t.push(&rec(0, with("UserPromptSubmit", json!({"prompt": "go"}))));
+    let start = datetime!(2026-12-21 10:00:00 UTC);
+    assert_eq!(phase(&t), Some((Phase::Working, start)));
+    t.push(&pre(5, "Bash", json!({"command": "ls"})));
+    t.push(&permission(6));
+    let asked = datetime!(2026-12-21 10:00:06 UTC);
+    assert_eq!(phase(&t), Some((Phase::Waiting, asked)));
+    t.push(&post(20, "Bash", json!({"command": "ls"}), json!({})));
+    let resumed = datetime!(2026-12-21 10:00:20 UTC);
+    assert_eq!(phase(&t), Some((Phase::Working, resumed)));
+    t.push(&rec(30, with("Stop", json!({}))));
+    let ended = datetime!(2026-12-21 10:00:30 UTC);
+    assert_eq!(phase(&t), Some((Phase::Done, ended)));
+    t.push(&rec(
+        40,
+        with("UserPromptSubmit", json!({"prompt": "again"})),
+    ));
+    let again = datetime!(2026-12-21 10:00:40 UTC);
+    assert_eq!(phase(&t), Some((Phase::Working, again)));
+}
+
+#[test]
+fn a_session_without_a_prompt_has_no_clock() {
+    let mut t = AttentionTracker::default();
+    t.push(&rec(0, with("Stop", json!({}))));
+    assert_eq!(clock::of(t.state()), None);
 }

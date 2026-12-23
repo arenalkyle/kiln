@@ -8,6 +8,7 @@ pub mod cards;
 pub mod catchup;
 pub mod cdp;
 pub mod checks;
+pub mod clock;
 pub mod decide;
 pub mod digest;
 pub mod dirs;
