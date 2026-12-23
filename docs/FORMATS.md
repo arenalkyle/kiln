@@ -624,7 +624,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ```json
 {
-  "version": 6,
+  "version": 5,
   "split_diff": false,
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
@@ -637,7 +637,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 }
 ```
 
-- `version`: format version, currently `6` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`, 39.2 `split_diff`). Version `1` to `5` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `6` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply) and replaced on the next save.
+- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
 - `window`: the main window when last moved or resized: its restored (not maximised) bounds in logical pixels, whether it was maximised, and the stable ID of its display (`null` where there is none). Absent: 1100 by 760, centred. At start it is kept to its display (else the one showing most of it): no larger than it, wholly inside it, at least 480 by 320; a window that would barely show anywhere is centred on the primary display. Full screen is not restored, and Wayland ignores the position. On macOS the position is relative to the top left of the window's own display (as GPUI 0.3.0 reports it), so it is applied to that display only, or to the primary one when that display is gone.
 - `split_diff`: whether diff tabs show two columns. Default `false`.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.

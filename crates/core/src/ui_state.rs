@@ -14,8 +14,9 @@ use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
 /// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs,
-/// 5 renamed `diff_panel` to `diff_sidebar` and added the window, 6 the diff tabs' columns).
-pub const UI_STATE_VERSION: u64 = 6;
+/// 5 renamed `diff_panel` to `diff_sidebar` and added the window). A key that only adds to the file
+/// needs no new version: unknown keys are kept, and an older build ignores a newer version.
+pub const UI_STATE_VERSION: u64 = 5;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
@@ -95,9 +96,17 @@ fn read_panel(dirs: &Dirs, key: &str, default: (bool, f32)) -> (bool, f32) {
 }
 
 /// Writes `key` atomically, keeping any other keys already in the file. An older file is
-/// upgraded to the current version.
+/// upgraded to the current version; a newer one is left as it is.
 fn write_key(dirs: &Dirs, key: &str, value: Value) -> Result<()> {
     let path = dirs.ui_state_file();
+    let newer = fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("version")?.as_u64())
+        .is_some_and(|v| v > UI_STATE_VERSION);
+    if newer {
+        return Err(Error::NewerUiState(path));
+    }
     let mut doc = read_doc(dirs).unwrap_or_else(|| json!({}));
     doc["version"] = json!(UI_STATE_VERSION);
     doc[key] = value;
@@ -392,6 +401,17 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_file_is_never_overwritten() {
+        let (_t, d) = dirs();
+        fs::create_dir_all(d.data_dir()).unwrap();
+        let newer = r#"{"version":6,"tabs":[],"sidebar":{"width":400}}"#;
+        fs::write(d.ui_state_file(), newer).unwrap();
+        assert!(SidebarState::default().save(&d).is_err());
+        assert!(save_split_diff(&d, true).is_err());
+        assert_eq!(fs::read_to_string(d.ui_state_file()).unwrap(), newer);
+    }
+
+    #[test]
     fn version_1_files_still_read_and_upgrade_on_save() {
         let (_t, d) = dirs();
         fs::create_dir_all(d.data_dir()).unwrap();
@@ -469,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn the_diff_columns_are_remembered_and_an_older_file_has_one() {
+    fn the_diff_columns_are_remembered_and_a_file_without_them_has_one() {
         let (_t, d) = dirs();
         fs::create_dir_all(d.data_dir()).unwrap();
         fs::write(

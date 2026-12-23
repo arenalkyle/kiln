@@ -335,6 +335,7 @@ impl DiffView {
     fn apply(&mut self, result: Result<PatchLoad, String>, cx: &mut Context<Self>) {
         self.loading = false;
         self.loaded_at = Some(Instant::now());
+        let selected = self.selected_text();
         self.state = match result {
             Ok(PatchLoad::Patch {
                 patch,
@@ -353,6 +354,10 @@ impl DiffView {
             Err(e) => ViewState::Unavailable(e),
         };
         self.rebuild_rows();
+        // The same rows may hold other lines after a reload.
+        if self.selected_text() != selected {
+            self.selection = None;
+        }
         cx.notify();
     }
 
@@ -376,6 +381,7 @@ impl DiffView {
             self.selection = None;
         }
         (self.rows, self.split_rows, self.longest) = (rows, split_rows, longest);
+        self.offset = self.offset.min(self.max_offset());
     }
 
     /// Whether two columns were chosen, for all diff tabs.
@@ -485,15 +491,19 @@ impl DiffView {
         }
     }
 
+    /// How far sideways the longest line needs; nothing before the tab was painted.
+    fn max_offset(&self) -> f32 {
+        let (Some(width), Some(patch)) = (self.width, self.patch_model()) else {
+            return 0.0;
+        };
+        let column = width / 2.0 - f32::from(num_width(patch)) - CHAR_W * 2.0;
+        (CHAR_W * (self.longest + 2) as f32 - column).max(0.0)
+    }
+
     /// Scrolls both columns sideways, as far as the longest line needs.
     fn scroll_sideways(&mut self, e: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let dx = f32::from(e.delta.pixel_delta(px(ROW_HEIGHT)).x);
-        let (Some(width), Some(patch)) = (self.width, self.patch_model()) else {
-            return;
-        };
-        let column = width / 2.0 - f32::from(num_width(patch)) - CHAR_W * 2.0;
-        let max = (CHAR_W * (self.longest + 2) as f32 - column).max(0.0);
-        let offset = (self.offset - dx).clamp(0.0, max);
+        let offset = (self.offset - dx).clamp(0.0, self.max_offset());
         if offset != self.offset {
             self.offset = offset;
             cx.notify();
