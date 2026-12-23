@@ -84,7 +84,7 @@ foreach ($i in 1..$Count) {
     $dir = "$Root\$name"
     if (Test-Path "$dir\.runner") { Write-Host "$name is already configured"; continue }
     Expand-Archive $zip $dir -Force
-    $envLines = "PATH=$path", "RUSTUP_HOME=$dir\rustup", "RUSTUP_SELF_UPDATE=disable", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
+    $envLines = "PATH=$path", "RUSTUP_HOME=$dir\rustup", "RUSTUP_SELF_UPDATE=disable", "PSExecutionPolicyPreference=RemoteSigned", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
     [IO.File]::WriteAllLines("$dir\.env", [string[]]$envLines)
     $token = gh api -X POST "repos/$Repo/actions/runners/registration-token" -q .token
     Assert-Exit 'gh api (registration token)'
