@@ -9,6 +9,7 @@ pub mod keys;
 pub mod linktext;
 mod model;
 pub mod mouse;
+mod run_screen;
 pub mod scroll;
 #[cfg(test)]
 mod scroll_regression;
@@ -166,28 +167,47 @@ impl Inner {
         let found = scanner.feed(bytes);
         self.reports_status
             .store(scanner.reports_status(), Ordering::Release);
-        let mut model = self.model.lock();
-        let mut fed = 0;
-        for (end, what) in found {
-            match what {
-                Found::Query => {
-                    model.feed(&bytes[fed..end]);
-                    fed = end;
-                    if let Some(w) = self.writer.lock().as_mut() {
-                        let _ = w.write_all(STATUS_QUERY_REPLY);
-                        let _ = w.flush();
-                    }
-                }
-                Found::Signal(signal) => {
-                    let mut signals = self.signals.lock();
-                    signals.push(signal);
-                    if signals.len() > MAX_SIGNALS {
-                        signals.remove(0);
-                    }
+        for (_, what) in &found {
+            if let Found::Signal(signal) = *what {
+                let mut signals = self.signals.lock();
+                signals.push(signal);
+                if signals.len() > MAX_SIGNALS {
+                    signals.remove(0);
                 }
             }
         }
-        model.feed(&bytes[fed..]);
+        let claude = self.claude_runs();
+        self.model
+            .lock()
+            .feed_scanned(bytes, &found, claude, Instant::now(), || {
+                if let Some(w) = self.writer.lock().as_mut() {
+                    let _ = w.write_all(STATUS_QUERY_REPLY);
+                    let _ = w.flush();
+                }
+            });
+    }
+
+    /// Typed by Kiln, or seen in the process list.
+    fn claude_runs(&self) -> bool {
+        let typed = matches!(
+            *self.agent_phase.lock(),
+            AgentPhase::Starting | AgentPhase::Running
+        );
+        typed || self.claude_seen.load(Ordering::Acquire)
+    }
+
+    /// Runs `f` on the emulator and wakes the views if it swapped screens.
+    fn change_screen(&self, f: impl FnOnce(&mut TermModel)) {
+        let swapped = {
+            let mut model = self.model.lock();
+            let before = model.screen_epoch();
+            f(&mut model);
+            model.screen_epoch() != before
+        };
+        if swapped {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.wake();
+        }
     }
 
     fn wake(&self) {
@@ -401,20 +421,21 @@ impl TerminalHandle {
 
     /// Whether Claude Code runs in the terminal now: typed by Kiln, or seen in the process list.
     pub fn runs_claude(&self) -> bool {
-        let typed = matches!(
-            self.agent_phase(),
-            AgentPhase::Starting | AgentPhase::Running
-        );
-        self.is_alive() && (typed || self.0.claude_seen.load(Ordering::Acquire))
+        self.is_alive() && self.0.claude_runs()
     }
 
     /// Records whether the process list shows Claude Code here, however it was started.
     pub fn set_claude_seen(&self, seen: bool) {
-        self.0.claude_seen.store(seen, Ordering::Release);
+        let before = self.0.claude_seen.swap(seen, Ordering::AcqRel);
+        self.0
+            .change_screen(|m| m.claude_listed(before, seen, Instant::now()));
     }
 
     pub(crate) fn set_agent_phase(&self, phase: AgentPhase) {
         *self.0.agent_phase.lock() = phase;
+        if phase == AgentPhase::Exited {
+            self.0.change_screen(TermModel::agent_gone);
+        }
     }
 
     /// Bumps whenever new output was processed.
@@ -502,6 +523,7 @@ impl TerminalHandle {
         if let Some(chars) = typed_chars(bytes) {
             self.note_text_input(chars);
         }
+        self.with_model(TermModel::user_input);
         self.write(bytes);
     }
 
@@ -525,7 +547,10 @@ impl TerminalHandle {
     /// Writes pasted text by the user, bracketed when the program asked for it.
     pub fn paste(&self, text: &str) {
         self.note_text_input(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
-        let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
+        let bracketed = self.with_model(|m| {
+            m.user_input();
+            m.mode().contains(TermMode::BRACKETED_PASTE)
+        });
         self.write(&keys::paste_bytes(text, bracketed, self.runs_claude()));
     }
 
