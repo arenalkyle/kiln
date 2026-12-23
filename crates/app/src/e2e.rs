@@ -33,6 +33,7 @@ use crate::app::{AppView, ScreenKind};
 mod bar;
 mod cards;
 mod clipboard;
+mod no_comments;
 mod notify;
 mod scroll;
 mod sessions;

@@ -192,21 +192,36 @@ const ASKING: &str = r#"
 /// Most bytes the Code comments section may take; folders past it are counted, not listed.
 const COMMENTS_BUDGET: usize = 1024;
 
+const COMMENTS_HEAD: &str = "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: ";
+const COMMENTS_TAIL: &str = ".\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n";
+const COMMENTS_FIXED: usize = COMMENTS_HEAD.len() + COMMENTS_TAIL.len();
+
 /// The no-code-comments section; empty when no repository is listed, so the Primer is unchanged.
 fn comments_section(repos: &[PathBuf]) -> String {
     if repos.is_empty() {
         return String::new();
     }
-    const HEAD: &str = "\n## Code comments\nIn these repositories and their worktrees, write no code comments; say why in your reply, which Kiln shows on the Session's card: ";
-    const TAIL: &str = ".\nStill allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads. Leave existing comments alone unless asked.\n";
+    let (mut listed, omitted) = listed_repos(repos, COMMENTS_FIXED);
+    if omitted > 0 {
+        listed.push_str(&format!(", and {omitted} more"));
+    }
+    format!("{COMMENTS_HEAD}{listed}{COMMENTS_TAIL}")
+}
+
+/// How many of `repos` the Primer only counts, because their paths do not fit its section.
+pub fn comment_repos_left_out(repos: &[PathBuf]) -> usize {
+    listed_repos(repos, COMMENTS_FIXED).1
+}
+
+/// The folder list that fits beside `fixed` bytes of text, and how many folders did not.
+fn listed_repos(repos: &[PathBuf], fixed: usize) -> (String, usize) {
     const MORE_RESERVE: usize = 24; // room for ", and NN more"
     let mut listed = String::new();
     let mut omitted = 0usize;
     for p in repos {
         let path = p.display().to_string();
         let sep = if listed.is_empty() { "" } else { ", " };
-        let fits = HEAD.len() + listed.len() + sep.len() + path.len() + TAIL.len() + MORE_RESERVE
-            <= COMMENTS_BUDGET;
+        let fits = fixed + listed.len() + sep.len() + path.len() + MORE_RESERVE <= COMMENTS_BUDGET;
         if listed.is_empty() || fits {
             listed.push_str(sep);
             listed.push_str(&path);
@@ -214,10 +229,7 @@ fn comments_section(repos: &[PathBuf]) -> String {
             omitted += 1;
         }
     }
-    if omitted > 0 {
-        listed.push_str(&format!(", and {omitted} more"));
-    }
-    format!("{HEAD}{listed}{TAIL}")
+    (listed, omitted)
 }
 
 fn build_with(
@@ -590,5 +602,9 @@ mod comments_budget_tests {
         assert!(text.contains("## Code comments"));
         assert!(text.contains("and "), "{text}");
         assert!(text.contains("## Asking the user"));
+        let left_out = comment_repos_left_out(&long);
+        assert!(text.contains(&format!("and {left_out} more")), "{text}");
+        assert_eq!(comment_repos_left_out(&long[..1]), 0);
+        assert_eq!(comment_repos_left_out(&[]), 0);
     }
 }

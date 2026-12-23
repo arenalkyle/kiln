@@ -595,3 +595,7 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 2. **Keys and text.** Type `1`, `l` and Enter in the text box. Pass: they are just text, and nothing reaches the terminal. Esc goes back to the card.
 3. **Fold and look.** Press `L`, open **Put aside**, **Bring back**. Pass: the status bar count follows, and the answered card's pulse and fold look right in both themes.
 
+## No code comments
+
+1. **Turn it on for Kiln.** Settings, **No code comments**, **Add repository…**, pick a worktree of the Kiln repository, **Save**. Pass: the main checkout is listed, and a Session started afterwards, asked "what do your instructions say about code comments?", names it.
+2. **Outside git.** Add a folder that is in no repository. Pass: it is refused with the reason under the list.
