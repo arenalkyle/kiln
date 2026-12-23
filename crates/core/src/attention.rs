@@ -311,6 +311,9 @@ impl AttentionTracker {
                     // The turn is over, whatever tool calls never reported back.
                     self.forget_pending(rec.ts);
                     self.state.open_tools = 0;
+                    if self.state.waiting.is_some() {
+                        return;
+                    }
                 }
                 let Some(kind) = wait_kind(message.as_deref(), ty) else {
                     return;

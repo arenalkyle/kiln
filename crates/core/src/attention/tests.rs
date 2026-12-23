@@ -175,6 +175,29 @@ fn idle_and_unrelated_notifications() {
 }
 
 #[test]
+fn an_idle_prompt_leaves_an_open_wait_as_it_is() {
+    let idle = rec(
+        9,
+        with(
+            "Notification",
+            json!({"message": "Claude is waiting for your input", "notification_type": "idle_prompt"}),
+        ),
+    );
+    let question = rec(
+        1,
+        with(
+            "Notification",
+            json!({"message": "Which one?", "notification_type": "elicitation_dialog"}),
+        ),
+    );
+    for open in [permission(1), question] {
+        let before = track(std::slice::from_ref(&open)).state().waiting.clone();
+        assert!(before.is_some());
+        assert_eq!(track(&[open, idle.clone()]).state().waiting, before);
+    }
+}
+
+#[test]
 fn blocked_calls_count_once_per_call() {
     let a = json!({"command": "a"});
     let b = json!({"command": "b"});

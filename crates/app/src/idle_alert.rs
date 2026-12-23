@@ -51,6 +51,11 @@ impl IdleAlerts {
         self.entries.entry(id).or_default().signal = Some((signal, OffsetDateTime::now_utc()));
     }
 
+    /// The last status signal terminal `id` gave.
+    pub fn last_signal(&self, id: TerminalId) -> Option<Signal> {
+        self.entries.get(&id)?.signal.map(|(signal, _)| signal)
+    }
+
     fn any(&self) -> bool {
         self.entries.values().any(|e| e.watch.alerted())
     }

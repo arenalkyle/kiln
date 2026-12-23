@@ -23,6 +23,7 @@ use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, hit_box};
+use crate::waiting::WaitingFor;
 use crate::warnings_model;
 
 const WIDTH: f32 = 176.0;
@@ -198,6 +199,7 @@ struct Entry {
     warnings: usize,
     /// The Session with a live card, for the card button.
     card: Option<String>,
+    waiting: Option<WaitingFor>,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -470,6 +472,10 @@ impl SessionBar {
                 if warnings > 0 {
                     tip = format!("{tip} \u{b7} {}", warnings_model::count_tip(warnings));
                 }
+                let waiting = area.waiting_for(terminal);
+                if let Some(w) = waiting {
+                    tip = format!("{tip} \u{b7} {}", w.words());
+                }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
@@ -486,6 +492,7 @@ impl SessionBar {
                         .has_browser(terminal)
                         .then(|| area.browser_panel(terminal).is_some()),
                     warnings,
+                    waiting,
                     card: match mark {
                         Mark::Terminal(Launch::Claude) => {
                             area.session_in(terminal).map(|s| s.id.clone())
@@ -507,6 +514,16 @@ impl SessionBar {
             .collect()
     }
 
+    /// The terminals whose entry is marked as waiting (tests).
+    #[cfg(test)]
+    pub fn waiting_terminals(&self, cx: &Context<Self>) -> Vec<TerminalId> {
+        self.entries(cx)
+            .into_iter()
+            .filter(|e| e.waiting.is_some())
+            .map(|e| e.terminal)
+            .collect()
+    }
+
     /// One tab. A click shows it, the `x` on hover or a middle click closes it, and it drags
     /// onto a pane or out of the window.
     fn render_entry(&self, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -522,6 +539,7 @@ impl SessionBar {
             browser,
             warnings,
             card,
+            waiting,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -560,6 +578,10 @@ impl SessionBar {
             format!("{accessible}, {}", warnings_model::count_tip(warnings)).into()
         } else {
             accessible
+        };
+        let accessible: SharedString = match waiting {
+            Some(w) => format!("{accessible}, {}", w.words()).into(),
+            None => accessible,
         };
         let row = div()
             .id(group.clone())
@@ -635,6 +657,14 @@ impl SessionBar {
                         .path("icons/triangle-alert.svg")
                         .xsmall()
                         .text_color(theme.warning),
+                )
+            }))
+            .children(waiting.map(|_| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/hand.svg")
+                        .xsmall()
+                        .text_color(crate::tokens::waiting(theme.is_dark())),
                 )
             }))
             .child(div().flex_1().min_w_0().truncate().child(label))

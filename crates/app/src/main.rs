@@ -47,6 +47,7 @@ mod tokens;
 mod toolbar;
 mod ui;
 mod usage_panel;
+mod waiting;
 mod warnings_model;
 mod webview;
 mod window_state;

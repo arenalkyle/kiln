@@ -79,6 +79,17 @@ pub fn alert_red(dark: bool) -> Hsla {
     gpui::rgb(if dark { 0x00ff_3b30 } else { 0x00d0_021b }).into()
 }
 
+/// The mark of a Session that waits on the user: blue, apart from the idle alert's red and the
+/// warnings' amber.
+pub fn waiting(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x004d_a3ff } else { 0x000b_63c4 }).into()
+}
+
+/// Text on [`waiting`].
+pub fn on_waiting(dark: bool) -> Hsla {
+    gpui::rgb(if dark { 0x0010_1418 } else { 0x00ff_ffff }).into()
+}
+
 /// The colour of a High todo (its group heading and the chosen segment of the quick-add
 /// selector). Readable on the panel in both themes, like the two below.
 pub fn priority_high(dark: bool) -> Hsla {
@@ -304,6 +315,16 @@ mod tests {
             let rgb = gpui::Rgba::from(c);
             assert!(rgb.r > 0.7 && rgb.g < 0.3 && rgb.b < 0.3, "{dark}: {rgb:?}");
             assert_ne!(c, Hsla::from(gpui::rgb(ACCENT)), "{dark}");
+        }
+    }
+
+    #[test]
+    fn waiting_is_blue_and_its_words_are_readable() {
+        for dark in [true, false] {
+            let rgb = gpui::Rgba::from(waiting(dark));
+            assert!(rgb.b > 0.7 && rgb.r < 0.4, "{dark}: {rgb:?}");
+            let ratio = contrast(on_waiting(dark), waiting(dark));
+            assert!(ratio >= 4.5, "{dark}: {ratio:.2}");
         }
     }
 
