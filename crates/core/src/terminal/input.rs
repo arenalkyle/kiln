@@ -1,0 +1,175 @@
+//! The pty's input. Every write to a terminal goes through one [`PtyInput`], so that a large
+//! paste can leave on its own thread without anything else getting in front of it or into it.
+
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::sync::{Arc, mpsc};
+
+use parking_lot::Mutex;
+
+/// A longer write does not happen on the caller's thread.
+const DIRECT_MAX: usize = 16 * 1024;
+/// The most bytes per write from the thread.
+const CHUNK: usize = 4 * 1024;
+
+type Pty = Box<dyn Write + Send>;
+
+pub(crate) struct PtyInput(Arc<Mutex<State>>);
+
+struct State {
+    /// `None` while the thread has it: it is writing, and new input waits in `queue`.
+    pty: Option<Pty>,
+    queue: VecDeque<Vec<u8>>,
+}
+
+impl PtyInput {
+    pub(crate) fn new(pty: Pty) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            pty: Some(pty),
+            queue: VecDeque::new(),
+        })))
+    }
+}
+
+impl Write for PtyInput {
+    /// Takes all of `buf`. Waits for the program only when `buf` is short and nothing is queued.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut state = self.0.lock();
+        match state.pty.as_mut() {
+            Some(pty) if buf.len() <= DIRECT_MAX => {
+                pty.write_all(buf)?;
+                pty.flush()?;
+            }
+            Some(_) => {
+                // Started before it gets the pty, so that a failed start does not lose it.
+                let (hand_over, handed) = mpsc::channel();
+                let shared = Arc::clone(&self.0);
+                std::thread::Builder::new()
+                    .name("pty-input".into())
+                    .spawn(move || {
+                        if let Ok(pty) = handed.recv() {
+                            drain(&shared, pty);
+                        }
+                    })?;
+                state.queue.push_back(buf.to_vec());
+                if let Some(pty) = state.pty.take() {
+                    // The thread waits for exactly this.
+                    let _ = hand_over.send(pty);
+                }
+            }
+            None => state.queue.push_back(buf.to_vec()),
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Writes the queue in order, then gives the pty back.
+fn drain(shared: &Mutex<State>, mut pty: Pty) {
+    loop {
+        let next = {
+            let mut state = shared.lock();
+            let Some(next) = state.queue.pop_front() else {
+                state.pty = Some(pty);
+                return;
+            };
+            next
+        };
+        let mut rest = next.as_slice();
+        while !rest.is_empty() {
+            let (chunk, after) = rest.split_at(chunk_len(rest));
+            if pty.write_all(chunk).and_then(|()| pty.flush()).is_err() {
+                // The program is gone, and what was typed for it goes with it.
+                shared.lock().queue.clear();
+                break;
+            }
+            rest = after;
+        }
+    }
+}
+
+/// At most [`CHUNK`] bytes of UTF-8 that end with a whole character.
+fn chunk_len(bytes: &[u8]) -> usize {
+    if bytes.len() <= CHUNK {
+        return bytes.len();
+    }
+    // A byte of the form 10xxxxxx continues a character.
+    (1..=CHUNK)
+        .rev()
+        .find(|&at| bytes[at] & 0xC0 != 0x80)
+        .unwrap_or(CHUNK)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use super::*;
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A pty nobody reads until `open` gets a message.
+    struct Stuck {
+        open: Option<mpsc::Receiver<()>>,
+        got: mpsc::Sender<Vec<u8>>,
+    }
+
+    impl Write for Stuck {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if let Some(open) = self.open.take() {
+                open.recv_timeout(WAIT).map_err(io::Error::other)?;
+            }
+            self.got.send(buf.to_vec()).map_err(io::Error::other)?;
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_large_write_leaves_the_caller_and_keeps_its_place() {
+        let (open, opened) = mpsc::channel();
+        let (got, written) = mpsc::channel();
+        let mut input = PtyInput::new(Box::new(Stuck {
+            open: Some(opened),
+            got,
+        }));
+        // One byte of padding, so that the chunk limit falls inside a character.
+        let paste = format!("a{}", "漢".repeat(DIRECT_MAX));
+        input.write_all(paste.as_bytes()).unwrap();
+        input.write_all(b"typed").unwrap();
+        assert!(written.try_recv().is_err(), "nothing was read yet");
+        open.send(()).unwrap();
+
+        let mut all = String::new();
+        while !all.ends_with("typed") {
+            let chunk = written.recv_timeout(WAIT).unwrap();
+            assert!(chunk.len() <= CHUNK);
+            all.push_str(std::str::from_utf8(&chunk).expect("a chunk cut inside a character"));
+        }
+        assert_eq!(all, format!("{paste}typed"));
+    }
+
+    #[test]
+    fn after_the_queue_is_empty_short_writes_are_direct_again() {
+        let (got, written) = mpsc::channel();
+        let mut input = PtyInput::new(Box::new(Stuck { open: None, got }));
+        input.write_all(&vec![b'x'; DIRECT_MAX + 1]).unwrap();
+        let mut len = 0;
+        while len <= DIRECT_MAX {
+            len += written.recv_timeout(WAIT).unwrap().len();
+        }
+        while input.0.lock().pty.is_none() {
+            std::thread::yield_now();
+        }
+        input.write_all(b"y").unwrap();
+        assert_eq!(written.try_recv().unwrap(), b"y");
+    }
+}
