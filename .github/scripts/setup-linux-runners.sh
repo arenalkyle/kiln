@@ -29,8 +29,9 @@ sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.ta
 [ -x "$HOME/.cargo/bin/cargo-nextest" ] ||
   curl -fsSL https://get.nexte.st/0.9.154/linux | tar -xzf - -C "$HOME/.cargo/bin"
 
+# sed reads all of curl's output: a reader that stops early makes curl fail (23).
 version=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest |
-  grep -m1 '"tag_name"' | sed -E 's/.*"v([^"]+)".*/\1/')
+  sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
 tarball="actions-runner-linux-x64-$version.tar.gz"
 [ -f "$HOME/$tarball" ] ||
   curl -fL -o "$HOME/$tarball" "https://github.com/actions/runner/releases/download/v$version/$tarball"
