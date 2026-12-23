@@ -271,6 +271,24 @@ impl Drop for Harness {
     }
 }
 
+/// Mesa's software renderer rounds differently from one CPU to the next, by up to 2 of 255.
+const ROUNDING: u8 = 2;
+
+fn same_colour(a: [u8; 4], b: [u8; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= ROUNDING)
+}
+
+#[test]
+fn only_rounding_counts_as_the_same_colour() {
+    let base = [20, 128, 250, 255];
+    assert!(same_colour(base, [22, 126, 251, 255]));
+    for channel in 0..4 {
+        let mut other = base;
+        other[channel] -= ROUNDING + 1;
+        assert!(!same_colour(base, other), "channel {channel}");
+    }
+}
+
 fn check_image(name: &str, image: &RgbaImage, pending: bool) -> Result<(), String> {
     let file = format!("{name}.png");
     let out = Path::new("../../target/e2e/out");
@@ -311,7 +329,7 @@ fn check_image(name: &str, image: &RgbaImage, pending: bool) -> Result<(), Strin
     let differing = expected
         .pixels()
         .zip(image.pixels())
-        .filter(|(a, b)| a != b)
+        .filter(|(a, b)| !same_colour(a.0, b.0))
         .count();
     if differing != 0 {
         return Err(format!(
