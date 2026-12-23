@@ -674,3 +674,26 @@ Do each from Explorer (Windows), Finder (macOS) and one Linux file manager.
 1. **All at once.** Open several terminals: split panes, a hidden tab, a detached window, and a running `claude`. Scroll one up into its scrollback. In Settings raise the size to 18 and save. Pass: every visible terminal changes at once (a hidden tab when shown), Claude redraws cleanly, the scrolled terminal stays near the same lines, and text outside terminals is unchanged.
 2. **Pointer.** At 9 and at 28, select text, click a file path and use the wheel. Pass: each lands on the cell under the pointer.
 3. **Hand edit.** With Kiln closed set `terminal_font_size = 200` in `settings.toml` and start it. Pass: no error, terminals and Settings show 28.
+
+## 41.2 Mermaid diagrams
+
+Do on Windows, macOS and Linux, with the network off. In a markdown file put:
+
+````
+```mermaid
+flowchart LR
+  app --> core
+  cli --> core
+```
+
+```mermaid
+sequenceDiagram
+  Agent->>Kiln: hook event
+  Kiln-->>User: card
+```
+````
+
+1. **Show.** Open it in a File tab and press **Show diagram** on each. Pass: a window "Kiln: Diagram" shows the drawing; closing it ends its process and its `kiln-diagram-*.html` in the temporary folder is gone.
+2. **Working Doc.** The same button in a Working Doc, in the dark and the light theme. Pass: the diagram follows the theme, and the click starts no edit.
+3. **Error.** Change one block to `flowchart LR` followed by `a --`. Pass: the window shows Mermaid's message.
+4. **Links.** Add `click app "https://example.com"` to the flowchart and click the node. Pass: nothing opens and the window stays on the diagram.

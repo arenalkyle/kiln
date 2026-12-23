@@ -13,7 +13,8 @@ use gpui::{
     AnyElement, App, FontStyle, FontWeight, HighlightStyle, InteractiveText, MouseButton,
     MouseDownEvent, SharedString, StyledText, UnderlineStyle, Window, div, hsla, prelude::*, px,
 };
-use gpui_component::Theme;
+use gpui_component::button::Button;
+use gpui_component::{Sizable, Theme};
 use kiln_core::md::{Block, BlockKind, Doc, Item, Span};
 
 /// What the user is editing.
@@ -33,6 +34,15 @@ pub enum DocAction {
 pub type OnAction = Rc<dyn Fn(DocAction, &mut Window, &mut App)>;
 /// Takes a clicked link that is not a web or mail link.
 pub type OnLink = Rc<dyn Fn(&str, &mut App)>;
+/// Takes the text of the Mermaid block whose **Show diagram** was clicked.
+pub type OnDiagram = Rc<dyn Fn(&str, &mut App)>;
+
+/// Whether a code block's info string names Mermaid.
+fn is_mermaid(lang: &str) -> bool {
+    lang.split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .is_some_and(|l| l.eq_ignore_ascii_case("mermaid"))
+}
 
 /// Links are opened only when they are web or mail links.
 pub fn safe_url(url: &str) -> bool {
@@ -51,6 +61,8 @@ pub struct DocRender<'a> {
     pub on_action: Option<OnAction>,
     /// `None` leaves file links inert.
     pub on_link: Option<OnLink>,
+    /// `None` shows Mermaid blocks as code only.
+    pub on_diagram: Option<OnDiagram>,
     /// The element shown in place of the part being edited.
     pub editing: Option<(Target, AnyElement)>,
     /// The document's folder, to show the images it names. `None` leaves them as links.
@@ -218,7 +230,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             }
         }
         BlockKind::List { start, items } => render_list(*start, items, ix, r, &key, top),
-        BlockKind::Code { text, .. } => div()
+        BlockKind::Code { lang, text } => div()
             .p_2()
             .rounded_sm()
             .bg(theme.secondary)
@@ -226,6 +238,21 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             .border_color(theme.border)
             .font_family(theme.mono_font_family.clone())
             .text_size(px(13.0))
+            .children(
+                r.on_diagram
+                    .clone()
+                    .filter(|_| lang.as_deref().is_some_and(is_mermaid))
+                    .map(|show| {
+                        let source = text.clone();
+                        div().flex().mb_2().child(
+                            Button::new(SharedString::from(format!("{key}-diagram")))
+                                .small()
+                                .h(HIT_TARGET)
+                                .label("Show diagram")
+                                .on_click(move |_, _, cx| show(&source, cx)),
+                        )
+                    }),
+            )
             .child(text.trim_end().to_owned())
             .into_any_element(),
         BlockKind::Quote(inner) => div()
@@ -370,4 +397,27 @@ fn render_list(
         );
     }
     col.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mermaid_blocks_are_found() {
+        let doc = Doc::parse("```mermaid\nflowchart LR\n  a-->b\n```\n\n```rust\nfn a() {}\n```\n");
+        let found: Vec<&str> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Code { lang, text } if lang.as_deref().is_some_and(is_mermaid) => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, ["flowchart LR\n  a-->b\n"]);
+        assert!(is_mermaid("Mermaid") && is_mermaid("mermaid title=x"));
+        assert!(!is_mermaid("mermaidx") && !is_mermaid(""));
+    }
 }

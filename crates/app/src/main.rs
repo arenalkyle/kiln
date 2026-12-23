@@ -120,8 +120,8 @@ fn main() {
         Some("--smoke-reviewer") => std::process::exit(kiln_core::review::fake::run(&args[2..])),
         _ => {}
     }
-    if let Some((path, exit_on_load)) = webview::helper_args(&args) {
-        webview::run_window(std::path::Path::new(&path), exit_on_load);
+    if let Some(helper) = webview::helper_args(&args) {
+        webview::run_window(&helper);
     }
     if std::env::args().any(|a| a == "--smoke-stream") {
         smoke::stream_child();

@@ -119,6 +119,8 @@ A file (a path in a terminal or a card, quick-open, "Open file" on a diff, a rea
 
 In formatted markdown (File tabs, Working Docs, Ticket details) an image alone in its paragraph is shown when its path is relative and names a file in the document's repository or Workspace (else in its folder), at most as wide as the text. Other images stay links: one within a line, a missing file, an absolute path, a symbolic link, or one on the web. Kiln loads no image from the network.
 
+**Diagrams.** A `mermaid` code block in a File tab's formatted markdown or in a Working Doc stays code, with a **Show diagram** button. It opens the diagram in its own window, light or dark as Kiln is, drawn by a copy of Mermaid built into Kiln, so it works offline. The page loads nothing from the network and its links do nothing. A diagram Mermaid cannot read shows Mermaid's message. The window keeps the diagram as it was when opened; press the button again after a change.
+
 Other ways to open a file:
 
 - **In a terminal**, hold `Ctrl` (macOS `Cmd`) over a path: it is underlined when the file exists, and a click opens it, at its line for `path:line:column` and `path(line,column)`. Relative paths are read from the folder the shell is in, then from the root of its repository. A program that reads the mouse gets the click everywhere else.

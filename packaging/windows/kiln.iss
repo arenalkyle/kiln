@@ -30,6 +30,9 @@ Source: "{#BinDir}\kiln-launcher.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BinDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\vendor\conpty\LICENSE.txt"; DestDir: "{app}\licenses"; DestName: "ConPTY-LICENSE.txt"; Flags: ignoreversion
+; Mermaid, built into kiln-desktop.
+Source: "..\..\vendor\mermaid\LICENSE"; DestDir: "{app}\licenses"; DestName: "Mermaid-LICENSE.txt"; Flags: ignoreversion
+Source: "..\..\vendor\mermaid\THIRD_PARTY_NOTICES"; DestDir: "{app}\licenses"; DestName: "Mermaid-THIRD-PARTY-NOTICES.txt"; Flags: ignoreversion
 ; The icon on a notification.
 Source: "..\..\assets\icons\hicolor\128x128\apps\kiln.png"; DestDir: "{app}"; Flags: ignoreversion
 ; Licences of the fonts built into kiln-desktop.
