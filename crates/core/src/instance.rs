@@ -6,6 +6,7 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,6 +23,8 @@ const VERSION: u32 = 1;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longer than `show <token>`; anything beyond it is not the one command.
 const MAX_LINE: usize = 64;
+/// Connections read at once; more are dropped, and their asker tries again.
+const MAX_CONNECTIONS: usize = 16;
 const RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Serialize, Deserialize)]
@@ -98,15 +101,26 @@ pub fn claim(dirs: &Dirs, timeout: Duration, before_show: impl Fn(u32)) -> Claim
 
 fn open_lock(dirs: &Dirs) -> io::Result<File> {
     fs::create_dir_all(dirs.data_dir())?;
-    OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dirs.instance_lock_file())
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(false).write(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(dirs.instance_lock_file())
+}
+
+/// A file that is not there is as good as removed.
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Binds the port and writes the file. Only the holder of the lock calls this.
 fn listen(dirs: &Dirs) -> io::Result<(TcpListener, String)> {
+    let path = dirs.instance_file();
+    // The last holder's port means nothing now.
+    remove_if_present(&path)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -117,13 +131,9 @@ fn listen(dirs: &Dirs) -> io::Result<(TcpListener, String)> {
         port: listener.local_addr()?.port(),
         token: token.clone(),
     };
-    let path = dirs.instance_file();
     let tmp = path.with_extension("json.tmp");
     // A leftover would keep its old permissions.
-    match fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
-    }
+    remove_if_present(&tmp)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     // On Windows the file takes the access list of the user's local app data.
@@ -211,15 +221,22 @@ impl Primary {
         thread::Builder::new()
             .name("kiln-instance".to_owned())
             .spawn(move || {
+                // One count for this loop and one for each connection still being read.
+                let open = Arc::new(());
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else {
                         thread::sleep(RETRY);
                         continue;
                     };
-                    let (token, on_show) = (token.clone(), on_show.clone());
+                    if Arc::strong_count(&open) > MAX_CONNECTIONS {
+                        continue;
+                    }
+                    let (token, on_show, open) = (token.clone(), on_show.clone(), open.clone());
                     // A silent connection must not keep others waiting. A failed spawn drops it.
-                    let _ = thread::Builder::new()
-                        .spawn(move || answer(stream, &token, on_show.as_ref()));
+                    let _ = thread::Builder::new().spawn(move || {
+                        let _open = open;
+                        answer(stream, &token, on_show.as_ref());
+                    });
                 }
             })?;
         Ok(Held { _lock })

@@ -158,6 +158,11 @@ fn main() {
         },
         Some(_) => None,
     };
+    #[cfg(unix)]
+    if scenario.is_none() {
+        adopt_shell_path();
+    }
+    // After `adopt_shell_path`: its `set_var` needs a process without other threads.
     // Each request carries the sender that confirms it.
     let (show, shows) = flume::unbounded::<flume::Sender<()>>();
     let _held = primary.and_then(|primary| {
@@ -169,10 +174,6 @@ fn main() {
             .map_err(|e| eprintln!("kiln: instance channel: {e}"))
             .ok()
     });
-    #[cfg(unix)]
-    if scenario.is_none() {
-        adopt_shell_path();
-    }
     let app = application().with_assets(assets::Assets);
     app.run(move |cx: &mut App| {
         init_app(cx);

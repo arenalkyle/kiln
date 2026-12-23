@@ -629,4 +629,5 @@ The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program
 ## 32.1 One Kiln per data folder
 
 1. **Second start.** With Kiln open, minimised or behind another window, start it again from the Start menu, a taskbar pin, `kiln-desktop` itself and a terminal (macOS: the binary; Linux: menu and terminal). Pass: one Kiln process, its window in front (Wayland may only mark it); the second exits 0.
-2. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
+2. **Raising on Linux.** On X11 and on Wayland (GNOME and KDE), start a second Kiln while the first is minimised, behind another window and on another workspace. Pass: the first comes to the front, or where the desktop forbids that, its entry is marked. Note which.
+3. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
