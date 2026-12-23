@@ -625,3 +625,8 @@ The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program
 
 1. **Claude Code.** In `claude`, paste lines with accents, CJK, an emoji with a skin tone and box drawing, then a paste of several hundred lines. Send it and ask Claude to repeat it. If the input box shows other letters but Claude repeats the right ones, it is Claude Code's screen drawing; do the same in another terminal to compare. Kiln changes nothing for it.
 2. **Large paste.** Paste 1 MB into a shell running `cat > file`, type right after it, and check that the window stays responsive, the file holds the whole text and the typing comes last.
+
+## 32.1 One Kiln per data folder
+
+1. **Second start.** With Kiln open, minimised or behind another window, start it again from the Start menu, a taskbar pin, `kiln-desktop` itself and a terminal (macOS: the binary; Linux: menu and terminal). Pass: one Kiln process, its window in front (Wayland may only mark it); the second exits 0.
+2. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.

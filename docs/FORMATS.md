@@ -618,6 +618,18 @@ Written atomically, only when the brief is marked viewed (`kiln catchup --mark-v
 
 Settings key `summary_command` (`settings.toml`, optional): the command that writes the Catch-up brief's card summaries. It gets the prompt on stdin and must print `{"cards":[{"n":1,"summary":"..."}]}` (other text around the object is ignored). Blank or absent means the agent command's program when it is Claude, else `claude`, with `-p --tools "" --strict-mcp-config --no-session-persistence --output-format=text` (no tools, no MCP servers, nothing saved). `off` turns summaries off. It runs in an empty folder under the local app data, removed afterwards, without the `KILN_SESSION` variables, and is killed after 90 seconds. Summaries are never stored on disk.
 
+## Instance file
+
+One Kiln runs per data folder ([ADR-0016](adr/0016-closing-the-window-keeps-sessions.md)). It holds an exclusive lock on `<local app data>/instance.lock` (an empty file; the operating system releases the lock when the process ends, however it ends) and listens on `127.0.0.1`, on a port the system picks. `<local app data>/instance.json` says where:
+
+```json
+{ "version": 1, "pid": 4242, "port": 50213, "token": "9f2c0e…" }
+```
+
+`token` is 128 random bits as 32 hex digits, new at every start. The file is written atomically, readable by its user only (mode `0600` on Unix; on Windows it takes the access list of the user's local app data). It stays after Kiln ends and means nothing while the lock is free.
+
+A second start that finds the lock held sends `show <token>\n` to the port and waits for `ok\n`, then exits 0; the first brings its window to the front. Any other line or a wrong token closes the connection. There is no other command. Without an answer within 5 s the second starts as if it were alone. Helper processes and smoke runs take no part.
+
 ## UI state file
 
 `<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.

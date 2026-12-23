@@ -4042,6 +4042,7 @@ dependencies = [
  "directories",
  "flume 0.11.1",
  "gethostname",
+ "getrandom 0.3.4",
  "notify",
  "notify-debouncer-mini",
  "parking_lot",
