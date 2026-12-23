@@ -116,6 +116,10 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
     } else {
         "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
+    // Typed before the prompt, the line would be echoed twice.
+    if cfg!(unix) {
+        h.wait_for("the prompt", |_| t.with_model(|m| m.has_line_anywhere("$")));
+    }
     t.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
         t.with_model(|m| m.has_line_anywhere("done:"))
