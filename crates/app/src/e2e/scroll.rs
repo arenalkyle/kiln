@@ -106,15 +106,18 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
         view.read_with(&h.cx, |v, _| v.thumb().is_none()),
         "no history yet"
     );
+    // The shell then waits for input: a newline or prompt still on its way after the last row
+    // would add a line of history under the scrolled view.
     let print = if cfg!(windows) {
-        "1..200 | % { \"row $_\" }\r"
+        "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {
-        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
     t.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
-        t.with_model(|m| m.has_line_anywhere("row 200"))
+        t.with_model(|m| m.has_line_anywhere("done:"))
     });
+    assert!(t.with_model(|m| m.has_line_anywhere("row 200")));
     let history = t.with_model(|m| m.history_size());
     let offset = || t.with_model(|m| m.display_offset());
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
