@@ -12,7 +12,9 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 ## Title bar
 
-**Catch up**, **Diff**, **Tickets** (when on), **Todo** and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+**Catch up**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+
+The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 
 ## Todo
 
@@ -54,11 +56,11 @@ When you start Kiln after a run that had terminals, a line above the panes offer
 
 ## Notifications
 
-Kiln shows a desktop notification when a Claude Session you are not looking at (no Kiln window active, or another pane or tab focused) needs you: a permission prompt, a question, an error, a new Decision card, or a finished turn. It names the Session's number and folder, never your prompt or files. Each change is reported once. Settings has two switches: all notifications, and finished turns.
+Kiln shows a desktop notification when a Claude Session needs you while you are in another program (while any Kiln window has the keyboard none is sent, about any Session, and none is sent later): a permission prompt, a question, an error, a new Decision card, or a finished turn. It names the Session's number and folder, never your prompt or files. Each change is reported once. Settings has two switches: all notifications, and finished turns. The bell in the title bar mutes these and the sounds at once.
 
 - This works for `claude` you type into a shell too, from Claude Code 2.1.295: it asks the terminal whether it reads status reports (OSC 7501) and Kiln answers. An older Claude Code notifies from a Session started with Kiln (through its hooks). Typed by hand, it notifies only if it rings the bell: set `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`.
 - Claude Code inside tmux or over SSH may not get its status to Kiln.
-- **Sounds.** Kiln chimes when Claude needs permission or an answer, also when you are looking at that terminal, and once per prompt. An optional softer one marks a finished turn (off by default). Settings has a main switch, one per sound and a **Play** button for each. Linux plays them with `pw-play`, `paplay` or `aplay`, whichever is installed. Before Claude Code 2.1.295 the permission sound can be several seconds late, as it waits for Claude Code's own notification.
+- **Sounds.** Kiln chimes when Claude needs permission or an answer, also while you are in Kiln, and once per prompt. An optional softer one marks a finished turn (off by default). Settings has a main switch, one per sound and a **Play** button for each. Linux plays them with `pw-play`, `paplay` or `aplay`, whichever is installed. Before Claude Code 2.1.295 the permission sound can be several seconds late, as it waits for Claude Code's own notification.
 - **Idle alert.** A Claude Session with no message for 50 minutes (Settings; 0 turns it off) blinks red in the Session bar (steady with reduced motion), and you get a notification and a sound, once. A working Session and a plain shell never alert. It stops at the next message or when Claude exits. The notification says when Claude's prompt cache expires, if the Session reported it. A `claude` typed into a shell counts what you type as a message.
 - Clicking the notification shows that Session on Windows and Linux. On macOS it brings Kiln forward only.
 - Windows shows them only for the installed app (the installer registers Kiln as their sender); a build run from the source tree shows none unless an installed Kiln is present. Check Windows notification settings and Focus assist if none appear. Linux needs a notification service (every common desktop has one).

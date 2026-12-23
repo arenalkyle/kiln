@@ -8,14 +8,14 @@ use kiln_core::Settings;
 use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::events::append_line;
 use kiln_core::terminal::{TerminalHandle, TerminalId};
-use kiln_core::windows::MAIN_WINDOW;
+use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use super::Harness;
 use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_agent, wait_kind};
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
 use crate::sound::{Player, Sound, Speaker};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{DragSource, TerminalArea};
 
 #[derive(Default)]
 struct Fake {
@@ -37,6 +37,7 @@ impl Fake {
     }
 }
 
+const DETACHED: WindowId = WindowId(1);
 const PERMISSION: &str = "Claude needs your permission.";
 const FINISHED: &str = "Claude finished its turn.";
 
@@ -93,10 +94,14 @@ impl Setup {
     }
 
     fn set_active(&mut self, active: bool) {
+        self.set_window(MAIN_WINDOW, active);
+    }
+
+    fn set_window(&mut self, window: WindowId, active: bool) {
         let area = self.area.clone();
         self.h
             .cx
-            .update(|cx| area.update(cx, |a, _| a.set_window_active(MAIN_WINDOW, active)));
+            .update(|cx| area.update(cx, |a, _| a.set_window_active(window, active)));
     }
 
     /// Has the shell in `t` print the escape sequences `parts` (`\\u{1}` is ESC, `\\u{2}` is BEL), then
@@ -156,11 +161,22 @@ fn status_reports_notify_once_per_transition_and_only_when_not_looking() {
     s.print(&t, &[&working, &blocked, &working, &done]);
     assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
 
-    // Another terminal has the focus.
-    let (second, _) = s.new_tab();
+    // Nor about another terminal while Kiln has the keyboard.
+    let (second, t2) = s.new_tab();
     assert_ne!(first, second);
     s.print(&t, &[&working, &blocked]);
-    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED, PERMISSION]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+
+    // A detached window's keyboard is Kiln's too.
+    s.set_window(DETACHED, true);
+    s.set_active(false);
+    s.print(&t2, &[&working, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+
+    // Gone to another program: what was held back stays unsent, the next one comes.
+    s.set_window(DETACHED, false);
+    s.print(&t2, &[&working, &done]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED, FINISHED]);
 
     // A click on it brings its terminal in front.
     let clicked = s.fake.clicked.lock().expect("sender").clone();
@@ -230,6 +246,103 @@ fn a_permission_prompt_sounds_even_in_front_of_the_user() {
     assert!(s.fake.shown.lock().expect("notices")[0].silent);
 }
 
+/// A window torn down reports no loss of the keyboard: it must not go on holding back.
+#[test]
+fn a_removed_window_no_longer_has_the_keyboard() {
+    let mut s = setup("notify-removed-window");
+    let (id, t) = s.new_tab();
+    let area = s.area.clone();
+    let window =
+        s.h.cx
+            .update(|cx| area.update(cx, |a, cx| a.detach(id, cx)))
+            .expect("detached");
+    s.h.wait_for("its window", |h| {
+        area.read_with(&h.cx, |a, _| a.window_handle(window).is_some())
+    });
+    let before = area.read_with(&s.h.cx, |a, _| a.window_handle(window));
+
+    // Moved on the desktop: closed and opened again.
+    s.set_window(window, true);
+    let source = DragSource {
+        window,
+        screen: Some(gpui::point(5000.0, 4000.0)),
+    };
+    s.h.cx
+        .update(|cx| area.update(cx, |a, cx| a.drag_out(id, source, cx)));
+    s.h.wait_for("the window at the new place", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.window_handle(window).is_some_and(|w| Some(w) != before)
+        })
+    });
+    s.print(
+        &t,
+        &[
+            &report("state=working"),
+            &report("state=blocked:kind=permission"),
+        ],
+    );
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+
+    // Emptied by a re-dock.
+    s.set_window(window, true);
+    s.h.cx
+        .update(|cx| area.update(cx, |a, cx| a.redock(id, cx)));
+    s.h.settle();
+    s.print(&t, &[&report("state=working"), &report("state=done")]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
+}
+
+#[test]
+fn muted_kiln_makes_no_sound_and_shows_nothing() {
+    let mut s = setup("notify-muted");
+    let (_, t) = s.new_tab();
+    let working = report("state=working");
+    let blocked = report("state=blocked:kind=permission");
+    let question = report("state=blocked:kind=input");
+    let done = report("state=done");
+    let view = s.h.view.clone();
+    let toggle = |s: &mut Setup| {
+        s.h.cx
+            .update(|cx| view.update(cx, |v, cx| v.toggle_mute(cx)));
+        s.h.settle();
+    };
+    let stored = |s: &Setup| Settings::load_from(&s.h.dirs).expect("settings");
+
+    // Another writer of the file loses nothing to the bell.
+    let mut other = stored(&s);
+    other.sound_finished = true;
+    other.save_to(&s.h.dirs).expect("saved");
+    toggle(&mut s);
+    assert!(stored(&s).muted && stored(&s).sound_finished);
+
+    s.print(
+        &t,
+        &[&working, &blocked, &working, &question, &working, &done],
+    );
+    s.print(&t, &[working.as_str(), "\u{1}]9;hello\u{2}"]);
+    assert_eq!(s.fake.bodies(), [] as [&str; 0]);
+    assert_eq!(s.chimes.played(), [] as [Sound; 0]);
+
+    // A save of the Settings page, whose copy is from before the bell, keeps it muted.
+    toggle(&mut s);
+    let open = s.h.view.clone();
+    s.h.update(|window, cx| open.update(cx, |v, cx| v.open_settings(window, cx)));
+    let page = open
+        .read_with(&s.h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    toggle(&mut s);
+    s.h.cx.update(|cx| page.update(cx, |v, cx| v.save(cx)));
+    s.h.settle();
+    assert!(stored(&s).muted);
+    assert!(open.read_with(&s.h.cx, |v, _| v.muted()));
+
+    toggle(&mut s);
+    assert!(!stored(&s).muted);
+    s.print(&t, &[&working, &blocked]);
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+    assert_eq!(s.chimes.played(), [Sound::Permission]);
+}
+
 #[test]
 fn a_claude_left_idle_alerts_once_until_a_new_message() {
     let mut s = setup("notify-idle");
@@ -247,7 +360,7 @@ fn a_claude_left_idle_alerts_once_until_a_new_message() {
     );
     let area = s.area.clone();
     wait_kind(&mut s.h, &area, id, Launch::Claude);
-    // In front of the user all the same.
+    // In front of the user: the chime, no notification.
     s.set_active(true);
     let check = |s: &mut Setup, minutes: i64| {
         let now = kiln_core::time::OffsetDateTime::now_utc()
@@ -266,14 +379,17 @@ fn a_claude_left_idle_alerts_once_until_a_new_message() {
     assert_eq!(check(&mut s, 51), (true, false), "never the shell");
     assert_eq!(check(&mut s, 120), (true, false));
     s.h.settle();
-    assert_eq!(s.fake.bodies(), ["Idle for 50 minutes."]);
+    assert_eq!(s.fake.bodies(), [] as [&str; 0]);
     assert_eq!(s.chimes.played(), [Sound::Idle]);
+    s.set_active(false);
 
     // A message, typed now.
     t.write_user(b"x");
     assert_eq!(check(&mut s, 0), (false, false));
     assert_eq!(check(&mut s, 51), (true, false));
     assert_eq!(s.chimes.played(), [Sound::Idle, Sound::Idle]);
+    // Gone to another program by now.
+    assert_eq!(s.fake.bodies(), ["Idle for 50 minutes."]);
 
     // 0 in Settings turns the alert off.
     let view = s.h.view.clone();

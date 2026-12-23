@@ -50,11 +50,10 @@ impl TerminalArea {
         }
     }
 
-    /// Whether the user has `id` in front of them: the focused pane's tab of the active window.
-    fn looking_at(&self, id: TerminalId) -> bool {
-        self.notifications
-            .active
-            .is_some_and(|w| self.active_terminal(w) == Some(id))
+    /// Whether desktop notifications are held back: a Kiln window has the keyboard, so the user
+    /// is looking at Kiln, or Kiln is muted. What is held back is not sent later.
+    fn looking_at(&self) -> bool {
+        self.notifications.active.is_some() || self.settings().is_some_and(|s| s.muted)
     }
 
     /// Takes what terminal `id` signalled since the last call.
@@ -74,7 +73,7 @@ impl TerminalArea {
     }
 
     fn signal(&mut self, id: TerminalId, signal: Signal, cx: &mut Context<Self>) {
-        let looking = self.looking_at(id);
+        let looking = self.looking_at();
         let typed = self
             .service()
             .get(id)
@@ -144,9 +143,7 @@ impl TerminalArea {
             })
             .collect();
         for id in due {
-            if !self.looking_at(id) {
-                self.notify_user(id, Reason::Decision, cx);
-            }
+            self.notify_user(id, Reason::Decision, cx);
         }
     }
 
@@ -165,7 +162,7 @@ impl TerminalArea {
     }
 
     /// Shows the notification about terminal `id` that `text` writes from its Session number
-    /// and folder, unless notifications are off.
+    /// and folder, unless notifications are off or [`Self::looking_at`] holds it back.
     pub(crate) fn send_notice(
         &mut self,
         id: TerminalId,
@@ -173,7 +170,7 @@ impl TerminalArea {
         cx: &mut Context<Self>,
         text: impl FnOnce(u32, Option<&str>) -> (String, String),
     ) {
-        if !self.settings().is_some_and(|s| s.notifications) {
+        if self.looking_at() || !self.settings().is_some_and(|s| s.notifications) {
             return;
         }
         let Some(number) = self
