@@ -6,14 +6,18 @@ use anyhow::Result;
 use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::activity::context_for;
+use kiln_core::attention::AttentionCache;
 use kiln_core::checks::CheckEntry;
 use kiln_core::checks::{CheckRun, Outcome};
+use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestCache, DigestTracker};
 use kiln_core::events::{Entry, HookKind, Record, format_ts, read_log};
 use kiln_core::live::{LiveCard, changed_files};
 use kiln_core::session::{Binding, SessionRecord, short_id};
+use kiln_core::usage::UsageStore;
 use kiln_core::warnings::Warning;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use crate::tickets::{Session, opt_stamp, print_json, stamp};
 
@@ -453,6 +457,15 @@ fn card_json(card: &LiveCard) -> Result<Value> {
             .collect::<Result<Vec<_>>>()?;
         put("warnings", json!(items));
     }
+    if let Some(c) = &card.clock {
+        put(
+            "clock",
+            json!({"phase": c.phase.as_str(), "since": stamp(c.since)?}),
+        );
+    }
+    if let Some(p) = card.context_percentage {
+        put("context_percentage", json!(p));
+    }
     Ok(Value::Object(out))
 }
 
@@ -461,7 +474,9 @@ fn card(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     let (entries, _) = s.ws.checks();
     let digest = digest_of(s, dirs, &record, &entries)?;
     let changed = changed_files(&s.index, &record, &digest.touched)?;
-    let card = LiveCard::new(&record, &digest, changed);
+    let now = OffsetDateTime::now_utc();
+    let mut card = LiveCard::new(&record, &digest, changed);
+    (card.clock, card.context_percentage) = clock_and_context(dirs, &record, now);
     if json {
         return print_json(&card_json(&card)?);
     }
@@ -471,6 +486,12 @@ fn card(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
         short_id(&card.session),
         card.state.as_str()
     );
+    if let Some(c) = card.clock {
+        println!("clock: {}", clock::text(c, now));
+    }
+    if let Some(p) = card.context_percentage {
+        println!("context: {p}%");
+    }
     let live = &card.live;
     if let Some(p) = &live.permission {
         println!("permission: {} {}", p.tool, p.text);
@@ -557,4 +578,25 @@ fn attach(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     };
     println!("{what} {}", a.path.display());
     Ok(())
+}
+
+/// The clock and context of `record` as of `now`: from its event log and the statusline snapshots.
+fn clock_and_context(
+    dirs: &Dirs,
+    record: &SessionRecord,
+    now: OffsetDateTime,
+) -> (Option<Clock>, Option<u32>) {
+    let mut attention = AttentionCache::default();
+    attention.refresh(dirs, std::slice::from_ref(record), now);
+    let clock = attention
+        .get(&record.id)
+        .and_then(|a| clock::of_record(record, a));
+    let mut usage = UsageStore::load(&dirs.usage_file());
+    usage.refresh_reported(&dirs.statusline_dir(), now);
+    let context = usage
+        .report(now)
+        .statuses
+        .get(&record.id)
+        .and_then(|s| s.context_percentage);
+    (clock, context)
 }
