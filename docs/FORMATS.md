@@ -263,6 +263,16 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 - Done Tickets older than Settings `done_retention_days` (by `closed`, else `updated`) are hidden by `list` unless asked for; they are never deleted.
 - `IndexService` watches `tickets/` (debounced 200 ms) and runs `sync` after changes.
 
+## Search index
+
+`<local app data>/search/<hash>.sqlite`, with the same `<hash>` and `.lock` file as the ticket index. It is a separate file, because it is much larger. It is derived data: deleting it (with no Kiln running) loses nothing, and `kiln search --rebuild` empties and refills it.
+
+- **Schema version 1.** Tables: `meta` (`schema_version`, `complete`), `sessions` (one row per Session of the Workspace: ID, Ticket, Ticket as logged, title, folder, start and end in Unix milliseconds), `files` (per Session and file read: path, source = event log or transcript, byte offset, whether the log belongs to another Workspace), `pieces` (Session, source file, kind, time, text) and the FTS5 table `pieces_fts` over `pieces.text` (`unicode61 remove_diacritics 2`, `secure-delete`).
+- **Versions.** A corrupt file or one with an older version is emptied in place and refilled. A file with a newer version is never touched: that Kiln refuses to search and says to update. Kiln versions without search do not open the file at all.
+- **What is in it**, at most 8 KiB a row: from the event logs, main-agent prompts (`prompt`), shell commands (`command`), the files a Session read or changed (`file`), each turn's `last_assistant_message` (`reply`) and the Session's Ticket ID and title (`ticket`); from the transcripts the main agent's other text blocks (`reply`), taken only within a minute of the Session's own start and end. No thinking, tool output or file contents.
+- **Nothing is kept longer than its source.** A removed event log takes its Session with it. A removed transcript (Claude Code's `cleanupPeriodDays`) takes its rows with it at the next sync.
+- **Sync** runs when a search starts, newest files first, from the stored offset of each file, one transaction per log or per 4 MiB of transcript, so it can be stopped. `complete` is `0` until everything there was is in.
+
 ## Session browser
 
 Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.

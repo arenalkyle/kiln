@@ -245,6 +245,16 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 
 `checks` and `warnings` items are as in `session checks` and `session warnings`. `added` and `removed` are `null` for a binary file.
 
+## Search
+
+`kiln search <words> [--ticket ID] [--kind prompt|reply|command|file] [--limit 20] [--rebuild] [--json]`
+
+Finds past Sessions of the Workspace. Every word must occur in the same prompt, reply, command, file path or Ticket line; the last one also matches as a beginning. Quotes keep a phrase together (an argument with spaces, such as `"flux capacitor"`, is a phrase). Case and accents do not count. FTS syntax has no special meaning.
+
+Results are one entry per Session, best match first and the newer first among equals, each with up to three excerpts and the match in `[brackets]`. `--limit` counts Sessions. `--rebuild` empties the search index first; it may be given without words.
+
+`--json`: `{"complete": true, "sessions": [{"session", "ticket", "title", "cwd", "started_at", "excerpts": [{"kind", "at", "text", "marks": [[from, to]]}]}]}`. `marks` are byte ranges of `text`; `ticket` and `title` may be `null`; `kind` may also be `ticket`. `complete` is `false` when not everything has been read yet (never after the CLI's own sync, unless a log ends in an unfinished line being written).
+
 ## Git
 
 `diff <session> --json` prints:

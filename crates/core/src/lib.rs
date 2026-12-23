@@ -36,6 +36,7 @@ pub mod restore;
 pub mod result;
 pub mod review;
 pub mod scripts;
+pub mod search;
 pub mod session;
 pub mod settings;
 pub mod shell_path;

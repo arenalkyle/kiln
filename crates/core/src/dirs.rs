@@ -57,6 +57,11 @@ impl Dirs {
         self.data.join("recovery")
     }
 
+    /// Search indexes, one per Workspace: see `docs/FORMATS.md`, "Search index".
+    pub fn search_dir(&self) -> PathBuf {
+        self.data.join("search")
+    }
+
     /// Session event spool: one `<session id>.jsonl` per Session, see `docs/FORMATS.md`.
     pub fn events_dir(&self) -> PathBuf {
         self.data.join("events")
