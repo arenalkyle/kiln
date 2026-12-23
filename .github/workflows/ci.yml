@@ -41,7 +41,7 @@ jobs:
           rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
@@ -106,7 +106,7 @@ jobs:
           rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
@@ -195,7 +195,7 @@ jobs:
           rm -rf target/e2e
 
       - name: Skip Defender scans of build output (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
         shell: pwsh
         run: |
           try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
