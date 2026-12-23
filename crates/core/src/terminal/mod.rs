@@ -21,7 +21,7 @@ pub mod type_path;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -37,7 +37,9 @@ pub use status::Signal;
 use status::{Found, STATUS_QUERY_REPLY, StatusScanner};
 
 use crate::error::{Error, Result};
-use crate::folders::{Folders, ProcessTable, ReportScanner, is_powershell, powershell_args};
+use crate::folders::{
+    Folders, ProcessTable, ReportScanner, is_powershell, is_shell, powershell_args,
+};
 
 /// Text the user typed or pasted into a terminal at one moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +116,21 @@ pub fn default_shell() -> ShellSpec {
     }
 }
 
+/// Whether `program` with `args` is a shell that only waits for commands.
+fn is_plain_shell(program: &str, args: &[String]) -> bool {
+    const FLAGS: [&str; 7] = [
+        "-l",
+        "-i",
+        "-NoLogo",
+        "-NoProfile",
+        "--noprofile",
+        "--norc",
+        "/d",
+    ];
+    let name = Path::new(program).file_name().and_then(|n| n.to_str());
+    name.is_some_and(is_shell) && args.iter().all(|a| FLAGS.contains(&a.as_str()))
+}
+
 /// How far the agent typed into a shell got (see [`crate::session::StartOptions::shell`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AgentPhase {
@@ -133,6 +150,10 @@ struct Inner {
     /// Claude Code was seen running under the child (see [`TerminalHandle::set_claude_seen`]).
     claude_seen: AtomicBool,
     spec: SpawnSpec,
+    /// Started as a shell that waits for commands, not to run one.
+    plain_shell: bool,
+    /// A line was ended in the input: see [`TerminalHandle::at_startup`].
+    entered: AtomicBool,
     model: Mutex<TermModel>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: model::SharedWriter,
@@ -365,6 +386,7 @@ impl TerminalHandle {
                 (shell.program, args)
             }
         };
+        let plain_shell = is_plain_shell(&program, &args);
         // PowerShell is asked to report its folder from its prompt (see [`crate::folders`]).
         let args = powershell_args(&program, &args).unwrap_or(args);
         let mut cmd = CommandBuilder::new(&program);
@@ -408,6 +430,8 @@ impl TerminalHandle {
             agent_phase: Mutex::default(),
             claude_seen: AtomicBool::new(false),
             spec,
+            plain_shell,
+            entered: AtomicBool::new(false),
             model: Mutex::new(model),
             master: Mutex::new(Some(pair.master)),
             writer,
@@ -589,10 +613,19 @@ impl TerminalHandle {
 
     /// In the order of the calls. More than 16 KB leaves on another thread and returns at once.
     pub fn write(&self, bytes: &[u8]) {
+        if bytes.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            self.0.entered.store(true, Ordering::Release);
+        }
         if let Some(w) = self.0.writer.lock().as_mut() {
             let _ = w.write_all(bytes);
             let _ = w.flush();
         }
+    }
+
+    /// A shell in which no line was ever entered: what runs under it comes from its startup
+    /// files, not from anyone using it.
+    pub fn at_startup(&self) -> bool {
+        self.0.plain_shell && !self.0.entered.load(Ordering::Acquire)
     }
 
     /// Writes what the user typed (keyboard, IME). A key that can put text in an input box (a
