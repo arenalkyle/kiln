@@ -325,6 +325,30 @@ fn edits_and_checkouts_make_a_run_out_of_date() {
 }
 
 #[test]
+fn changes_while_a_run_is_under_way_count() {
+    let response = json!({"stdout": PASS});
+    let mut log = Log::new();
+    log.pre("cargo test")
+        .edit("/work/repo/a.rs", None)
+        .post("cargo test", response.clone());
+    assert_eq!(log.last().changed_after, 1);
+    assert_eq!(log.checks().len(), 1);
+    log.pre("cargo test -q")
+        .ran("git checkout main", "")
+        .post("cargo test -q", response);
+    assert_eq!(log.last().changed_after, 1);
+}
+
+#[test]
+fn a_failure_that_may_be_another_commands_is_unseen() {
+    use Outcome::{Pass, Unseen};
+    assert_eq!(failures("cargo test; grep nomatch f", ""), [Unseen]);
+    assert_eq!(failures("cargo test && ./deploy.sh", ""), [Unseen]);
+    assert_eq!(failures("cargo test && ./deploy.sh", PASS), [Pass]);
+    assert_eq!(outcomes("ruff check --exit-zero", ""), [Unseen]);
+}
+
+#[test]
 fn workspace_entries_and_scope_folders() {
     let entry = CheckEntry {
         words: vec!["just".into(), "ci".into()],

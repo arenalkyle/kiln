@@ -124,7 +124,10 @@ fn evaluate(
         && checks::printed_compile_failure(tool, &printed.all);
     let test =
         check.kind == checks::CheckKind::Test && checks::printed_test_failure(tool, &printed.all);
-    let exit = succeeded.map_or(Exit::NotOwn, |ok| checks::exit_of(parts, *at, ok, only));
+    let forced_zero = check.args.iter().any(|a| a == "--exit-zero");
+    let exit = succeeded
+        .filter(|ok| !(*ok && forced_zero))
+        .map_or(Exit::NotOwn, |ok| checks::exit_of(parts, *at, ok, only));
     let outcome = checks::judge(Evidence {
         exit,
         interrupted,
@@ -550,11 +553,15 @@ impl DigestTracker {
         let mut started = ts;
         let mut asked = false;
         let mut before = None;
-        self.runs.retain(|run| match &run.open {
+        let mut edited = HashSet::new();
+        let mut git_changed = false;
+        self.runs.retain_mut(|run| match &run.open {
             Some(open) if open.key == key => {
                 started = run.check.started;
                 asked = open.asked;
                 before = Some(open.cwd.clone());
+                edited.extend(run.edited.drain());
+                git_changed |= run.git_changed;
                 false
             }
             _ => true,
@@ -625,6 +632,9 @@ impl DigestTracker {
             }
             while let Some((at, check)) = found.get(n).filter(|(at, _)| *at == i) {
                 let mut run = self.new_run(h, started, command, check, &dir);
+                run.edited.clone_from(&edited);
+                run.git_changed = git_changed;
+                run.check.changed_after = run.changed();
                 if let Some(task) = background {
                     run.background = Some(Background {
                         task: task.to_owned(),

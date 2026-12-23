@@ -186,7 +186,8 @@ pub fn recognise(words: &[String], entries: &[CheckEntry]) -> Option<Recognised>
             .take_while(|a| *a != "--")
             .chain(args.iter().filter(|a| *a == "--list"))
             .any(|a| info.contains(&a.as_str()));
-        (!asks).then_some(Recognised { kind, tool, args })
+        let go = words.first().is_some_and(|w| program(w) == "go");
+        (!asks && !runs_nothing(tool, go, &args)).then_some(Recognised { kind, tool, args })
     };
     for entry in entries {
         if words.len() >= entry.words.len() && words[..entry.words.len()] == entry.words[..] {
@@ -294,6 +295,35 @@ pub fn recognise(words: &[String], entries: &[CheckEntry]) -> Option<Recognised>
     }
 }
 
+/// True for the options that list, configure or compile without running the check.
+fn runs_nothing(tool: Tool, go: bool, args: &[String]) -> bool {
+    args.iter().any(|arg| {
+        let flag = arg.split_once('=').map_or(arg.as_str(), |(f, _)| f);
+        let pytest = matches!(
+            flag,
+            "--collect-only"
+                | "--collectonly"
+                | "--co"
+                | "--fixtures"
+                | "--markers"
+                | "--setup-plan"
+        );
+        let node = matches!(
+            flag,
+            "--showConfig" | "--clearCache" | "--listTests" | "--init" | "--print-config"
+        );
+        match tool {
+            Tool::Pytest => pytest,
+            Tool::Vitest | Tool::Jest => node,
+            Tool::Script => pytest || node,
+            Tool::Dotnet => matches!(flag, "--list-tests" | "-t"),
+            Tool::Other if go => matches!(flag, "-c" | "-list"),
+            Tool::Other => node,
+            Tool::CargoTest | Tool::Nextest | Tool::Cargo | Tool::DotnetBuild => false,
+        }
+    })
+}
+
 /// `vitest`, `jest`, `tsc` or `eslint` at `words[at]`.
 fn runner(words: &[String], at: usize) -> Option<Recognised> {
     let (kind, tool) = match program(words.get(at)?).as_str() {
@@ -304,12 +334,11 @@ fn runner(words: &[String], at: usize) -> Option<Recognised> {
         _ => return None,
     };
     let mut args = words[at + 1..].to_vec();
-    if args.iter().any(|a| {
-        matches!(
-            a.as_str(),
-            "--help" | "--version" | "--list" | "--listTests"
-        )
-    }) || (tool == Tool::Vitest && args.first().is_some_and(|a| a == "list"))
+    if args
+        .iter()
+        .any(|a| matches!(a.as_str(), "--help" | "--version" | "--list"))
+        || runs_nothing(tool, false, &args)
+        || (tool == Tool::Vitest && args.first().is_some_and(|a| a == "list"))
     {
         return None;
     }
@@ -650,7 +679,10 @@ pub fn exit_of(parts: &[Part], at: usize, succeeded: bool, only: bool) -> Exit {
         if !skipped && !lenient && after().all(|op| op == Op::And) {
             return Exit::Success;
         }
-    } else if only && after().all(|op| !matches!(op, Op::Pipe | Op::Background)) {
+    } else if only
+        && at + 1 == parts.len()
+        && after().all(|op| !matches!(op, Op::Pipe | Op::Background))
+    {
         return Exit::Failure;
     }
     Exit::NotOwn

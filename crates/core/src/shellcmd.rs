@@ -229,6 +229,15 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
             i += 3;
             continue;
         }
+        if shell == Shell::PowerShell && c == '<' && at(i) == Some('#') && !s.in_word && depth == 0
+        {
+            i += 1;
+            while i < chars.len() && !(chars[i] == '#' && at(i + 1) == Some('>')) {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
         match c {
             '\'' | '"' => {
                 s.in_word = true;
@@ -408,6 +417,9 @@ mod tests {
         );
         let ps = parts("git commit -m @'\ncargo test\n'@", Shell::PowerShell);
         assert_eq!(ps.len(), 1);
+        let block = parts("<#\ncargo test\n#>\necho hi", Shell::PowerShell);
+        assert_eq!(block.len(), 1);
+        assert_eq!(block[0].words, ["echo", "hi"]);
     }
 
     #[test]
