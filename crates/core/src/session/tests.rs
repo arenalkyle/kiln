@@ -152,20 +152,31 @@ fn lifecycle_starting_running_ended() {
     s.apply(&hook_rec(r#"{"hook_event_name":"Stop"}"#, 3), &d);
     assert_eq!(s.state, SessionState::Running);
     s.apply(
-        &hook_rec(r#"{"hook_event_name":"SessionEnd","reason":"clear"}"#, 4),
+        &hook_rec(r#"{"hook_event_name":"SessionEnd","reason":"logout"}"#, 4),
         &d,
     );
     assert_eq!(s.state, SessionState::Ended);
-    assert_eq!(s.end_reason.as_deref(), Some("clear"));
+    assert_eq!(s.end_reason.as_deref(), Some("logout"));
     s.apply(
         &kiln_rec(KilnEvent::TerminalExited { code: Some(0) }, 5),
         &d,
     );
     assert_eq!((s.state, s.exit_code), (SessionState::Ended, Some(0)));
     // The first end wins.
-    assert_eq!(s.end_reason.as_deref(), Some("clear"));
+    assert_eq!(s.end_reason.as_deref(), Some("logout"));
     assert_eq!(s.ended_at.unwrap().unix_timestamp(), 1_800_000_004);
     assert_eq!(s.events, 3);
+}
+
+#[test]
+fn clear_and_resume_do_not_end_the_session() {
+    let d = Detector::default();
+    let mut s = started(Binding::Scratch, None);
+    for reason in ["clear", "resume"] {
+        let line = format!(r#"{{"hook_event_name":"SessionEnd","reason":"{reason}"}}"#);
+        s.apply(&hook_rec(&line, 1), &d);
+        assert_eq!(s.state, SessionState::Running, "{reason}");
+    }
 }
 
 #[test]

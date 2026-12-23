@@ -21,7 +21,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
 | `claude_scrollback` | boolean | `true` | Terminals Kiln opens get `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (Claude Code's classic renderer, so Kiln has the scrollback; each run's scrollback holds only that run), unless that variable or `CLAUDE_CODE_NO_FLICKER` is already set. |
-| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long blinks in the Session bar, with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long is marked in the Session bar (not after `/clear` until a prompt), with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
 | `sounds` | boolean | `true` | Kiln's own sounds. The three keys below count only while it is on. A desktop notification for an event Kiln plays a sound for is silent. |
 | `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
 | `sound_idle` | boolean | `true` | With the idle alert. |
@@ -328,7 +328,7 @@ A Session is one agent run in one terminal, bound to exactly one of a Ticket, an
 | --- | --- |
 | `starting` | `session_started` is logged. |
 | `running` | the first hook event arrives. |
-| `ended` | the main agent's `SessionEnd` event, `start_failed`, `terminal_closed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
+| `ended` | the main agent's `SessionEnd` event (not one with reason `clear` or `resume`: the Session goes on), `start_failed`, `terminal_closed`, `terminal_exited` or `session_ended` (`stale`), whichever comes first (an exit code arriving later is still recorded). |
 
 Binding: a Session started on a Ticket keeps it. A Scratch Session binds to an External ticket at its first main-agent `UserPromptSubmit`: the first match of `\b(PREFIX)-\d+\b` (case-insensitive, prefixes from Settings `external_prefixes`) in the prompt, else in the `branch` recorded at start. The ID is written with the prefix as spelled in Settings and the URL is the template with `{id}` replaced. A `session_rebound` line changes the binding at that point in the log. Later prompts never rebind a Scratch Session that already has one; `UXX-1`, `aUX-1` and `UX-12abc` do not match. Sub-agent events never bind.
 

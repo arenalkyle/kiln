@@ -579,7 +579,7 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 
 - [ ] **Play buttons.** Settings, **Play** beside each sound (Windows, macOS, Linux). Pass: three different short chimes, the finished one quietest.
 - [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
-- [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
+- [ ] **Idle mark.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry shows a steady muted clock (no red, no blinking), one notification and one chime, none repeated; a shell entry gets no mark. Sending a message stops it. After `/clear` nothing is raised until a message is sent.
 - [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.
 
 ## P4.5.2 Answers to a real Claude

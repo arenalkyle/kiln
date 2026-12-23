@@ -414,6 +414,87 @@ fn a_claude_left_idle_alerts_once_until_a_new_message() {
 }
 
 #[test]
+fn a_cleared_claude_is_not_called_idle() {
+    hook_beside_this_test();
+    let mut s = setup("notify-idle-clear");
+    let fake = fake_claude(&s.h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        playwright_mcp_command: String::new(),
+        ..Settings::load_from(&s.h.dirs).expect("settings")
+    };
+    let ws = kiln_core::Workspace::open(s.h.root.join("ws")).expect("Workspace");
+    let area = s.area.clone();
+    s.h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_context(ws, settings);
+            a.start(MAIN_WINDOW, Launch::Claude, None, cx);
+        });
+    });
+    s.h.wait_for("the Session", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.active_terminal(MAIN_WINDOW).is_some() && !a.sessions().is_empty()
+        })
+    });
+    let (id, t) = active(&mut s.h, &area);
+    wait_agent(&mut s.h, &t);
+    wait_kind(&mut s.h, &area, id, Launch::Claude);
+    let session = area.read_with(&s.h.cx, |a, _| a.sessions()[0].id.clone());
+    let log = s.h.dirs.events_dir().join(format!("{session}.jsonl"));
+    // Appends a hook event and waits until the app has read it.
+    let hook = |s: &mut Setup, payload: &str| {
+        let at = kiln_core::time::OffsetDateTime::now_utc();
+        let ts = at
+            .format(&kiln_core::time::format_description::well_known::Rfc3339)
+            .expect("time");
+        let line = format!(r#"{{"v":1,"ts":"{ts}","session":"{session}","payload":{payload}}}"#);
+        append_line(&log, &format!("{line}\n")).expect("event log");
+        s.h.wait_for("the hook event", |h| {
+            area.read_with(&h.cx, |a, _| {
+                a.attention()
+                    .get(&session)
+                    .is_some_and(|a| a.last_activity >= Some(at))
+            })
+        });
+    };
+    let alerting = |s: &mut Setup| {
+        let later =
+            kiln_core::time::OffsetDateTime::now_utc() + kiln_core::time::Duration::minutes(51);
+        let area = s.area.clone();
+        s.h.cx.update(|cx| {
+            area.update(cx, |a, cx| {
+                a.check_idle(later, cx);
+                a.idle_alerting(id)
+            })
+        })
+    };
+
+    hook(
+        &mut s,
+        r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
+    );
+    hook(&mut s, r#"{"hook_event_name":"Stop"}"#);
+    hook(
+        &mut s,
+        r#"{"hook_event_name":"SessionEnd","reason":"clear"}"#,
+    );
+    hook(
+        &mut s,
+        r#"{"hook_event_name":"SessionStart","source":"clear"}"#,
+    );
+    assert!(!alerting(&mut s), "an empty conversation");
+    s.h.settle();
+    assert!(!s.fake.bodies().iter().any(|b| b.starts_with("Idle")));
+
+    hook(
+        &mut s,
+        r#"{"hook_event_name":"UserPromptSubmit","prompt":"again"}"#,
+    );
+    hook(&mut s, r#"{"hook_event_name":"Stop"}"#);
+    assert!(alerting(&mut s), "the new conversation has a message");
+}
+
+#[test]
 fn a_shell_that_rings_is_not_claude() {
     let mut s = setup("notify-bell-shell");
     let (_, t) = s.new_tab();

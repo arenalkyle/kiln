@@ -726,7 +726,7 @@ impl Render for SettingsView {
                 .child(field(
                     "Idle alert (minutes)",
                     div().w(px(120.0)).child(Input::new(&self.idle_minutes)),
-                    Some("A Claude Session with no message for this long blinks in the Session bar, with a notification and a sound. 0 turns it off."),
+                    Some("A Claude Session with no message for this long is marked in the Session bar, with a notification and a sound. 0 turns it off."),
                     self.err("idle_alert_minutes"),
                     cx,
                 ))

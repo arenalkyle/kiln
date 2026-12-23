@@ -314,7 +314,7 @@ impl SessionRecord {
     }
 
     /// Folds one record into the Session. Lifecycle: Starting, Running at the first hook
-    /// event, Ended at `SessionEnd`, a failed start or the terminal's exit (whichever comes
+    /// event, Ended at `SessionEnd` (not of `/clear` or `/resume`), a failed start or the terminal's exit (whichever comes
     /// first; the exit code is still recorded when it arrives later). A Scratch Session binds
     /// to an External ticket found in its first prompt, else in the branch name.
     pub fn apply(&mut self, rec: &Record, detector: &Detector) {
@@ -369,7 +369,10 @@ impl SessionRecord {
                         self.prompts += 1;
                     }
                     HookKind::PreTool { .. } => self.tools += 1,
-                    HookKind::SessionEnd { reason } => {
+                    // `/clear` and `/resume` end a conversation, not the Session.
+                    HookKind::SessionEnd { reason }
+                        if !matches!(reason.as_deref(), Some("clear" | "resume")) =>
+                    {
                         let reason = reason.clone().unwrap_or_else(|| "session end".into());
                         self.end(rec.ts, reason);
                     }

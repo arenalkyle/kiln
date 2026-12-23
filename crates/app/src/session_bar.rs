@@ -145,6 +145,9 @@ fn entry_name(kind: Launch, number: Option<u32>) -> String {
     }
 }
 
+/// The idle alert in a terminal entry's tooltip and accessible name.
+const IDLE_WORDS: &str = "no message for a while";
+
 /// A terminal entry's tooltip: kind and title, then the Ticket and the folder when there are any.
 fn terminal_tip(kind: Launch, title: &str, ticket: Option<&str>, folder: Option<&str>) -> String {
     let mut parts = vec![format!("{}: {title}", kind.name())];
@@ -200,6 +203,8 @@ struct Entry {
     /// The Session with a live card, for the card button.
     card: Option<String>,
     waiting: Option<WaitingFor>,
+    /// The idle alert is up.
+    idle: bool,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -476,6 +481,10 @@ impl SessionBar {
                 if let Some(w) = waiting {
                     tip = format!("{tip} \u{b7} {}", w.words());
                 }
+                let idle = area.idle_alerting(terminal);
+                if idle {
+                    tip = format!("{tip} \u{b7} {IDLE_WORDS}");
+                }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
@@ -493,6 +502,7 @@ impl SessionBar {
                         .then(|| area.browser_panel(terminal).is_some()),
                     warnings,
                     waiting,
+                    idle,
                     card: match mark {
                         Mark::Terminal(Launch::Claude) => {
                             area.session_in(terminal).map(|s| s.id.clone())
@@ -540,6 +550,7 @@ impl SessionBar {
             warnings,
             card,
             waiting,
+            idle,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -583,13 +594,17 @@ impl SessionBar {
             Some(w) => format!("{accessible}, {}", w.words()).into(),
             None => accessible,
         };
+        let accessible: SharedString = if idle {
+            format!("{accessible}, {IDLE_WORDS}").into()
+        } else {
+            accessible
+        };
         let row = div()
             .id(group.clone())
             .group(group.clone())
             .role(gpui::accesskit::Role::Button)
             .aria_label(accessible)
             .aria_selected(focused)
-            // Room at the left edge for a mark laid over it.
             .relative()
             .flex()
             .flex_none()
@@ -667,6 +682,15 @@ impl SessionBar {
                         .text_color(crate::tokens::waiting(theme.is_dark())),
                 )
             }))
+            // The idle alert: quiet and steady.
+            .children(idle.then(|| {
+                div().flex_none().child(
+                    Icon::empty()
+                        .path("icons/clock.svg")
+                        .xsmall()
+                        .text_color(theme.muted_foreground),
+                )
+            }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
             .children(card.map(|session| {
@@ -725,13 +749,6 @@ impl SessionBar {
                         area.update(cx, |a, acx| a.close_tab(terminal, acx));
                     }),
             )
-            // The idle alert's blinking ring and left edge.
-            .children(match mark {
-                Mark::Terminal(kind) => {
-                    crate::idle_alert::overlay(self.area.read(cx), terminal, kind, &theme)
-                }
-                _ => None,
-            })
             .children(pulse("bar-pulse-tab", count, theme.foreground));
         #[cfg(test)]
         let row = row.child(

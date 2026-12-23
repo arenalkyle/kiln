@@ -72,6 +72,8 @@ pub struct SessionAttention {
     /// A resumed conversation that has had no prompt from the user yet. Claude Code may be
     /// asking how to resume it, so nothing is written to it.
     pub resumed_unprompted: bool,
+    /// `/clear` emptied the conversation and nothing has been sent to it since.
+    pub cleared: bool,
     /// Main-agent tool calls with a `PreToolUse` and no `PostToolUse` or clearing event yet. While
     /// there are any, a permission prompt may be on screen before its `Notification` arrives.
     pub open_tools: usize,
@@ -101,6 +103,7 @@ impl Default for SessionAttention {
             last_tool: None,
             idle: true,
             resumed_unprompted: false,
+            cleared: false,
             open_tools: 0,
             last_prompt: None,
             answer_windows: Vec::new(),
@@ -294,6 +297,13 @@ impl AttentionTracker {
             && !t.is_empty()
         {
             self.state.transcript = Some(t.to_owned());
+        }
+        match &h.kind {
+            HookKind::SessionStart { source } if source.as_deref() != Some("compact") => {
+                self.state.cleared = source.as_deref() == Some("clear");
+            }
+            HookKind::UserPrompt { .. } | HookKind::PreTool { .. } => self.state.cleared = false,
+            _ => {}
         }
         match &h.kind {
             HookKind::PreTool { tool, input } => {

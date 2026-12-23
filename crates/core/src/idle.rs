@@ -52,7 +52,7 @@ pub enum IdleState {
     Quiet,
     /// It just became overdue: notify and play the sound, this once.
     Due,
-    /// Overdue and already announced: it keeps blinking.
+    /// Overdue and already announced: it stays marked.
     Alerted,
 }
 
