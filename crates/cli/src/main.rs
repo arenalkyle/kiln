@@ -8,6 +8,7 @@ mod review;
 mod scripts;
 mod sessions;
 mod tickets;
+mod todo;
 mod usage;
 
 use std::path::PathBuf;
@@ -67,6 +68,8 @@ enum Command {
         #[command(subcommand)]
         command: tickets::TicketCmd,
     },
+    /// Your todo list (todo.md in the Workspace); with no subcommand, lists it.
+    Todo(todo::TodoArgs),
     /// Agent Sessions and their event logs.
     Session {
         #[command(subcommand)]
@@ -197,6 +200,11 @@ fn run(cli: Cli) -> Result<()> {
         Command::Ticket { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;
             tickets::prefs(&session, &dirs, command)?;
+        }
+        Command::Todo(args) => {
+            let settings = Settings::load_from(&dirs)?;
+            let ws = tickets::resolve_workspace(cli.workspace, &settings)?;
+            todo::run(&ws, args)?;
         }
         Command::Session { command } => {
             let session = tickets::Session::open(cli.workspace, &dirs)?;

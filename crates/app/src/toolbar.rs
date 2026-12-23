@@ -5,7 +5,7 @@ use gpui::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, 
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, Sizable};
 
-use crate::tokens::{HIT_TARGET, radius, space};
+use crate::tokens::{HIT_TARGET, radius, space, text};
 
 /// Below this window width the labels go.
 pub const COMPACT_BELOW: f32 = 820.0;
@@ -19,6 +19,7 @@ pub struct ToolbarButton {
     label: SharedString,
     active: bool,
     compact: bool,
+    count: usize,
     on_click: Option<OnClick>,
 }
 
@@ -30,6 +31,7 @@ impl ToolbarButton {
             label: label.into(),
             active: false,
             compact: false,
+            count: 0,
             on_click: None,
         }
     }
@@ -43,6 +45,12 @@ impl ToolbarButton {
     /// The icon alone, with the label as a tooltip.
     pub fn compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    /// A number after the label; 0 shows none.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
         self
     }
 
@@ -94,7 +102,18 @@ impl RenderOnce for ToolbarButton {
                     .items_center()
                     .gap(space::XS)
                     .child(Icon::empty().path(self.icon).text_color(ink).size(px(14.0)))
-                    .when(!self.compact, |d| d.child(self.label.clone())),
+                    .when(!self.compact, |d| d.child(self.label.clone()))
+                    .when(self.count > 0, |d| {
+                        d.child(
+                            div()
+                                .px(space::XS)
+                                .rounded(radius::SM)
+                                .bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                                .text_size(text::CAPTION)
+                                .child(self.count.to_string()),
+                        )
+                    }),
             );
         if self.compact {
             button = button.tooltip(self.label);

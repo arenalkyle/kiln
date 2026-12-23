@@ -60,6 +60,17 @@ const ICONS: &[(&str, &str)] = &[
             r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
         ),
     ),
+    // The Todo panel's rows.
+    (
+        "icons/send.svg",
+        icon!(r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#),
+    ),
+    (
+        "icons/trash.svg",
+        icon!(
+            r#"<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>"#
+        ),
+    ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
     ("icons/minus.svg", icon!(r#"<path d="M5 12h14"/>"#)),
     (

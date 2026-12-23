@@ -31,6 +31,7 @@ external/       External ticket stubs
 scripts/
 conventions/
 brain/
+todo.md         Your todo list (Todo list, below); made on the first add
 .kiln/
   config.toml   Workspace config (below)
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
@@ -455,6 +456,36 @@ Pending items show on their card ("Not sent yet: <reason>", with Send now (or Se
 ## Layout files (removed)
 
 Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/0010-sessions-are-numbered-terminals.md)). Kiln neither reads nor writes them; old files may be deleted. Open document and diff tabs are in `ui.json`.
+
+## Todo list
+
+`<workspace>/todo.md` ([ADR-0012](adr/0012-todo-list.md)): the user's own quick list, separate from Tickets. A markdown task list; the order of the lines is the priority.
+
+```markdown
+# Todo
+
+## High
+
+- [ ] Renew the certificate
+  Indented lines belong to the item above and move with it.
+
+## Normal
+
+- [ ] Back off between attempts
+
+## Low
+
+## Done
+
+- [x] Write the release notes
+```
+
+- An item is a line `- [ ] text` or `- [x] text` (also `*` or `+`) with no indent and some text, under `## High`, `## Normal`, `## Low` or `## Done` (any case), or above the first `## ` heading (read as Normal). Indented lines right below it belong to it.
+- Ticking moves the item to the top of `## Done` as `- [x]`; unticking it there moves it to the end of `## Normal`. An item ticked by hand inside a priority section counts as done and stays there; a `[ ]` line under `## Done` counts as open, Normal.
+- Every other line (frontmatter, notes, other headings and everything under them, code fences) is kept as it is. A missing section is added in its place when first needed; an empty file or none gets all four.
+- Items have no ID. An edit names one by its text, whether it is ticked and which of several equal ones it is, and is applied to the file as it is at that moment, so lines another program added or moved stay. When the item is gone, nothing is written.
+- Writes hold the Workspace lock, keep the BOM and line endings, replace the file atomically (temp file and rename) and are retried when another program wrote meanwhile. Files over 2 MiB, binary or not UTF-8 are not read.
+- The app looks for outside changes every second while the Todo panel is open (every 3 s while closed).
 
 ## Ticket prefs file
 
