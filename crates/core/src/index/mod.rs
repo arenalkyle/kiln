@@ -206,7 +206,7 @@ fn now_ns() -> i64 {
 
 /// Held while a database is checked, created, upgraded or reset, so that only one thread or
 /// process does that at a time. The file is left in place; dropping the handle unlocks it.
-fn lock_for_open(path: &Path) -> Result<fs::File> {
+pub(crate) fn lock_for_open(path: &Path) -> Result<fs::File> {
     let mut name = path.as_os_str().to_owned();
     name.push(".lock");
     let name = PathBuf::from(name);
@@ -245,7 +245,7 @@ fn open_db(path: &Path) -> Result<Connection> {
 
 /// An error that only rebuilding the database gets rid of. `SQLITE_ERROR` (`Unknown`) is what a
 /// missing or unexpected table or column reports.
-fn is_damaged(error: &rusqlite::Error) -> bool {
+pub(crate) fn is_damaged(error: &rusqlite::Error) -> bool {
     use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
     let code = match error {
         rusqlite::Error::SqlInputError { error, .. } => Some(error.code),
