@@ -435,7 +435,6 @@ Needs a real Claude Code Session (Settings agent command `claude`) with a review
 | 7 Late permission prompt | | | |
 | 8 Draft | | | |
 
-
 ## 12.1 Session browser
 
 Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_command = "npx @playwright/mcp@latest"` to `settings.toml` (`npx` downloads the package on first use).
@@ -608,10 +607,14 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
 - [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.
 
-
 ## 23.2 Session cards
 
 - [ ] With three real Claude Sessions working, each card says what it does and what it needs without opening its terminal.
 - [ ] The card matches the terminal: asked, why, plan, permission and finished.
 - [ ] Keyboard: Tab reaches the cards and their buttons, Enter and Space open and press them, Esc closes the panel.
 - [ ] The card button on a Session bar entry opens the panel beside it, and a second press closes it.
+
+## 29.1 Exact copy
+
+1. **Copy while Claude works.** In `claude`, while it is working, select a line that stays still and one that gets repainted. The first copies letter for letter. The second loses its highlight and shows "Selection kept"; Ctrl+C (Cmd+C) copies what was selected without interrupting, and the next Ctrl+C interrupts.
+2. **Wrapped lines and wide characters.** In each shell (on Windows also `cmd` and PowerShell), print a line longer than the window that holds accents, CJK, an emoji with a skin tone and a tab, and put a CJK character where it does not fit on the first row. Copy it and paste into an editor: one line, the same letters (a shell or ConPTY may itself turn the tab into spaces). Do it again after changing the window width.
