@@ -42,6 +42,7 @@ use crate::tickets_model::{
 };
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::{Pulses, hit_box, paint_probe};
+use crate::usage_line::{Subject, usage_line};
 use crate::writes::{QUIT_LIMIT, Writes};
 
 actions!(
@@ -98,6 +99,8 @@ struct Detail {
     body: Doc,
     /// The "Result cards" toggle (a viewing preference kept in local app data).
     result_cards: bool,
+    /// The usage line is grown into its counts.
+    usage_open: bool,
 }
 
 /// The Working Doc of `ticket` if its file exists (or it is a link).
@@ -180,6 +183,7 @@ impl TicketsSidebar {
                     this.set_sessions(&all, cx);
                 }
                 AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
+                AreaEvent::UsageRead => cx.notify(),
                 AreaEvent::ShowDiff | AreaEvent::AskingToQuit => {}
             },
         ));
@@ -574,6 +578,7 @@ impl TicketsSidebar {
                     body: Doc::parse(&body_text(ticket.body())),
                     result_cards: kiln_core::ticket_prefs::TicketPrefs::load(&self.dirs)
                         .result_cards(&self.ws, &tid_text),
+                    usage_open: false,
                     ticket,
                     disk_note: false,
                     closing: false,
@@ -1638,6 +1643,27 @@ impl TicketsSidebar {
                     .text_color(theme.danger)
                     .child(e.clone()),
             );
+        }
+
+        // What its Sessions used, as of the last poll.
+        let subject = Subject::Ticket(d.id.to_string());
+        if let Some(total) = self.area.read(cx).usage_totals().get(&subject).cloned() {
+            let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+                if let Some(d) = &mut this.detail {
+                    d.usage_open = !d.usage_open;
+                }
+                cx.notify();
+            });
+            col = col.child(usage_line(
+                "detail-usage",
+                &subject,
+                &total,
+                None,
+                d.usage_open,
+                toggle,
+                window,
+                cx,
+            ));
         }
 
         // Sessions bound to this Ticket.

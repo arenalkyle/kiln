@@ -47,7 +47,7 @@ use kiln_core::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
-use kiln_core::ticket_usage::UsageCounter;
+use kiln_core::ticket_usage::{TicketTotal, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
@@ -72,6 +72,7 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::usage_line::{Subject, Usage};
 use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
 use restoring::Restoring;
@@ -152,6 +153,8 @@ pub enum AreaEvent {
     ShowDiff,
     /// Quitting is asked about, which shows above the terminals.
     AskingToQuit,
+    /// The usage lines have new numbers.
+    UsageRead,
 }
 
 /// What a Working Doc belongs to.
@@ -433,6 +436,11 @@ pub struct TerminalArea {
     sessions: Vec<SessionRecord>,
     cards_open: bool,
     asked_session: Option<String>,
+    usage_totals: Usage,
+    /// The open card of a Sessions view, and its window.
+    usage_card: Option<(WindowId, String)>,
+    /// The Ticket sidebar is collapsed.
+    sidebar_hidden: bool,
     cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
@@ -579,6 +587,33 @@ impl TickerState {
             .collect()
     }
 
+    /// What the usage lines on screen show (ADR-0018).
+    fn totals(
+        &mut self,
+        ws: &Workspace,
+        dirs: &Dirs,
+        sessions: &[SessionRecord],
+        wanted: Vec<Subject>,
+    ) -> Usage {
+        wanted
+            .into_iter()
+            .map(|subject| {
+                let total = match &subject {
+                    Subject::Ticket(id) => self.records.ticket_total(ws, dirs, sessions, id),
+                    Subject::Session(id) => {
+                        let known = self.records.session_total(ws, dirs, sessions, id);
+                        TicketTotal {
+                            sessions: 1,
+                            unrecorded: usize::from(known.is_none()),
+                            models: known.unwrap_or_default(),
+                        }
+                    }
+                };
+                (subject, total)
+            })
+            .collect()
+    }
+
     fn save(&mut self, dirs: &Dirs) {
         if let (true, Some(store)) = (self.unsaved, &self.usage) {
             let _ = store.save(&dirs.usage_file());
@@ -599,6 +634,8 @@ struct PollJob {
     /// Prune snapshots of Sessions older than this many days first (once per start).
     prune_days: Option<u32>,
     ticker: Arc<Mutex<TickerState>>,
+    /// The usage lines on screen.
+    wanted: Vec<Subject>,
 }
 
 struct PollResult {
@@ -610,6 +647,7 @@ struct PollResult {
     titles: HashMap<String, String>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    totals: Usage,
     digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
 }
@@ -667,7 +705,9 @@ impl PollJob {
             .map(|s| (s.id.clone(), context_for(&index, s).root))
             .collect();
         let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
+        let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
         Some(PollResult {
+            totals,
             digests,
             cards,
             sessions,
@@ -751,6 +791,9 @@ impl TerminalArea {
             sessions: Vec::new(),
             cards_open: false,
             asked_session: None,
+            usage_totals: Usage::new(),
+            usage_card: None,
+            sidebar_hidden: false,
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
@@ -902,7 +945,56 @@ impl TerminalArea {
             settings,
             live: self.service.ids().iter().map(|t| t.0).collect(),
             ticker: Arc::clone(&self.ticker),
+            wanted: self.wanted_usage(),
         })
+    }
+
+    /// The usage lines on screen: the Ticket detail (and a Ticket's cards), and the open
+    /// Session card with its Ticket.
+    fn wanted_usage(&self) -> Vec<Subject> {
+        let tickets = self.tickets_enabled();
+        let mut wanted = Vec::new();
+        if tickets
+            && (!self.sidebar_hidden || self.cards_open)
+            && let Some(id) = &self.detail_ticket
+        {
+            wanted.push(Subject::Ticket(id.clone()));
+        }
+        if self.cards_open
+            && let Some((window, id)) = &self.usage_card
+            && *window == self.cards_window
+            && let Some(record) = self.sessions.iter().find(|r| r.id == *id)
+        {
+            wanted.push(Subject::Session(id.clone()));
+            if let Some(ticket) = chips::shown_binding(&record.binding, tickets).id() {
+                let ticket = Subject::Ticket(ticket.to_owned());
+                if !wanted.contains(&ticket) {
+                    wanted.push(ticket);
+                }
+            }
+        }
+        wanted
+    }
+
+    /// What the last poll read for the usage lines.
+    pub fn usage_totals(&self) -> &Usage {
+        &self.usage_totals
+    }
+
+    /// The Sessions view of `window` shows this card open, or none.
+    pub fn show_usage_card(&mut self, window: WindowId, session: Option<String>) {
+        match session {
+            Some(id) => self.usage_card = Some((window, id)),
+            None => {
+                if self.usage_card.as_ref().is_some_and(|(w, _)| *w == window) {
+                    self.usage_card = None;
+                }
+            }
+        }
+    }
+
+    pub fn set_sidebar_hidden(&mut self, hidden: bool) {
+        self.sidebar_hidden = hidden;
     }
 
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
@@ -936,6 +1028,11 @@ impl TerminalArea {
         self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
         self.check_limit(cx);
+        if result.totals != self.usage_totals {
+            self.usage_totals = result.totals;
+            cx.emit(AreaEvent::UsageRead);
+            changed = true;
+        }
         changed |= result.titles != self.titles;
         self.titles = result.titles;
         for (terminal, label) in result.labels {
