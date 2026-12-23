@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::Env;
 use kiln_core::Settings;
@@ -122,4 +122,103 @@ fn every_primer_says_when_to_raise_a_card_within_eight_lines() {
         assert!(section.lines().count() <= 8, "{section}");
         assert!(section.contains("todo list is only for things"));
     }
+}
+
+fn set_no_comment_repos(env: &Env, repos: Vec<PathBuf>) {
+    let settings = Settings {
+        no_comment_repos: repos,
+        ..Settings::load_from(&env.dirs).unwrap()
+    };
+    settings.save_to(&env.dirs).unwrap();
+}
+
+fn repo_dir(env: &Env, name: &str) -> PathBuf {
+    let p = env.path(name);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[test]
+fn no_entry_gives_no_code_comments_section() {
+    let env = Env::new();
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert!(!text.contains("## Code comments"), "{text}");
+}
+
+#[test]
+fn one_entry_names_its_folder() {
+    let env = Env::new();
+    let repo = repo_dir(&env, "repo-a");
+    set_no_comment_repos(&env, vec![repo.clone()]);
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert_eq!(text.matches("## Code comments").count(), 1, "{text}");
+    assert!(text.contains(&repo.display().to_string()), "{text}");
+    assert!(text.contains("write no code comments"));
+}
+
+#[test]
+fn ten_entries_are_all_named() {
+    let env = Env::new();
+    let repos: Vec<PathBuf> = (0..10).map(|i| repo_dir(&env, &format!("r{i}"))).collect();
+    set_no_comment_repos(&env, repos.clone());
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    for r in &repos {
+        assert!(text.contains(&r.display().to_string()), "{text}");
+    }
+}
+
+#[test]
+fn a_missing_folder_is_left_out() {
+    let env = Env::new();
+    let repo = repo_dir(&env, "present");
+    let gone = env.path("gone");
+    set_no_comment_repos(&env, vec![gone.clone(), repo.clone()]);
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert!(text.contains(&repo.display().to_string()), "{text}");
+    assert!(!text.contains(&gone.display().to_string()), "{text}");
+
+    set_no_comment_repos(&env, vec![gone]);
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert!(!text.contains("## Code comments"), "{text}");
+}
+
+#[test]
+fn the_section_counts_towards_the_cap() {
+    let env = Env::new();
+    let long = "x".repeat(60);
+    let repos: Vec<PathBuf> = (0..10).map(|_| repo_dir(&env, &long)).collect();
+    set_no_comment_repos(&env, repos);
+    let t = create_ticket_with(&env.ws, "Long one", None, |t| {
+        t.set_body(&"body text. ".repeat(400));
+    })
+    .unwrap();
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Ticket(t.id.to_string())).unwrap();
+    assert!(text.len() <= PRIMER_CAP, "{}", text.len());
+    assert!(text.contains("## Code comments"), "{text}");
+    assert!(text.contains("## Asking the user"), "{text}");
+}
+
+#[test]
+fn no_comment_repos_round_trip_through_settings_file() {
+    let env = Env::new();
+    let repos = vec![env.path("a"), env.path("b")];
+    set_no_comment_repos(&env, repos.clone());
+    let loaded = Settings::load_from(&env.dirs).unwrap();
+    assert_eq!(loaded.no_comment_repos, repos);
+    assert!(
+        loaded
+            .to_toml_string()
+            .unwrap()
+            .contains("no_comment_repos")
+    );
+}
+
+#[test]
+fn an_unreadable_settings_file_still_gives_a_primer() {
+    let env = Env::new();
+    fs::create_dir_all(env.dirs.settings_file().parent().unwrap()).unwrap();
+    fs::write(env.dirs.settings_file(), "this = = not toml").unwrap();
+    let text = primer_for(&env.ws, &env.dirs, &Binding::Scratch).unwrap();
+    assert!(text.contains("## Asking the user"), "{text}");
+    assert!(!text.contains("## Code comments"));
 }
