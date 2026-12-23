@@ -55,11 +55,11 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 When the user says `continue plan`, that is the go to implement and to spawn sub-agents. The main session is chief of staff: it directs, reviews and verifies, and does no coding itself.
 
 1. Read `STATUS.md`, `docs/PHASES.md` and `docs/UI-OVERHAUL.md`; check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`. Finish half-done work first, else take the first unfinished sub-phase.
-2. Mark it in progress in `STATUS.md` and the progress artifact.
+2. Mark it in progress in `STATUS.md`.
 3. One sub-agent per sub-phase, `model` passed explicitly: `sonnet` for UI or work spanning components, `haiku` for small contained work. Give it the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
 4. After each, read the risky code yourself and re-run build, nextest, clippy and fmt. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
 5. Push to a `ci/` branch; push `main` only when Windows, macOS and Linux all pass.
-6. Mark it done in `STATUS.md` and the artifact, say what changed in a few lines, and go on to the next without asking.
+6. Mark it done in `STATUS.md`, say what changed in a few lines, and go on to the next without asking.
 
 Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a to-verify item in `docs/UI-OVERHAUL.md` fails or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
 
@@ -69,6 +69,6 @@ Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyl
 - Before hand-off: build, test, clippy (`-D warnings`) and fmt all pass.
 - Conventional commits, e.g. `feat(core): ...`, `fix(app): ...`, `chore(deps): ...`.
 - `STATUS.md` is current state only: overwrite in place, keep a last-updated date, no changelog.
-- Progress artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG> (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, file `project/Main.dc.html`). Keep it current without being asked: when a sub-phase starts or finishes, edit the block between `// PROGRESS` and `// END PROGRESS` (statuses and `updated`) in the same step as `STATUS.md`. If decisions change, update its "The overhaul" tab too. Always republish to this artifact, never a new one.
+- Artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG> (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, file `project/Main.dc.html`) shows people what Kiln is and looks like, drawn with the app's own colours and icons. No progress or plan in it: that is `STATUS.md`. Update it when the look or the features change, always republishing to this artifact, never a new one.
 - Manual checks (trackpad feel, Claude Code TUI, IME/CJK, emoji width) go in `MANUAL-CHECKS.md`.
 - Expect GPUI API churn on version bumps. Keep bumps out of feature commits.

@@ -1,8 +1,31 @@
+<img src="assets/icons/hicolor/128x128/apps/kiln.png" width="72" alt="">
+
 # Kiln
 
-A desktop app for agentic work on Windows, macOS and Linux. CLI agents run in Kiln's terminals, and Kiln shows what they did and what needs your call. Tickets are markdown files in a folder you choose (the Workspace).
+**Agents do the work. You make the calls.**
 
-**Status: early (version 0.0.0).** No release has been published. There is no app icon and no LICENSE file yet.
+Kiln is a desktop app for running several [Claude Code](https://claude.com/claude-code) sessions side by side, on Windows, macOS and Linux. It shows what each one changed, what it is using, and when it needs you. Built in Rust with GPUI. Your data stays in plain markdown on your machine.
+
+[See what it looks like](https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG) · [User guide](docs/USER_GUIDE.md) · [CLI](docs/CLI.md)
+
+![Two repositories' changes beside a Claude session](docs/screenshots/diff-sidebar-macos.png)
+
+> **Early days (version 0.0.0).** There is no release yet: build it from source, or use an installer from a `package` workflow run.
+
+## What you get
+
+- **One list of tabs.** Claude sessions, shells and files on the left. Drag one onto a pane to split, or out of the window.
+- **It calls you.** A sound when Claude needs permission. After 50 idle minutes a session blinks red, with a notification and a sound. All of it can be changed or turned off.
+- **Usage at a glance.** Context, 5-hour and 7-day limits with reset times, estimated cost, and how long the prompt cache still lasts.
+- **What changed.** A diff for every git repository your sessions work in. Codex or Copilot can review it, and each finding becomes a card you accept or dismiss.
+- **A todo list.** Ordered by priority, drag to reorder, and send an item to Claude when you are ready. It is a plain `todo.md`.
+- **Catch up.** A short brief of what happened since you last looked.
+- **Tickets, if you want them.** Off by default. Each is a markdown file with its own sessions and working document.
+- **Normal keys.** `Ctrl+C` and `Ctrl+V` copy and paste, `Shift+Enter` starts a new line, and Claude sessions have a real scrollbar.
+
+| Todo | Cards |
+| --- | --- |
+| ![Todo list in three priority groups](docs/screenshots/todo-macos.png) | ![Decision cards waiting for an answer](docs/screenshots/cards-panel-macos.png) |
 
 ## Install
 
@@ -30,9 +53,15 @@ xattr -dr com.apple.quarantine /Applications/Kiln.app
 
 ## First run
 
-Start Kiln and either **Open existing Workspace** or **Create new Workspace**. Opening a folder that is not a Workspace offers to make it one; your files are left untouched. Then add a Ticket in the sidebar and choose **Start Session**.
+1. Start Kiln and choose **Open existing Workspace** or **Create new Workspace**. A Workspace is a folder for Kiln's markdown files. Opening a folder that is not one offers to make it one; your files are left untouched.
+2. Press the spark at the top left to start Claude, or the prompt beside it for a plain shell. Right-click either to choose the folder.
+3. Open **Settings** at the top right for sounds, alerts, Tickets and the reviewer.
 
-See the [user guide](docs/USER_GUIDE.md), the [CLI reference](docs/CLI.md) and the [file formats](docs/FORMATS.md).
+## Your data
+
+The Workspace holds the real files: `todo.md`, `tickets/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. Kiln's index is rebuilt from them. Kiln passes its hooks to each Claude session and does not edit your Claude configuration. Formats: [docs/FORMATS.md](docs/FORMATS.md).
+
+Catch up uses `claude -p` for its summaries, which counts against your usage. Set `summary_command = "off"` in `settings.toml` to turn that off.
 
 ## Build from source
 
@@ -47,7 +76,7 @@ The app looks for `kiln-hook` and `kiln` beside its own binary.
 
 ## Contributing
 
-See [GLOSSARY.md](GLOSSARY.md), [docs/PLAN.md](docs/PLAN.md), [docs/PHASES.md](docs/PHASES.md) and [docs/adr/](docs/adr/). Current state: [STATUS.md](STATUS.md). Progress artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG>.
+See [GLOSSARY.md](GLOSSARY.md), [docs/PLAN.md](docs/PLAN.md), [docs/PHASES.md](docs/PHASES.md) and [docs/adr/](docs/adr/). Current state: [STATUS.md](STATUS.md).
 
 ## License
 
