@@ -19,6 +19,7 @@ fn finding(env: &Env, title: &str) -> Card {
         .map(|k| CardOption {
             key: (*k).into(),
             label: (*k).into(),
+            ..Default::default()
         })
         .collect();
     c.meta = json!({"type":"review_finding","severity":"high","file":"a.rs","line":1,

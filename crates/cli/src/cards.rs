@@ -5,7 +5,7 @@ use std::io::{BufRead, IsTerminal, Write};
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use kiln_core::Dirs;
-use kiln_core::cards::{Card, CardStore};
+use kiln_core::cards::{Card, CardOption, CardStore};
 use kiln_core::drift::resolve_card;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, DeliveryStore};
 use kiln_core::scripts::card::{self as script, Step};
@@ -106,7 +106,10 @@ pub fn card_json(c: &Card) -> Result<Value> {
         "kind": c.kind.as_str(),
         "title": c.title,
         "body_md": c.body_md,
-        "options": c.options.iter().map(|o| json!({"key": o.key, "label": o.label})).collect::<Vec<_>>(),
+        "options": c.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
+        "answer": c.answer,
+        "urgent": c.urgent,
+        "evidence": if c.evidence.is_empty() { Value::Null } else { c.evidence.to_json() },
         "session": c.session.as_ref().map(|s| s.as_str()),
         "ticket": c.ticket,
         "workspace": c.workspace,
@@ -243,6 +246,12 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 println!("ticket:   {t}");
             }
             println!("created:  {}", stamp(c.created)?);
+            if c.urgent {
+                println!("urgent:   yes");
+            }
+            if let Some(answer) = &c.answer {
+                println!("answer:   {answer}");
+            }
             match &c.resolved {
                 Some(r) => println!("resolved: {} ({})", r.option_key, stamp(r.at)?),
                 None => println!("resolved: no"),
@@ -260,7 +269,25 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 }
             }
             for o in &c.options {
-                println!("  {:<12} {}", o.key, o.label);
+                let tag = if o.recommended { " (recommended)" } else { "" };
+                println!("  {:<12} {}{tag}", o.key, o.label);
+                for (name, text) in [("gives", &o.gives), ("gets", &o.gets), ("does", &o.effect)] {
+                    if let Some(text) = text {
+                        println!("      {name:<6} {text}");
+                    }
+                }
+            }
+            for f in &c.evidence.files {
+                match f.line {
+                    Some(line) => println!("file:     {}:{line}", f.path),
+                    None => println!("file:     {}", f.path),
+                }
+            }
+            if c.evidence.diff {
+                println!("diff:     of this Session");
+            }
+            if let Some(image) = &c.evidence.image {
+                println!("image:    {image}");
             }
             Ok(())
         }

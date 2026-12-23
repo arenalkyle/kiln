@@ -33,6 +33,7 @@ fn options(pairs: &[(&str, &str)]) -> Vec<CardOption> {
         .map(|(k, l)| CardOption {
             key: (*k).into(),
             label: (*l).into(),
+            ..Default::default()
         })
         .collect()
 }

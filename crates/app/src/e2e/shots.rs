@@ -258,6 +258,7 @@ impl Harness {
                 .map(|(key, label)| CardOption {
                     key: (*key).to_owned(),
                     label: (*label).to_owned(),
+                    ..Default::default()
                 })
                 .collect::<Vec<_>>()
         };

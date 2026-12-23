@@ -3,6 +3,7 @@
 mod activity;
 mod cards;
 mod catchup;
+mod decide;
 mod git;
 mod review;
 mod scripts;
@@ -80,6 +81,8 @@ enum Command {
         #[command(subcommand)]
         command: cards::CardsCmd,
     },
+    /// Ask the user to decide something: raises a Decision card and returns without waiting.
+    Decide(Box<decide::DecideArgs>),
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
     Diff(git::DiffArgs),
     /// What a Session read, edited, created, searched and ran.
@@ -132,7 +135,7 @@ enum SettingsCmd {
     Path,
 }
 
-fn run(cli: Cli) -> Result<()> {
+fn run(cli: Cli) -> Result<ExitCode> {
     let dirs = Dirs::resolve()?;
     match cli.command {
         Command::Workspace { command } => match command {
@@ -214,6 +217,10 @@ fn run(cli: Cli) -> Result<()> {
             let session = tickets::Session::open(cli.workspace, &dirs)?;
             cards::run(session, &dirs, command)?;
         }
+        Command::Decide(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            return decide::run(&mut session, &dirs, *args);
+        }
         Command::Diff(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             git::diff(&mut session, &dirs, args)?;
@@ -255,7 +262,7 @@ fn run(cli: Cli) -> Result<()> {
             SettingsCmd::Path => println!("{}", dirs.settings_file().display()),
         },
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {
@@ -273,7 +280,7 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    // Exit codes: 0 ok, 1 error (including bad usage), 2 Ticket not found.
+    // Exit codes: 0 ok, 1 error (including bad usage), 2 not found or a refused `decide`.
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
@@ -287,7 +294,7 @@ fn main() -> ExitCode {
         }
     };
     match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e:#}");
             ExitCode::from(tickets::exit_code(&e))
