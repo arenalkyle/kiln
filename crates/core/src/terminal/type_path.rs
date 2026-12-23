@@ -60,8 +60,25 @@ pub fn type_path(path: &str, reader: PathReader) -> Option<String> {
         // `%NAME%` is expanded inside quotes; a caret outside them stops it.
         PathReader::Cmd if path.contains('"') => return None,
         PathReader::Cmd => format!("\"{}\"", path.replace('%', "\"^%\"")),
-        PathReader::Posix => format!("'{}'", path.replace('\'', r"'\''")),
+        PathReader::Posix => posix_quoted(path),
     })
+}
+
+/// `path` in single quotes, read the same by POSIX shells and by fish. fish also takes `\'` and
+/// `\\` as escapes inside single quotes, so a backslash before a quote, before another backslash
+/// or at the end goes outside them, where both read `\\` as one.
+fn posix_quoted(path: &str) -> String {
+    let mut out = String::from("'");
+    let mut chars = path.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => out.push_str(r"'\''"),
+            '\\' if matches!(chars.peek(), None | Some('\'' | '\\')) => out.push_str(r"'\\'"),
+            _ => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 /// The text for files dropped on, or pasted as, a terminal: each path through [`type_path`],
@@ -172,6 +189,14 @@ mod tests {
             Some(r"'/h/Jo'\''s $a %b/c.png'")
         );
         assert_eq!(q(r"a\b", PathReader::Posix).as_deref(), Some(r"'a\b'"));
+    }
+
+    #[test]
+    fn a_backslash_cannot_end_the_quoting_in_fish() {
+        let q = |p| type_path(p, PathReader::Posix).expect("typed");
+        assert_eq!(q(r"x\';cmd"), r"'x'\\''\'';cmd'");
+        assert_eq!(q(r"a\\b"), r"'a'\\'\b'");
+        assert_eq!(q(r"a b\"), r"'a b'\\''");
     }
 
     #[test]

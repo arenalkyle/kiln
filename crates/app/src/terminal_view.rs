@@ -427,11 +427,7 @@ impl TerminalView {
 
     /// What the user typed: the view goes to the live screen and the selection goes.
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        self.handle.with_model(|t| {
-            t.clear_selection();
-            t.scroll_to_bottom();
-        });
-        self.router.pixel.reset();
+        self.go_live();
         self.handle.write_user(bytes);
         cx.notify();
     }
@@ -490,11 +486,7 @@ impl TerminalView {
         if text.is_none() && image.is_none() && files.is_empty() {
             return;
         }
-        self.handle.with_model(|t| {
-            t.clear_selection();
-            t.scroll_to_bottom();
-        });
-        self.router.pixel.reset();
+        self.go_live();
         match (text, image) {
             _ if !files.is_empty() => self.type_files(&files, cx),
             (Some(text), _) => self.handle.paste(&text),
@@ -502,6 +494,15 @@ impl TerminalView {
             (None, None) => {}
         }
         cx.notify();
+    }
+
+    /// Before input goes in: the live screen, without a selection.
+    fn go_live(&mut self) {
+        self.handle.with_model(|t| {
+            t.clear_selection();
+            t.scroll_to_bottom();
+        });
+        self.router.pixel.reset();
     }
 
     /// Types the paths of files dropped on this terminal, or pasted as files: quoted for what
@@ -565,6 +566,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.go_live();
         self.type_files(files, cx);
     }
 
