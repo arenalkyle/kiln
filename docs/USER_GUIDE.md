@@ -143,7 +143,9 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+
+**Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. Save to apply it: every open terminal takes the new size at once and keeps its scrollback. Text outside the terminals does not change.
 
 **Keep the computer awake while Claude works** (on by default) stops the computer from sleeping by itself while any Session works, and for 30 s after the last one stopped; the screen may still turn off. A Claude that is idle or waits for you, and a command in a shell such as a dev server, do not count. Linux needs `systemd-inhibit`.
 

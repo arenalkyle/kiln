@@ -659,3 +659,9 @@ Do each from Explorer (Windows), Finder (macOS) and one Linux file manager.
 4. **Other panes.** Drop a file on a File tab, a diff and a document. Pass: nothing happens.
 5. **Tab drag.** Drag a terminal tab onto a pane. Pass: it moves as before.
 6. **Copied files.** Copy files in the file manager, focus a terminal, press `Ctrl+V` (`Cmd+V`). Pass: their paths, as for a drop.
+
+## 37.1 Terminal text size
+
+1. **All at once.** Open several terminals: split panes, a hidden tab, a detached window, and a running `claude`. Scroll one up into its scrollback. In Settings raise the size to 18 and save. Pass: every visible terminal changes at once (a hidden tab when shown), Claude redraws cleanly, the scrolled terminal stays near the same lines, and text outside terminals is unchanged.
+2. **Pointer.** At 9 and at 28, select text, click a file path and use the wheel. Pass: each lands on the cell under the pointer.
+3. **Hand edit.** With Kiln closed set `terminal_font_size = 200` in `settings.toml` and start it. Pass: no error, terminals and Settings show 28.
