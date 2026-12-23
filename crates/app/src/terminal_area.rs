@@ -1275,8 +1275,8 @@ impl TerminalArea {
         self.files.get(&id)
     }
 
-    /// Shows a text file in a File tab of the focused window, or selects the tab that already
-    /// shows it.
+    /// Shows a text file in a File tab, or selects the tab that already shows it. It never
+    /// covers a terminal: see [`Layout::open_beside`].
     pub fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
         let existing = self.windows.terminal_ids().into_iter().find(|id| {
             self.windows
@@ -1293,10 +1293,44 @@ impl TerminalArea {
         if !path.is_file() {
             return Err(format!("{} no longer exists", path.display()));
         }
+        let failed = || format!("could not open a tab for {}", path.display());
         let window = self.windows.focused();
-        self.open_tab(window, TabSpec::file_tab(path), cx)
-            .map(|_| ())
-            .ok_or_else(|| format!("could not open a tab for {}", path.display()))
+        let spec = TabSpec::file_tab(path);
+        let terminal = self.spawn_terminal(&spec, cx).ok_or_else(failed)?;
+        if !self.open_beside(window, Tab { terminal, spec }) {
+            self.forget_terminal(terminal);
+            return Err(failed());
+        }
+        self.after_change(cx);
+        Ok(())
+    }
+
+    fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
+        let width = self.windows.layout(window).and_then(|l| {
+            let bounds = self.pane_bounds.borrow();
+            Some(bounds.get(&(window, l.focus()))?.size.width.as_f32())
+        });
+        self.windows.set_focused(window);
+        self.windows
+            .layout_mut(window)
+            .is_some_and(|l| l.open_beside(tab, width))
+    }
+
+    /// Moves a viewer tab that a terminal covers (dragged or restored into its pane) to where a
+    /// new one would open.
+    fn uncover(&mut self, id: TerminalId) {
+        let Some(window) = self.windows.window_of(id) else {
+            return;
+        };
+        let covered = self
+            .windows
+            .layout(window)
+            .is_some_and(|l| l.is_behind_terminal(id));
+        if let Some(tab) = self.windows.tab(id).filter(|_| covered).cloned() {
+            // The pane keeps its terminal, so neither it nor its window goes away.
+            self.windows.close_tab(id);
+            self.open_beside(window, tab);
+        }
     }
 
     /// [`open_file`](Self::open_file) at the line a path or link named; failures are shown in
@@ -2378,7 +2412,9 @@ impl TerminalArea {
             .and_then(|l| l.pane(pane))
             .and_then(kiln_core::layout::Pane::active_tab)
             .is_some_and(|t| t.terminal == id);
-        if !shown {
+        // A viewer tab stays out of the terminals' pane; `activate` shows it.
+        let viewer = self.windows.tab(id).is_some_and(|t| t.spec.is_viewer());
+        if !shown && !viewer {
             if at == window {
                 if let Some(l) = self.windows.layout_mut(window) {
                     l.move_tab(id, l.focus());
@@ -2754,8 +2790,10 @@ impl TerminalArea {
         self.after_change(cx);
     }
 
-    /// Selects a tab and focuses its pane and window.
+    /// Selects a tab and focuses its pane and window. A File, diff or document tab that a
+    /// terminal covers moves beside it first.
     pub fn activate(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        self.uncover(terminal);
         if let Some(w) = self.windows.window_of(terminal) {
             if let Some(l) = self.windows.layout_mut(w) {
                 l.activate(terminal);
