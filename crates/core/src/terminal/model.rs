@@ -86,6 +86,8 @@ pub struct TermModel {
     /// The screen that is not in front, if a run has its own (see `run_screen`).
     pub(super) run: RunState,
     pub(super) epoch: u64,
+    /// See [`Self::claude_left`].
+    pub(super) left: bool,
 }
 
 pub(super) fn new_term(size: GridSize, scrollback: usize, listener: Listener) -> Term<Listener> {
@@ -111,6 +113,7 @@ impl TermModel {
             listener,
             run: RunState::default(),
             epoch: 0,
+            left: false,
         }
     }
 
@@ -163,6 +166,12 @@ impl TermModel {
     /// on the one before do not apply to it.
     pub fn screen_epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// A Claude run ended or paused here and no run has started since: what is in front now is
+    /// the shell (or an editor), even while the process list still shows Claude.
+    pub fn claude_left(&self) -> bool {
+        self.left
     }
 
     /// Lines of scrollback currently stored. A run's screen starts where the shell's cursor

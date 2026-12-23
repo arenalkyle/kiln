@@ -118,6 +118,11 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: an `[Image #1]` chip appears.
 13. **Multi-line paste.** Paste three lines into `claude`'s prompt. Pass: all three are in the prompt and nothing was sent.
 14. **Editing keys and menu.** In `claude` and in a shell, Ctrl+Left/Right, Ctrl+Backspace and Ctrl+Delete act on words, Home/End move, Shift+Tab cycles Claude's mode, Tab completes. Right-click shows Copy and Paste at the pointer and a click elsewhere closes it.
+15. **A run's own scrollback.** In a shell print 200 lines, run `claude` and hold a long conversation. Pass: scrolling to the top stops at Claude's own banner, with none of the shell's lines and no large blank gap.
+16. **External editor.** In that conversation press Ctrl+G, save and close the editor. Pass: the conversation and its scrollback are as before, and typing continues on the right row.
+17. **`/clear`.** Run `/clear`. Pass: the screen is redrawn cleanly and no shell text appears.
+18. **Resume.** Exit, run `claude --resume` and pick the long conversation. Pass: its history is in the scrollback, without shell lines. Exit again.
+19. **Ctrl+C twice.** Exit Claude with Ctrl+C twice. Pass: the shell's earlier lines and history are back, the resume hint and the prompt stand below them, and a command answers on the row under it.
 
 ### 4.1 Results
 

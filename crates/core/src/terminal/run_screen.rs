@@ -159,6 +159,7 @@ impl TermModel {
         if !matches!(self.run, RunState::Shell | RunState::Paused { .. }) {
             return;
         }
+        self.left = false;
         self.flush_sync();
         let mode = *self.term.mode();
         // A program inside tmux or an editor: the screen is not the shell's.
@@ -335,6 +336,7 @@ impl TermModel {
             move_to(&mut self.term, at, col);
         }
         self.run = RunState::Paused { run, lead };
+        self.left = true;
     }
 
     /// Puts `next` in front and returns the screen that was there.

@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use kiln_core::review::deliver::Terminals;
 use kiln_core::terminal::{GridSize, SpawnSpec, TerminalService};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -130,15 +131,18 @@ fn a_silent_run_gives_the_shell_back() {
 fn a_run_has_its_own_scrollback() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::new();
-    let t = svc
-        .get(svc.spawn(fake_claude(tmp.path())).unwrap())
-        .unwrap();
+    let mut spec = fake_claude(tmp.path());
+    spec.env.push(("KILN_SESSION".into(), "s1".into()));
+    let t = svc.get(svc.spawn(spec).unwrap()).unwrap();
+    // What review delivery sees: whether this terminal may be pasted into.
+    let agent = || svc.facts(t.id().0, "s1").unwrap().agent;
     assert!(t.wait_for(WAIT, |m| m.has_line_anywhere("run 100")));
     t.with_model(|m| {
         assert!(m.has_line_anywhere("run 1"));
         assert!(!m.has_line_anywhere("shell 1"));
         assert_eq!(m.screen_epoch(), 1);
     });
+    assert!(agent());
     t.write(b"\r");
     assert!(t.wait_for(WAIT, |m| m.has_line_anywhere("after")));
     t.with_model(|m| {
@@ -146,5 +150,6 @@ fn a_run_has_its_own_scrollback() {
         assert!(!m.has_line_anywhere("run 1"));
         assert_eq!(m.screen_epoch(), 2);
     });
+    assert!(!agent(), "the run is over, the process is not yet");
     t.kill();
 }

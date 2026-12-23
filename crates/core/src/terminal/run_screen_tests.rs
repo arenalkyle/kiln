@@ -72,9 +72,12 @@ fn the_scrollback_holds_only_the_run_and_the_shell_comes_back() {
     f.model.scroll_lines(1000);
     assert_eq!(f.model.visible_top_line(), "run 0");
     let epoch = f.model.screen_epoch();
+    assert!(!f.model.claude_left());
     f.feed(END);
+    assert!(f.model.claude_left(), "before the shell's prompt");
     f.feed(PROMPT);
     assert!(f.model.screen_epoch() > epoch);
+    assert!(f.model.claude_left(), "the prompt does not undo it");
     assert!(f.has("shell 0") && f.has("shell 29") && !f.has("run 0"));
     assert!(!f.model.mode().contains(TermMode::BRACKETED_PASTE));
     assert!(f.model.mode().contains(TermMode::SHOW_CURSOR));

@@ -431,16 +431,24 @@ impl Terminals for TerminalService {
     fn facts(&self, terminal: u64, session: &str) -> Option<TermFacts> {
         let h = self.get(TerminalId(terminal))?;
         let spec = h.spec();
+        let (bracketed, claude_left) = h.with_model(|m| {
+            (
+                m.mode().contains(TermMode::BRACKETED_PASTE),
+                m.claude_left(),
+            )
+        });
         Some(TermFacts {
             alive: h.is_alive(),
-            // A shell the agent was typed into counts only while the agent is seen in it.
-            agent: matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
+            // A shell the agent was typed into counts only while the agent is seen in it, and
+            // not once its screen is gone: the process ends a moment later.
+            agent: !claude_left
+                && matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
                 && spec.program.is_some()
                 && spec
                     .env
                     .iter()
                     .any(|(k, v)| k == "KILN_SESSION" && v == session),
-            bracketed: h.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE)),
+            bracketed,
         })
     }
 
