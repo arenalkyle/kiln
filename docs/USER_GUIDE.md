@@ -81,11 +81,15 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 
 A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
 
+## Activity log
+
+The Activity button (history icon) in the status bar opens the focused Claude Session's latest steps, up to 30. It closes by itself 8 seconds after the last step or after the pointer leaves it, and on Esc, a second press or a switch to another terminal.
+
 ## Warnings
 
 Kiln points out two things: a command that destroys work (`git reset --hard`, a recursive removal, `DROP TABLE` and the like), and two Sessions that have not ended touching the same files or checkout. They are advice only: Kiln never blocks a command, plays no sound and sends no notification.
 
-- The activity feed pins the focused Session's unseen warnings above its steps (three, then "+n"). "Seen" removes one; the step stays marked in the list. While one is unseen the feed neither hides nor fades.
+- The focused Session's unseen warnings come up by themselves at the bottom right (three, then "+n") and stay until "Seen". The step stays marked in the activity log.
 - A Session with unseen warnings has an amber triangle on its Session bar entry, so it shows without opening the Session.
 - The diff sidebar says "also Session 2" beside a changed file that another Session edited too.
 - Seen is not kept: after a restart, warnings from the last hour are unseen again.

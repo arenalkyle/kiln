@@ -562,7 +562,7 @@ The "Detach", "Split" and "Move to" buttons named in 4.2 are gone; use the drag 
 - [ ] **Own statusline.** With a `statusLine` in `~/.claude/settings.json`, start Claude from Kiln. Pass: it looks as it does outside Kiln (on Windows also with `padding`), and the settings file is unchanged.
 - [ ] **Percentages.** On a Pro or Max plan, after the first answer the usage chip reads `5h N% - 7d N%`, matching `/usage`; `kiln usage` prints the same first line.
 - [ ] **Estimate.** Without plan limits (API key, or before any report) the chip reads today and 7d tokens with `~$` amounts and `est.`.
-- [ ] **Activity feed.** While Claude works, the feed sits at the bottom right, fades after a few seconds idle, grows on click, and follows the focused terminal. A shell Session shows none.
+- [ ] **Activity log.** While Claude works nothing covers the terminal. The Activity button opens the log at the bottom right; it leaves 8 s after the last step or hover, on Esc, a second press or another terminal. A shell Session has no button.
 
 ## Notifications
 
