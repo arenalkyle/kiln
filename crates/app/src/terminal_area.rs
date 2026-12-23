@@ -699,6 +699,11 @@ impl TerminalArea {
                     branches = used;
                     let applied = this.update(cx, |a, acx| {
                         if a.headers != headers {
+                            for (id, header) in &headers {
+                                if let Some(t) = a.service.get(*id) {
+                                    t.set_claude_seen(header.claude);
+                                }
+                            }
                             a.headers = headers;
                             acx.notify();
                         }

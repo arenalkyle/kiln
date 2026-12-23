@@ -125,6 +125,8 @@ pub enum AgentPhase {
 struct Inner {
     id: TerminalId,
     agent_phase: Mutex<AgentPhase>,
+    /// Claude Code was seen running under the child (see [`TerminalHandle::set_claude_seen`]).
+    claude_seen: AtomicBool,
     spec: SpawnSpec,
     model: Mutex<TermModel>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
@@ -306,6 +308,7 @@ impl TerminalHandle {
         let inner = Arc::new(Inner {
             id,
             agent_phase: Mutex::default(),
+            claude_seen: AtomicBool::new(false),
             spec,
             model: Mutex::new(model),
             master: Mutex::new(Some(pair.master)),
@@ -393,6 +396,20 @@ impl TerminalHandle {
 
     pub fn agent_phase(&self) -> AgentPhase {
         *self.0.agent_phase.lock()
+    }
+
+    /// Whether Claude Code runs in the terminal now: typed by Kiln, or seen in the process list.
+    pub fn runs_claude(&self) -> bool {
+        let typed = matches!(
+            self.agent_phase(),
+            AgentPhase::Starting | AgentPhase::Running
+        );
+        self.is_alive() && (typed || self.0.claude_seen.load(Ordering::Acquire))
+    }
+
+    /// Records whether the process list shows Claude Code here, however it was started.
+    pub fn set_claude_seen(&self, seen: bool) {
+        self.0.claude_seen.store(seen, Ordering::Release);
     }
 
     pub(crate) fn set_agent_phase(&self, phase: AgentPhase) {

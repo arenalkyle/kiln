@@ -18,7 +18,7 @@ use gpui::{
 };
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
-use kiln_core::terminal::keys::{KeyMods, encode_key};
+use kiln_core::terminal::keys::{KeyMods, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
 use kiln_core::terminal::scroll::{Thumb, WheelOutcome, WheelRouter};
@@ -328,7 +328,8 @@ impl TerminalView {
                 shift: m.shift,
             };
             let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
-            encode_key(&ks.key, key_char, mods, app_cursor)
+            let claude = self.handle.runs_claude();
+            encode_terminal_key(&ks.key, key_char, mods, app_cursor, claude)
         };
         if let Some(bytes) = bytes {
             self.handle.with_model(|t| t.scroll_to_bottom());

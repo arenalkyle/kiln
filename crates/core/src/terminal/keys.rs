@@ -29,6 +29,23 @@ fn tilde(n: u8, mods: KeyMods) -> Vec<u8> {
     }
 }
 
+/// [`encode_key`] for a terminal in which Claude Code may be running: there Shift+Enter is a new
+/// line in the prompt. It sends a line feed (Ctrl+J), which Claude Code accepts in every
+/// terminal with no setup (<https://code.claude.com/docs/en/terminal-config>) and which passes
+/// through ConPTY unchanged. A shell keeps getting a plain Enter.
+pub fn encode_terminal_key(
+    key: &str,
+    key_char: Option<&str>,
+    mods: KeyMods,
+    app_cursor: bool,
+    claude: bool,
+) -> Option<Vec<u8>> {
+    if claude && key == "enter" && mods.shift && !mods.ctrl && !mods.alt {
+        return Some(b"\n".to_vec());
+    }
+    encode_key(key, key_char, mods, app_cursor)
+}
+
 /// `key` is GPUI's key name (`"enter"`, `"a"`, ...), `key_char` the typed text.
 pub fn encode_key(
     key: &str,
@@ -157,6 +174,25 @@ mod tests {
             encode_key("é", Some("é"), NONE, false).unwrap(),
             "é".as_bytes()
         );
+    }
+
+    #[test]
+    fn shift_enter_is_a_new_line_only_for_claude() {
+        let shift = KeyMods {
+            shift: true,
+            ..NONE
+        };
+        let enter = |mods, claude| encode_terminal_key("enter", None, mods, false, claude).unwrap();
+        assert_eq!(enter(shift, true), b"\n");
+        assert_eq!(enter(shift, false), b"\r");
+        assert_eq!(enter(NONE, true), b"\r");
+        let ctrl = KeyMods {
+            ctrl: true,
+            ..shift
+        };
+        assert_eq!(enter(ctrl, true), b"\r");
+        let a = encode_terminal_key("a", Some("A"), shift, false, true).unwrap();
+        assert_eq!(a, b"A");
     }
 
     #[test]
