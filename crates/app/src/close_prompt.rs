@@ -160,13 +160,18 @@ impl TerminalArea {
             .filter(|&id| self.service().get(id).is_some_and(|t| t.is_alive()))
             .filter_map(|id| match self.work(id, true) {
                 Work::Working => Some((id, Running::Session(self.numbers().get(id)))),
-                Work::Command => Some((
+                // A shell still starting runs only its own startup files.
+                Work::Command if !self.at_startup(id) => Some((
                     id,
                     Running::Command(self.header(id).and_then(|h| h.command.clone())),
                 )),
-                Work::AgentOpen | Work::Nothing => None,
+                Work::Command | Work::AgentOpen | Work::Nothing => None,
             })
             .collect()
+    }
+
+    pub(crate) fn at_startup(&self, id: TerminalId) -> bool {
+        self.service().get(id).is_some_and(|t| t.at_startup())
     }
 
     /// The terminals of `target` whose shell the headers say has no child. A command younger
@@ -183,7 +188,7 @@ impl TerminalArea {
             Target::Quit => self.service().ids(),
         };
         ids.into_iter()
-            .filter(|&id| self.kind(id) == Launch::Shell)
+            .filter(|&id| self.kind(id) == Launch::Shell && !self.at_startup(id))
             .filter(|&id| self.header(id).is_none_or(|h| !h.child))
             .filter_map(|id| Some((id, self.service().get(id)?.live_pid()?)))
             .collect()

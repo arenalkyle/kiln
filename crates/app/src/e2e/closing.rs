@@ -91,6 +91,24 @@ pub(super) fn start_command(
 }
 
 #[test]
+fn a_shell_nothing_was_entered_in_closes_at_once() {
+    let mut h = Harness::new("closing-startup");
+    h.open_workspace();
+    let area = area(&mut h);
+    let (id, _) = new_tab(&mut h, &area);
+    // What reading the processes finds while the shell still runs its startup files.
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.found_commands(vec![(id, Some("path_helper -s".to_owned()))]);
+            a.close_tab(id, cx);
+        });
+    });
+    h.settle();
+    assert_eq!(question(&h, &area, id), None);
+    h.wait_for("the shell to close", |h| !alive(h, &area, id));
+}
+
+#[test]
 fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     let mut h = Harness::new("closing-claude");
     h.open_workspace();
@@ -247,7 +265,9 @@ fn quitting_with_empty_shells_quits_after_looking() {
     let mut h = Harness::new("closing-empty");
     h.open_workspace();
     let area = area(&mut h);
-    new_tab(&mut h, &area);
+    let (_, t) = new_tab(&mut h, &area);
+    // Only a shell that was used is looked at.
+    t.write(b"\r");
     let quit =
         h.cx.update(|cx| area.update(cx, |a, cx| a.confirm_quit(cx)));
     assert!(!quit);

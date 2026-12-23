@@ -4051,6 +4051,7 @@ dependencies = [
  "portable-pty",
  "pulldown-cmark",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
