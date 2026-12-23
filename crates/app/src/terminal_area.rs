@@ -55,6 +55,7 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
+use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
@@ -402,6 +403,7 @@ pub struct TerminalArea {
     polled: bool,
     notice: Option<String>,
     pub(crate) notifications: Notifications,
+    pub(crate) idle: IdleAlerts,
     /// Where a clicked notification reports its terminal.
     clicked: flume::Sender<TerminalId>,
     /// OS windows of detached windows (the main one is owned by the app root).
@@ -658,6 +660,7 @@ impl TerminalArea {
             delivery_pump: deliver::Pump::default(),
             notice: None,
             notifications: Notifications::default(),
+            idle: IdleAlerts::default(),
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
@@ -803,6 +806,7 @@ impl TerminalArea {
         self.session_signals(&attention_before, cx);
         let cards = self.cards.clone();
         self.decision_signals(&cards, cx);
+        self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
         changed |= result.titles != self.titles;
         self.titles = result.titles;
@@ -1738,6 +1742,7 @@ impl TerminalArea {
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
         self.notifications.forget(id);
+        self.idle.forget(id);
         self.numbers.remove(id);
         self.headers.remove(&id);
         self.docs.remove(&id);

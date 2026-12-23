@@ -466,7 +466,7 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 
 ## 12.2 Screencast panel
 
-Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click "Browser" at the right of its tab bar (no button before a page is open).
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click the globe button on its Session bar entry (no button before a page is open).
 
 1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
 2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
@@ -563,3 +563,10 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Click.** Click a notification with Kiln behind another window, and again with it minimised. Pass (Windows, Linux): Kiln comes forward on that Session. macOS: Kiln comes forward. On Windows and Wayland the taskbar may only flash.
 - [ ] **Switches.** Turn each Settings switch off. Pass: that kind stops.
 - [ ] **macOS.** Pass: macOS asks or lists Kiln under Notifications, and a notification appears from the installed `Kiln.app`.
+
+## Sounds and the idle alert
+
+- [ ] **Play buttons.** Settings, **Play** beside each sound (Windows, macOS, Linux). Pass: three different short chimes, the finished one quietest.
+- [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
+- [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
+- [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.

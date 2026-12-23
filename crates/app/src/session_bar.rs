@@ -606,6 +606,13 @@ impl SessionBar {
                         area.update(cx, |a, acx| a.close_tab(terminal, acx));
                     }),
             )
+            // The idle alert's blinking ring and left edge.
+            .children(match mark {
+                Mark::Terminal(kind) => {
+                    crate::idle_alert::overlay(self.area.read(cx), terminal, kind, &theme)
+                }
+                _ => None,
+            })
             .children(pulse("bar-pulse-tab", count, theme.foreground));
         #[cfg(test)]
         let row = row.child(

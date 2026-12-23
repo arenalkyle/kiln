@@ -14,6 +14,7 @@ pub mod events;
 pub mod folders;
 pub mod git;
 pub mod gitinfo;
+pub mod idle;
 pub mod index;
 pub mod layout;
 pub mod md;

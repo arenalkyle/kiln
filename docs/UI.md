@@ -28,6 +28,7 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 - A terminal is marked as **Claude** (spark, accent colour, round number) or **shell** (prompt, grey, square number) in the Session bar, by what runs in it now. The marks crossfade.
 - Decided by the user on 2026-12-22: there is no tab strip above a pane and no header above a terminal. The Session bar is the only tab list (terminals by number, then File, diff and document tabs) and the status bar is the only status bar. The **Claude** and **Shell** buttons are side by side, icons only.
 - In the bar, the focused tab has the accent border, a tab in front of another pane is outlined and a hidden one is bare. The `x` shows under the pointer; a middle click closes too. A Session with a browser page open has a globe button on its entry.
+- A Claude Session left without a message (the idle alert) has a red ring and left edge on its Session bar entry, blinking about once a second; with reduced motion it is steady.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
 
 ## Status
