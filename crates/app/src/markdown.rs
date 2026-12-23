@@ -2,9 +2,11 @@
 //! ticket detail body. Links open in the system browser; with an action handler, task-list
 //! checkboxes toggle and paragraphs, headings and list items start an in-place edit.
 
+use crate::image_view::{MarkdownImage, local_image};
 use crate::tokens::HIT_TARGET;
 use std::cell::Cell;
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
@@ -51,6 +53,8 @@ pub struct DocRender<'a> {
     pub on_link: Option<OnLink>,
     /// The element shown in place of the part being edited.
     pub editing: Option<(Target, AnyElement)>,
+    /// The document's folder, to show the images it names. `None` leaves them as links.
+    pub dir: Option<&'a Path>,
 }
 
 /// Concatenated text, highlights and link ranges for one run of spans.
@@ -123,6 +127,15 @@ fn heading_size(level: u8) -> f32 {
     }
 }
 
+/// The source of an image that is all of its paragraph.
+fn lone_image(spans: &[Span]) -> Option<&str> {
+    let mut content = spans.iter().filter(|s| !s.text.trim().is_empty());
+    match (content.next(), content.next()) {
+        (Some(s), None) if s.image => s.link.as_deref(),
+        _ => None,
+    }
+}
+
 /// Renders the whole document into a column.
 pub fn render_doc(doc: &Doc, r: &mut DocRender<'_>) -> gpui::Div {
     render_blocks(&doc.blocks, r, "", true)
@@ -187,7 +200,17 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             }
         }
         BlockKind::Paragraph(spans) => {
-            let text = div().child(inline(key.clone().into(), spans, theme, &flag, &r.on_link));
+            let link = inline(key.clone().into(), spans, theme, &flag, &r.on_link);
+            let text = match lone_image(spans).zip(r.dir) {
+                Some((src, dir)) => match local_image(src, dir) {
+                    Some(path) => div().child(MarkdownImage {
+                        path,
+                        link: div().child(link).into_any_element(),
+                    }),
+                    None => div().child(link),
+                },
+                None => div().child(link),
+            };
             if top && b.editable {
                 editable(key.into(), r, Target::Block(ix), text)
             } else {

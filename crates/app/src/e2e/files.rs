@@ -383,3 +383,45 @@ fn a_large_file_is_raw_and_the_key_switches_a_small_one() {
     });
     h.finish();
 }
+
+/// A `w` by `h` PNG.
+fn png(path: &Path, w: u32, h: u32) {
+    image::RgbaImage::new(w, h).save(path).expect("a PNG");
+}
+
+fn file_view(h: &mut Harness, path: &Path) -> Entity<FileView> {
+    let area = area(h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(path, cx)))
+        .expect("a File tab");
+    h.settle();
+    area.read_with(&h.cx, |a, _| {
+        a.file_view(a.active_terminal(MAIN_WINDOW)?).cloned()
+    })
+    .expect("file view")
+}
+
+fn shown_size(h: &Harness, view: &Entity<FileView>) -> Option<(u32, u32)> {
+    view.read_with(&h.cx, |v, _| {
+        let p = v.picture()?.as_ref().ok()?;
+        Some((p.width, p.height))
+    })
+}
+
+#[test]
+fn a_picture_opens_and_is_read_again_when_it_changes() {
+    let mut h = Harness::new("file-picture");
+    h.open_workspace();
+    let path = h.neutral().join("shot.png");
+    png(&path, 40, 30);
+    let view = file_view(&mut h, &path);
+    h.wait_for("the picture", |h| shown_size(h, &view) == Some((40, 30)));
+    png(&path, 50, 20);
+    h.wait_for("the new picture", |h| {
+        shown_size(h, &view) == Some((50, 20))
+    });
+    std::fs::write(&path, "no longer one").expect("a file");
+    h.wait_for("the line about it", |h| {
+        view.read_with(&h.cx, |v, _| matches!(v.picture(), Some(Err(_))))
+    });
+    h.finish();
+}
