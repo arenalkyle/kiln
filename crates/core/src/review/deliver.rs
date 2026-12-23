@@ -141,6 +141,21 @@ fn meta_text(meta: &Value, key: &str, max: usize) -> String {
         .unwrap_or_default()
 }
 
+/// What a delivery is listed as: a finding by its own title (the card's asks a question about
+/// the file), an answer by the question.
+fn delivery_title(card: &Card) -> String {
+    let title = if is_finding(card) {
+        format!(
+            "[{}] {}",
+            meta_text(&card.meta, "severity", 12),
+            meta_text(&card.meta, "title", 160)
+        )
+    } else {
+        clean(&card.title, 200)
+    };
+    cap(&title.replace('\n', " "), 160)
+}
+
 /// The text one finding contributes to a paste, from a finding card's `meta`.
 pub fn finding_text(meta: &Value) -> String {
     let severity = meta_text(meta, "severity", 12);
@@ -416,7 +431,7 @@ impl DeliveryStore {
             workspace: card.workspace.clone(),
             session: card.session.as_ref().map(|s| s.as_str().to_owned()),
             ticket: card.ticket.clone(),
-            title: cap(&clean(&card.title, 200).replace('\n', " "), 160),
+            title: delivery_title(card),
             text,
             answer,
             status: DeliveryStatus::Pending,

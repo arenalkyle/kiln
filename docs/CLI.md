@@ -238,7 +238,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
 {
   "id": "01a297f1437c943970f2", "kind": "decision | info",
   "title": "Is Session 01a297f1437c now working on kiln-2?",
-  "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch this Session to kiln-2"}],
+  "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch to kiln-2"}],
   "session": "01a297f1437c943970f2 | null", "ticket": "kiln-1 | null",
   "workspace": "/canonical/workspace", "meta": {"type": "drift"},
   "answer": null, "urgent": false, "evidence": null,

@@ -1482,10 +1482,17 @@ impl TerminalArea {
         let session = self.cards.iter().find(|c| c.id == id);
         let session = session.and_then(|c| c.session.as_ref());
         let terminal = session.and_then(|s| self.session_terminal(s.as_str()));
-        if let Some((_, terminal)) = terminal {
-            self.activate(terminal, cx);
+        match terminal {
+            Some((_, terminal)) => {
+                self.activate(terminal, cx);
+                cx.emit(AreaEvent::ShowDiff);
+            }
+            None => {
+                self.notice =
+                    Some("That card's Session is not open, so its diff is not shown.".into());
+                cx.notify();
+            }
         }
-        cx.emit(AreaEvent::ShowDiff);
     }
 
     pub fn service(&self) -> &TerminalService {

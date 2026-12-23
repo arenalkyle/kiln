@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, Window, actions, div, img, prelude::*, px,
+    SharedString, StyledImage, Subscription, Window, actions, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -43,6 +43,12 @@ actions!(kiln_cards, [CardPrimary, CardEscape, ClosePanel]);
 
 /// Width of the panel; the status bar keeps it inside the window.
 pub const PANEL_WIDTH: f32 = 460.0;
+
+/// The inside of a card: the panel less its padding and border and the card's. An image needs
+/// this as a definite width, or GPUI leaves its height at its pixels.
+fn image_width() -> gpui::Pixels {
+    px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
+}
 
 /// Key bindings that apply while the panel or a card in it has focus.
 pub fn bind_keys(cx: &mut App) {
@@ -245,7 +251,7 @@ pub fn render_card<V: 'static>(
         if v.unfolded {
             card = card.child(wipe_in(
                 SharedString::from(format!("card-evidence-open-{}", v.id)),
-                render_evidence(&v.id, e, theme, cx, on),
+                render_evidence(&v.id, e, v.terminal.is_some(), theme, cx, on),
             ));
         }
     }
@@ -468,6 +474,7 @@ fn short_file(path: &str, line: Option<u32>) -> String {
 fn render_evidence<V: 'static>(
     card: &str,
     e: &EvidenceView,
+    session_open: bool,
     theme: &Theme,
     cx: &mut Context<V>,
     on: CardHandler<V>,
@@ -491,7 +498,15 @@ fn render_evidence<V: 'static>(
                 })),
         );
     }
-    if e.diff {
+    // The sidebar would show other work than this card's once its Session is gone.
+    if e.diff && !session_open {
+        links = links.child(
+            div()
+                .text_size(text::CAPTION)
+                .text_color(theme.muted_foreground)
+                .child("Diff: the Session is not open"),
+        );
+    } else if e.diff {
         let id = card.to_owned();
         links = links.child(
             Button::new(SharedString::from(format!("card-diff-{card}")))
@@ -505,7 +520,19 @@ fn render_evidence<V: 'static>(
     }
     out = out.child(links);
     if let Some(image) = &e.image {
-        out = out.child(img(PathBuf::from(image)).w_full());
+        let muted = theme.muted_foreground;
+        out = out.child(
+            img(PathBuf::from(image))
+                .w(image_width())
+                .max_w_full()
+                .with_fallback(move || {
+                    div()
+                        .text_size(text::CAPTION)
+                        .text_color(muted)
+                        .child("Image not available")
+                        .into_any_element()
+                }),
+        );
     }
     out
 }

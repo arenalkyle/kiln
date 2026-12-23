@@ -339,7 +339,7 @@ fn a_ticket_wide_finding_goes_to_the_tickets_newest_live_session() {
 // ---------------------------------------------------------------------------------- the store
 
 fn finding(id: &str, title: &str) -> Card {
-    let mut c = Card::new(CardKind::Decision, format!("[high] {title}"), "/w");
+    let mut c = Card::new(CardKind::Decision, "Fix this high finding in a.rs?", "/w");
     c.session = Some(SessionId::parse(S1).unwrap());
     c.ticket = Some("kiln-3".into());
     c.meta = json!({
@@ -367,6 +367,7 @@ fn queuing_is_durable_idempotent_and_only_for_findings() {
     assert_eq!(store.load().unwrap().len(), 1);
     let d = &store.load().unwrap()[0];
     assert!(d.is_pending());
+    assert_eq!(d.title, "[high] Bug");
     assert_eq!(d.session.as_deref(), Some(S1));
     assert!(d.text.starts_with("[high] a.rs:3 - Bug\ndetail of Bug"));
     assert!(store.queue(&Card::new(CardKind::Info, "x", "/w")).is_err());
