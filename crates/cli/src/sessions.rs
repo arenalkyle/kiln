@@ -7,9 +7,10 @@ use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::activity::context_for;
 use kiln_core::checks::{CheckRun, Outcome};
-use kiln_core::digest::DigestTracker;
+use kiln_core::digest::{DigestCache, DigestTracker};
 use kiln_core::events::{Entry, HookKind, Record, format_ts, read_log};
-use kiln_core::session::{Binding, SessionRecord};
+use kiln_core::session::{Binding, SessionRecord, short_id};
+use kiln_core::warnings::Warning;
 use serde_json::{Value, json};
 
 use crate::tickets::{Session, opt_stamp, print_json, stamp};
@@ -39,6 +40,12 @@ pub enum SessionCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Destructive commands a Session ran, and what it shares with other live Sessions.
+    Warnings {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// The agent's final message of a Session (what a result card shows).
     Result {
         id: String,
@@ -60,6 +67,7 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: SessionCmd) -> Result<()> {
         SessionCmd::Show { id, json } => show(&s, dirs, &id, json),
         SessionCmd::Events { id, json } => events(&s, dirs, &id, json),
         SessionCmd::Checks { id, json } => checks(&s, dirs, &id, json),
+        SessionCmd::Warnings { id, json } => warnings(&s, dirs, &id, json),
         SessionCmd::Result { id, json } => result(&s, dirs, &id, json),
         SessionCmd::Attach { id, json } => attach(&s, dirs, &id, json),
     }
@@ -299,6 +307,52 @@ fn checks(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
     }
     for run in &runs {
         println!("{}", check_line(run));
+    }
+    Ok(())
+}
+
+fn warning_text(w: &Warning) -> String {
+    w.text(|other| short_id(other).to_owned())
+}
+
+fn warning_json(w: &Warning) -> Result<Value> {
+    Ok(json!({
+        "id": w.id,
+        "at": stamp(w.ts)?,
+        "kind": w.kind.as_str(),
+        "state": w.state.as_str(),
+        "command": w.command,
+        "other_session": w.kind.other(),
+        "path": w.kind.path(),
+        "subagent": w.subagent,
+        "text": warning_text(w),
+    }))
+}
+
+fn warnings(s: &Session, dirs: &Dirs, id: &str, json: bool) -> Result<()> {
+    let record = s.index.session(id)?;
+    let mut others = s.index.sessions()?;
+    others.retain(|o| o.id != record.id && o.ended_at.is_none() && record.ended_at.is_none());
+    let mut cache = DigestCache::default();
+    let mut digest = Default::default();
+    for r in others.iter().chain([&record]) {
+        let root = context_for(&s.index, r).root;
+        let log = dirs.events_dir().join(format!("{}.jsonl", r.id));
+        digest = cache.refreshed(&r.id, &log, &root, &[])?.digest();
+    }
+    if json {
+        let items = digest
+            .warnings
+            .iter()
+            .map(warning_json)
+            .collect::<Result<Vec<_>>>()?;
+        return print_json(&json!({ "session": record.id, "warnings": items }));
+    }
+    if digest.warnings.is_empty() {
+        println!("no warnings");
+    }
+    for w in &digest.warnings {
+        println!("{}  {}", stamp(w.ts)?, warning_text(w));
     }
     Ok(())
 }

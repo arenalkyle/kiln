@@ -38,6 +38,8 @@ pub struct Part {
     pub negated: bool,
     /// Run under `timeout`, which may kill it without a word.
     pub timed: bool,
+    /// The bodies of the heredocs fed to it.
+    pub heredoc: String,
 }
 
 /// The parts of `command`, wrappers removed and one level of `-c` scripts expanded.
@@ -202,7 +204,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
         in_word: false,
         target: false,
     };
-    let mut heredocs: Vec<String> = Vec::new();
+    let mut heredocs: Vec<(String, usize)> = Vec::new();
     let mut depth = 0u32;
     let mut i = 0;
     while let Some(c) = at(i) {
@@ -274,7 +276,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
             '(' | ')' => s.end_word(),
             '\n' => {
                 s.end_part(Some(Op::Seq));
-                for end in heredocs.drain(..) {
+                for (end, owner) in heredocs.drain(..) {
                     while i < chars.len() {
                         let stop = chars[i..]
                             .iter()
@@ -284,6 +286,10 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                         i = stop + 1;
                         if line.trim() == end {
                             break;
+                        }
+                        if let Some(part) = s.parts.get_mut(owner) {
+                            part.heredoc.push_str(&line);
+                            part.heredoc.push('\n');
                         }
                     }
                 }
@@ -325,7 +331,7 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                     i += 1;
                 }
                 if !end.is_empty() {
-                    heredocs.push(end);
+                    heredocs.push((end, s.parts.len()));
                 }
             }
             '<' => {
