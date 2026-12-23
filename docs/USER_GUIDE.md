@@ -18,8 +18,8 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 **Todo** opens your own quick list; the button shows how many items are open. It is kept in `todo.md` in the Workspace (`docs/FORMATS.md`), so you can edit it anywhere, and it is separate from Tickets.
 
-- Type in the line at the top and press Enter; it stays ready for the next one. End with `!high` or `!low` to set the priority.
-- The order is the priority, in three groups: High, Normal, Low. Drag an item onto another to take its place (and its priority), onto a group's name for the top of that group, or onto the gap below a group for its end.
+- Type in the line at the top and press Enter; it stays ready for the next one. **H**, **M** and **L** beside the line set the priority (Medium at first, kept until the panel closes); Up and Down in the line change it. Ending a line with `!high`, `!medium` or `!low` wins for that line.
+- The order is the priority, in three groups: High, Medium, Low. Drag an item onto another to take its place (and its priority), onto a group's name for the top of that group, or onto the gap below a group for its end.
 - From the list (click an item, or press Esc in the input): Up and Down select, Alt+Up and Alt+Down move, Space ticks, Enter or a double click edits, Delete removes, Ctrl+Z (macOS Cmd+Z) undoes a removal, Esc closes.
 - Ticked items collect under **Done**, with **Clear done**. Deleting and clearing offer **Undo**.
 - On an item: **Send to Claude** types it into the focused Claude terminal without sending it (not at a permission prompt or question); **Make Ticket** (Tickets on) creates a Ticket from it and leaves the item.

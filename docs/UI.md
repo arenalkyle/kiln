@@ -40,6 +40,8 @@ One button component (`toolbar.rs`): icon and label on a bordered surface, accen
 
 Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
 
+The quick-add line has one control of three segments beside it, H, M and L, each 28 px with a tooltip and an accessible name (`High priority`). Medium at first; the choice lasts until the panel closes; Up and Down in the line change it, and a typed `!low` wins for that line only. The priority colours (`tokens::priority_high`, `priority_medium`, `priority_low`) go on the group headings and fill the chosen segment, never without the letter or word; rows keep their text colour.
+
 ## Status
 
 Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.
