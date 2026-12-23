@@ -1679,6 +1679,7 @@ impl TicketsSidebar {
                 link_clicked: Rc::default(),
                 on_action: None,
                 on_link: None,
+                on_diagram: None,
                 editing: None,
                 dir: d.path.parent(),
             };

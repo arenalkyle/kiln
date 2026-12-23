@@ -157,6 +157,23 @@ pub(super) async fn working_docs(
     }
     println!("smoke: webview helper loaded the HTML doc and exited");
 
+    // Mermaid: the helper draws both kinds from the built-in library, without the network.
+    for source in [
+        "flowchart LR\n  app --> core\n  cli --> core\n  hook --> core\n",
+        "sequenceDiagram\n  Agent->>Kiln: hook event\n  Kiln-->>User: card\n",
+    ] {
+        let mut child =
+            crate::webview::spawn_diagram(source, false, true).unwrap_or_else(|e| fail(&e));
+        let waited = cx
+            .background_executor()
+            .spawn(async move { crate::webview::wait_ok(&mut child, Duration::from_secs(60)) })
+            .await;
+        if let Err(e) = waited {
+            fail(&format!("diagram helper: {e}"));
+        }
+    }
+    println!("smoke: webview helper drew a flowchart and a sequence diagram");
+
     // HTML resolves to the helper, md wins when both exist.
     let dir = ws_root.join("tickets").join(&tid);
     fs::write(dir.join("doc.html"), "<p>x</p>").unwrap_or_else(|e| fail(&e.to_string()));

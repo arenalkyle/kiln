@@ -24,7 +24,7 @@ use kiln_core::workdoc::{Stamp, stamp_of};
 use kiln_core::{Dirs, Settings};
 
 use crate::image_view::{self, Picture};
-use crate::markdown::{DocRender, OnLink, render_doc};
+use crate::markdown::{DocRender, OnDiagram, OnLink, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, space, text};
@@ -636,6 +636,19 @@ impl FileView {
     }
 
     /// Opens the file a link in formatted markdown names, when it exists.
+    fn diagram_handler(&self, cx: &mut Context<Self>) -> OnDiagram {
+        let this = cx.entity();
+        Rc::new(move |source: &str, cx: &mut App| {
+            let dark = cx.theme().is_dark();
+            if let Err(e) = crate::webview::open_diagram(source, dark) {
+                this.update(cx, |v, cx| {
+                    v.error = Some(e);
+                    cx.notify();
+                });
+            }
+        })
+    }
+
     fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
         let this = cx.entity();
         let base = self
@@ -999,6 +1012,7 @@ impl Render for FileView {
                     link_clicked: Rc::new(Cell::new(false)),
                     on_action: None,
                     on_link: Some(self.link_handler(cx)),
+                    on_diagram: Some(self.diagram_handler(cx)),
                     editing: None,
                     dir: self.path.parent(),
                 };
