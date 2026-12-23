@@ -30,12 +30,12 @@ use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::status_bar_model::{
-    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, fit, level,
+    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
 use crate::terminal_area::{TerminalArea, doc_target};
 use crate::terminal_header::Header;
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
-use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::tokens::{self, HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
 use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
@@ -415,6 +415,9 @@ impl Ticker {
                         }
                     }))
             })
+            .when(!item.emphasis, |d| {
+                d.text_color(tokens::status_bar(Tone::Status, &theme))
+            })
             .when(item.emphasis, |d| {
                 d.bg(theme.primary).text_color(theme.primary_foreground)
             })
@@ -577,11 +580,7 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
 }
 
 fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
-    let text_color = match segment.level {
-        Level::Normal => theme.muted_foreground,
-        Level::Warning => theme.warning,
-        Level::Danger => theme.danger,
-    };
+    let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
     let mut parts: Vec<AnyElement> = segment
         .parts
@@ -590,10 +589,10 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         .map(|(i, part)| {
             div()
                 .id(SharedString::from(format!("usage-{:?}-{i}", segment.key)))
-                .when(part.marked, |d| {
-                    d.text_color(theme.foreground)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when_some(part.model, |d, tone| {
+                    d.text_color(tokens::status_bar(tone, theme))
                 })
+                .when(part.marked, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .when_some(part.tooltip.clone(), |d, tip| {
                     d.tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -629,7 +628,7 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .reset
                 .clone()
                 .filter(|_| reset)
-                .map(|text| div().child(text)),
+                .map(|text| div().text_color(theme.muted_foreground).child(text)),
         )
         .into_any_element()
 }
