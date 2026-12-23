@@ -4,6 +4,7 @@ use std::process::Command;
 
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::cards::CardStore;
+use kiln_core::clock::Phase;
 use kiln_core::events::append_line;
 use kiln_core::live::CardState;
 use kiln_core::result::result_card;
@@ -166,8 +167,13 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
         "tool_input": {"command": "cargo test"}}),
     );
+    // Claude Code follows the request with a notification; the clock counts the wait from it.
+    hook(serde_json::json!({"hook_event_name": "Notification",
+        "notification_type": "permission_prompt", "message": "needs permission"}));
     h.wait_for("the permission", |h| {
-        card(h).is_some_and(|c| c.state == CardState::Waiting)
+        card(h).is_some_and(|c| {
+            c.state == CardState::Waiting && c.clock.is_some_and(|k| k.phase == Phase::Waiting)
+        })
     });
     shots(&mut h, "live-card-waiting");
 
