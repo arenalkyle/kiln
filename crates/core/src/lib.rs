@@ -26,6 +26,7 @@ pub mod limit_alert;
 pub mod live;
 pub mod md;
 pub mod notify;
+pub mod page_shots;
 pub mod pasted;
 pub mod pathref;
 pub mod primer;

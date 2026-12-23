@@ -2,11 +2,16 @@
 
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
+use super::capture::Timing;
 use super::fake::{FakeBrowser, JPEG};
 use super::*;
 use crate::browser::{self, Browser};
+use crate::dirs::Dirs;
+use crate::page_shots::{self, test_png};
 
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
@@ -245,6 +250,145 @@ fn an_installed_browser_streams_a_frame() {
     wait_until("still connected", || {
         matches!(cast.status(), Status::Ended(_))
     });
+}
+
+const FAST: Timing = Timing {
+    quiet: Duration::from_millis(200),
+    gap: Duration::from_millis(500),
+    ack: Duration::from_millis(20),
+    answer: Duration::from_secs(10),
+};
+
+/// A capture on the fake browser, with a page `a` that is attached.
+fn capture_page(url: &str) -> (tempfile::TempDir, Dirs, FakeBrowser, PageCapture) {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let fake = FakeBrowser::start().unwrap();
+    let capture = PageCapture::start(fake.endpoint.clone(), &dirs, "s1", 7, FAST);
+    fake.until("Target.setDiscoverTargets").unwrap();
+    fake.open_page("a", url);
+    fake.until("Page.startScreencast").unwrap();
+    (tmp, dirs, fake, capture)
+}
+
+fn answer_picture(fake: &FakeBrowser, png: &[u8]) {
+    let asked = fake.until("Page.captureScreenshot").unwrap();
+    let asked = asked.last().unwrap();
+    assert_eq!(asked["params"], json!({ "format": "png" }));
+    let data = base64::engine::general_purpose::STANDARD.encode(png);
+    fake.send_raw(json!({ "id": asked["id"], "result": { "data": data } }).to_string());
+}
+
+fn event(fake: &FakeBrowser, method: &str, params: serde_json::Value) {
+    let event = json!({ "method": method, "sessionId": "s-a", "params": params });
+    fake.send_raw(event.to_string());
+}
+
+#[test]
+fn a_page_loaded_edited_and_loaded_again_gives_one_pair() {
+    let started = OffsetDateTime::now_utc();
+    let (_tmp, dirs, fake, capture) = capture_page("http://h/p?x=1");
+    let kept = capture.kept();
+    answer_picture(&fake, &test_png(800, 600, "old"));
+    kept.recv_timeout(Duration::from_secs(10)).unwrap();
+    let edited = OffsetDateTime::now_utc();
+    event(&fake, "Page.frameStartedLoading", json!({ "frameId": "a" }));
+    std::thread::sleep(FAST.gap * 2);
+    let sent = fake.drain();
+    assert!(
+        !sent.iter().any(|c| c["method"] == "Page.captureScreenshot"),
+        "a loading page is not taken"
+    );
+    event(&fake, "Page.loadEventFired", json!({}));
+    answer_picture(&fake, &test_png(800, 600, "new"));
+    kept.recv_timeout(Duration::from_secs(10)).unwrap();
+    let pairs = page_shots::compare(&dirs.page_shots_dir("s1"), &[edited]);
+    assert_eq!(pairs.len(), 1);
+    assert!(pairs[0].before.as_ref().unwrap().taken >= started);
+    assert!(pairs[0].after.taken > edited);
+    let disturbing = ["Input.", "Emulation.", "Page.navigate", "Page.reload"];
+    for command in sent.iter().chain(&fake.drain()) {
+        let method = command["method"].as_str().unwrap();
+        assert!(
+            !disturbing.iter().any(|d| method.starts_with(d)),
+            "{method}"
+        );
+    }
+}
+
+#[test]
+fn a_page_that_never_rests_is_not_taken_until_it_does() {
+    let (_tmp, _dirs, fake, _capture) = capture_page("http://h/");
+    for n in 0..20 {
+        fake.frame("a", n, &format!("frame{n}"));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let sent = fake.drain();
+    assert!(
+        sent.iter()
+            .any(|c| c["method"] == "Page.screencastFrameAck")
+    );
+    assert!(!sent.iter().any(|c| c["method"] == "Page.captureScreenshot"));
+    fake.until("Page.captureScreenshot").unwrap();
+}
+
+#[test]
+fn two_sizes_are_two_pages_and_an_equal_picture_is_not_kept() {
+    let (_tmp, dirs, fake, capture) = capture_page("http://h/");
+    let kept = capture.kept();
+    let next = || kept.recv_timeout(Duration::from_secs(10)).unwrap();
+    answer_picture(&fake, &test_png(800, 600, "a"));
+    next();
+    fake.frame("a", 1, "narrow");
+    answer_picture(&fake, &test_png(400, 600, "a"));
+    next();
+    fake.frame("a", 2, "wide");
+    answer_picture(&fake, &test_png(800, 600, "a"));
+    assert!(kept.recv_timeout(FAST.gap).is_err());
+    let pages = page_shots::compare(&dirs.page_shots_dir("s1"), &[]);
+    assert_eq!(pages.len(), 2);
+}
+
+#[test]
+fn a_browser_that_closes_ends_the_capture() {
+    let (_tmp, _dirs, fake, capture) = capture_page("http://h/");
+    let kept = capture.kept();
+    drop(fake);
+    assert_eq!(
+        kept.recv_timeout(Duration::from_secs(10)),
+        Err(flume::RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn an_installed_browser_gives_a_picture() {
+    let Some(exe) = browser::find_browser() else {
+        eprintln!(
+            "skipped: no Chrome, Edge or Chromium (set {})",
+            browser::ENV_BROWSER
+        );
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let page = tmp.path().join("page.html");
+    std::fs::write(&page, "<body style='background:red'>hi").unwrap();
+    let chrome = Browser::launch(&exe, &tmp.path().join("browser"), false).unwrap();
+    let capture = PageCapture::connect(chrome.cdp_endpoint(), &dirs, "s1", 7);
+    let cast = Screencast::connect(chrome.cdp_endpoint());
+    wait_until("no page", || cast.status() == Status::Live);
+    let path = page.to_string_lossy().replace('\\', "/");
+    cast.send(vec![Command {
+        method: "Page.navigate",
+        params: json!({ "url": format!("file:///{}", path.trim_start_matches('/')) }),
+    }]);
+    capture
+        .kept()
+        .recv_timeout(Duration::from_secs(30))
+        .unwrap();
+    chrome.kill();
+    let pages = page_shots::compare(&dirs.page_shots_dir("s1"), &[]);
+    assert!(pages[0].url.ends_with("page.html"), "{}", pages[0].url);
 }
 
 #[test]

@@ -160,6 +160,14 @@ pub(super) fn poll_message(
 
 /// The DevTools WebSocket of `endpoint`, to be read with [`poll_message`].
 pub(super) fn open_socket(endpoint: &Endpoint) -> Result<WebSocket<TcpStream>, String> {
+    open_socket_with(endpoint, MAX_MESSAGE)
+}
+
+/// [`open_socket`] that accepts messages of up to `max` bytes.
+pub(super) fn open_socket_with(
+    endpoint: &Endpoint,
+    max: usize,
+) -> Result<WebSocket<TcpStream>, String> {
     let text = |e: &dyn std::fmt::Display| format!("cannot connect: {e}");
     let addr = SocketAddr::from(([127, 0, 0, 1], endpoint.port));
     let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT).map_err(|e| text(&e))?;
@@ -170,8 +178,8 @@ pub(super) fn open_socket(endpoint: &Endpoint) -> Result<WebSocket<TcpStream>, S
         .map_err(|e| text(&e))?;
     let url = format!("ws://{addr}{}", endpoint.path);
     let config = WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE))
-        .max_frame_size(Some(MAX_MESSAGE));
+        .max_message_size(Some(max))
+        .max_frame_size(Some(max));
     let (ws, _) = tungstenite::client::client_with_config(url.as_str(), stream, Some(config))
         .map_err(|e| text(&e))?;
     Ok(ws)
