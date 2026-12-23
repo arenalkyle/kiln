@@ -46,4 +46,6 @@ ssh -t $box "bash setup-linux-runners.sh arenalkyle/kiln $token 5"
 
 ## Package builds
 
-`gh workflow run package.yml --ref <branch>`. The runners of one machine share a release build folder (`package-target`, beside the runner folders). A run with `publish` ticked builds from nothing.
+`gh workflow run package.yml --ref <branch>`. It runs only by hand, one run at a time (a newer waiting run replaces an older waiting one). The runners of one machine share a release build folder (`package-target`, beside the runner folders). Dependencies stay built there; Kiln's own crates are rebuilt each run. A run with `publish` ticked builds from nothing.
+
+No Docker: it cannot build the macOS or the Windows MSVC installers, the build is already reused outside a container, and giving `kiln-ci` access to Docker would be as good as root.
