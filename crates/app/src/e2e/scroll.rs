@@ -211,9 +211,10 @@ fn shift_wheel_scrolls_kiln_while_the_program_reads_the_mouse() {
     let mut h = Harness::new("scroll-shift");
     h.open_workspace();
     let (view, t) = open(&mut h, None);
-    t.write(b"1..200 | % { \"row $_\" }\r");
+    // The shell then waits for input, so no late line lands under the scrolled view.
+    t.write(b"1..200 | % { \"row $_\" }; $null = Read-Host done\r");
     h.wait_for("200 lines", |_| {
-        t.with_model(|m| m.has_line_anywhere("row 200"))
+        t.with_model(|m| m.has_line_anywhere("done:"))
     });
     t.with_model(|m| m.feed(b"\x1b[?1000h\x1b[?1006h"));
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
