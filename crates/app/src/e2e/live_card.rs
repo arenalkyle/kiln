@@ -8,13 +8,14 @@ use kiln_core::events::append_line;
 use kiln_core::live::CardState;
 use kiln_core::result::result_card;
 use kiln_core::settings::Settings;
-use kiln_core::terminal::AgentPhase;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::time::format_description::well_known::Rfc3339;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
-use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_greeting};
+use super::sessions::{
+    active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
+};
 use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::CardCmd;
 use crate::session_bar::{Launch, SESSION_CARD};
@@ -102,9 +103,7 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         })
     });
     let (claude, t) = active(&mut h, &area);
-    h.wait_for("the agent's process", |_| {
-        t.agent_phase() == AgentPhase::Running
-    });
+    wait_agent(&mut h, &t);
     wait_greeting(&mut h, &t);
     h.wait_for("the Session's chip", |h| {
         area.read_with(&h.cx, |a, _| a.chips().len() == 1)

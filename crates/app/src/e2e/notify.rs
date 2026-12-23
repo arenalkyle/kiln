@@ -7,11 +7,11 @@ use gpui::Entity;
 use kiln_core::Settings;
 use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::events::append_line;
-use kiln_core::terminal::{AgentPhase, TerminalHandle, TerminalId};
+use kiln_core::terminal::{TerminalHandle, TerminalId};
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
-use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_kind};
+use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_agent, wait_kind};
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
 use crate::sound::{Player, Sound, Speaker};
@@ -359,9 +359,7 @@ fn a_session_notifies_from_its_hook_events_and_decision_cards() {
         })
     });
     let (id, t) = active(&mut s.h, &area);
-    s.h.wait_for("the agent's process", |_| {
-        t.agent_phase() == AgentPhase::Running
-    });
+    wait_agent(&mut s.h, &t);
     wait_kind(&mut s.h, &area, id, Launch::Claude);
     let session = area.read_with(&s.h.cx, |a, _| a.sessions()[0].clone());
     let log = s.h.dirs.events_dir().join(format!("{}.jsonl", session.id));
