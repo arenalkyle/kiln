@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # Sets up self-hosted Linux runners (label kiln-linux) on a dedicated Ubuntu 24.04 machine.
 # Run as a normal user with sudo:  setup-linux-runners.sh owner/name REGISTRATION_TOKEN [count]
+# The runners run as kiln-ci, an account without sudo, from /srv/kiln-runners.
 # Token: gh api -X POST repos/owner/name/actions/runners/registration-token -q .token
 set -euo pipefail
 repo=${1:?usage: $0 owner/name token [count]}
 token=${2:?usage: $0 owner/name token [count]}
 count=${3:-3}
+ci=kiln-ci
+ci_home=/home/$ci
+runners=/srv/kiln-runners
+gate=/usr/local/lib/kiln/job-gate.sh
+as_ci() { sudo -u "$ci" -H "$@"; }
 
 # The same packages as .github/workflows/ci.yml installs on hosted runners, plus git and curl.
 sudo apt-get update
@@ -24,10 +30,15 @@ sudo apt-get install -y --no-install-recommends \
 # The service accounts never sleep, so neither should the machine.
 sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
 
-[ -x "$HOME/.cargo/bin/rustup" ] ||
-  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-[ -x "$HOME/.cargo/bin/cargo-nextest" ] ||
-  curl -fsSL https://get.nexte.st/0.9.154/linux | tar -xzf - -C "$HOME/.cargo/bin"
+cd /  # kiln-ci cannot read the caller's home
+id "$ci" >/dev/null 2>&1 || sudo useradd --create-home --shell /bin/bash "$ci"
+sudo chmod 750 "$ci_home"
+chmod 700 "$HOME"
+
+as_ci test -x "$ci_home/.cargo/bin/rustup" ||
+  curl -fsSL https://sh.rustup.rs | as_ci sh -s -- -y --default-toolchain none
+as_ci test -x "$ci_home/.cargo/bin/cargo-nextest" ||
+  curl -fsSL https://get.nexte.st/0.9.154/linux | as_ci tar -xzf - -C "$ci_home/.cargo/bin"
 
 # sed reads all of curl's output: a reader that stops early makes curl fail (23).
 version=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest |
@@ -37,16 +48,17 @@ tarball="actions-runner-linux-x64-$version.tar.gz"
   curl -fL -o "$HOME/$tarball" "https://github.com/actions/runner/releases/download/v$version/$tarball"
 
 # The screenshot baselines were rendered with DejaVu only.
-mkdir -p "$HOME/ci-fonts/cache"
-cat >"$HOME/ci-fonts/fonts.conf" <<EOF
+as_ci mkdir -p "$ci_home/ci-fonts/cache"
+as_ci tee "$ci_home/ci-fonts/fonts.conf" >/dev/null <<EOF
 <?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd">
-<fontconfig><dir>/usr/share/fonts/truetype/dejavu</dir><cachedir>$HOME/ci-fonts/cache</cachedir></fontconfig>
+<fontconfig><dir>/usr/share/fonts/truetype/dejavu</dir><cachedir>$ci_home/ci-fonts/cache</cachedir></fontconfig>
 EOF
 
 # The repo is public. A job runs here only if the owner started it (and started this attempt), and,
 # for a pull request, wrote it on a branch of this repo. Failing the hook is not enough: steps with
 # `if: always()` and actions' pre-steps would still run. So a refused job's runner process is killed.
-cat >"$HOME/kiln-job-gate.sh" <<'EOF'
+sudo install -d -m 755 "${gate%/*}"
+sudo tee "$gate" >/dev/null <<'EOF'
 #!/bin/bash
 /usr/bin/python3 -I - <<'PY' && exit 0
 import json, os, sys
@@ -69,26 +81,33 @@ PY
 kill -9 "$PPID"
 exit 1
 EOF
-sed -i "s/__OWNER__/${repo%/*}/" "$HOME/kiln-job-gate.sh"
-chmod 755 "$HOME/kiln-job-gate.sh"
+sudo sed -i "s/__OWNER__/${repo%/*}/" "$gate"
+sudo chmod 755 "$gate"
 
+sudo install -d -m 755 "$runners"
+sudo install -d -o "$ci" -g "$ci" -m 750 "$runners/package-target"
 for i in $(seq 1 "$count"); do
   name="$(hostname)-$i"
-  dir="$HOME/actions-runner-$i"
-  if [ -f "$dir/.runner" ]; then
+  dir="$runners/actions-runner-$i"
+  if sudo test -f "$dir/.runner"; then
     echo "$name is already configured"
     continue
   fi
-  mkdir -p "$dir"
-  tar -xzf "$HOME/$tarball" -C "$dir"
+  sudo install -d -o "$ci" -g "$ci" "$dir"
+  as_ci tar -xzf - -C "$dir" <"$HOME/$tarball"
   (
     cd "$dir"
-    ./config.sh --unattended --replace --url "https://github.com/$repo" --token "$token" \
+    as_ci ./config.sh --unattended --replace --url "https://github.com/$repo" --token "$token" \
       --name "$name" --labels kiln-linux
     printf '%s\n' LANG=C.UTF-8 RUSTUP_SELF_UPDATE=disable \
-      "FONTCONFIG_FILE=$HOME/ci-fonts/fonts.conf" \
-      "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/kiln-job-gate.sh" >>.env
-    sudo ./svc.sh install "$USER"
+      "FONTCONFIG_FILE=$ci_home/ci-fonts/fonts.conf" \
+      "ACTIONS_RUNNER_HOOK_JOB_STARTED=$gate" | as_ci tee -a .env >/dev/null
+    sudo ./svc.sh install "$ci"
     sudo ./svc.sh start
+    # Sticky and root-owned: a job cannot replace .env or .path to drop the gate.
+    sudo chown "root:$ci" .
+    sudo chmod 1775 .
+    sudo chown root:root .env .path
+    sudo chmod 644 .env .path
   )
 done
