@@ -259,6 +259,7 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         env:
+          RUST_LOG: info
           KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
           KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
         run: cargo run -p kiln-app -- --smoke
