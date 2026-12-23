@@ -17,6 +17,10 @@ mkdir -p "$root/usr/share/icons" "$root/usr/share/doc/kiln"
 cp -r "$assets/icons/hicolor" "$root/usr/share/icons/"
 # Licences of the fonts built into kiln-desktop.
 cp "$assets"/fonts/*.txt "$root/usr/share/doc/kiln/"
+# And of Mermaid, built in too.
+mermaid="$assets/../vendor/mermaid"
+cp "$mermaid/LICENSE" "$root/usr/share/doc/kiln/Mermaid-LICENSE.txt"
+cp "$mermaid/THIRD_PARTY_NOTICES" "$root/usr/share/doc/kiln/Mermaid-THIRD-PARTY-NOTICES.txt"
 ln -s ../lib/kiln/kiln-desktop "$root/usr/bin/kiln-desktop"
 ln -s ../lib/kiln/kiln "$root/usr/bin/kiln"
 cat > "$root/usr/share/applications/kiln.desktop" <<DESKTOP
@@ -49,6 +53,7 @@ CONTROL
 dpkg-deb --root-owner-group --build "$root" "$out/kiln-$version-linux-$arch.deb"
 
 # For other distributions: unpack anywhere and keep the three files together.
-mkdir "$stage/kiln-$version"
+mkdir -p "$stage/kiln-$version/licenses"
 cp "$root"/usr/lib/kiln/* "$stage/kiln-$version/"
+cp "$root"/usr/share/doc/kiln/*.txt "$stage/kiln-$version/licenses/"
 tar -C "$stage" -czf "$out/kiln-$version-linux-$arch.tar.gz" "kiln-$version"

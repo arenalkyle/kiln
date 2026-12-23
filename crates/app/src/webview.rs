@@ -10,7 +10,7 @@
 
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -89,7 +89,7 @@ pub fn diagram_page(source: &str, dark: bool, nonce: &str) -> String {
 }
 
 /// Writes the page for `source` to a new temporary file, which the helper deletes.
-fn write_diagram(source: &str, dark: bool) -> std::io::Result<std::path::PathBuf> {
+fn write_diagram(source: &str, dark: bool) -> std::io::Result<PathBuf> {
     let nonce = format!("{:016x}", RandomState::new().build_hasher().finish());
     let mut file = tempfile::Builder::new()
         .prefix("kiln-diagram-")
@@ -101,15 +101,25 @@ fn write_diagram(source: &str, dark: bool) -> std::io::Result<std::path::PathBuf
 
 /// Launches the helper on a new diagram page.
 pub fn spawn_diagram(source: &str, dark: bool, exit_on_load: bool) -> Result<Child, String> {
+    start_diagram(source, dark, exit_on_load).map(|(child, _)| child)
+}
+
+/// The helper and the page it was given.
+fn start_diagram(source: &str, dark: bool, exit_on_load: bool) -> Result<(Child, PathBuf), String> {
     let path = write_diagram(source, dark).map_err(|e| format!("cannot write the diagram: {e}"))?;
-    spawn(&path, exit_on_load, true).inspect_err(|_| {
-        let _ = std::fs::remove_file(&path);
-    })
+    match spawn(&path, exit_on_load, true) {
+        Ok(child) => Ok((child, path)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            Err(e)
+        }
+    }
 }
 
 /// Opens a diagram for a user in its own window.
 pub fn open_diagram(source: &str, dark: bool) -> Result<(), String> {
-    reap(spawn_diagram(source, dark, false)?);
+    let (child, page) = start_diagram(source, dark, false)?;
+    reap(child, Some(page));
     Ok(())
 }
 
@@ -164,13 +174,17 @@ fn spawn(path: &Path, exit_on_load: bool, diagram: bool) -> Result<Child, String
 
 /// Opens an HTML doc for a user: spawns the helper and reaps it when its window closes.
 pub fn open(path: &Path) -> Result<(), String> {
-    reap(spawn_window(path, false)?);
+    reap(spawn_window(path, false)?, None);
     Ok(())
 }
 
-fn reap(mut child: Child) {
+/// `temporary` is removed once the helper is gone, in case it died before doing so itself.
+fn reap(mut child: Child, temporary: Option<PathBuf>) {
     std::thread::spawn(move || {
         let _ = child.wait();
+        if let Some(page) = temporary {
+            let _ = std::fs::remove_file(page);
+        }
     });
 }
 
@@ -290,7 +304,6 @@ pub fn run_window(args: &HelperArgs) -> ! {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn file_urls() {
