@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -83,7 +84,9 @@ struct Background {
 struct Run {
     check: CheckRun,
     repo: String,
-    edited: HashSet<String>,
+    /// The last edit before the run started, and the files edited in `repo` since.
+    since: u64,
+    edited: u32,
     git_changed: bool,
     open: Option<Open>,
     background: Option<Background>,
@@ -279,6 +282,11 @@ pub struct DigestTracker {
     seen: HashSet<(String, String)>,
     /// Collisions with other Sessions, as of the last [`DigestCache::refreshed`].
     collisions: Vec<Warning>,
+    /// Number of the last edit of each file, counted over the Session.
+    edits: HashMap<String, u64>,
+    edit_count: u64,
+    /// The last command read, as `Pre` and `Post` carry the same one.
+    parsed: Option<(String, Shell, Arc<[Part]>)>,
     shared: HashMap<String, Vec<String>>,
 }
 
@@ -329,6 +337,7 @@ impl DigestTracker {
             self.runs.clear();
             self.warnings.clear();
             self.files.clear();
+            self.edits.clear();
             self.folders.clear();
             self.seen.clear();
             self.ended = false;
@@ -488,11 +497,12 @@ impl DigestTracker {
             }
         }
         let mut dir = self.cwd(h);
-        for (i, part) in shellcmd::parts(command, shell).iter().enumerate() {
+        let parts = self.parse(command, shell);
+        for (i, part) in parts.iter().enumerate() {
             if let Some(to) = folder_change(&part.words) {
                 dir = resolve(to, &dir);
             }
-            let Some(found) = warnings::destructive(part, &dir, shell) else {
+            let Some(found) = warnings::destructive(&parts, i, &dir, shell) else {
                 continue;
             };
             let open =
@@ -568,9 +578,12 @@ impl DigestTracker {
                         latest: ts,
                     });
                 file.latest = ts;
+                self.edit_count += 1;
+                let last = self.edits.insert(path.clone(), self.edit_count);
                 for run in &mut self.runs {
-                    if relative_to(&path, &run.repo).is_some() {
-                        run.edited.insert(path.clone());
+                    let new = last.is_none_or(|n| n <= run.since);
+                    if new && relative_to(&path, &run.repo).is_some() {
+                        run.edited += 1;
                         run.check.changed_after = run.changed();
                     }
                 }
@@ -624,6 +637,17 @@ impl DigestTracker {
         text(&h.raw, "tool_use_id").map_or_else(|| format!("{tool}\0{input}"), str::to_owned)
     }
 
+    fn parse(&mut self, command: &str, shell: Shell) -> Arc<[Part]> {
+        match &self.parsed {
+            Some((c, s, parts)) if c == command && *s == shell => parts.clone(),
+            _ => {
+                let parts: Arc<[Part]> = shellcmd::parts(command, shell).into();
+                self.parsed = Some((command.to_owned(), shell, parts.clone()));
+                parts
+            }
+        }
+    }
+
     fn checks_in(&self, parts: &[Part]) -> Vec<(usize, Recognised)> {
         parts
             .iter()
@@ -663,7 +687,8 @@ impl DigestTracker {
                 subagent: h.subagent,
             },
             repo,
-            edited: HashSet::new(),
+            since: self.edit_count,
+            edited: 0,
             git_changed: false,
             open: None,
             background: None,
@@ -688,7 +713,7 @@ impl DigestTracker {
         let Some(command) = text(input, "command") else {
             return;
         };
-        let parts = shellcmd::parts(command, shell);
+        let parts = self.parse(command, shell);
         let found = self.checks_in(&parts);
         let cwd = self.cwd(h);
         let mut dir = cwd.clone();
@@ -727,14 +752,16 @@ impl DigestTracker {
         let mut started = ts;
         let mut asked = false;
         let mut before = None;
-        let mut edited = HashSet::new();
+        let mut since = self.edit_count;
+        let mut edited: HashMap<String, u32> = HashMap::new();
         let mut git_changed = false;
         self.runs.retain_mut(|run| match &run.open {
             Some(open) if open.key == key => {
                 started = run.check.started;
                 asked = open.asked;
                 before = Some(open.cwd.clone());
-                edited.extend(run.edited.drain());
+                since = run.since;
+                edited.insert(run.repo.clone(), run.edited);
                 git_changed |= run.git_changed;
                 false
             }
@@ -789,7 +816,7 @@ impl DigestTracker {
                     .flatten()
             });
 
-        let parts = shellcmd::parts(command, shell);
+        let parts = self.parse(command, shell);
         let found = self.checks_in(&parts);
         let mut dir = before.unwrap_or_else(|| self.cwd(h));
         let mut n = 0;
@@ -806,14 +833,15 @@ impl DigestTracker {
             }
             while let Some((at, check)) = found.get(n).filter(|(at, _)| *at == i) {
                 let mut run = self.new_run(h, started, command, check, &dir);
-                run.edited.clone_from(&edited);
+                run.since = since;
+                run.edited = edited.get(&run.repo).copied().unwrap_or(0);
                 run.git_changed = git_changed;
                 run.check.changed_after = run.changed();
                 if let Some(task) = background {
                     run.background = Some(Background {
                         task: task.to_owned(),
                         output: output.map(PathBuf::from).unwrap_or_default(),
-                        parts: parts.clone(),
+                        parts: parts.to_vec(),
                         at: *at,
                         checks: found.clone(),
                         released: false,
@@ -872,8 +900,7 @@ impl DigestTracker {
 
 impl Run {
     fn changed(&self) -> u32 {
-        let files = u32::try_from(self.edited.len()).unwrap_or(u32::MAX);
-        files.max(u32::from(self.git_changed))
+        self.edited.max(u32::from(self.git_changed))
     }
 }
 

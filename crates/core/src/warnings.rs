@@ -2,15 +2,16 @@
 //! touch the same files or checkout. Nothing is stored and nothing is ever blocked.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use time::OffsetDateTime;
 
 use crate::activity::relative_to;
 use crate::digest::{DigestTracker, resolve};
 use crate::git::git;
-use crate::shellcmd::{Part, Shell, program};
+use crate::shellcmd::{Op, Part, Shell, program};
 
 /// How long git may take to say when a file was last committed.
 const GIT_LIMIT: Duration = Duration::from_secs(2);
@@ -172,10 +173,16 @@ pub(crate) struct Found {
     pub(crate) affected: Option<Affected>,
 }
 
-/// Whether `part`, run in `dir`, destroys work.
-pub(crate) fn destructive(part: &Part, dir: &str, shell: Shell) -> Option<Found> {
-    let name = program(part.words.first()?);
-    let args = &part.words[1..];
+/// Whether `parts[at]`, run in `dir`, destroys work.
+pub(crate) fn destructive(parts: &[Part], at: usize, dir: &str, shell: Shell) -> Option<Found> {
+    let part = parts.get(at)?;
+    let mut words = part.words.as_slice();
+    let fed = program(words.first()?) == "xargs";
+    if fed {
+        words = after_xargs(&words[1..]);
+    }
+    let name = program(words.first()?);
+    let args = &words[1..];
     if args.iter().any(|a| a == "--help" || a == "--version") {
         return None;
     }
@@ -191,7 +198,12 @@ pub(crate) fn destructive(part: &Part, dir: &str, shell: Shell) -> Option<Found>
             lost(&targets, dir).then_some(Destructive::Files)?
         }
         "rm" | "rmdir" | "rd" | "del" | "erase" | "ri" | "remove-item" => {
-            let targets = removed(&name, args, shell)?;
+            let mut targets = removed(&name, args, shell)?;
+            if fed {
+                targets.retain(|t| t != "{}");
+            } else if targets.is_empty() {
+                targets = piped_from(parts, at).unwrap_or_default();
+            }
             lost(&targets, dir).then_some(Destructive::Files)?
         }
         "psql" | "mysql" | "sqlite3" | "sqlcmd" => {
@@ -212,6 +224,60 @@ pub(crate) fn destructive(part: &Part, dir: &str, shell: Shell) -> Option<Found>
         command,
         affected,
     })
+}
+
+/// The command `xargs` runs.
+fn after_xargs(args: &[String]) -> &[String] {
+    let mut i = 0;
+    while let Some(flag) = args.get(i).filter(|a| a.starts_with('-')) {
+        let valued = ["-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"];
+        i += if valued.contains(&flag.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    &args[i.min(args.len())..]
+}
+
+/// The folders listed at the start of the pipeline that feeds `parts[at]`.
+fn piped_from(parts: &[Part], at: usize) -> Option<Vec<String>> {
+    let mut start = at;
+    while start > 0 && parts[start - 1].next == Some(Op::Pipe) {
+        start -= 1;
+    }
+    let (name, args) = parts
+        .get(start)
+        .filter(|_| start < at)?
+        .words
+        .split_first()?;
+    if !matches!(
+        program(name).as_str(),
+        "get-childitem" | "gci" | "ls" | "dir"
+    ) {
+        return None;
+    }
+    let valued = [
+        "-filter",
+        "-include",
+        "-exclude",
+        "-depth",
+        "-erroraction",
+        "-ea",
+    ];
+    let mut targets = Vec::new();
+    let mut words = args.iter();
+    while let Some(arg) = words.next() {
+        if valued.iter().any(|f| arg.eq_ignore_ascii_case(f)) {
+            words.next();
+        } else if !arg.starts_with('-') {
+            targets.extend(arg.split(',').map(str::to_owned));
+        }
+    }
+    if targets.is_empty() {
+        targets.push(".".to_owned());
+    }
+    Some(targets)
 }
 
 /// A short flag, alone or in a bundle such as `-fdx`.
@@ -266,7 +332,7 @@ fn git_destroys(args: &[String], dir: &str) -> Option<Option<Affected>> {
                     a.starts_with("--force")
                         || a == "--delete"
                         || a == "--mirror"
-                        || (a.len() > 1 && a.starts_with('+'))
+                        || (a.len() > 1 && a.starts_with(['+', ':']))
                 });
             (forced && !dry()).then_some(None)
         }
@@ -304,7 +370,10 @@ fn checkout_discards(args: &[String], dir: &str) -> bool {
 
 /// The starting points of a `find` that deletes.
 fn find_targets(args: &[String]) -> Option<Vec<String>> {
-    if !args.iter().any(|a| a == "-delete") {
+    let runs_rm = args
+        .windows(2)
+        .any(|w| matches!(w[0].as_str(), "-exec" | "-execdir" | "-ok") && program(&w[1]) == "rm");
+    if !runs_rm && !args.iter().any(|a| a == "-delete") {
         return None;
     }
     let targets: Vec<String> = args
@@ -324,12 +393,13 @@ fn find_targets(args: &[String]) -> Option<Vec<String>> {
 fn removed(name: &str, args: &[String], shell: Shell) -> Option<Vec<String>> {
     let cmd_style = matches!(name, "rd" | "rmdir" | "del" | "erase");
     let cmd_flag = |a: &str| {
-        let flag = a.trim_start_matches('/');
-        cmd_style && a.starts_with('/') && flag.len() == 1
+        cmd_style
+            && a.starts_with('/')
+            && a.split('/').filter(|f| !f.is_empty()).all(|f| f.len() == 1)
     };
     let recursive = |a: &str| {
         if cmd_flag(a) {
-            return a.ends_with(['s', 'S']);
+            return a.split('/').any(|f| f.eq_ignore_ascii_case("s"));
         }
         if a == "--recursive" {
             return true;
@@ -337,9 +407,11 @@ fn removed(name: &str, args: &[String], shell: Shell) -> Option<Vec<String>> {
         let Some(flag) = a.strip_prefix('-').filter(|f| !f.starts_with('-')) else {
             return false;
         };
+        let (name, value) = flag.split_once(':').unwrap_or((flag, ""));
         let parameter = shell == Shell::PowerShell
-            && !flag.is_empty()
-            && "recurse".starts_with(&flag.to_ascii_lowercase());
+            && !name.is_empty()
+            && !value.eq_ignore_ascii_case("$false")
+            && "recurse".starts_with(&name.to_ascii_lowercase());
         parameter || (flag.contains(['r', 'R']) && flag.chars().all(|c| "rRfviId".contains(c)))
     };
     let flags = args.iter().take_while(|a| *a != "--");
@@ -384,6 +456,8 @@ fn disposable(target: &str, dir: &str) -> bool {
         "$tmp/",
         "$env:temp/",
         "$env:tmp/",
+        "${env:temp}/",
+        "${env:tmp}/",
         "%temp%/",
         "%tmp%/",
     ]
@@ -396,8 +470,23 @@ fn disposable(target: &str, dir: &str) -> bool {
     if in_temp_variable {
         return true;
     }
+    let built = |path: &str| path.split('/').any(|c| BUILD_FOLDERS.contains(&c));
+    // Home and unknown variables: only what is written after them says anything.
+    if slashed.starts_with(['~', '$', '%']) {
+        return !slashed.split('/').any(|c| c == "..") && built(&slashed);
+    }
     let path = resolve(&slashed, dir);
-    if path.split('/').any(|c| BUILD_FOLDERS.contains(&c)) {
+    // Folders above the repository say nothing about what is in it. The repository is looked for
+    // only when `dir` itself does not settle it.
+    let below = |base: &str| {
+        let shared = path
+            .split('/')
+            .zip(base.split('/'))
+            .take_while(|(a, b)| file_key(a) == file_key(b))
+            .count();
+        built(&path.split('/').skip(shared).collect::<Vec<_>>().join("/"))
+    };
+    if built(&path) && (below(&resolve(dir, "")) || working_tree(dir).is_some_and(|t| below(&t))) {
         return true;
     }
     let system = resolve(&std::env::temp_dir().to_string_lossy(), "");
@@ -458,6 +547,23 @@ pub(crate) fn file_key(path: &str) -> String {
 pub(crate) struct Asked {
     trees: HashMap<String, Option<String>>,
     committed: HashSet<(String, i64)>,
+    /// Files found uncommitted, with the state of the repository then.
+    uncommitted: HashMap<(String, i64), Stamp>,
+}
+
+/// Sizes and times of the files of a git folder that a commit changes.
+type Stamp = [Option<(u64, SystemTime)>; 3];
+
+fn stamp(tree: &str) -> Stamp {
+    let dot = Path::new(tree).join(".git");
+    let folder = fs::read_to_string(&dot)
+        .ok()
+        .and_then(|s| Some(Path::new(tree).join(s.trim().strip_prefix("gitdir: ")?)))
+        .unwrap_or(dot);
+    ["index", "HEAD", "logs/HEAD"].map(|name| {
+        let meta = fs::metadata(folder.join(name)).ok()?;
+        Some((meta.len(), meta.modified().ok()?))
+    })
 }
 
 impl Asked {
@@ -479,6 +585,10 @@ impl Asked {
         if self.committed.contains(&key) {
             return None;
         }
+        let now = stamp(&tree);
+        if self.uncommitted.get(&key) == Some(&now) {
+            return Some(relative);
+        }
         let args = ["log", "-1", "--format=%ct", "--", relative.as_str()];
         let out = git(&PathBuf::from(&tree), args, &[], GIT_LIMIT).ok()?;
         let last: Option<i64> = String::from_utf8_lossy(&out).trim().parse().ok();
@@ -486,6 +596,7 @@ impl Asked {
             self.committed.insert(key);
             return None;
         }
+        self.uncommitted.insert(key, now);
         Some(relative)
     }
 

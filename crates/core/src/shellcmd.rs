@@ -47,7 +47,7 @@ pub fn parts(command: &str, shell: Shell) -> Vec<Part> {
     let mut out = Vec::new();
     for mut part in split(command, shell) {
         unwrap(&mut part);
-        match inner_script(&part.words) {
+        match inner_script(&part.words).or_else(|| fed_script(&part)) {
             Some((script, inner_shell)) => {
                 let mut inner = split(&script, inner_shell);
                 for p in &mut inner {
@@ -101,6 +101,24 @@ fn inner_script(words: &[String]) -> Option<(String, Shell)> {
     (!script.is_empty()).then_some((script, shell))
 }
 
+/// A shell that reads its script from a heredoc.
+fn fed_script(part: &Part) -> Option<(String, Shell)> {
+    let (name, args) = part.words.split_first()?;
+    let shell = matches!(program(name).as_str(), "bash" | "sh" | "zsh");
+    (shell && args.iter().all(|a| a.starts_with('-')) && !part.heredoc.is_empty())
+        .then(|| (part.heredoc.clone(), Shell::Posix))
+}
+
+/// The options of a wrapper that take the next word.
+fn valued(wrapper: &str) -> &'static [&'static str] {
+    match wrapper {
+        "sudo" => &["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U"],
+        "env" => &["-u", "-C"],
+        "time" => &["-o", "-f"],
+        _ => &[],
+    }
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         !name.is_empty()
@@ -121,10 +139,14 @@ fn unwrap(part: &mut Part) {
             i += 1;
         } else {
             match program(word).as_str() {
-                "sudo" | "nohup" | "time" | "env" => {
+                wrapper @ ("sudo" | "nohup" | "time" | "env") => {
                     i += 1;
-                    while words.get(i).is_some_and(|w| w.starts_with('-')) {
-                        i += 1;
+                    while let Some(flag) = words.get(i).filter(|w| w.starts_with('-')) {
+                        i += if valued(wrapper).contains(&flag.as_str()) {
+                            2
+                        } else {
+                            1
+                        };
                     }
                 }
                 "timeout" => {
@@ -267,6 +289,20 @@ fn split(command: &str, shell: Shell) -> Vec<Part> {
                 s.push(c);
             }
             _ if depth > 0 => s.push(c),
+            '$' if shell == Shell::PowerShell && at(i) == Some('{') => {
+                s.push(c);
+                while let Some(q) = at(i) {
+                    i += 1;
+                    s.push(q);
+                    if q == '}' {
+                        break;
+                    }
+                }
+            }
+            '{' | '}' if shell == Shell::PowerShell => s.end_part(Some(Op::Seq)),
+            '{' | '}' if !s.in_word && at(i).is_none_or(|n| " \t\r\n;&|<>)".contains(n)) => {
+                s.end_part(Some(Op::Seq));
+            }
             '#' if !s.in_word => {
                 while at(i).is_some_and(|c| c != '\n') {
                     i += 1;

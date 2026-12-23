@@ -11,9 +11,9 @@ use crate::digest::{Digest, DigestCache};
 use crate::shellcmd;
 
 fn found(command: &str, shell: Shell, dir: &str) -> Vec<Destructive> {
-    shellcmd::parts(command, shell)
-        .iter()
-        .filter_map(|p| destructive(p, dir, shell))
+    let parts = shellcmd::parts(command, shell);
+    (0..parts.len())
+        .filter_map(|i| destructive(&parts, i, dir, shell))
         .map(|f| f.kind)
         .collect()
 }
@@ -57,6 +57,19 @@ fn destructive_commands_match() {
         ("rm -rf target/../src", Files),
         ("find . -name '*.rs' -delete", Files),
         ("cmd /c rd /s /q src", Files),
+        ("cmd /c rd /s/q src", Files),
+        ("cmd /c rmdir /s/q src", Files),
+        ("rm -rf ~", Files),
+        ("rm -rf $HOME", Files),
+        ("rm -rf \"${HOME}/src\"", Files),
+        ("ls | xargs rm -rf", Files),
+        ("find . -print0 | xargs -0 -I {} rm -rf {}", Files),
+        ("find . -name '*.rs' -exec rm {} \\;", Files),
+        ("sudo -u x rm -rf src", Files),
+        ("git push origin :br", Git),
+        ("bash <<EOF\nrm -rf src\nEOF", Files),
+        ("true || { rm -rf src; }", Files),
+        ("f() { git reset --hard; }", Git),
         ("psql -c 'DROP TABLE users'", Database),
         ("psql app <<SQL\ndrop schema public cascade;\nSQL", Database),
         ("mysql -e 'truncate table t'", Database),
@@ -74,6 +87,10 @@ fn destructive_commands_match() {
         ("Get-ChildItem | Remove-Item -Recurse", Files),
         ("del /s *.rs", Files),
         ("git reset --hard", Git),
+        ("if (Test-Path x) { Remove-Item -Recurse -Force x }", Files),
+        ("try {git reset --hard} catch {}", Git),
+        ("Remove-Item x -Recurse:$true", Files),
+        ("gci src -r | Remove-Item -Recurse", Files),
         ("powershell -Command \"git clean -xf\"", Git),
     ];
     for (command, kind) in powershell {
@@ -116,6 +133,10 @@ fn harmless_commands_do_not_match() {
         "psql -c 'select truncate(1.5, 0)'",
         "echo 'DROP TABLE users'",
         "cat > a.sql <<EOF\nDROP TABLE users;\nEOF",
+        "rm -rf ~/p/target",
+        "rm -rf ${OUT}/dist",
+        "find target -exec rm {} +",
+        "echo {a,b} ${HOME}",
     ];
     for command in posix {
         assert_eq!(found(command, Shell::Posix, "/work/repo"), [], "{command}");
@@ -131,6 +152,9 @@ fn harmless_commands_do_not_match() {
         "Remove-Item -Recurse $env:TEMP\\x -ErrorAction SilentlyContinue",
         &format!("Remove-Item -Recurse '{temp}'"),
         "Write-Output 'git reset --hard'",
+        "gci target -r | Remove-Item -Recurse",
+        "Remove-Item x -Recurse:$false",
+        "Remove-Item -Recurse ${env:TEMP}\\x",
     ];
     for command in powershell {
         assert_eq!(
@@ -139,6 +163,14 @@ fn harmless_commands_do_not_match() {
             "{command}"
         );
     }
+}
+
+#[test]
+fn folders_above_the_repository_are_not_build_folders() {
+    let dir = "/work/build/repo";
+    assert_eq!(found("rm -rf src", Shell::Posix, dir), [Destructive::Files]);
+    assert_eq!(found("rm -rf .", Shell::Posix, dir), [Destructive::Files]);
+    assert_eq!(found("rm -rf target", Shell::Posix, dir), []);
 }
 
 /// Session logs in a folder, read through a [`DigestCache`].
