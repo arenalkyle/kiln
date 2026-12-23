@@ -206,8 +206,9 @@ impl AppView {
                 self.terminals = Some(area);
                 self.main_terminals = Some(main);
                 let area = self.terminals.clone();
-                self.session_bar =
-                    area.map(|a| cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, window, cx)));
+                self.session_bar = area.map(|a| {
+                    cx.new(|cx| SessionBar::new(a, MAIN_WINDOW, panel.clone(), window, cx))
+                });
             }
         }
     }
@@ -379,6 +380,11 @@ impl AppView {
     }
 
     /// The main window's view (its cards popover is reachable through it).
+    #[cfg(test)]
+    pub fn session_bar(&self) -> Option<&Entity<SessionBar>> {
+        self.session_bar.as_ref()
+    }
+
     pub fn main_window(&self) -> Option<&Entity<TerminalWindow>> {
         self.main_terminals.as_ref()
     }

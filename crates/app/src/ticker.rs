@@ -40,6 +40,8 @@ use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
 /// Height of the strip: a row of chips as tall as the hit target, and its border.
 pub const STRIP_HEIGHT: f32 = 32.0;
+/// The chip ID of the "Session" button.
+const STATUS_SESSION: &str = "status-session";
 /// Least room between the card panel and the ends of the strip.
 const PANEL_MARGIN: f32 = 8.0;
 /// A drag that moves further than this is a scroll, not a click.
@@ -72,6 +74,8 @@ enum Place {
     Link,
     DocSource,
     Doc,
+    /// The live card of the focused Claude Session.
+    Session,
 }
 
 impl Place {
@@ -80,6 +84,7 @@ impl Place {
     fn priority(self) -> u8 {
         match self {
             Self::Doc => 210,
+            Self::Session => 25,
             Self::Ticket => 206,
             Self::DocSource => 205,
             Self::Link => 204,
@@ -205,6 +210,13 @@ impl Ticker {
             arrivals: Arrivals::default(),
             pulses: Pulses::default(),
         }
+    }
+
+    /// The focused terminal has a "Session" button (tests).
+    #[cfg(test)]
+    pub fn has_session_button(&self, cx: &gpui::App) -> bool {
+        self.focused(cx)
+            .is_some_and(|f| place_label(Place::Session, &f).is_some())
     }
 
     /// Where the panel grown from chip `id` starts, from the strip's left edge.
@@ -417,6 +429,7 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
         .as_ref()
         .filter(|(_, binding, _)| doc_target(binding).is_some());
     match place {
+        Place::Session => f.session.as_ref().map(|_| "Session".to_owned()),
         Place::Ticket => bound.map(|(.., name)| name.clone()),
         Place::Link => bound.and_then(|(_, binding, _)| match binding {
             Binding::External { url, .. } if crate::markdown::safe_url(url) => {
@@ -463,6 +476,26 @@ impl Ticker {
         let html = f.header.html_doc.clone();
         let window_id = self.window;
         let area = self.area.clone();
+        if place == Place::Session {
+            let Some((session, ..)) = f.session.clone() else {
+                return div().into_any_element();
+            };
+            let panel = self.cards_panel.clone();
+            let button = button
+                .label(label)
+                .tooltip("Show what this Session is doing");
+            let button = button.on_click(move |_: &ClickEvent, window, cx| {
+                panel.update(cx, |p, pcx| {
+                    p.toggle_session(session.clone(), STATUS_SESSION, None, window, pcx);
+                });
+            });
+            return div()
+                .relative()
+                .flex_none()
+                .child(button)
+                .child(measure(&self.bounds, STATUS_SESSION.into()))
+                .into_any_element();
+        }
         button
             .label(label)
             .on_click(move |_: &ClickEvent, _, cx| {
@@ -497,7 +530,7 @@ impl Ticker {
                             a.set_notice(format!("Working Doc: {e}"), acx);
                         }
                     }
-                    Place::Link => {}
+                    Place::Link | Place::Session => {}
                 });
             })
             .into_any_element()
@@ -834,10 +867,16 @@ impl Render for Ticker {
 
         // What fits beside the chips, from the width the bar had when last painted.
         let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
-            [Place::Ticket, Place::Link, Place::DocSource, Place::Doc]
-                .into_iter()
-                .filter_map(|p| Some((p, place_label(p, f)?)))
-                .collect()
+            [
+                Place::Session,
+                Place::Ticket,
+                Place::Link,
+                Place::DocSource,
+                Place::Doc,
+            ]
+            .into_iter()
+            .filter_map(|p| Some((p, place_label(p, f)?)))
+            .collect()
         });
         let gap = space::SM.as_f32();
         let widths: Vec<(u8, f32)> = places

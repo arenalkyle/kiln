@@ -10,8 +10,8 @@ use std::rc::Rc;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    SharedString, Subscription, Window, canvas, deferred, div, img, point, prelude::*, px,
-    relative,
+    SharedString, Subscription, Window, anchored, canvas, deferred, div, img, point, prelude::*,
+    px, relative,
 };
 use gpui_component::ActiveTheme;
 use gpui_component::tooltip::Tooltip;
@@ -166,8 +166,9 @@ impl TerminalWindow {
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
         let ticker = cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
-        let bar =
-            (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));
+        let bar = (id != MAIN_WINDOW).then(|| {
+            cx.new(|cx| SessionBar::new(area.clone(), id, cards_panel.clone(), window, cx))
+        });
         Self {
             bar,
             pane_bounds: area.read(cx).pane_bounds(),
@@ -414,7 +415,7 @@ impl TerminalWindow {
         let wipe = grow(
             "cards-grow",
             open,
-            origin.is_some(),
+            origin.is_some_and(|o| o != crate::session_bar::SESSION_CARD),
             self.cards_panel.clone(),
             window,
             cx,
@@ -425,7 +426,13 @@ impl TerminalWindow {
             .w_full()
             .child(self.ticker.clone());
         let mut under_button = None;
+        let pressed_at = self.cards_panel.read(cx).pressed_at();
         match (wipe, origin) {
+            (Some(wipe), Some(crate::session_bar::SESSION_CARD)) if pressed_at.is_some() => {
+                let at = pressed_at.unwrap_or_default();
+                let place = anchored().position(at).snap_to_window().child(wipe);
+                under_button = Some(deferred(place).into_any_element());
+            }
             (Some(wipe), Some(chip)) => {
                 let place = div().absolute().bottom_full();
                 let place = match self.ticker.read(cx).anchor(chip) {

@@ -1054,6 +1054,24 @@ impl TerminalArea {
         &self.sessions
     }
 
+    pub(crate) fn workspace(&self) -> Option<&Workspace> {
+        self.context.as_ref().map(|(ws, _)| ws)
+    }
+
+    /// The Sessions with a live card, in the order the cards are listed.
+    pub fn session_card_records(&self) -> Vec<&SessionRecord> {
+        let Some((ws, _)) = &self.context else {
+            return Vec::new();
+        };
+        crate::live_card::listed(
+            &self.sessions,
+            &workspace_key_of(ws),
+            std::process::id(),
+            OffsetDateTime::now_utc(),
+            |id| self.session_terminal(id).map(|(n, _)| n),
+        )
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.cards
     }

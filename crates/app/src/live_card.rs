@@ -1,0 +1,851 @@
+//! The **Sessions** view of the card panel: a live card per agent Session ([`kiln_core::live`]).
+//! Cards are composed from the poll's records and digests. What the poll does not give (the
+//! files an open card changed, and the logs of ended Sessions) is read off the UI thread, one
+//! read at a time, and only while the view is showing.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, Instant};
+
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
+    Subscription, Window, div, prelude::*, px,
+};
+use gpui_component::button::{Button, ButtonVariants as _};
+use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::{ActiveTheme, Sizable as _, Theme};
+use kiln_core::Workspace;
+use kiln_core::activity::context_for;
+use kiln_core::digest::{Digest, DigestTracker};
+use kiln_core::index::Index;
+use kiln_core::layout::DiffTarget;
+use kiln_core::live::{ChangedCache, ChangedFile, LiveCard, PlanState};
+use kiln_core::session::{SessionRecord, SessionState};
+use kiln_core::time::OffsetDateTime;
+use kiln_core::windows::WindowId;
+
+use crate::cards_panel::{markdown, quiet, scrolling};
+use crate::chips;
+use crate::motion::{expand, wipe_in};
+use crate::terminal_area::TerminalArea;
+use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::{checks_panel, warnings_model};
+
+/// How long an ended Session keeps its card.
+const ENDED_KEPT: Duration = Duration::from_secs(86_400);
+/// How often a showing view asks for what the poll does not give.
+const EVERY: Duration = Duration::from_secs(2);
+/// Rows of the plan and of the changed files before they fold.
+pub const FOLD_AFTER: usize = 5;
+/// Tallest the text of a permission gets before it scrolls.
+const PERMISSION_HEIGHT: f32 = 120.0;
+
+/// The Sessions that have a card: running ones of this process first, by `number`, then those
+/// that ended in the last 24 hours, the latest first.
+pub fn listed<'a>(
+    records: &'a [SessionRecord],
+    workspace: &str,
+    own_pid: u32,
+    now: OffsetDateTime,
+    number: impl Fn(&str) -> Option<u32>,
+) -> Vec<&'a SessionRecord> {
+    let mut running = Vec::new();
+    let mut ended = Vec::new();
+    for r in records.iter().filter(|r| r.workspace == workspace) {
+        if r.state == SessionState::Ended {
+            if r.ended_at.is_some_and(|at| now - at <= ENDED_KEPT) {
+                ended.push(r);
+            }
+        } else if r.pid.is_none_or(|p| p == own_pid) {
+            running.push(r);
+        }
+    }
+    running.sort_by_key(|r| (number(&r.id).unwrap_or(u32::MAX), r.started_at));
+    ended.sort_by_key(|r| std::cmp::Reverse(r.ended_at));
+    running.append(&mut ended);
+    running
+}
+
+/// The order on screen: `fresh`, or, while `hold`, the cards of `shown` where they were with the
+/// new ones after them.
+pub fn held_order(shown: &[String], fresh: Vec<String>, hold: bool) -> Vec<String> {
+    if !hold {
+        return fresh;
+    }
+    let mut order: Vec<String> = shown
+        .iter()
+        .filter(|id| fresh.contains(id))
+        .cloned()
+        .collect();
+    order.extend(fresh.into_iter().filter(|id| !shown.contains(id)));
+    order
+}
+
+fn state_word(card: &LiveCard) -> &'static str {
+    use kiln_core::live::CardState;
+    match card.state {
+        CardState::Starting => "Starting",
+        CardState::Working => "Working",
+        CardState::Waiting => "Waiting",
+        CardState::Idle => "Idle",
+        CardState::Ended => "Ended",
+    }
+}
+
+/// "Session 2 · TIX-1 · Waiting"; a Scratch Session has no middle part.
+pub fn header(name: &str, ticket: Option<&str>, card: &LiveCard) -> String {
+    let mut parts = vec![format!("Session {name}")];
+    parts.extend(ticket.map(str::to_owned));
+    parts.push(state_word(card).to_owned());
+    parts.join(" \u{b7} ")
+}
+
+/// What the agent is doing now, with its sub-agents' calls counted.
+pub fn doing_line(card: &LiveCard) -> Option<String> {
+    let doing = card.live.doing.as_ref()?;
+    let n = doing.subagent_calls;
+    match &doing.text {
+        Some(text) if n > 0 => Some(format!("{text} and {n} in sub-agents")),
+        Some(text) => Some(text.clone()),
+        None => (n > 0).then(|| format!("{n} in sub-agents")),
+    }
+}
+
+/// The one line of a closed card: permission, else doing, else finished.
+pub fn one_line(card: &LiveCard) -> Option<String> {
+    let first = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_owned)
+    };
+    if let Some(p) = &card.live.permission {
+        let text = first(&p.text).unwrap_or_default();
+        return Some(format!("Permission: {} {text}", p.tool));
+    }
+    doing_line(card).or_else(|| card.live.finished.as_deref().and_then(first))
+}
+
+/// A card with everything it is drawn from.
+struct Shown {
+    card: LiveCard,
+    header: String,
+    terminal: Option<kiln_core::terminal::TerminalId>,
+}
+
+struct Job {
+    ws: Workspace,
+    dirs: kiln_core::Dirs,
+    /// Ended Sessions whose log is not read yet.
+    ended: Vec<SessionRecord>,
+    /// The open card's Session and what it touched, when its files are due.
+    files: Option<(SessionRecord, Vec<kiln_core::warnings::Touched>)>,
+    cache: ChangedCache,
+}
+
+struct Done {
+    cache: ChangedCache,
+    ended: Vec<(String, Digest)>,
+    files: Option<(String, Vec<ChangedFile>)>,
+    failed: bool,
+}
+
+impl Job {
+    fn run(mut self) -> Done {
+        let index = Index::open(&self.ws, &self.dirs);
+        let failed = index.is_err();
+        let (mut ended, mut files) = (Vec::new(), None);
+        if let Ok(index) = index {
+            let entries = self.ws.checks().0;
+            for record in &self.ended {
+                let root = context_for(&index, record).root;
+                let mut tracker = DigestTracker::new(&root, entries.clone());
+                let log = self.dirs.events_dir().join(format!("{}.jsonl", record.id));
+                let digest = tracker.refresh(&log).map(|()| tracker.digest());
+                ended.push((record.id.clone(), digest.unwrap_or_default()));
+            }
+            if let Some((record, touched)) = &self.files {
+                let touched = ended
+                    .iter()
+                    .find(|(id, _)| *id == record.id)
+                    .map_or(touched.as_slice(), |(_, d)| d.touched.as_slice());
+                let read = self.cache.files(&index, record, touched, Instant::now());
+                files = Some((record.id.clone(), read.to_vec()));
+            }
+        }
+        Done {
+            cache: self.cache,
+            ended,
+            files,
+            failed,
+        }
+    }
+}
+
+/// The view. It costs nothing while it is not showing.
+pub struct LivePanel {
+    area: Entity<TerminalArea>,
+    window: WindowId,
+    /// The card asked for; the first one is open when it is not listed.
+    open: Option<String>,
+    /// The Sessions view is the panel's view.
+    active: bool,
+    ticking: bool,
+    /// The order on screen.
+    shown: Vec<String>,
+    focus: HashMap<String, FocusHandle>,
+    /// The lists unfolded past [`FOLD_AFTER`], by Session and list.
+    unfolded: HashSet<(String, &'static str)>,
+    ended: HashMap<String, Digest>,
+    files: HashMap<String, Vec<ChangedFile>>,
+    /// `None` while a read is running, so that there is one at a time.
+    cache: Option<ChangedCache>,
+    _sub: Subscription,
+}
+
+impl LivePanel {
+    pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
+        let sub = cx.observe(&area, |this, _, cx| {
+            if this.showing(cx) {
+                this.refresh(cx);
+                cx.notify();
+            }
+        });
+        Self {
+            area,
+            window,
+            open: None,
+            active: false,
+            ticking: false,
+            shown: Vec::new(),
+            focus: HashMap::new(),
+            unfolded: HashSet::new(),
+            ended: HashMap::new(),
+            files: HashMap::new(),
+            cache: Some(ChangedCache::default()),
+            _sub: sub,
+        }
+    }
+
+    fn showing(&self, cx: &App) -> bool {
+        let a = self.area.read(cx);
+        self.active && a.cards_open() && a.cards_window() == self.window
+    }
+
+    /// The panel shows this view, or another one.
+    pub fn set_active(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.active = on;
+        if !on {
+            self.shown.clear();
+            return;
+        }
+        self.refresh(cx);
+        if !std::mem::replace(&mut self.ticking, true) {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(EVERY).await;
+                    let go = this.update(cx, |this, cx| {
+                        let go = this.showing(cx);
+                        if go {
+                            this.refresh(cx);
+                        }
+                        this.ticking = go;
+                        go
+                    });
+                    if !go.unwrap_or(false) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn open_session(&mut self, session: String, cx: &mut Context<Self>) {
+        self.open = Some(session);
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// The Session whose card is open.
+    pub fn opened(&self, cx: &App) -> Option<String> {
+        let listed = self.area.read(cx).session_card_records();
+        self.open
+            .as_ref()
+            .filter(|id| listed.iter().any(|r| r.id == **id))
+            .cloned()
+            .or_else(|| listed.first().map(|r| r.id.clone()))
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.cache.is_none() {
+            return;
+        }
+        let open = self.opened(cx);
+        let area = self.area.read(cx);
+        let Some(ws) = area.workspace() else { return };
+        let records = area.session_card_records();
+        let ended: Vec<SessionRecord> = records
+            .iter()
+            .filter(|r| r.state == SessionState::Ended && !self.ended.contains_key(&r.id))
+            .map(|r| (*r).clone())
+            .collect();
+        let files = records
+            .iter()
+            .find(|r| Some(&r.id) == open.as_ref())
+            .filter(|r| {
+                let over = r.state == SessionState::Ended;
+                self.cache
+                    .as_ref()
+                    .is_some_and(|c| c.is_due(&r.id, over, Instant::now()))
+            })
+            .map(|r| {
+                let touched = area.digests().get(&r.id).map(|d| d.touched.clone());
+                ((*r).clone(), touched.unwrap_or_default())
+            });
+        if ended.is_empty() && files.is_none() {
+            return;
+        }
+        let dirs = area.dirs().clone();
+        let ws = ws.clone();
+        let Some(cache) = self.cache.take() else {
+            return;
+        };
+        let job = Job {
+            ws,
+            dirs,
+            ended,
+            files,
+            cache,
+        };
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.cache = Some(done.cache);
+                this.ended.extend(done.ended);
+                this.files.extend(done.files);
+                cx.notify();
+                if !done.failed && this.showing(cx) {
+                    this.refresh(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cards(&self, cx: &App) -> Vec<Shown> {
+        let a = self.area.read(cx);
+        let tickets = a.tickets_enabled();
+        a.session_card_records()
+            .into_iter()
+            .map(|record| {
+                let none = Digest::default();
+                let digest = a
+                    .digests()
+                    .get(&record.id)
+                    .or_else(|| self.ended.get(&record.id))
+                    .unwrap_or(&none);
+                let files = self.files.get(&record.id).cloned().unwrap_or_default();
+                let card = LiveCard::new(record, digest, files);
+                let binding = chips::shown_binding(&record.binding, tickets);
+                let header = header(&a.session_name(&record.id), binding.id(), &card);
+                let terminal = (record.state != SessionState::Ended)
+                    .then(|| a.session_terminal(&record.id).map(|(_, t)| t))
+                    .flatten();
+                Shown {
+                    card,
+                    header,
+                    terminal,
+                }
+            })
+            .collect()
+    }
+
+    /// Each card's header line, in the order on screen (tests).
+    #[cfg(test)]
+    pub fn headers(&self, cx: &App) -> Vec<String> {
+        let cards = self.cards(cx);
+        self.shown
+            .iter()
+            .filter_map(|id| cards.iter().find(|c| c.card.session == *id))
+            .map(|c| c.header.clone())
+            .collect()
+    }
+
+    /// The open card (tests).
+    #[cfg(test)]
+    pub fn open_card(&self, cx: &App) -> Option<LiveCard> {
+        let open = self.opened(cx)?;
+        self.cards(cx)
+            .into_iter()
+            .map(|c| c.card)
+            .find(|c| c.session == open)
+    }
+
+    fn open_diff(&mut self, session: &str, file: &str, cx: &mut Context<Self>) {
+        let target = DiffTarget::session(session, file);
+        self.area.update(cx, |a, acx| {
+            a.open_diff_tab(target, acx);
+            a.set_cards_open(false, acx);
+        });
+    }
+
+    fn closed_card(
+        &self,
+        shown: &Shown,
+        focus: &FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = shown.card.session.clone();
+        let hover = theme.border;
+        card_box(&id, focus, &theme)
+            .cursor_pointer()
+            .hover(move |d| d.border_color(hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_session(id.clone(), cx);
+            }))
+            .child(
+                div()
+                    .text_size(text::SMALL)
+                    .child(SharedString::from(shown.header.clone())),
+            )
+            .children(one_line(&shown.card).map(|line| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::CAPTION)
+                    .text_color(theme.muted_foreground)
+                    .child(SharedString::from(line))
+            }))
+            .into_any_element()
+    }
+
+    fn open_card_view(
+        &self,
+        shown: &Shown,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let card = &shown.card;
+        let id = &card.session;
+        let live = &card.live;
+        let mut head = div().flex().items_center().gap(space::SM).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(text::BODY)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(SharedString::from(shown.header.clone())),
+        );
+        if let Some(terminal) = shown.terminal {
+            let area = self.area.clone();
+            head = head.child(
+                Button::new(SharedString::from(format!("live-go-{id}")))
+                    .small()
+                    .h(HIT_TARGET)
+                    .label("Go to terminal")
+                    .on_click(move |_, _, cx| {
+                        area.update(cx, |a, acx| {
+                            a.activate(terminal, acx);
+                            a.set_cards_open(false, acx);
+                        });
+                    }),
+            );
+        }
+        let mut body = card_box(id, focus, &theme).child(head);
+
+        if let Some(p) = &live.permission {
+            let who = if p.subagent { " (sub-agent)" } else { "" };
+            let words = SharedString::from(p.text.clone());
+            body = body.child(revealed(
+                id,
+                "permission",
+                &p.text,
+                section(&format!("Permission: {}{who}", p.tool), &theme).child(
+                    div()
+                        .max_h(px(PERMISSION_HEIGHT))
+                        .flex()
+                        .flex_col()
+                        .p(space::SM)
+                        .rounded(radius::MD)
+                        .border_1()
+                        .border_color(theme.warning)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(text::CAPTION)
+                        .child(div().flex_none().child(words))
+                        .overflow_y_scrollbar(),
+                ),
+            ));
+        }
+        let area = self.area.read(cx);
+        let warnings: Vec<String> = warnings_model::merged(card.warnings.iter().collect())
+            .into_iter()
+            .map(|w| w.text(|other| area.session_name(other)))
+            .collect();
+        if !warnings.is_empty() {
+            let all = warnings.join("\n");
+            body = body.child(revealed(
+                id,
+                "warnings",
+                &all,
+                section("Warnings", &theme).children(warnings.into_iter().map(|w| {
+                    div()
+                        .text_size(text::CAPTION)
+                        .text_color(theme.warning)
+                        .child(SharedString::from(w))
+                })),
+            ));
+        }
+        if let Some(asked) = &live.asked {
+            body = body.child(revealed(
+                id,
+                "asked",
+                asked,
+                section("Asked", &theme).child(plain(asked)),
+            ));
+        }
+        if let Some(finished) = &live.finished {
+            body = body.child(revealed(
+                id,
+                "finished",
+                finished,
+                section("Finished", &theme).child(markdown(
+                    finished,
+                    &format!("live-{id}"),
+                    &theme,
+                )),
+            ));
+        } else {
+            if !live.why.is_empty() {
+                let all = live.why.join("\n");
+                body = body.child(revealed(
+                    id,
+                    "why",
+                    &all,
+                    section("Why", &theme).children(live.why.iter().map(|w| plain(w))),
+                ));
+            }
+            if let Some(doing) = doing_line(card) {
+                body = body.child(revealed(
+                    id,
+                    "doing",
+                    &doing,
+                    section("Doing", &theme).child(plain(&doing)),
+                ));
+            }
+        }
+        if !live.plan.is_empty() {
+            let rows: Vec<AnyElement> = live
+                .plan
+                .iter()
+                .map(|item| {
+                    let mark = match item.state {
+                        PlanState::Pending => "To do",
+                        PlanState::InProgress => "Now",
+                        PlanState::Done => "Done",
+                    };
+                    div()
+                        .flex()
+                        .gap(space::SM)
+                        .text_size(text::SMALL)
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(40.0))
+                                .text_color(theme.muted_foreground)
+                                .child(mark),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(SharedString::from(item.text.clone())),
+                        )
+                        .into_any_element()
+                })
+                .collect();
+            let plan = section("Plan", &theme);
+            body = body.child(self.folded(plan, id, "plan", rows, window, cx));
+        }
+        if !card.changed.is_empty() {
+            let rows: Vec<AnyElement> = card
+                .changed
+                .iter()
+                .map(|f| self.file_row(id, f, &theme, cx))
+                .collect();
+            let changed = section("Changed", &theme);
+            body = body.child(self.folded(changed, id, "changed", rows, window, cx));
+        }
+        if !card.checks.is_empty() {
+            body = body.child(
+                section("Checks", &theme).children(card.checks.iter().map(|run| {
+                    div()
+                        .text_size(text::SMALL)
+                        .child(SharedString::from(format!(
+                            "{} \u{b7} {}",
+                            checks_panel::result_text(run),
+                            run.scope
+                        )))
+                })),
+            );
+        }
+        body.into_any_element()
+    }
+
+    fn file_row(
+        &self,
+        session: &str,
+        file: &ChangedFile,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let counts = match (file.added, file.removed) {
+            (Some(a), Some(r)) => format!("+{a} \u{2212}{r}"),
+            _ => "binary".to_owned(),
+        };
+        let area = self.area.read(cx);
+        let names: Vec<String> = file.others.iter().map(|o| area.session_name(o)).collect();
+        let also = (!names.is_empty()).then(|| format!("also Session {}", names.join(", ")));
+        let (session, path) = (session.to_owned(), file.path.clone());
+        div()
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .text_size(text::CAPTION)
+            .child(
+                Button::new(SharedString::from(format!("live-file-{session}-{path}")))
+                    .ghost()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .label(path.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.open_diff(&session, &path, cx);
+                    })),
+            )
+            .child(div().flex_none().child(counts))
+            .children(also.map(|a| div().text_color(theme.muted_foreground).child(a)))
+            .into_any_element()
+    }
+
+    /// `rows` under `section`, those past [`FOLD_AFTER`] behind a button.
+    fn folded(
+        &self,
+        section: gpui::Div,
+        session: &str,
+        list: &'static str,
+        mut rows: Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        if rows.len() <= FOLD_AFTER {
+            return section.children(rows);
+        }
+        let rest = rows.split_off(FOLD_AFTER);
+        let key = (session.to_owned(), list);
+        let open = self.unfolded.contains(&key);
+        let label = if open {
+            "Show less".to_owned()
+        } else {
+            format!("Show {} more", rest.len())
+        };
+        let rest = expand(
+            SharedString::from(format!("live-{list}-{session}")),
+            open,
+            div().flex().flex_col().gap(space::XS).children(rest),
+            window,
+            cx,
+        );
+        section.children(rows).child(rest).child(
+            div().flex().child(
+                Button::new(SharedString::from(format!("live-fold-{list}-{session}")))
+                    .ghost()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .label(label)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.unfolded.remove(&key) {
+                            this.unfolded.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            ),
+        )
+    }
+}
+
+fn card_box(id: &str, focus: &FocusHandle, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    let ring = theme.primary;
+    div()
+        .id(SharedString::from(format!("live-{id}")))
+        .track_focus(focus)
+        .flex()
+        .flex_none()
+        .flex_col()
+        .gap(space::SM)
+        .p(space::LG)
+        .rounded(radius::LG)
+        .border_1()
+        .border_color(theme.border)
+        .focus_visible(move |d| d.border_color(ring))
+        .bg(theme.popover)
+}
+
+fn section(label: &str, theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap(space::XS).child(
+        div()
+            .text_size(text::CAPTION)
+            .text_color(theme.muted_foreground)
+            .child(SharedString::from(label.to_owned())),
+    )
+}
+
+fn plain(words: &str) -> gpui::Div {
+    div()
+        .text_size(text::SMALL)
+        .child(SharedString::from(words.to_owned()))
+}
+
+/// New text is uncovered by a mask: it is laid out at full size at once, so nothing moves twice.
+fn revealed(session: &str, part: &str, words: &str, child: gpui::Div) -> impl IntoElement + use<> {
+    let mut hasher = DefaultHasher::new();
+    words.hash(&mut hasher);
+    let id = format!("live-new-{session}-{part}-{:x}", hasher.finish());
+    wipe_in(SharedString::from(id), child)
+}
+
+impl Render for LivePanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut cards = self.cards(cx);
+        for c in &cards {
+            self.focus
+                .entry(c.card.session.clone())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        let fresh: Vec<String> = cards.iter().map(|c| c.card.session.clone()).collect();
+        self.focus.retain(|id, _| fresh.contains(id));
+        let hold = self.focus.values().any(|f| f.contains_focused(window, cx));
+        self.shown = held_order(&self.shown, fresh, hold);
+        cards.sort_by_key(|c| self.shown.iter().position(|id| *id == c.card.session));
+        let open = self.opened(cx);
+        let rows: Vec<AnyElement> = cards
+            .iter()
+            .filter_map(|c| {
+                let focus = self.focus.get(&c.card.session)?.clone();
+                Some(if Some(&c.card.session) == open.as_ref() {
+                    self.open_card_view(c, &focus, window, cx)
+                } else {
+                    self.closed_card(c, &focus, cx)
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            return quiet("No agent Sessions.", &theme);
+        }
+        scrolling(rows).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_core::session::Binding;
+
+    fn record(id: &str, state: SessionState, ended: Option<u64>) -> SessionRecord {
+        SessionRecord {
+            id: id.into(),
+            state,
+            binding: Binding::Scratch,
+            workspace: "w".into(),
+            cwd: String::new(),
+            agent: "claude".into(),
+            branch: None,
+            terminal: None,
+            pid: Some(1),
+            started_at: OffsetDateTime::UNIX_EPOCH,
+            last_event_at: None,
+            ended_at: ended.map(|s| OffsetDateTime::UNIX_EPOCH + Duration::from_secs(s)),
+            end_reason: None,
+            exit_code: None,
+            agent_session: None,
+            events: 0,
+            subagent_events: 0,
+            prompts: 0,
+            tools: 0,
+            skipped_lines: 0,
+        }
+    }
+
+    #[test]
+    fn running_by_number_then_those_ended_in_the_last_day() {
+        let records = [
+            record("old", SessionState::Ended, Some(10)),
+            record("first-ended", SessionState::Ended, Some(100_000)),
+            record("two", SessionState::Running, None),
+            record("last-ended", SessionState::Ended, Some(150_000)),
+            record("one", SessionState::Running, None),
+        ];
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(160_000);
+        let number = |id: &str| match id {
+            "one" => Some(1),
+            "two" => Some(2),
+            _ => None,
+        };
+        let ids: Vec<&str> = listed(&records, "w", 1, now, number)
+            .iter()
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(ids, ["one", "two", "last-ended", "first-ended"]);
+        assert!(listed(&records, "other", 1, now, number).is_empty());
+    }
+
+    #[test]
+    fn a_held_order_keeps_places_and_adds_at_the_end() {
+        let ids = |s: &[&str]| s.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let shown = ids(&["a", "b", "c"]);
+        let fresh = ids(&["d", "c", "a"]);
+        assert_eq!(
+            held_order(&shown, fresh.clone(), true),
+            ids(&["a", "c", "d"])
+        );
+        assert_eq!(held_order(&shown, fresh.clone(), false), fresh);
+    }
+
+    #[test]
+    fn header_and_the_one_line() {
+        let r = record("s", SessionState::Running, None);
+        let mut card = LiveCard::new(&r, &Digest::default(), Vec::new());
+        assert_eq!(
+            header("2", Some("TIX-1"), &card),
+            "Session 2 \u{b7} TIX-1 \u{b7} Working"
+        );
+        assert_eq!(header("2", None, &card), "Session 2 \u{b7} Working");
+        assert_eq!(one_line(&card), None);
+        card.live.finished = Some("\nDone.\nMore.".into());
+        assert_eq!(one_line(&card).as_deref(), Some("Done."));
+        card.live.doing = Some(kiln_core::live::Doing {
+            text: Some("Run tests".into()),
+            subagent_calls: 2,
+        });
+        assert_eq!(
+            one_line(&card).as_deref(),
+            Some("Run tests and 2 in sub-agents")
+        );
+        card.live.permission = Some(kiln_core::live::Permission {
+            tool: "Bash".into(),
+            text: "cargo test\n--all".into(),
+            subagent: false,
+        });
+        assert_eq!(
+            one_line(&card).as_deref(),
+            Some("Permission: Bash cargo test")
+        );
+    }
+}

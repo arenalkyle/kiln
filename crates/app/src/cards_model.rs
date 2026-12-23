@@ -113,6 +113,8 @@ pub enum PanelTarget {
     /// Sessions at a permission prompt or a question.
     NeedsYou,
     Cards(CardFilter),
+    /// A live card per agent Session.
+    Sessions,
     /// Tickets that wait on you.
     Tickets,
     /// "Since you last looked".
@@ -358,6 +360,10 @@ pub struct CardView {
     pub resolved: Option<String>,
     /// "Open" has somewhere to go.
     pub can_open: bool,
+    /// A result card whose Session has a live card: it gets "Show Session".
+    pub show_session: bool,
+    /// The Session that raised the card.
+    pub session: Option<String>,
     /// Where an accepted review finding is on its way to the agent.
     pub delivery: Option<DeliveryView>,
     /// The command an open Script card asks to save, shown whole.
@@ -581,6 +587,8 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             .map(|o| o.key.clone()),
         resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
+        show_session: false,
+        session: card.session.as_ref().map(|s| s.as_str().to_owned()),
         delivery: None,
         script: is_script.then_some(ScriptView::Loading),
     }

@@ -47,6 +47,12 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "icons/id-card.svg",
+        icon!(
+            r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h10"/><path d="M7 14h6"/>"#
+        ),
+    ),
+    (
         "icons/globe.svg",
         icon!(
             r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#

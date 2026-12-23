@@ -75,6 +75,10 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
+## Session cards
+
+A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
+
 ## Warnings
 
 Kiln points out two things: a command that destroys work (`git reset --hard`, a recursive removal, `DROP TABLE` and the like), and two Sessions that have not ended touching the same files or checkout. They are advice only: Kiln never blocks a command, plays no sound and sends no notification.

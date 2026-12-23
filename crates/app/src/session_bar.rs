@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, IntoElement, MouseButton, MouseDownEvent, PathPromptOptions,
-    Render, SharedString, Subscription, Window, deferred, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
+    PathPromptOptions, Render, SharedString, Subscription, Window, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -16,6 +16,7 @@ use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
 use kiln_core::terminal::{AgentPhase, TerminalId};
 use kiln_core::windows::WindowId;
 
+use crate::cards_panel::CardsPanel;
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
@@ -195,6 +196,8 @@ struct Entry {
     browser: Option<bool>,
     /// The Session's unseen warnings.
     warnings: usize,
+    /// The Session with a live card, for the card button.
+    card: Option<String>,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -207,6 +210,8 @@ const SPARK_ICON: gpui::Pixels = px(18.0);
 pub struct SessionBar {
     area: Entity<TerminalArea>,
     window: WindowId,
+    /// The card panel of this window, for the card button.
+    cards_panel: Entity<CardsPanel>,
     popover: Option<Popover>,
     path: Entity<InputState>,
     error: Option<String>,
@@ -218,6 +223,7 @@ impl SessionBar {
     pub fn new(
         area: Entity<TerminalArea>,
         id: WindowId,
+        cards_panel: Entity<CardsPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -233,6 +239,7 @@ impl SessionBar {
         Self {
             area,
             window: id,
+            cards_panel,
             popover: None,
             path,
             error: None,
@@ -479,8 +486,24 @@ impl SessionBar {
                         .has_browser(terminal)
                         .then(|| area.browser_panel(terminal).is_some()),
                     warnings,
+                    card: match mark {
+                        Mark::Terminal(Launch::Claude) => {
+                            area.session_in(terminal).map(|s| s.id.clone())
+                        }
+                        _ => None,
+                    },
                 })
             })
+            .collect()
+    }
+
+    /// The terminals whose entry has a card button (tests).
+    #[cfg(test)]
+    pub fn card_terminals(&self, cx: &Context<Self>) -> Vec<TerminalId> {
+        self.entries(cx)
+            .into_iter()
+            .filter(|e| e.card.is_some())
+            .map(|e| e.terminal)
             .collect()
     }
 
@@ -498,6 +521,7 @@ impl SessionBar {
             tip,
             browser,
             warnings,
+            card,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -615,6 +639,24 @@ impl SessionBar {
             }))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
+            .children(card.map(|session| {
+                let panel = self.cards_panel.clone();
+                Button::new(SharedString::from(format!("session-card-{}", terminal.0)))
+                    .ghost()
+                    .xsmall()
+                    .h(HIT_TARGET)
+                    .w(HIT_TARGET)
+                    .icon(Icon::empty().path("icons/id-card.svg"))
+                    .tooltip("Session card")
+                    .accessibility_label("Session card")
+                    .on_click(move |ev: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        let at = Some(ev.position());
+                        panel.update(cx, |p, pcx| {
+                            p.toggle_session(session.clone(), SESSION_CARD, at, window, pcx);
+                        });
+                    })
+            }))
             .children(browser.map(|open| {
                 let area = area.clone();
                 Button::new(SharedString::from(format!("browser-{}", terminal.0)))
@@ -677,6 +719,9 @@ impl SessionBar {
         row.into_any_element()
     }
 }
+
+/// The origin of a panel opened by a card button of the bar.
+pub(crate) const SESSION_CARD: &str = "session-card";
 
 impl Render for SessionBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

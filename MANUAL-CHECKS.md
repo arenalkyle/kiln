@@ -607,3 +607,11 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] With a large, hour-old conversation, check whether Claude Code asks how to resume. While it asks, answer a card of that Ticket: nothing is typed into the terminal, and the card says it is sent after your first message.
 - [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
 - [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.
+
+
+## 23.2 Session cards
+
+- [ ] With three real Claude Sessions working, each card says what it does and what it needs without opening its terminal.
+- [ ] The card matches the terminal: asked, why, plan, permission and finished.
+- [ ] Keyboard: Tab reaches the cards and their buttons, Enter and Space open and press them, Esc closes the panel.
+- [ ] The card button on a Session bar entry opens the panel beside it, and a second press closes it.

@@ -58,7 +58,7 @@ pub fn restated(warning: &Warning) -> Option<&str> {
 }
 
 /// One row per command: a destructive warning goes when a same-checkout one says it too.
-pub fn merged<'a>(warnings: Vec<&'a Warning>) -> Vec<&'a Warning> {
+pub fn merged(warnings: Vec<&Warning>) -> Vec<&Warning> {
     let restated: HashSet<&str> = warnings.iter().filter_map(|w| restated(w)).collect();
     warnings
         .into_iter()
