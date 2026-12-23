@@ -117,6 +117,13 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     h.wait_for("the delivery state", |h| {
         area.read_with(&h.cx, |a, _| a.delivery_view("card-first").is_some())
     });
+    // The notice says what the card says: here there is no Session to send to.
+    let (notice, label) = area.read_with(&h.cx, |a, _| {
+        let view = a.delivery_view("card-first").expect("delivery");
+        (a.notice().map(str::to_owned), view.label)
+    });
+    assert_eq!(label, "Not sent yet: no Session to send it to");
+    assert_eq!(notice, Some(format!("Answered. {label}.")));
     assert_eq!(counts(&h), (1, 0));
 
     // The answered card stays; the next one is reached by closing and opening again.

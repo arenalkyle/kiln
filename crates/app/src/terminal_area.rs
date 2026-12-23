@@ -1474,17 +1474,16 @@ impl TerminalArea {
                             c.resolved = done.resolved;
                         }
                         let answered = done.meta["type"] == DECISION_META;
-                        a.notice = match option.as_str() {
-                            _ if answered => {
-                                Some("Answered: sent to the agent when it is idle.".to_owned())
-                            }
-                            "attach" => Some("Result attached to the Working Doc.".to_owned()),
-                            _ if accepted => {
-                                Some("Accepted: sent to the agent when it is idle.".to_owned())
-                            }
-                            _ => None,
-                        };
                         a.deliveries = deliveries;
+                        a.notice = if answered || accepted {
+                            // One pass first, so the notice says what the card says.
+                            a.pump_deliveries(None);
+                            let said = if answered { "Answered" } else { "Accepted" };
+                            Some(resolved_notice(said, a.delivery_view(&id).as_ref()))
+                        } else {
+                            (option == "attach")
+                                .then(|| "Result attached to the Working Doc.".to_owned())
+                        };
                     }
                     Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
                 }
@@ -2721,6 +2720,14 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         });
     })
     .detach();
+}
+
+/// The notice after an answer or an accepted finding, in the words of the card's delivery line.
+fn resolved_notice(said: &str, delivery: Option<&crate::cards_model::DeliveryView>) -> String {
+    match delivery {
+        Some(d) => format!("{said}. {}.", d.label),
+        None => format!("{said}."),
+    }
 }
 
 /// The notice after a paste: what went to the agents.
