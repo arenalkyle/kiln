@@ -2,7 +2,6 @@
 //! the commands it gets and sends what the test tells it to. It answers
 //! `Target.attachToTarget` by itself, with the session `s-<targetId>`.
 
-use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener};
 use std::time::{Duration, Instant};
 
@@ -11,6 +10,7 @@ use serde_json::{Value, json};
 use tungstenite::Message;
 
 use super::Endpoint;
+use super::screencast::poll_message;
 
 /// A 4x4 grey JPEG.
 pub const JPEG: &str = "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAEAAQDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwAooooA/9k=";
@@ -42,9 +42,6 @@ impl FakeBrowser {
                 let Ok(mut ws) = tungstenite::accept(stream) else {
                     return;
                 };
-                let _ = ws
-                    .get_ref()
-                    .set_read_timeout(Some(Duration::from_millis(5)));
                 loop {
                     loop {
                         match out_rx.try_recv() {
@@ -57,8 +54,8 @@ impl FakeBrowser {
                             Err(flume::TryRecvError::Disconnected) => return,
                         }
                     }
-                    match ws.read() {
-                        Ok(Message::Text(text)) => {
+                    match poll_message(&mut ws) {
+                        Ok(Some(Message::Text(text))) => {
                             let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
                                 continue;
                             };
@@ -78,8 +75,6 @@ impl FakeBrowser {
                             }
                         }
                         Ok(_) => {}
-                        Err(tungstenite::Error::Io(e))
-                            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                         Err(_) => return,
                     }
                 }

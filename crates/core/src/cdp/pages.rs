@@ -1,12 +1,11 @@
 //! Whether a browser has anything to show: watches its page targets without attaching to one.
 
 use std::collections::HashSet;
-use std::io::ErrorKind;
 
 use serde_json::{Value, json};
 use tungstenite::Message;
 
-use super::screencast::open_socket;
+use super::screencast::{open_socket, poll_message};
 use super::{Endpoint, message};
 
 /// Whether `url` is a real page: not empty, `about:blank`, a new-tab page or the dev tools.
@@ -64,15 +63,10 @@ fn watch(endpoint: &Endpoint, tx: &flume::Sender<bool>) {
     let mut content = HashSet::new();
     let mut had = false;
     while !tx.is_disconnected() {
-        let text = match ws.read() {
-            Ok(Message::Text(text)) => text,
-            Ok(Message::Close(_)) => return,
+        let text = match poll_message(&mut ws) {
+            Ok(Some(Message::Text(text))) => text,
+            Ok(Some(Message::Close(_))) => return,
             Ok(_) => continue,
-            Err(tungstenite::Error::Io(e))
-                if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
-            {
-                continue;
-            }
             Err(_) => return,
         };
         let Ok(v) = serde_json::from_str::<Value>(text.as_str()) else {
