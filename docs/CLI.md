@@ -40,7 +40,8 @@
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `decide ...` | Raises a Decision card for this Session (see Decide). |
-| `cards resolve <card> <option> [--json]` | Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
+| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
@@ -76,7 +77,7 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 
 - All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
 - The Session comes from `KILN_SESSION`, which Kiln sets in its agent terminals; without it the command fails (exit 1).
-- The same question already open in the same Session returns that card. A Session has at most 3 open cards raised this way; `--replaces <card>` swaps one of them, keeping its place.
+- The same question already open in the same Session returns that card (with `--replaces`, the replaced card is still resolved; retrying a `--replaces` that went through returns its card). A Session has at most 3 open cards raised this way; `--replaces <card>` swaps one of them, keeping its place.
 - Exit 2: a rule is broken (all of them are listed on stderr, nothing is written) or the Session is unknown.
 - `--json` prints the `<card>` (see Cards) plus `"existing": true|false`; with `--check`, `{"ok": true}`.
 
@@ -242,9 +243,12 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
   "workspace": "/canonical/workspace", "meta": {"type": "drift"},
   "answer": null, "urgent": false, "evidence": null,
   "created": "2026-12-21T10:00:00Z",
+  "put_aside": false,
   "resolved": null
 }
 ```
+
+`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`.
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 

@@ -178,6 +178,16 @@ pub fn build_primer(
     build_with(binding, ticket, scripts, true)
 }
 
+/// Every Primer ends with this (ADR-0014); the rest is cut to leave room for it.
+const ASKING: &str = r#"
+## Asking the user
+- Raise a card (`kiln decide`) only when the user's choice changes what you do next and you can go on or stop cleanly meanwhile. The answer arrives later as a message.
+- If you cannot go on without it, use your own question prompt. Never ask one question both ways.
+- Say what you decided yourself in your reply, not on a card.
+- Decisions are answered on cards. The todo list is only for things the user has to do by hand.
+- `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
+"#;
+
 fn build_with(
     binding: &Binding,
     ticket: Option<&PrimerTicket>,
@@ -186,17 +196,18 @@ fn build_with(
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
+    let cap = PRIMER_CAP - ASKING.len();
     for (body, listed) in steps {
         let (text, _) = render(binding, ticket, scripts, body, listed, tickets);
-        if text.len() <= PRIMER_CAP {
-            return text;
+        if text.len() <= cap {
+            return text + ASKING;
         }
         last = text;
     }
     let target = binding.id().unwrap_or("<id>");
     let note = format!("\n\n(truncated; run `kiln show {target}` for the rest)\n");
-    let keep = cut_bytes(&last, PRIMER_CAP.saturating_sub(note.len()));
-    format!("{}{note}", keep.trim_end())
+    let keep = cut_bytes(&last, cap.saturating_sub(note.len()));
+    format!("{}{note}{ASKING}", keep.trim_end())
 }
 
 /// One `- name: description (machine: x)` list line.

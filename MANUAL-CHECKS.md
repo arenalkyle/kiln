@@ -582,3 +582,9 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
 - [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
 - [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.
+
+## P4.5.2 Answers to a real Claude
+
+1. In a Claude Session ask: "raise a test decision with kiln decide, then stop". Click an option on the card while Claude is idle. Pass: the answer arrives as one message ("Answer to your question ..."), once, and Claude reacts to it.
+2. Repeat, answering while Claude is mid-turn. Pass: the card says why it is not sent yet; it is sent when the turn ends.
+3. Repeat, then `/exit` Claude before answering. Pass: nothing is typed into the shell; the card says why.

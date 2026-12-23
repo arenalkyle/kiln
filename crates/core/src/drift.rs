@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
-use crate::cards::{Card, CardKind, CardLog, CardOption, CardStore};
+use crate::cards::{
+    ANSWER_TEXT_CHARS, Card, CardKind, CardLog, CardOption, CardStore, DECISION_META, DECLINE,
+    OTHER, Resolution,
+};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{KilnEvent, append_line, kiln_line};
@@ -329,14 +332,45 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// records the call (see [`crate::scripts::card`]); the caller must have shown the user the text
 /// from [`crate::scripts::card::steps_of`].
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
+    answer_card(ws, dirs, id, option, None)
+}
+
+/// [`resolve_card`] with the user's text. Only agent Decision cards (ADR-0014) take text; they
+/// also take [`OTHER`] (text needed) and [`DECLINE`], and their answer is queued for the Session.
+pub fn answer_card(
+    ws: &Workspace,
+    dirs: &Dirs,
+    id: &str,
+    option: &str,
+    text: Option<&str>,
+) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
     let card = log.find(id)?.clone();
     if !card.is_open() {
         return Err(Error::Card(format!("card {} is already resolved", card.id)));
     }
-    if !card.has_option(option) {
-        let keys: Vec<&str> = card.options.iter().map(|o| o.key.as_str()).collect();
+    let decision = card.meta["type"] == DECISION_META;
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    if let Some(t) = text {
+        if !decision {
+            return Err(Error::Card(format!("card {} takes no text", card.id)));
+        }
+        let length = t.chars().count();
+        if length > ANSWER_TEXT_CHARS {
+            return Err(Error::Card(format!(
+                "the text has {length} characters, at most {ANSWER_TEXT_CHARS}"
+            )));
+        }
+    }
+    if option == OTHER && decision && text.is_none() {
+        return Err(Error::Card(format!("{OTHER:?} needs a text")));
+    }
+    if !(card.has_option(option) || decision && (option == OTHER || option == DECLINE)) {
+        let mut keys: Vec<&str> = card.options.iter().map(|o| o.key.as_str()).collect();
+        if decision {
+            keys.extend([OTHER, DECLINE]);
+        }
         return Err(Error::Card(format!(
             "card {} has no option {option:?} (options: {})",
             card.id,
@@ -389,12 +423,17 @@ pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Resu
         }
     }
     let at = OffsetDateTime::now_utc();
-    store.append_resolved(&card.id, option, at)?;
     let mut done = card;
-    done.resolved = Some(crate::cards::Resolution {
+    done.resolved = Some(Resolution {
         option_key: option.to_owned(),
         at,
+        text: text.map(str::to_owned),
     });
+    if decision {
+        // Queued before the card is resolved, as findings are.
+        crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&done)?;
+    }
+    store.append_answered(&done.id, option, text, at)?;
     Ok(done)
 }
 

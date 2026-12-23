@@ -84,6 +84,7 @@ fn resolved(mut c: Card, when: i64) -> Card {
     c.resolved = Some(Resolution {
         option_key: "keep".into(),
         at: at(when),
+        text: None,
     });
     c
 }

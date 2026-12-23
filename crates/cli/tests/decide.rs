@@ -229,6 +229,7 @@ fn every_broken_rule_at_once_exit_2_and_nothing_written() {
         assert!(err.contains(part), "{part}: {err}");
     }
     assert!(!e.dirs.cards_file().exists());
+    assert!(!e.dirs.cards_file().with_extension("lock").exists());
 }
 
 #[test]
@@ -237,6 +238,7 @@ fn check_writes_nothing_and_a_session_is_required() {
     let out = kiln(&e, &flags("Check only?", &["--check"]));
     assert_eq!(value(&out), json!({"ok": true}));
     assert!(!e.dirs.cards_file().exists());
+    assert!(!e.dirs.cards_file().with_extension("lock").exists());
 
     let out = kiln_as(&e, None, &flags("No session?", &[]), b"");
     assert_eq!(out.status.code(), Some(1));
@@ -279,5 +281,86 @@ fn duplicates_the_limit_and_replacing() {
             &flags("One?", &["--replaces", new["id"].as_str().unwrap()])
         ))["existing"],
         false
+    );
+}
+
+#[test]
+fn replacing_with_an_open_question_and_retrying_a_replacement() {
+    let e = env();
+    let a = value(&kiln(&e, &flags("A?", &[])));
+    let b = value(&kiln(&e, &flags("B?", &[])));
+    let a = a["id"].as_str().unwrap();
+    let out = value(&kiln(&e, &flags("B?", &["--replaces", a])));
+    assert_eq!((&out["id"], &out["existing"]), (&b["id"], &json!(true)));
+    assert_eq!(cards(&e)[0]["resolved"]["option"], "replaced");
+
+    let old = b["id"].as_str().unwrap();
+    let new = value(&kiln(&e, &flags("C?", &["--replaces", old])));
+    let again = value(&kiln(&e, &flags("C?", &["--replaces", old])));
+    assert_eq!(
+        (&again["id"], &again["existing"]),
+        (&new["id"], &json!(true))
+    );
+    assert_eq!(cards(&e).len(), 3);
+}
+
+#[test]
+fn the_user_answers_and_the_agent_cannot_answer_its_own_card() {
+    let e = env();
+    let card = value(&kiln(&e, &flags("Mine?", &[])));
+    let id = card["id"].as_str().unwrap();
+    let out = kiln(&e, &["cards", "resolve", id, "1"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("your own question"));
+
+    let aside = value(&kiln_as(
+        &e,
+        None,
+        &["cards", "put-aside", id, "--json"],
+        b"",
+    ));
+    assert_eq!(aside["put_aside"], true);
+    let back = value(&kiln_as(
+        &e,
+        None,
+        &["cards", "put-aside", id, "--undo", "--json"],
+        b"",
+    ));
+    assert_eq!(back["put_aside"], false);
+
+    let args = [
+        "cards", "resolve", id, "other", "--text", "Neither", "--json",
+    ];
+    let done = value(&kiln_as(&e, None, &args, b""));
+    assert_eq!(done["resolved"]["option"], "other");
+    assert_eq!(done["resolved"]["text"], "Neither");
+    assert_eq!(done["delivery"]["status"], "pending");
+}
+
+/// The command the Primer shows as an example is one `kiln decide` accepts.
+#[test]
+fn the_primer_example_is_a_valid_card() {
+    let e = env();
+    let primer = kiln_core::primer::build_primer(&Binding::Scratch, None, &[]);
+    let line = primer
+        .lines()
+        .find(|l| l.starts_with("- `kiln decide "))
+        .unwrap();
+    // Every value is either a bare number or double-quoted.
+    let command = line.trim_start_matches("- `kiln ").trim_end_matches('`');
+    let mut args = Vec::new();
+    for (i, part) in command.split('"').enumerate() {
+        if i % 2 == 1 {
+            args.push(part);
+        } else {
+            args.extend(part.split_whitespace());
+        }
+    }
+    args.push("--check");
+    let out = kiln(&e, &args);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

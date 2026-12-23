@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use kiln_core::cards::{Card, CardKind, CardOption};
+use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META};
 use kiln_core::drift::short_id;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
@@ -231,11 +231,15 @@ pub fn with_session(
     view
 }
 
-/// What Enter does on a focused card: a Decision's first option; an Info card's `dismiss` (never
+/// What Enter does on a focused card: a Decision's recommended option, else its first; an Info card's `dismiss` (never
 /// a side effect such as `attach`), else its first option.
 pub fn primary_option(card: &Card) -> Option<&CardOption> {
     match card.kind {
-        CardKind::Decision => card.options.first(),
+        CardKind::Decision => card
+            .options
+            .iter()
+            .find(|o| o.recommended)
+            .or_else(|| card.options.first()),
         CardKind::Info => card
             .options
             .iter()
@@ -392,7 +396,13 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         primary: primary_option(card)
             .filter(|_| card.is_open() && !is_script)
             .map(|o| o.key.clone()),
-        resolved: card.resolved.as_ref().map(|r| r.option_key.clone()),
+        // An agent card's keys are bare numbers: show the answer instead.
+        resolved: card.resolved.as_ref().map(|r| {
+            card.options
+                .iter()
+                .find(|o| o.key == r.option_key && card.meta["type"] == DECISION_META)
+                .map_or_else(|| r.option_key.clone(), |o| o.label.clone())
+        }),
         can_open: card.session.is_some() || card.ticket.is_some(),
         delivery: None,
         script: is_script.then_some(ScriptView::Loading),
@@ -524,6 +534,7 @@ mod tests {
         done.resolved = Some(Resolution {
             option_key: "a".into(),
             at: at(60),
+            text: None,
         });
         let cards = vec![old_info, done, new_decision, new_info, old_decision];
         let ids = |s: &PanelState| -> Vec<String> {
@@ -597,6 +608,8 @@ mod tests {
         let mut d = card(CardKind::Decision, "d", 0, None);
         d.options = vec![opt("rebind"), opt("keep")];
         assert_eq!(primary_option(&d).unwrap().key, "rebind");
+        d.options[1].recommended = true;
+        assert_eq!(primary_option(&d).unwrap().key, "keep", "recommended");
         let mut i = card(CardKind::Info, "i", 0, None);
         i.options = vec![opt("attach"), opt("dismiss")];
         assert_eq!(primary_option(&i).unwrap().key, "dismiss");
@@ -621,6 +634,7 @@ mod tests {
         c.resolved = Some(Resolution {
             option_key: "keep".into(),
             at: at(5),
+            text: None,
         });
         let v = card_view(&c, false, at(0));
         assert!(v.options.is_empty());
@@ -639,6 +653,7 @@ mod tests {
             ticket: None,
             title: String::new(),
             text: String::new(),
+            answer: false,
             status: DeliveryStatus::Pending,
         };
         let v = delivery_view(&d, None);

@@ -162,12 +162,29 @@ pub fn run(s: &mut Session, dirs: &Dirs, a: DecideArgs) -> Result<ExitCode> {
         },
         None => from_flags(&a),
     };
-    s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
-    let session = s.index.session(&id)?;
+    // `--check` and refused cards write nothing, so Sessions are synced only for a card about to
+    // be raised, or when this one is not indexed yet.
+    let (session, synced) = match s.index.session(&id) {
+        Ok(session) => (session, false),
+        Err(_) => {
+            s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
+            (s.index.session(&id)?, true)
+        }
+    };
     let store = CardStore::new(dirs.cards_file());
     let base = std::env::current_dir()?;
     let write = !a.check && broken.is_empty();
-    let (card, existing) = match decide::raise(&store, &session, &base, &draft, write)? {
+    let mut outcome = decide::raise(&store, &session, &base, &draft, false)?;
+    if write && !matches!(outcome, Outcome::Refused(_)) {
+        let session = if synced {
+            session
+        } else {
+            s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
+            s.index.session(&id)?
+        };
+        outcome = decide::raise(&store, &session, &base, &draft, true)?;
+    }
+    let (card, existing) = match outcome {
         Outcome::Refused(rules) => {
             broken.extend(rules);
             return Ok(refuse(&broken));

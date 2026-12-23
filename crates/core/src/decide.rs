@@ -311,7 +311,8 @@ fn lock(store: &CardStore) -> Result<fs::File> {
     open().map_err(|e| Error::io("lock", &path, e))
 }
 
-/// Checks `draft` for `session` and, when `write` is set, raises its card.
+/// Checks `draft` for `session` and, when `write` is set, raises its card. Without `write`, and
+/// for a refused draft, nothing is written, the lock file included.
 pub fn raise(
     store: &CardStore,
     session: &SessionRecord,
@@ -321,18 +322,44 @@ pub fn raise(
 ) -> Result<Outcome> {
     let checked = validate(draft, base, &roots(session)?);
     let id = SessionId::parse(&session.id)?;
+    let (outcome, pending) = decide(store, session, &id, draft, checked.clone(), false)?;
+    if !write || !pending {
+        return Ok(outcome);
+    }
+    // Decided again under the lock: another agent may have raised in between.
     let _lock = lock(store)?;
+    Ok(decide(store, session, &id, draft, checked, true)?.0)
+}
+
+/// The outcome against the log as it is, and whether writing would change it.
+fn decide(
+    store: &CardStore,
+    session: &SessionRecord,
+    id: &SessionId,
+    draft: &Draft,
+    checked: std::result::Result<Checked, Vec<String>>,
+    write: bool,
+) -> Result<(Outcome, bool)> {
     let log = store.load()?;
     let open: Vec<&Card> = log
         .open()
-        .filter(|c| c.session.as_ref() == Some(&id) && c.meta["type"] == DECISION_META)
+        .filter(|c| c.session.as_ref() == Some(id) && c.meta["type"] == DECISION_META)
         .collect();
+    let question = clean(&draft.question, draft.question.len().max(1));
 
     let mut broken = Vec::new();
     let mut replaced = None;
     if let Some(text) = &draft.replaces {
         match log.find(text) {
             Ok(old) if open.iter().any(|c| c.id == old.id) => replaced = Some(old),
+            // A retry of a --replaces that already went through: its card is returned.
+            Ok(old)
+                if old.session.as_ref() == Some(id)
+                    && old
+                        .resolved
+                        .as_ref()
+                        .is_some_and(|r| r.option_key == REPLACED)
+                    && open.iter().any(|c| c.title == question) => {}
             Ok(_) => broken.push("replaces: not an open card of this Session".to_owned()),
             Err(e) => broken.push(format!("replaces: {e}")),
         }
@@ -341,7 +368,6 @@ pub fn raise(
         .iter()
         .filter(|c| replaced.is_none_or(|r| r.id != c.id))
         .collect();
-    let question = clean(&draft.question, draft.question.len().max(1));
     let same = others.iter().find(|c| c.title == question);
     if same.is_none() && replaced.is_none() && others.len() >= MAX_OPEN_PER_SESSION {
         broken.push(format!(
@@ -351,17 +377,22 @@ pub fn raise(
     }
     let checked = match checked {
         Ok(c) if broken.is_empty() => c,
-        Ok(_) => return Ok(Outcome::Refused(broken)),
+        Ok(_) => return Ok((Outcome::Refused(broken), false)),
         Err(mut rules) => {
             rules.append(&mut broken);
-            return Ok(Outcome::Refused(rules));
+            return Ok((Outcome::Refused(rules), false));
         }
     };
     if let Some(card) = same {
-        return Ok(Outcome::Existing(Box::new((**card).clone())));
+        // Another open card asks this already: the replaced one still goes.
+        if write && let Some(old) = replaced {
+            store.append_resolved(&old.id, REPLACED, OffsetDateTime::now_utc())?;
+        }
+        let existing = Outcome::Existing(Box::new((**card).clone()));
+        return Ok((existing, replaced.is_some()));
     }
     if !write {
-        return Ok(Outcome::Valid);
+        return Ok((Outcome::Valid, true));
     }
 
     let mut card = Card::new(
@@ -374,7 +405,7 @@ pub fn raise(
     card.urgent = checked.urgent;
     card.evidence = checked.evidence;
     card.ticket = session.binding.id().map(str::to_owned);
-    card.session = Some(id);
+    card.session = Some(id.clone());
     card.meta = json!({"type": DECISION_META});
     if let Some(old) = replaced {
         card.created = old.created;
@@ -389,7 +420,7 @@ pub fn raise(
     if let Some(old) = replaced {
         store.append_resolved(&old.id, REPLACED, OffsetDateTime::now_utc())?;
     }
-    Ok(Outcome::Raised(Box::new(card)))
+    Ok((Outcome::Raised(Box::new(card)), true))
 }
 
 #[cfg(test)]
