@@ -31,6 +31,11 @@ pub struct Notifications {
 }
 
 impl Notifications {
+    /// No Kiln window is left to have the keyboard.
+    pub(crate) fn no_window_active(&mut self) {
+        self.active = None;
+    }
+
     pub fn forget(&mut self, id: TerminalId) {
         self.gates.remove(&id);
     }

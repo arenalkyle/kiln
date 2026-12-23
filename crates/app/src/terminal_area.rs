@@ -47,7 +47,7 @@ use kiln_core::terminal::{
     AgentPhase, GridSize, ShellSpec, SpawnSpec, TerminalHandle, TerminalId, TerminalService,
 };
 use kiln_core::ticket::{Ticket, ensure_external_stub};
-use kiln_core::ticket_usage::UsageCounter;
+use kiln_core::ticket_usage::{TicketTotal, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
@@ -72,6 +72,7 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::usage_line::{Subject, Usage};
 use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
 use restoring::Restoring;
@@ -152,6 +153,8 @@ pub enum AreaEvent {
     ShowDiff,
     /// Quitting is asked about, which shows above the terminals.
     AskingToQuit,
+    /// The usage lines have new numbers.
+    UsageRead,
 }
 
 /// What a Working Doc belongs to.
@@ -433,6 +436,11 @@ pub struct TerminalArea {
     sessions: Vec<SessionRecord>,
     cards_open: bool,
     asked_session: Option<String>,
+    usage_totals: Usage,
+    /// The open card of a Sessions view, and its window.
+    usage_card: Option<(WindowId, String)>,
+    /// The Ticket sidebar is collapsed.
+    sidebar_hidden: bool,
     cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
@@ -468,6 +476,12 @@ pub struct TerminalArea {
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
     opening: HashSet<WindowId>,
+    /// Kiln has no window: none is opened until [`Self::leave_background`].
+    hidden: bool,
+    /// Where the detached windows were when Kiln's windows closed.
+    kept_bounds: HashMap<WindowId, WindowBounds>,
+    /// Shells are being looked at before quitting without a window.
+    pub(crate) looking_to_quit: bool,
     /// Where to open the OS window of a tab dragged out, in screen units.
     open_at: HashMap<WindowId, (Point<f32>, Option<Size<Pixels>>)>,
     /// Windows in the order they were last active: a stand-in for their stacking order.
@@ -579,6 +593,33 @@ impl TickerState {
             .collect()
     }
 
+    /// What the usage lines on screen show (ADR-0018).
+    fn totals(
+        &mut self,
+        ws: &Workspace,
+        dirs: &Dirs,
+        sessions: &[SessionRecord],
+        wanted: Vec<Subject>,
+    ) -> Usage {
+        wanted
+            .into_iter()
+            .map(|subject| {
+                let total = match &subject {
+                    Subject::Ticket(id) => self.records.ticket_total(ws, dirs, sessions, id),
+                    Subject::Session(id) => {
+                        let known = self.records.session_total(ws, dirs, sessions, id);
+                        TicketTotal {
+                            sessions: 1,
+                            unrecorded: usize::from(known.is_none()),
+                            models: known.unwrap_or_default(),
+                        }
+                    }
+                };
+                (subject, total)
+            })
+            .collect()
+    }
+
     fn save(&mut self, dirs: &Dirs) {
         if let (true, Some(store)) = (self.unsaved, &self.usage) {
             let _ = store.save(&dirs.usage_file());
@@ -599,6 +640,8 @@ struct PollJob {
     /// Prune snapshots of Sessions older than this many days first (once per start).
     prune_days: Option<u32>,
     ticker: Arc<Mutex<TickerState>>,
+    /// The usage lines on screen.
+    wanted: Vec<Subject>,
 }
 
 struct PollResult {
@@ -610,6 +653,7 @@ struct PollResult {
     titles: HashMap<String, String>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    totals: Usage,
     digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
 }
@@ -667,7 +711,9 @@ impl PollJob {
             .map(|s| (s.id.clone(), context_for(&index, s).root))
             .collect();
         let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
+        let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
         Some(PollResult {
+            totals,
             digests,
             cards,
             sessions,
@@ -751,6 +797,9 @@ impl TerminalArea {
             sessions: Vec::new(),
             cards_open: false,
             asked_session: None,
+            usage_totals: Usage::new(),
+            usage_card: None,
+            sidebar_hidden: false,
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
@@ -773,6 +822,9 @@ impl TerminalArea {
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
+            hidden: false,
+            kept_bounds: HashMap::new(),
+            looking_to_quit: false,
             open_at: HashMap::new(),
             recent: Vec::new(),
             pane_bounds: Rc::default(),
@@ -874,6 +926,7 @@ impl TerminalArea {
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.check_awake(Instant::now());
                     a.check_closing(acx);
+                    a.check_background(acx);
                     a.poll_job()
                 }) else {
                     break;
@@ -902,7 +955,56 @@ impl TerminalArea {
             settings,
             live: self.service.ids().iter().map(|t| t.0).collect(),
             ticker: Arc::clone(&self.ticker),
+            wanted: self.wanted_usage(),
         })
+    }
+
+    /// The usage lines on screen: the Ticket detail (and a Ticket's cards), and the open
+    /// Session card with its Ticket.
+    fn wanted_usage(&self) -> Vec<Subject> {
+        let tickets = self.tickets_enabled();
+        let mut wanted = Vec::new();
+        if tickets
+            && (!self.sidebar_hidden || self.cards_open)
+            && let Some(id) = &self.detail_ticket
+        {
+            wanted.push(Subject::Ticket(id.clone()));
+        }
+        if self.cards_open
+            && let Some((window, id)) = &self.usage_card
+            && *window == self.cards_window
+            && let Some(record) = self.sessions.iter().find(|r| r.id == *id)
+        {
+            wanted.push(Subject::Session(id.clone()));
+            if let Some(ticket) = chips::shown_binding(&record.binding, tickets).id() {
+                let ticket = Subject::Ticket(ticket.to_owned());
+                if !wanted.contains(&ticket) {
+                    wanted.push(ticket);
+                }
+            }
+        }
+        wanted
+    }
+
+    /// What the last poll read for the usage lines.
+    pub fn usage_totals(&self) -> &Usage {
+        &self.usage_totals
+    }
+
+    /// The Sessions view of `window` shows this card open, or none.
+    pub fn show_usage_card(&mut self, window: WindowId, session: Option<String>) {
+        match session {
+            Some(id) => self.usage_card = Some((window, id)),
+            None => {
+                if self.usage_card.as_ref().is_some_and(|(w, _)| *w == window) {
+                    self.usage_card = None;
+                }
+            }
+        }
+    }
+
+    pub fn set_sidebar_hidden(&mut self, hidden: bool) {
+        self.sidebar_hidden = hidden;
     }
 
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
@@ -936,6 +1038,11 @@ impl TerminalArea {
         self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
         self.check_limit(cx);
+        if result.totals != self.usage_totals {
+            self.usage_totals = result.totals;
+            cx.emit(AreaEvent::UsageRead);
+            changed = true;
+        }
         changed |= result.titles != self.titles;
         self.titles = result.titles;
         for (terminal, label) in result.labels {
@@ -1430,6 +1537,10 @@ impl TerminalArea {
     /// A clicked notification: its terminal, in front, or the main window for one without a
     /// terminal. Nothing when the terminal was closed meanwhile.
     fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
+        // A click on any notification brings a closed window back.
+        if self.hidden {
+            cx.defer(|cx| crate::background::show(cx).detach());
+        }
         let Some(id) = id else {
             self.raise_window(Some(MAIN_WINDOW), cx);
             return;
@@ -2252,6 +2363,9 @@ impl TerminalArea {
     /// Opens an OS window for every detached window in the model that has none, and closes the
     /// OS windows of detached windows that left the model.
     pub fn sync_windows(&mut self, cx: &mut Context<Self>) {
+        if self.hidden {
+            return;
+        }
         let wanted = self.windows.ids();
         let gone: Vec<WindowId> = self
             .handles
@@ -2277,11 +2391,62 @@ impl TerminalArea {
         }
     }
 
-    fn window_opened(&mut self, id: WindowId, handle: Option<AnyWindowHandle>) {
+    fn window_opened(
+        &mut self,
+        id: WindowId,
+        handle: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
         self.opening.remove(&id);
-        if let Some(h) = handle {
+        let Some(h) = handle else { return };
+        // Kiln's windows closed while this one was on its way.
+        if self.hidden {
+            cx.defer(move |cx| {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            });
+        } else {
             self.handles.insert(id, h);
         }
+    }
+
+    pub(crate) fn hidden(&self) -> bool {
+        self.hidden
+    }
+
+    /// Closes the detached windows and forgets what only a window has. Layouts, terminals and
+    /// the polls stay.
+    pub(crate) fn enter_background(&mut self, cx: &mut Context<Self>) {
+        self.hidden = true;
+        self.closing = None;
+        self.checking.clear();
+        self.drop_preview = None;
+        self.detail_ticket = None;
+        self.notifications.no_window_active();
+        self.recent.clear();
+        self.pane_bounds.borrow_mut().clear();
+        for (id, handle) in std::mem::take(&mut self.handles) {
+            let area = cx.entity();
+            cx.defer(move |cx| {
+                let bounds = handle.update(cx, |_, window, _| {
+                    let bounds = window.window_bounds();
+                    window.remove_window();
+                    bounds
+                });
+                area.update(cx, |a, _| {
+                    // A window torn down reports no loss of the keyboard.
+                    a.set_window_active(id, false);
+                    if let Ok(bounds) = bounds {
+                        a.kept_bounds.insert(id, bounds);
+                    }
+                });
+            });
+        }
+    }
+
+    /// The main window is back: so are the detached ones.
+    pub(crate) fn leave_background(&mut self, cx: &mut Context<Self>) {
+        self.hidden = false;
+        self.after_change(cx);
     }
 
     /// A detached window's OS window is closing (title-bar X): its tabs re-dock into the main
@@ -3026,8 +3191,8 @@ impl TerminalArea {
 }
 
 fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) {
-    if !area.read(cx).windows.contains(id) {
-        area.update(cx, |a, _| a.window_opened(id, None));
+    if area.read(cx).hidden || !area.read(cx).windows.contains(id) {
+        area.update(cx, |a, cx| a.window_opened(id, None, cx));
         return;
     }
     let place = area.update(cx, |a, _| a.open_at.remove(&id));
@@ -3044,11 +3209,12 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
             .unwrap_or(1.0);
         bounds.origin = point(px(at.x / k - 60.0), px(at.y / k - 20.0));
     }
+    let kept = area.update(cx, |a, _| a.kept_bounds.remove(&id));
     let title = format!("Kiln - {}", TerminalArea::window_label(id));
     let hub = area.clone();
     let opened = cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(kept.unwrap_or(WindowBounds::Windowed(bounds))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title.clone().into()),
                 ..TitleBar::title_bar_options()
@@ -3078,7 +3244,7 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
     cx.spawn(async move |cx| {
         let handle = opened.await.ok().map(AnyWindowHandle::from);
         area.update(cx, |a, cx| {
-            a.window_opened(id, handle);
+            a.window_opened(id, handle, cx);
             // The model may have changed while the window opened (re-docked in the meantime).
             a.sync_windows(cx);
         });

@@ -15,7 +15,10 @@ const CLOSE_TAB: &str = if cfg!(target_os = "macos") {
     "ctrl-shift-w"
 };
 
-fn new_tab(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, TerminalHandle) {
+pub(super) fn new_tab(
+    h: &mut Harness,
+    area: &Entity<TerminalArea>,
+) -> (TerminalId, TerminalHandle) {
     h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
     h.settle();
     active(h, area)
@@ -42,7 +45,7 @@ fn alive(h: &Harness, area: &Entity<TerminalArea>, id: TerminalId) -> bool {
 }
 
 /// The stand-in `claude` in a new tab. `working` has the shell report first that it works.
-fn start_claude(
+pub(super) fn start_claude(
     h: &mut Harness,
     area: &Entity<TerminalArea>,
     working: bool,
@@ -73,7 +76,10 @@ fn start_claude(
     (id, t)
 }
 
-fn start_command(h: &mut Harness, area: &Entity<TerminalArea>) -> (TerminalId, TerminalHandle) {
+pub(super) fn start_command(
+    h: &mut Harness,
+    area: &Entity<TerminalArea>,
+) -> (TerminalId, TerminalHandle) {
     let (id, t) = new_tab(h, area);
     t.write(if cfg!(windows) {
         b"ping -n 20 127.0.0.1\r"

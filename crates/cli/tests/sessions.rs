@@ -291,3 +291,23 @@ fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("asked: hello there"));
     assert!(!marker.exists());
 }
+
+#[test]
+fn timeline_of_a_ticket_and_of_a_session() {
+    let e = env();
+    seed(&e);
+    let all = json(&kiln(&e, &["timeline", "kiln-1", "--json"]));
+    let kinds: Vec<_> = all["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["session_started", "prompt", "session_ended"]);
+    let one = json(&kiln(&e, &["timeline", "--session", "0000aaaa", "--json"]));
+    assert_eq!(one["entries"], all["entries"]);
+    let text = kiln(&e, &["timeline", "kiln-1"]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("prompt: hello there"));
+    assert_eq!(kiln(&e, &["timeline", "kiln-99"]).status.code(), Some(2));
+    assert_eq!(kiln(&e, &["timeline"]).status.code(), Some(1));
+}

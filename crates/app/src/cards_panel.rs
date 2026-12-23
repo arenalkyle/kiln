@@ -14,10 +14,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use crate::image_view::{MarkdownImage, card_image};
+use crate::usage_line::{Subject, usage_line};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Point, Render, SharedString, StyledImage, Subscription, Window, actions, div, img,
-    prelude::*, px,
+    Pixels, Point, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -564,7 +565,9 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
         link_clicked: Rc::default(),
         on_action: None,
         on_link: None,
+        on_diagram: None,
         editing: None,
+        dir: None,
     };
     div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
 }
@@ -701,18 +704,17 @@ fn render_evidence<V: 'static>(
     out = out.child(links);
     if let Some(image) = &e.image {
         let muted = theme.muted_foreground;
-        out = out.child(
-            img(PathBuf::from(image))
-                .w(image_width())
-                .max_w_full()
-                .with_fallback(move || {
-                    div()
-                        .text_size(text::CAPTION)
-                        .text_color(muted)
-                        .child("Image not available")
-                        .into_any_element()
-                }),
-        );
+        let missing = div()
+            .text_size(text::CAPTION)
+            .text_color(muted)
+            .child("Image not available");
+        out = out.child(match card_image(image) {
+            Some(path) => div().w(image_width()).max_w_full().child(MarkdownImage {
+                path,
+                link: missing.into_any_element(),
+            }),
+            None => missing,
+        });
     }
     out
 }
@@ -784,6 +786,8 @@ pub struct CardsPanel {
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
+    /// The Tickets whose usage line is grown into its counts.
+    usage_open: HashSet<String>,
     _sub: Subscription,
 }
 
@@ -822,6 +826,7 @@ impl CardsPanel {
             lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
+            usage_open: HashSet::new(),
             _sub: sub,
         }
     }
@@ -1481,6 +1486,33 @@ impl CardsPanel {
             );
         }
 
+        // Under the header of a Ticket's cards: what its Sessions used.
+        let usage = open_ticket
+            .as_ref()
+            .filter(|_| self.state.ticket_only)
+            .and_then(|t| {
+                let subject = Subject::Ticket(t.clone());
+                let total = self.area.read(cx).usage_totals().get(&subject)?.clone();
+                let key = t.clone();
+                let grown = self.usage_open.contains(t);
+                let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.usage_open.remove(&key) {
+                        this.usage_open.insert(key.clone());
+                    }
+                    cx.notify();
+                });
+                Some(usage_line(
+                    "cards-usage",
+                    &subject,
+                    &total,
+                    Some(t),
+                    grown,
+                    toggle,
+                    window,
+                    cx,
+                ))
+            });
+
         let mut list = Vec::new();
         for (n, message) in self.lost.iter().enumerate() {
             list.push(
@@ -1584,6 +1616,7 @@ impl CardsPanel {
                     )),
             )
             .child(header)
+            .children(usage)
             .child(scrolling(list))
             .into_any_element()
     }

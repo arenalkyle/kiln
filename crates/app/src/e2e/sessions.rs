@@ -99,7 +99,7 @@ pub(super) fn wait_agent(h: &mut Harness, t: &TerminalHandle) {
     );
 }
 
-fn screen_rows(t: &TerminalHandle) -> Vec<String> {
+pub(super) fn screen_rows(t: &TerminalHandle) -> Vec<String> {
     t.snapshot(false, &Palette::default())
         .rows
         .iter()

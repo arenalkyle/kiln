@@ -14,11 +14,13 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{Disableable, Selectable};
 use kiln_core::git::repo_info;
 use kiln_core::primer::comment_repos_left_out;
+use kiln_core::settings::{TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN};
 use kiln_core::validate::{
     MAX_NO_COMMENT_REPOS, check_external_prefixes, parse_retention_days, validate_settings,
 };
 use kiln_core::{Dirs, ExternalPrefix, ReviewerCli, Settings, Workspace};
 
+use crate::background::QuitKiln;
 use crate::sound::{self, Sound};
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{error_text, field, paint_probe, screen, value_box};
@@ -58,6 +60,8 @@ pub struct SettingsView {
     workspace_prefix: String,
     agent: Entity<InputState>,
     retention: Entity<InputState>,
+    /// Terminal text size, changed with the minus and plus buttons.
+    font_size: u32,
     reviewer_command: Entity<InputState>,
     editor_command: Entity<InputState>,
     review_timeout: Entity<InputState>,
@@ -112,6 +116,7 @@ impl SettingsView {
                     .placeholder("Default: the system's application for the file")
             }),
             review_timeout: cx.new(|cx| InputState::new(window, cx).default_value(timeout_value)),
+            font_size: settings.terminal_font_size,
             reviewer: settings.reviewer_cli,
             scratch_result_cards: settings.scratch_result_cards,
             tickets_enabled: settings.tickets_enabled,
@@ -477,6 +482,8 @@ impl SettingsView {
                 self.errors.insert(e.field.into(), e.message);
             }
         }
+        // Out of range only when the file held one: validate_settings below reports it.
+        s.terminal_font_size = self.font_size;
         let rows: Vec<ExternalPrefix> = self
             .rows
             .iter()
@@ -509,7 +516,7 @@ impl SettingsView {
         s.no_comment_repos = self.no_comment_repos.clone();
         for e in validate_settings(&s) {
             match e.field {
-                "agent_command" | "done_retention_days" | REPOS => {
+                "agent_command" | "done_retention_days" | "terminal_font_size" | REPOS => {
                     self.errors.entry(e.field.into()).or_insert(e.message);
                 }
                 "id_prefix" => self.banner = Some(e.to_string()),
@@ -523,6 +530,14 @@ impl SettingsView {
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
             }
         }
+        cx.notify();
+    }
+
+    fn step_font_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let next = (self.font_size as i32 + delta)
+            .clamp(TERMINAL_FONT_SIZE_MIN as i32, TERMINAL_FONT_SIZE_MAX as i32);
+        self.font_size = next as u32;
+        self.errors.remove("terminal_font_size");
         cx.notify();
     }
 
@@ -672,6 +687,29 @@ impl Render for SettingsView {
                     cx,
                 ))
                 .child(field(
+                    "Terminal text size",
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(
+                            Button::new("font-smaller")
+                                .label("\u{2212}")
+                                .disabled(self.font_size <= TERMINAL_FONT_SIZE_MIN)
+                                .on_click(cx.listener(|this, _, _, cx| this.step_font_size(-1, cx))),
+                        )
+                        .child(value_box(format!("{} pt", self.font_size), cx).ml(space::XS))
+                        .child(
+                            Button::new("font-larger")
+                                .label("+")
+                                .ml(space::XS)
+                                .disabled(self.font_size >= TERMINAL_FONT_SIZE_MAX)
+                                .on_click(cx.listener(|this, _, _, cx| this.step_font_size(1, cx))),
+                        ),
+                    Some("Every open terminal changes when you save. Text outside terminals does not change."),
+                    self.err("terminal_font_size"),
+                    cx,
+                ))
+                .child(field(
                     "Scratch result cards",
                     Checkbox::new("scratch-result-cards")
                         .min_h(HIT_TARGET)
@@ -814,7 +852,19 @@ impl Render for SettingsView {
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(SettingsEvent::Cancelled)
                                 })),
-                        ),
+                        )
+                        // macOS has Cmd+Q; elsewhere closing the window no longer quits.
+                        .when(!cfg!(target_os = "macos"), |row| {
+                            row.child(
+                                Button::new("quit")
+                                    .ghost()
+                                    .ml(space::DESTRUCTIVE)
+                                    .label("Quit Kiln")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(QuitKiln), cx);
+                                    }),
+                            )
+                        }),
                 );
 
         screen(cx)

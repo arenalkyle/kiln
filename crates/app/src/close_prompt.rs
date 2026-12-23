@@ -5,7 +5,7 @@ use std::cell::Cell;
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    KeyDownEvent, SharedString, Window, actions, div, prelude::*,
+    KeyDownEvent, SharedString, Task, Window, actions, div, prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Sizable};
@@ -127,6 +127,22 @@ pub fn quit_question(running: &[Running]) -> String {
     format!("{}. Quit Kiln and end {them}?", parts.join(" and "))
 }
 
+/// The shells of `shells` that run a command, with its line, read off the UI thread.
+pub(crate) fn look_for_commands(
+    shells: Vec<(TerminalId, u32)>,
+    cx: &App,
+) -> Task<Vec<(TerminalId, Option<String>)>> {
+    cx.background_executor().spawn(async move {
+        let pids: Vec<u32> = shells.iter().map(|&(_, pid)| pid).collect();
+        let table = ProcessTable::read(&pids);
+        shells
+            .into_iter()
+            .filter(|&(_, pid)| !table.children(pid).is_empty())
+            .map(|(id, pid)| (id, table.command_line(pid)))
+            .collect()
+    })
+}
+
 impl TerminalArea {
     /// The terminals of `target` that are asked about.
     fn running(&self, target: Target) -> Vec<(TerminalId, Running)> {
@@ -154,13 +170,13 @@ impl TerminalArea {
             .collect()
     }
 
-    fn at_startup(&self, id: TerminalId) -> bool {
+    pub(crate) fn at_startup(&self, id: TerminalId) -> bool {
         self.service().get(id).is_some_and(|t| t.at_startup())
     }
 
     /// The terminals of `target` whose shell the headers say has no child. A command younger
     /// than the last header read would look the same.
-    fn quiet_shells(&self, target: Target) -> Vec<(TerminalId, u32)> {
+    pub(crate) fn quiet_shells(&self, target: Target) -> Vec<(TerminalId, u32)> {
         let ids = match target {
             Target::Tab(id) => vec![id],
             Target::Pane(window, pane) => self
@@ -203,19 +219,9 @@ impl TerminalArea {
         shells: Vec<(TerminalId, u32)>,
         cx: &mut Context<Self>,
     ) {
+        let found = look_for_commands(shells, cx);
         cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_executor()
-                .spawn(async move {
-                    let pids: Vec<u32> = shells.iter().map(|&(_, pid)| pid).collect();
-                    let table = ProcessTable::read(&pids);
-                    shells
-                        .into_iter()
-                        .filter(|&(_, pid)| !table.children(pid).is_empty())
-                        .map(|(id, pid)| (id, table.command_line(pid)))
-                        .collect::<Vec<_>>()
-                })
-                .await;
+            let found = found.await;
             let _ = this.update(cx, |a, acx| {
                 a.checking.retain(|t| *t != target);
                 a.found_commands(found);

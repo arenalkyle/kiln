@@ -21,7 +21,7 @@ use kiln_core::pathref;
 use kiln_core::workdoc::{DocFile, stamp_of};
 
 use crate::file_view::FileEvent;
-use crate::markdown::{DocAction, DocRender, OnAction, OnLink, Target, render_doc};
+use crate::markdown::{DocAction, DocRender, OnAction, OnDiagram, OnLink, Target, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::sidebar::open_in_default_app;
 use crate::terminal_view::OpenPath;
@@ -278,6 +278,19 @@ impl DocView {
     }
 
     /// Opens the file a link names, beside the document, when it exists.
+    fn diagram_handler(&self, cx: &mut Context<Self>) -> OnDiagram {
+        let this = cx.entity();
+        Rc::new(move |source: &str, cx: &mut App| {
+            let dark = cx.theme().is_dark();
+            if let Err(e) = crate::webview::open_diagram(source, dark) {
+                this.update(cx, |v, cx| {
+                    v.error = Some(e);
+                    cx.notify();
+                });
+            }
+        })
+    }
+
     fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
         let this = cx.entity();
         let base = self
@@ -449,7 +462,9 @@ impl Render for DocView {
                     link_clicked: self.link_clicked.clone(),
                     on_action: Some(on_action),
                     on_link: Some(self.link_handler(cx)),
+                    on_diagram: Some(self.diagram_handler(cx)),
                     editing,
+                    dir: self.path.parent(),
                 };
                 render_doc(f.doc(), &mut r).into_any_element()
             }

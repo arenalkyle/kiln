@@ -9,6 +9,10 @@ assets="$(cd "$(dirname "$0")/../../assets" && pwd)"
 cp "$assets/icons/kiln.icns" "$app/Resources/"
 # Licences of the fonts built into kiln-desktop.
 cp "$assets"/fonts/*.txt "$app/Resources/"
+# And of Mermaid, built in too.
+mermaid="$assets/../vendor/mermaid"
+cp "$mermaid/LICENSE" "$app/Resources/Mermaid-LICENSE.txt"
+cp "$mermaid/THIRD_PARTY_NOTICES" "$app/Resources/Mermaid-THIRD-PARTY-NOTICES.txt"
 # All three binaries in one folder: the app finds `kiln-hook` and `kiln` next to itself.
 install -m 755 "$bin/kiln-desktop" "$bin/kiln" "$bin/kiln-hook" "$app/MacOS/"
 cat > "$app/Info.plist" <<PLIST

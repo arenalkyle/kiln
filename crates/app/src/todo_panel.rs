@@ -182,6 +182,11 @@ pub struct TodoPanel {
 impl EventEmitter<CloseTodo> for TodoPanel {}
 
 impl TodoPanel {
+    /// Waits for the writes still queued, before this view is let go.
+    pub(crate) fn drain_writes(&self) {
+        self.writes.drain(QUIT_LIMIT);
+    }
+
     pub fn new(
         ws: Workspace,
         area: Entity<TerminalArea>,

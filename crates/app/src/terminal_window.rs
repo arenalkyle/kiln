@@ -4,14 +4,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
-    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    SharedString, Subscription, Window, anchored, canvas, deferred, div, img, point, prelude::*,
-    px, relative,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
+    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas, deferred, div,
+    img, point, prelude::*, px, relative,
 };
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
@@ -689,20 +689,22 @@ impl TerminalWindow {
                 Some(panel) => div()
                     .size_full()
                     .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(terminal_surface(snap.views[&t].clone())),
-                    )
+                    .child(div().flex_1().min_w_0().h_full().child(terminal_surface(
+                        self.area.clone(),
+                        self.id,
+                        pane_id,
+                        snap.views[&t].clone(),
+                    )))
                     .child(div().flex_none().w(relative(0.5)).h_full().child(wipe_in(
                         SharedString::from(format!("browser-wipe-{}", t.0)),
                         panel.clone(),
                     ))),
-                None => div()
-                    .size_full()
-                    .child(terminal_surface(snap.views[&t].clone())),
+                None => div().size_full().child(terminal_surface(
+                    self.area.clone(),
+                    self.id,
+                    pane_id,
+                    snap.views[&t].clone(),
+                )),
             },
             _ => div()
                 .size_full()
@@ -878,14 +880,49 @@ fn dim_overlay(dimmed: DimmedPanes, key: (WindowId, PaneId)) -> Div {
         )
 }
 
-/// The dark surface around a terminal's cells.
-fn terminal_surface(view: Entity<TerminalView>) -> Div {
+/// The dark surface around a terminal's cells. Files dragged over it wear the accent border,
+/// and dropped on it they are typed into this terminal.
+fn terminal_surface(
+    area: Entity<TerminalArea>,
+    window_id: WindowId,
+    pane: PaneId,
+    view: Entity<TerminalView>,
+) -> Div {
+    let dropped = view.clone();
+    // The border is an overlay, so the terminal's size does not change while a file is over it.
+    let frame = div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .border_2()
+        .border_color(gpui::transparent_black())
+        .drag_over::<ExternalPaths>(|s, _, _, cx| s.border_color(cx.theme().primary));
     div()
         .size_full()
         .px(space::MD)
         .py(space::SM)
         .bg(gpui::rgb(term::BG))
         .child(view)
+        .child(frame)
+        .on_drop(move |paths: &ExternalPaths, window, cx| {
+            drop_on_pane(&area, window_id, pane, &dropped, paths.paths(), window, cx);
+        })
+}
+
+/// Files dropped on the terminal in `pane`: the pane takes the focus, as on a click, and its
+/// terminal types their paths.
+pub(crate) fn drop_on_pane(
+    area: &Entity<TerminalArea>,
+    window_id: WindowId,
+    pane: PaneId,
+    view: &Entity<TerminalView>,
+    files: &[PathBuf],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    area.update(cx, |a, cx| a.focus_pane(window_id, pane, cx));
+    view.update(cx, |v, cx| v.drop_files(files, window, cx));
 }
 
 impl Focusable for TerminalWindow {

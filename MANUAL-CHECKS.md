@@ -632,6 +632,15 @@ The round-trip tests (`crates/core/tests/terminal_paste.rs`) show that a program
 2. **Raising on Linux.** On X11 and on Wayland (GNOME and KDE), start a second Kiln while the first is minimised, behind another window and on another workspace. Pass: the first comes to the front, or where the desktop forbids that, its entry is marked. Note which.
 3. **After a crash.** End the Kiln process from the task manager and start it again. Pass: it opens at once.
 
+## 32.2 Kiln without a window
+
+On Windows, macOS, X11 and Wayland. That GPUI goes on without a window was read in its source only.
+
+- [ ] With a real Claude in mid-turn, a detached window and a split, close the main window. Pass: every window goes, one notification says how many Sessions keep running, and the turn goes on (the permission notification or finished chime still comes).
+- [ ] Get the window back by a second start, again by clicking a notification (Windows, Linux) and by the Dock icon (macOS). Pass: in front, same windows, splits, numbers and scrollback; typing works.
+- [ ] Left closed for over 10 minutes, the turn finishes and an accepted finding is still delivered. After every Claude and command has ended, the Kiln process is gone.
+- [ ] `Cmd+Q` / `Ctrl+Shift+Alt+Q` / Settings "Quit Kiln", also from a detached window, asks while Claude works and ends everything.
+
 ## 31.1 Keep awake
 
 List what keeps the computer awake with `powercfg /requests` (Windows, as administrator), `pmset -g assertions` (macOS) or `systemd-inhibit --list` (Linux).
@@ -648,3 +657,43 @@ Do each on Windows and one other system.
 2. **Shells.** Paste a screenshot into PowerShell, `cmd` and a POSIX shell. Pass: one path, quoted when it needs to be, nothing run.
 3. **Typing meanwhile.** Paste a full-screen screenshot and type at once. Pass: what you typed follows the path.
 4. **Text beside a picture.** Copy cells in a spreadsheet and paste. Pass: the text. On Linux under X11 the picture may win: GPUI reads it first there.
+
+## 36.2 Drop a file on a terminal
+
+Do each from Explorer (Windows), Finder (macOS) and one Linux file manager.
+
+1. **One file.** Drag a file with a space in its name onto a `claude` terminal. Pass: its path, quoted, appears in the prompt with a space after it; nothing is sent; the pane's accent border shows while the file is over it and goes after the drop; the terminal takes the focus.
+2. **Several files.** Drag three files onto a PowerShell (or `cmd`, or a POSIX shell) terminal. Pass: all three paths, each quoted by that shell's rules, a space between and after.
+3. **Split panes.** Split the window, drop a file on the right pane. Pass: it lands in the right pane's terminal and not the left one's.
+4. **Other panes.** Drop a file on a File tab, a diff and a document. Pass: nothing happens.
+5. **Tab drag.** Drag a terminal tab onto a pane. Pass: it moves as before.
+6. **Copied files.** Copy files in the file manager, focus a terminal, press `Ctrl+V` (`Cmd+V`). Pass: their paths, as for a drop.
+
+## 37.1 Terminal text size
+
+1. **All at once.** Open several terminals: split panes, a hidden tab, a detached window, and a running `claude`. Scroll one up into its scrollback. In Settings raise the size to 18 and save. Pass: every visible terminal changes at once (a hidden tab when shown), Claude redraws cleanly, the scrolled terminal stays near the same lines, and text outside terminals is unchanged.
+2. **Pointer.** At 9 and at 28, select text, click a file path and use the wheel. Pass: each lands on the cell under the pointer.
+3. **Hand edit.** With Kiln closed set `terminal_font_size = 200` in `settings.toml` and start it. Pass: no error, terminals and Settings show 28.
+
+## 41.2 Mermaid diagrams
+
+Do on Windows, macOS and Linux, with the network off. In a markdown file put:
+
+````
+```mermaid
+flowchart LR
+  app --> core
+  cli --> core
+```
+
+```mermaid
+sequenceDiagram
+  Agent->>Kiln: hook event
+  Kiln-->>User: card
+```
+````
+
+1. **Show.** Open it in a File tab and press **Show diagram** on each. Pass: a window "Kiln: Diagram" shows the drawing; closing it ends its process and its `kiln-diagram-*.html` in the temporary folder is gone.
+2. **Working Doc.** The same button in a Working Doc, in the dark and the light theme. Pass: the diagram follows the theme, and the click starts no edit.
+3. **Error.** Change one block to `flowchart LR` followed by `a --`. Pass: the window shows Mermaid's message.
+4. **Links.** Add `click app "https://example.com"` to the flowchart and click the node. Pass: nothing opens and the window stays on the diagram.

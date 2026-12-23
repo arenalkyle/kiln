@@ -17,6 +17,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `review_timeout_secs` | integer | `600` | A review running longer is killed and recorded as `timeout`. |
 | `done_retention_days` | integer | `30` | Done Tickets stay visible this long, then are hidden, never deleted. |
 | `external_prefixes` | array of tables | `[]` | Each: `prefix` (string, e.g. `"UX"`), `url_template` (string, `{id}` is replaced by the full ID). |
+| `terminal_font_size` | integer | `14` | Text size of every terminal in points, 9 to 28. A number outside the range is clamped (a fraction is rounded) on load; any other value means the default. Older builds keep the key on save. |
 | `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
@@ -278,6 +279,22 @@ The SQLite index lives at `<local app data>/index/<hash>.sqlite` (`KILN_DATA_DIR
 
 Local app data, temporary: `<local app data>/browser/<session id>/` holds `profile/` (the browser's throwaway profile) and `mcp.json` (passed to Claude Code as `--mcp-config`; one server, `playwright`, the Settings command plus `--cdp-endpoint http://127.0.0.1:<port>`). The folder is removed when the browser is killed. Nothing reads it back; the screencast panel keeps its frames in memory only. ADR-0008.
 
+## Page screenshots
+
+Local app data, never part of a Workspace (they can show private data): `<local app data>/page-shots/<session id>/` holds PNG pictures of the visible part of the pages the Session opened in its browser, and `index.json`:
+
+```json
+{"version":1,"pages":[{"url":"http://localhost:3000/settings","width":800,"height":600,"first":{"file":"0-first.png","ts":"2026-12-23T10:00:00.25Z","bytes":18234},"latest":{"file":"0-latest.png","ts":"2026-12-23T10:05:00.5Z","bytes":18410}}]}
+```
+
+- One entry per address and picture size. The address has no query, fragment or user name, is at most 300 characters, and only `http`, `https` and `file` pages are kept.
+- `first` is the first picture of the Session and is never replaced. `latest` is absent until a different picture comes; a picture equal to the last one is not kept.
+- A picture is taken when a loaded page has not changed for 1 s, at most once every 3 s per page. A page that never rests has none.
+- At most 20 addresses and 100 MB of pictures a Session; what would go over is not kept.
+- `first` and `latest` are a before and after pair only when the Session changed a file between their times (File activity).
+- A folder whose `index.json` is older than the git snapshots' prune age (twice `done_retention_days`, at least 7 days) is removed when a Session browser's capture starts.
+- Readers leave out pictures whose files are gone, and treat a damaged index or another `version` as empty without writing over it.
+
 ## Event log
 
 Local app data, never part of a Workspace. One spool file per Session: `<local app data>/events/<session id>.jsonl` (`KILN_DATA_DIR` overrides the data folder). Session IDs are 20 lowercase hex digits (12 of Unix milliseconds, 8 random), so they sort by start time; the hook accepts only ASCII letters, digits, `-` and `_`. One JSON object per line, UTF-8, `\n`-terminated, append-only. Readers skip and count lines that are not valid events, leave an unfinished last line for the next read, and resume by byte offset. A line with another `v` is skipped.
@@ -375,6 +392,17 @@ Each `PreToolUse` or `PostToolUse` line of a known tool gives one entry `{ts, la
 Other tools are ignored. A `Pre` and the `Post` or `PostToolUseFailure` of the same call (same tool and input) are one entry; a call that never got its `Post` (denied, or still running) still shows. After the diff is known, edits to a file the diff deletes become `deleted`. Consecutive identical steps (same kind, path, detail, tool and sub-agent flag) are merged into one entry with a `count`. Entries from a sub-agent have `subagent: true`.
 
 Paths use `/`. They are relative to the repository root of the Session's start snapshot (its folder outside git); relative paths from the agent are taken from the Session's `cwd`; `.` and `..` are resolved; a path outside the root stays absolute. Windows drive paths match case-insensitively, and `\` and `/` are equivalent.
+
+## Timeline
+
+Derived and not stored: built from the event logs, the digest (check runs) and the card log each time it is asked for. No git call and no model. It covers every Session bound to the Ticket now, so a rebound Session brings its whole history. Entries are oldest first, at most the newest 2,000.
+
+- Session started, and ended when it has. A missing log leaves only these and the decisions.
+- A prompt of the user, cut after 400 characters.
+- Edits: the files of the edits of one Session between two of its other entries, at the time of the first. Failed edits, reads, searches and other commands are left out.
+- A check run, at the time it started.
+- A commit: a `git commit` part of a command. Hash and subject come from git's `[branch hash] subject` line, the hash alone from the `ok hash` that `rtk` prints. A successful one that printed neither is "committed" without a hash, when the command's exit proves it. A commit made outside an agent is not in the logs.
+- A decision raised with `kiln decide`, asked and answered.
 
 ## Proof of checks
 

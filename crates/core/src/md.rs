@@ -18,6 +18,8 @@ pub struct Span {
     pub italic: bool,
     pub code: bool,
     pub link: Option<String>,
+    /// The span stands for an image; `link` is its source.
+    pub image: bool,
 }
 
 /// One list item (nested items are flattened with a `depth`).
@@ -102,6 +104,7 @@ fn push_text(spans: &mut Vec<Span>, style: &Style, text: &str, is_code: bool) {
         italic: style.italic > 0,
         code: is_code,
         link: style.link.last().cloned(),
+        image: false,
     });
 }
 
@@ -425,6 +428,7 @@ impl Doc {
                         spans.push(Span {
                             text: label,
                             link: Some(url),
+                            image: true,
                             ..Span::default()
                         });
                         track_text_end(&mut list, range.end);
@@ -592,6 +596,18 @@ mod tests {
             s.iter()
                 .any(|x| x.link.as_deref() == Some("http://x") && x.text == "l")
         );
+    }
+
+    #[test]
+    fn an_image_is_marked_and_keeps_its_source() {
+        let d = Doc::parse("![shot](img/a.png)\n");
+        let BlockKind::Paragraph(s) = &d.blocks[0].kind else {
+            panic!()
+        };
+        assert_eq!(s.len(), 1);
+        assert!(s[0].image);
+        assert_eq!(s[0].link.as_deref(), Some("img/a.png"));
+        assert_eq!(s[0].text, "[image: shot]");
     }
 
     #[test]

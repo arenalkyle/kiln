@@ -38,6 +38,7 @@
 | `cards cancel-delivery <card> [--json]` | Gives up on a pending delivery; the card stays resolved. Fails when it is not pending. |
 | `diff <session> [--stat\|--patch <file>] [--json]` | What one Session changed, from its git snapshots (see Git below). `--stat` (the default) lists the changed files; `--patch <file>` prints that file's unified patch. A Session still running is compared with a snapshot taken now ("so far"). Takes the end snapshot of Sessions that just ended. Outside git it prints `not a git repo`. |
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
+| `timeline <ticket> [--session <id>] [--json]` | What happened on a Ticket over all Sessions bound to it now, oldest first: Sessions started and ended, prompts, edits, check runs, commits and decisions (see Timeline in `docs/FORMATS.md`). `<ticket>` is a Ticket ID, a unique prefix or an External ticket ID. `--session` keeps one Session, and works without a Ticket. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
 | `usage [--ticket <id> \| --session <id>] [--json]` | The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
@@ -288,6 +289,20 @@ Results are one entry per Session, best match first and the newer first among eq
 ```
 
 `path` is relative to the repository root (absolute outside it) and `null` for `searched` and `command`, whose `detail` holds the pattern or the first 80 characters of the command. `count` merges consecutive identical steps; `ts` is the first and `last_ts` the last of the run. With `--by-file` it prints `{"session": "...", "files": [{"path": "src/a.rs", "reads": 2, "edits": 1, "last_ts": "...", "last_kind": "edited", "subagent_only": false}]}`.
+
+`timeline <ticket> --json` prints:
+
+```json
+{
+  "ticket": "kiln-12",
+  "entries": [
+    {"ts": "2026-12-21T10:00:11Z", "session": "01a297f1437c943970f2", "terminal": 3,
+     "kind": "edits", "files": ["src/a.rs"]}
+  ]
+}
+```
+
+Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kind`: `session_started` nothing; `session_ended` `reason`; `prompt` `text`; `edits` `files`; `check` `command`, `check` (`test`, `lint`, ...), `scope`, `outcome`; `commit` `hash`, `subject` (each may be `null`); `decision_asked` `card`, `title`; `decision_answered` `card`, `title`, `answer`. `ticket` is `null` with only `--session`.
 
 `git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`.
 

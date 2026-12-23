@@ -4002,6 +4002,7 @@ name = "kiln-app"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "data-url",
  "embed-resource",
  "flume 0.12.0",
  "gpui",
@@ -4013,6 +4014,7 @@ dependencies = [
  "image",
  "kiln-core",
  "notify-rust",
+ "roxmltree",
  "serde_json",
  "tao",
  "tauri-winrt-notification",

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, EventEmitter,
-    FocusHandle, Focusable, FontStyle, FontWeight, Hsla, Image, ImageFormat, KeyDownEvent,
+    FocusHandle, Focusable, FontStyle, FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle,
     WeakEntity, Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*,
@@ -19,6 +19,9 @@ use gpui::{
 use gpui_component::ActiveTheme;
 use kiln_core::pasted;
 use kiln_core::pathref;
+use kiln_core::settings::{
+    DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
+};
 use kiln_core::terminal::colors::Palette;
 use kiln_core::terminal::keys::{ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
@@ -28,6 +31,7 @@ use kiln_core::terminal::scroll::{
 };
 use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
+use kiln_core::terminal::type_path::type_paths;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
 use crate::motion;
@@ -63,7 +67,26 @@ struct Hover {
 /// Number of canvas paints so far (used by the smoke test).
 pub static PAINTS: AtomicU64 = AtomicU64::new(0);
 
-const FONT_SIZE: f32 = 14.0;
+/// Settings `terminal_font_size` for every terminal. Set by the app at start and on every save.
+#[derive(Clone, Copy)]
+pub struct TerminalFontSize(pub u32);
+
+impl Global for TerminalFontSize {}
+
+/// The text size of the terminals now, in points, kept within the Settings range.
+pub fn font_size(cx: &App) -> f32 {
+    cx.try_global::<TerminalFontSize>()
+        .map_or(DEFAULT_TERMINAL_FONT_SIZE, |g| g.0)
+        .clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX) as f32
+}
+/// Rows and columns that fit a view of `width` by `height` pixels.
+fn grid_size(width: f32, height: f32, cell_w: f32, cell_h: f32) -> GridSize {
+    GridSize {
+        cols: (((width - GUTTER) / cell_w) as usize).max(2),
+        lines: ((height / cell_h) as usize).max(1),
+    }
+}
+
 /// The strip right of the grid that holds the scrollbar; all of it takes clicks. Always kept
 /// free, so that the program's width does not change when scrollback appears.
 pub const GUTTER: f32 = 12.0;
@@ -426,11 +449,7 @@ impl TerminalView {
 
     /// What the user typed: the view goes to the live screen and the selection goes.
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        self.handle.with_model(|t| {
-            t.clear_selection();
-            t.scroll_to_bottom();
-        });
-        self.router.pixel.reset();
+        self.go_live();
         self.handle.write_user(bytes);
         cx.notify();
     }
@@ -471,27 +490,64 @@ impl TerminalView {
     }
 
     /// Pastes the clipboard's text. A picture without text is saved, and its path is pasted.
+    /// Copied files are pasted as their paths.
     fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
         let text = item.text().filter(|t| !t.is_empty());
-        let image = item.into_entries().find_map(|e| match e {
-            ClipboardEntry::Image(image) => Some(image),
-            _ => None,
-        });
-        if text.is_none() && image.is_none() {
+        let mut files = Vec::new();
+        let mut image = None;
+        for entry in item.into_entries() {
+            match entry {
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().to_vec()),
+                ClipboardEntry::Image(picture) if image.is_none() => image = Some(picture),
+                _ => {}
+            }
+        }
+        if text.is_none() && image.is_none() && files.is_empty() {
             return;
         }
+        self.go_live();
+        match (text, image) {
+            _ if !files.is_empty() => self.type_files(&files, cx),
+            (Some(text), _) => self.handle.paste(&text),
+            (None, Some(image)) => self.paste_image(image, cx),
+            (None, None) => {}
+        }
+        cx.notify();
+    }
+
+    /// Before input goes in: the live screen, without a selection.
+    fn go_live(&mut self) {
         self.handle.with_model(|t| {
             t.clear_selection();
             t.scroll_to_bottom();
         });
         self.router.pixel.reset();
-        match (text, image) {
-            (Some(text), _) => self.handle.paste(&text),
-            (None, Some(image)) => self.paste_image(image, cx),
-            (None, None) => {}
+    }
+
+    /// Types the paths of files dropped on this terminal, or pasted as files: quoted for what
+    /// runs here, a space between and after, no Enter. A path that cannot be typed is left out,
+    /// with a notice.
+    fn type_files(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
+        let reader = self.handle.path_reader();
+        let paths: Vec<&str> = files.iter().filter_map(|p| p.to_str()).collect();
+        let unnamed = files.len() - paths.len();
+        match type_paths(paths.iter().copied(), reader) {
+            Some((text, refused)) => {
+                self.handle.paste(&text);
+                let refused = refused + unnamed;
+                if refused > 0 {
+                    let notice =
+                        TerminalNotice(format!("{refused} dropped file(s) could not be typed"));
+                    cx.emit(notice);
+                }
+            }
+            None => {
+                let notice = TerminalNotice("Dropped files could not be typed".to_owned());
+                cx.emit(notice);
+            }
         }
         cx.notify();
     }
@@ -522,6 +578,18 @@ impl TerminalView {
             }
         })
         .detach();
+    }
+
+    /// Files dropped from the system on this terminal: it takes the focus, then types them.
+    pub(crate) fn drop_files(
+        &mut self,
+        files: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.go_live();
+        self.type_files(files, cx);
     }
 
     fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
@@ -968,24 +1036,29 @@ impl Render for TerminalView {
             .when(self.hover.is_some(), |d| d.cursor_pointer())
             .child(
                 canvas(
-                    move |bounds: Bounds<Pixels>, window: &mut Window, _cx: &mut App| {
+                    move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
                         let fnt = font(SharedString::from(FONT_FAMILY));
-                        let fsize = px(FONT_SIZE);
+                        let size = font_size(cx);
+                        let fsize = px(size);
                         let ts = window.text_system();
                         let id = ts.resolve_font(&fnt);
                         let cell_w = ts
                             .advance(id, fsize, 'm')
                             .map(|s| s.width.as_f32())
-                            .unwrap_or(FONT_SIZE * 0.6)
+                            .unwrap_or(size * 0.6)
                             .max(1.0);
                         let cell_h =
                             ((ts.ascent(id, fsize) + ts.descent(id, fsize).abs()).as_f32() * 1.1)
                                 .ceil()
-                                .max(FONT_SIZE);
-                        let cols =
-                            (((bounds.size.width.as_f32() - GUTTER) / cell_w) as usize).max(2);
-                        let rows = ((bounds.size.height.as_f32() / cell_h) as usize).max(1);
-                        handle.resize(GridSize { cols, lines: rows });
+                                .max(size);
+                        let grid = grid_size(
+                            bounds.size.width.as_f32(),
+                            bounds.size.height.as_f32(),
+                            cell_w,
+                            cell_h,
+                        );
+                        let GridSize { cols, lines: rows } = grid;
+                        handle.resize(grid);
                         metrics.set(Metrics {
                             origin: bounds.origin,
                             cell_w,
@@ -1139,7 +1212,7 @@ fn paint_snapshot(
         thumb: _,
     } = prep;
     let (cw, ch) = (px(cell_w), px(cell_h));
-    let fsize = px(FONT_SIZE);
+    let fsize = px(font_size(cx));
     let mask = gpui::ContentMask { bounds };
     window.with_content_mask(Some(mask), |window| {
         let y_of = |row: i32| bounds.origin.y + ch * row as f32 + px(frac);
@@ -1238,4 +1311,22 @@ fn paint_snapshot(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GUTTER, grid_size};
+
+    #[test]
+    fn a_larger_cell_gives_fewer_rows_and_columns() {
+        let at = |w, h| {
+            let g = grid_size(800.0 + GUTTER, 600.0, w, h);
+            (g.cols, g.lines)
+        };
+        assert_eq!(at(8.0, 20.0), (100, 30));
+        assert_eq!(at(10.0, 25.0), (80, 24));
+        // A view too small for one cell still gets a usable grid.
+        let g = grid_size(0.0, 0.0, 10.0, 25.0);
+        assert_eq!((g.cols, g.lines), (2, 1));
+    }
 }

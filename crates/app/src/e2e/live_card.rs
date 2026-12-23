@@ -161,6 +161,11 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         live.read_with(&h.cx, |l, cx| l.headers(cx)),
         ["Session 2 \u{b7} Working"]
     );
+    // The usage line comes with a later poll than the card.
+    let own = crate::usage_line::Subject::Session(session.clone());
+    h.wait_for("its usage", |h| {
+        area.read_with(&h.cx, |a, _| a.usage_totals().contains_key(&own))
+    });
     shots(&mut h, "live-card-working");
 
     hook(

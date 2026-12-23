@@ -11,7 +11,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, KeyBinding, Pixels, Point, Render, SharedString, Subscription, Window, WindowId,
-    actions, div, prelude::*, relative,
+    actions, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent, Position};
@@ -23,7 +23,8 @@ use kiln_core::textfile::{self, Loaded, Saved, TextFile};
 use kiln_core::workdoc::{Stamp, stamp_of};
 use kiln_core::{Dirs, Settings};
 
-use crate::markdown::{DocRender, OnLink, render_doc};
+use crate::image_view::{self, Picture};
+use crate::markdown::{DocRender, OnDiagram, OnLink, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, space, text};
@@ -73,6 +74,8 @@ pub enum Prompt {
 enum State {
     Loading,
     Text(TextFile),
+    /// Not edited here: `picture` holds it.
+    Image,
     /// Why the file cannot be edited here.
     Unreadable(String),
 }
@@ -89,8 +92,14 @@ pub struct FileView {
     pending: Option<String>,
     focus_pending: bool,
     dirty: bool,
-    /// Markdown is shown formatted, not as its source.
+    /// Markdown is shown formatted, and an SVG as its picture, not as the source.
     formatted: bool,
+    /// The image of a picture file.
+    picture: Option<Result<Picture, String>>,
+    /// Counts the loads of `picture`, so that a slow one does not replace a later one.
+    picture_load: u64,
+    /// The picture is at full size, not fitted to the pane.
+    full: bool,
     /// What the formatted view shows: the editor's text, unsaved edits included.
     doc: Option<Doc>,
     /// The cursor and scroll position to give the editor back after a reload.
@@ -148,7 +157,10 @@ impl FileView {
             pending: None,
             focus_pending: true,
             dirty: false,
-            formatted: is_markdown(path),
+            formatted: is_markdown(path) || image_view::is_svg(path),
+            picture: None,
+            picture_load: 0,
+            full: false,
             doc: None,
             keep: None,
             #[cfg(test)]
@@ -164,6 +176,12 @@ impl FileView {
         };
         this.reload(cx);
         this.start_polling(cx);
+        cx.on_release(|v, cx| {
+            if let Some(Ok(p)) = v.picture.take() {
+                cx.drop_image(p.data, None);
+            }
+        })
+        .detach();
         this
     }
 
@@ -243,6 +261,40 @@ impl FileView {
         }
     }
 
+    /// Whether there is a formatted view beside the source.
+    fn has_preview(&self) -> bool {
+        is_markdown(&self.path) || image_view::is_svg(&self.path)
+    }
+
+    /// Decodes the picture off the UI thread: from `source` when given, else from the file.
+    fn load_picture(&mut self, source: Option<String>, cx: &mut Context<Self>) {
+        self.picture_load += 1;
+        let load = self.picture_load;
+        let path = self.path.clone();
+        let svg = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let picture = cx
+                .background_executor()
+                .spawn(async move {
+                    match source {
+                        Some(text) => image_view::decode(text.as_bytes(), true, &svg),
+                        None => image_view::load(&path, &svg),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                if v.picture_load != load {
+                    return;
+                }
+                if let Some(Ok(old)) = v.picture.replace(picture) {
+                    cx.drop_image(old.data, None);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Parses the text as it stands for the formatted view.
     fn show_doc(&mut self, cx: &mut Context<Self>) {
         let State::Text(file) = &self.state else {
@@ -250,7 +302,10 @@ impl FileView {
         };
         let text = self.pending.clone().or_else(|| self.text(cx));
         let text = text.as_deref().unwrap_or(&file.text);
-        if text.len() > FORMAT_CAP {
+        if image_view::is_svg(&self.path) {
+            let text = text.to_owned();
+            self.load_picture(Some(text), cx);
+        } else if text.len() > FORMAT_CAP {
             self.formatted = false;
             self.doc = None;
         } else {
@@ -262,6 +317,12 @@ impl FileView {
     /// Reads the file again, discarding edits.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let path = self.path.clone();
+        if image_view::is_raster(&path) {
+            self.stamp = stamp_of(&path);
+            self.state = State::Image;
+            self.load_picture(None, cx);
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let (stamp, loaded) = cx
                 .background_executor()
@@ -287,7 +348,7 @@ impl FileView {
             Ok(Loaded::Text(file)) => {
                 self.pending = Some(file.text.clone());
                 // The next render parses it, once the editor has the text.
-                if file.text.len() > FORMAT_CAP {
+                if is_markdown(&self.path) && file.text.len() > FORMAT_CAP {
                     self.formatted = false;
                     self.doc = None;
                 }
@@ -297,6 +358,11 @@ impl FileView {
                 self.keep = None;
                 self.editor = None;
                 self.state = State::Unreadable(unreadable(&other).unwrap_or_default());
+                // An SVG too large or odd to edit can still be seen.
+                if image_view::is_svg(&self.path) {
+                    self.state = State::Image;
+                    self.load_picture(None, cx);
+                }
             }
             Err(e) => {
                 self.keep = None;
@@ -322,6 +388,16 @@ impl FileView {
                     .spawn(async move { stamp_of(&seen) })
                     .await;
                 if !settled(&mut waiting, stamp, now) {
+                    continue;
+                }
+                if image_view::is_raster(&path) {
+                    let shown = this.update(cx, |v, cx| {
+                        v.stamp = now;
+                        v.load_picture(None, cx);
+                    });
+                    if shown.is_err() {
+                        break;
+                    }
                     continue;
                 }
                 let loaded = cx
@@ -460,7 +536,7 @@ impl FileView {
 
     /// The Formatted and Raw switch of a markdown file.
     pub fn set_formatted(&mut self, formatted: bool, cx: &mut Context<Self>) {
-        self.formatted = formatted && is_markdown(&self.path) && !self.too_large_to_format(cx);
+        self.formatted = formatted && self.has_preview() && !self.too_large_to_format(cx);
         self.doc = None;
         if self.formatted {
             self.show_doc(cx);
@@ -477,7 +553,7 @@ impl FileView {
             Some(editor) if self.pending.is_none() => editor.read(cx).value().len(),
             _ => self.pending.as_ref().unwrap_or(&file.text).len(),
         };
-        len > FORMAT_CAP
+        is_markdown(&self.path) && len > FORMAT_CAP
     }
 
     fn open_external(&mut self, cx: &mut Context<Self>) {
@@ -560,6 +636,19 @@ impl FileView {
     }
 
     /// Opens the file a link in formatted markdown names, when it exists.
+    fn diagram_handler(&self, cx: &mut Context<Self>) -> OnDiagram {
+        let this = cx.entity();
+        Rc::new(move |source: &str, cx: &mut App| {
+            let dark = cx.theme().is_dark();
+            if let Err(e) = crate::webview::open_diagram(source, dark) {
+                this.update(cx, |v, cx| {
+                    v.error = Some(e);
+                    cx.notify();
+                });
+            }
+        })
+    }
+
     fn link_handler(&self, cx: &mut Context<Self>) -> OnLink {
         let this = cx.entity();
         let base = self
@@ -642,6 +731,47 @@ impl FileView {
             .into_any_element()
     }
 
+    fn render_picture(&self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let note = |message: String| {
+            div()
+                .p(space::MD)
+                .text_color(muted)
+                .child(message)
+                .into_any_element()
+        };
+        let picture = match &self.picture {
+            None => return note("Opening\u{2026}".into()),
+            Some(Err(why)) => return note(why.clone()),
+            Some(Ok(p)) => p,
+        };
+        let body = div()
+            .id("file-picture")
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .cursor_pointer()
+            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                v.full = !v.full;
+                cx.notify();
+            }));
+        if self.full {
+            body.child(
+                div()
+                    .flex_none()
+                    .w(px(picture.width as f32))
+                    .h(px(picture.height as f32))
+                    .child(image_view::surface(picture)),
+            )
+            .overflow_scroll()
+            .into_any_element()
+        } else {
+            body.p(space::MD)
+                .child(image_view::surface(picture))
+                .into_any_element()
+        }
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let editable = matches!(self.state, State::Text(_));
@@ -671,6 +801,16 @@ impl FileView {
                     .text_color(theme.muted_foreground)
                     .child(format!("{marker}{}", self.path.display())),
             )
+            .children(match &self.picture {
+                Some(Ok(p)) => Some(
+                    div()
+                        .flex_none()
+                        .text_size(text::CAPTION)
+                        .text_color(theme.muted_foreground)
+                        .child(p.summary()),
+                ),
+                _ => None,
+            })
             // Cut off before the `x` in a narrow pane.
             .child(
                 div()
@@ -679,7 +819,7 @@ impl FileView {
                     .min_w_0()
                     .overflow_hidden()
                     .gap(space::SM)
-                    .when(editable && is_markdown(&self.path), |d| {
+                    .when(editable && self.has_preview(), |d| {
                         let large = self.too_large_to_format(cx);
                         let choice = |id: &'static str, label: &'static str, formatted: bool| {
                             Button::new(id)
@@ -700,10 +840,15 @@ impl FileView {
                                     v.set_formatted(formatted, cx)
                                 }))
                         };
+                        let shown = if image_view::is_svg(&self.path) {
+                            "Picture"
+                        } else {
+                            "Formatted"
+                        };
                         d.child(
                             div()
                                 .flex()
-                                .child(choice("file-formatted", "Formatted", true))
+                                .child(choice("file-formatted", shown, true))
                                 .child(choice("file-raw", "Raw", false)),
                         )
                     })
@@ -753,6 +898,10 @@ impl FileView {
 
     pub fn doc(&self) -> Option<&Doc> {
         self.doc.as_ref()
+    }
+
+    pub fn picture(&self) -> Option<&Result<Picture, String>> {
+        self.picture.as_ref()
     }
 
     pub fn doc_top(&self) -> Pixels {
@@ -834,7 +983,9 @@ impl Render for FileView {
         if self.focus_pending && !matches!(self.state, State::Loading) {
             self.focus_pending = false;
             match (&self.editor, &self.doc) {
-                (Some(editor), None) => editor.update(cx, |s, cx| s.focus(window, cx)),
+                (Some(editor), None) if !(self.formatted && image_view::is_svg(&self.path)) => {
+                    editor.update(cx, |s, cx| s.focus(window, cx))
+                }
                 _ => window.focus(&self.focus, cx),
             }
         }
@@ -849,6 +1000,10 @@ impl Render for FileView {
         let body = match (&self.state, &self.doc, &self.editor) {
             (State::Loading, ..) => note("Opening\u{2026}"),
             (State::Unreadable(why), ..) => note(why),
+            (State::Image, ..) => self.render_picture(cx),
+            (State::Text(_), ..) if self.formatted && image_view::is_svg(&self.path) => {
+                self.render_picture(cx)
+            }
             (State::Text(_), Some(doc), _) => {
                 let id = format!("file-preview-{}", self.path.display());
                 let mut r = DocRender {
@@ -857,7 +1012,9 @@ impl Render for FileView {
                     link_clicked: Rc::new(Cell::new(false)),
                     on_action: None,
                     on_link: Some(self.link_handler(cx)),
+                    on_diagram: Some(self.diagram_handler(cx)),
                     editing: None,
+                    dir: self.path.parent(),
                 };
                 let body = div()
                     .id("file-preview-body")

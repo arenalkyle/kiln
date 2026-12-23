@@ -10,6 +10,7 @@ mod scripts;
 mod search;
 mod sessions;
 mod tickets;
+mod timeline;
 mod todo;
 mod usage;
 
@@ -90,6 +91,8 @@ enum Command {
     Diff(git::DiffArgs),
     /// What a Session read, edited, created, searched and ran.
     Activity(activity::ActivityArgs),
+    /// What happened on a Ticket, over all its Sessions, oldest first.
+    Timeline(timeline::TimelineArgs),
     /// Token usage of agent Sessions: today, the current 5-hour window and the last 7 days.
     Usage(usage::UsageArgs),
     /// Facts of everything since you last looked, grouped by theme, decisions and failures first.
@@ -235,6 +238,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Activity(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             activity::run(&mut session, &dirs, args)?;
+        }
+        Command::Timeline(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            timeline::run(&mut session, &dirs, args)?;
         }
         Command::Usage(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
