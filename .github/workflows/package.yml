@@ -123,11 +123,14 @@ jobs:
       - name: installer (windows)
         if: runner.os == 'Windows'
         shell: powershell
+        env:
+          PUBLISH: ${{ inputs.publish }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          # A self-hosted runner keeps the installed compiler beside its release builds.
-          $keep = if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') { "$env:RUNNER_WORKSPACE\..\..\..\package-target" } else { $env:RUNNER_TEMP }
+          # A self-hosted runner keeps the installed compiler beside its release builds. A run that
+          # publishes does not trust that copy: it installs its own from the checked download.
+          $keep = if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted' -and $env:PUBLISH -ne 'true') { "$env:RUNNER_WORKSPACE\..\..\..\package-target" } else { $env:RUNNER_TEMP }
           $dir = [IO.Path]::GetFullPath("$keep\inno-6.7.4")
           if (-not (Test-Path "$dir\ISCC.exe")) {
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -175,7 +178,8 @@ jobs:
             '{}' | & "$dir\kiln-hook.exe"
             if ($LASTEXITCODE) { throw "kiln-hook failed" }
           } finally {
-            Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+            $u = Start-Process "$dir\unins000.exe" -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+            if ($u.ExitCode) { throw "uninstaller exit $($u.ExitCode)" }
           }
 
       - name: check the installed files (macos)
