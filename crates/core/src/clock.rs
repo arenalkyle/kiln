@@ -3,7 +3,8 @@
 
 use time::OffsetDateTime;
 
-use crate::attention::SessionAttention;
+use crate::attention::{SessionAttention, WaitKind};
+use crate::session::{SessionRecord, SessionState};
 
 /// What the agent of a Session is doing for the clock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +38,12 @@ pub struct Clock {
 /// Working counts from the last prompt, or from the end of the last wait when that is later.
 pub fn of(state: &SessionAttention) -> Option<Clock> {
     let prompt = state.last_prompt?;
-    if let Some(w) = &state.waiting {
+    // Claude Code's reminder that it waits for input follows a finished turn: that is done.
+    let waiting = state
+        .waiting
+        .as_ref()
+        .filter(|w| !(state.idle && w.kind == WaitKind::Input));
+    if let Some(w) = waiting {
         return Some(Clock {
             phase: Phase::Waiting,
             since: w.since,
@@ -52,6 +58,20 @@ pub fn of(state: &SessionAttention) -> Option<Clock> {
     let since = state.wait_ended.map_or(prompt, |ended| ended.max(prompt));
     Some(Clock {
         phase: Phase::Working,
+        since,
+    })
+}
+
+/// [`of`] for the Session `record`. An ended Session is done, since its turn ended or, when it was
+/// cut off mid-turn (killed, so no hook said so), since the Session ended.
+pub fn of_record(record: &SessionRecord, state: &SessionAttention) -> Option<Clock> {
+    let clock = of(state)?;
+    if record.state != SessionState::Ended || clock.phase == Phase::Done {
+        return Some(clock);
+    }
+    let since = record.ended_at.or(record.last_event_at)?;
+    Some(Clock {
+        phase: Phase::Done,
         since,
     })
 }

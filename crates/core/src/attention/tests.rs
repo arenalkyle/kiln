@@ -1,6 +1,7 @@
 use super::*;
 use crate::clock::{self, Phase};
 use crate::events::parse_line;
+use crate::session::Binding;
 use serde_json::json;
 
 fn rec(sec: u32, payload: Value) -> Record {
@@ -415,4 +416,127 @@ fn a_session_without_a_prompt_has_no_clock() {
     let mut t = AttentionTracker::default();
     t.push(&rec(0, with("Stop", json!({}))));
     assert_eq!(clock::of(t.state()), None);
+}
+
+fn at(sec: i64) -> OffsetDateTime {
+    time::macros::datetime!(2026-12-21 10:00:00 UTC) + Duration::seconds(sec)
+}
+
+fn phase(t: &AttentionTracker) -> Option<(Phase, OffsetDateTime)> {
+    clock::of(t.state()).map(|c| (c.phase, c.since))
+}
+
+fn prompt(sec: u32) -> Record {
+    rec(sec, with("UserPromptSubmit", json!({"prompt": "go"})))
+}
+
+fn idle_prompt(sec: u32) -> Record {
+    rec(
+        sec,
+        with(
+            "Notification",
+            json!({"message": "Claude is waiting for your input",
+                   "notification_type": "idle_prompt"}),
+        ),
+    )
+}
+
+#[test]
+fn the_idle_reminder_after_stop_stays_done() {
+    let t = track(&[prompt(0), rec(5, with("Stop", json!({}))), idle_prompt(55)]);
+    assert_eq!(phase(&t), Some((Phase::Done, at(5))));
+}
+
+#[test]
+fn an_interrupt_ends_the_turn() {
+    let failed = rec(
+        7,
+        with(
+            "PostToolUseFailure",
+            json!({"tool_name": "Bash", "tool_input": {"command": "ls"},
+                   "error": "interrupted", "is_interrupt": true}),
+        ),
+    );
+    let t = track(&[prompt(0), pre(5, "Bash", json!({"command": "ls"})), failed]);
+    assert_eq!(phase(&t), Some((Phase::Done, at(7))));
+    assert_eq!(t.state().open_tools, 0);
+    // Without a tool call no hook is sent; the reminder is the first sign.
+    let t = track(&[prompt(0), idle_prompt(50)]);
+    assert_eq!(phase(&t), Some((Phase::Done, at(50))));
+}
+
+#[test]
+fn done_keeps_its_first_stamp_and_a_compaction_is_not_an_end() {
+    let start = |sec, source| rec(sec, with("SessionStart", json!({"source": source})));
+    let mut t = track(&[prompt(0), start(10, "compact")]);
+    assert_eq!(phase(&t), Some((Phase::Working, at(0))));
+    t.push(&rec(20, with("Stop", json!({}))));
+    t.push(&rec(30, with("SessionEnd", json!({"reason": "exit"}))));
+    t.push(&start(40, "resume"));
+    assert_eq!(phase(&t), Some((Phase::Done, at(20))));
+}
+
+#[test]
+fn sub_agents_running_after_stop_leave_it_done() {
+    let sub = |sec, event: &str| {
+        rec(
+            sec,
+            with(
+                event,
+                json!({"agent_id": "a1", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
+            ),
+        )
+    };
+    let t = track(&[
+        prompt(0),
+        rec(5, with("Stop", json!({}))),
+        sub(8, "PreToolUse"),
+        sub(9, "PostToolUse"),
+        sub(12, "SubagentStop"),
+    ]);
+    assert_eq!(phase(&t), Some((Phase::Done, at(5))));
+}
+
+#[test]
+fn a_permission_in_mid_turn_is_waiting_through_the_reminder() {
+    let cmd = json!({"command": "ls"});
+    let mut t = track(&[prompt(0), pre(5, "Bash", cmd.clone()), permission(6)]);
+    assert_eq!(phase(&t), Some((Phase::Waiting, at(6))));
+    t.push(&idle_prompt(58));
+    assert_eq!(phase(&t), Some((Phase::Waiting, at(6))));
+    t.push(&post(59, "Bash", cmd, json!({})));
+    assert_eq!(phase(&t), Some((Phase::Working, at(59))));
+}
+
+#[test]
+fn a_killed_session_is_done_once_its_record_ends() {
+    let t = track(&[prompt(0), pre(5, "Bash", json!({"command": "ls"}))]);
+    let mut record = SessionRecord {
+        id: "s1".into(),
+        state: SessionState::Running,
+        binding: Binding::Scratch,
+        workspace: "w".into(),
+        cwd: "c".into(),
+        agent: "claude".into(),
+        branch: None,
+        terminal: None,
+        pid: None,
+        started_at: at(0),
+        last_event_at: Some(at(5)),
+        ended_at: None,
+        end_reason: None,
+        exit_code: None,
+        agent_session: None,
+        events: 2,
+        subagent_events: 0,
+        prompts: 1,
+        tools: 1,
+        skipped_lines: 0,
+    };
+    let clock = |r: &SessionRecord| clock::of_record(r, t.state()).map(|c| (c.phase, c.since));
+    assert_eq!(clock(&record), Some((Phase::Working, at(0))));
+    record.state = SessionState::Ended;
+    assert_eq!(clock(&record), Some((Phase::Done, at(5))));
+    record.ended_at = Some(at(30));
+    assert_eq!(clock(&record), Some((Phase::Done, at(30))));
 }

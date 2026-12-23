@@ -10,7 +10,11 @@
 //!   `idle_prompt` or `elicitation_dialog` (or a message that says it is waiting for input) puts
 //!   it in [`WaitKind::Input`]. Other notifications change nothing.
 //! - Any later main-agent `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `Stop`, `SessionStart`
-//!   or `SessionEnd` clears the wait.
+//!   or `SessionEnd` clears the wait. The `SessionStart` of an auto-compact (source `compact`)
+//!   happens mid-turn and changes nothing.
+//! - The turn is over after `Stop`, `SessionStart`, `SessionEnd`, an interrupted tool call, or an
+//!   `idle_prompt` with no permission or question open (an interrupt with no tool call sends no
+//!   other hook). `idle_since` keeps the first of these while idle.
 //! - `open_tools` counts main-agent tool calls without a `PostToolUse`; `Stop`, `UserPromptSubmit`,
 //!   `SessionStart`/`SessionEnd` and an `idle_prompt` notification forget them (a denied, failed or
 //!   interrupted call reports no `PostToolUse`, so only those end its wait).
@@ -83,7 +87,7 @@ pub struct SessionAttention {
     /// When the agent or the user last did something: every event except the reminder that the
     /// agent has been waiting (`idle_prompt`).
     pub last_activity: Option<OffsetDateTime>,
-    /// When the main agent's turn ended (`Stop`, or the Session started or ended), while it is idle.
+    /// When the main agent's turn ended (see the module docs), while it is idle.
     pub idle_since: Option<OffsetDateTime>,
     /// When the last wait (permission or question) ended, by a call, a prompt, or the turn ending.
     pub wait_ended: Option<OffsetDateTime>,
@@ -243,6 +247,14 @@ impl AttentionTracker {
         }
     }
 
+    /// The main agent's turn is over. While it stays over, the first time is kept.
+    fn end_turn(&mut self, at: OffsetDateTime) {
+        if !self.state.idle || self.state.idle_since.is_none() {
+            self.state.idle_since = Some(at);
+        }
+        self.state.idle = true;
+    }
+
     fn end_call(&mut self, tool: &str, input: &Value, response: Option<&str>, at: OffsetDateTime) {
         self.end_wait(at);
         self.state.idle = false;
@@ -304,8 +316,17 @@ impl AttentionTracker {
                 response,
             } => self.end_call(tool, input, response.as_deref(), rec.ts),
             HookKind::ToolFailed {
-                tool, input, error, ..
-            } => self.end_call(tool, input, Some(error), rec.ts),
+                tool,
+                input,
+                error,
+                interrupted,
+            } => {
+                self.end_call(tool, input, Some(error), rec.ts);
+                if *interrupted {
+                    self.end_turn(rec.ts);
+                    self.forget_pending(rec.ts);
+                }
+            }
             HookKind::UserPrompt { .. } => {
                 self.state.last_prompt = Some(rec.ts);
                 self.state.resumed_unprompted = false;
@@ -313,10 +334,10 @@ impl AttentionTracker {
                 self.state.idle = false;
                 self.forget_pending(rec.ts);
             }
+            HookKind::SessionStart { source } if source.as_deref() == Some("compact") => {}
             HookKind::Stop | HookKind::SessionStart { .. } | HookKind::SessionEnd { .. } => {
                 self.end_wait(rec.ts);
-                self.state.idle = true;
-                self.state.idle_since = Some(rec.ts);
+                self.end_turn(rec.ts);
                 self.forget_pending(rec.ts);
             }
             HookKind::Notification { message } => {
@@ -328,6 +349,7 @@ impl AttentionTracker {
                     if self.state.waiting.is_some() {
                         return;
                     }
+                    self.end_turn(rec.ts);
                 }
                 let Some(kind) = wait_kind(message.as_deref(), ty) else {
                     return;

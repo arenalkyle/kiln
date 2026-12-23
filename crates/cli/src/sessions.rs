@@ -588,7 +588,9 @@ fn clock_and_context(
 ) -> (Option<Clock>, Option<u32>) {
     let mut attention = AttentionCache::default();
     attention.refresh(dirs, std::slice::from_ref(record), now);
-    let clock = attention.get(&record.id).and_then(clock::of);
+    let clock = attention
+        .get(&record.id)
+        .and_then(|a| clock::of_record(record, a));
     let mut usage = UsageStore::load(&dirs.usage_file());
     usage.refresh_reported(&dirs.statusline_dir(), now);
     let context = usage
