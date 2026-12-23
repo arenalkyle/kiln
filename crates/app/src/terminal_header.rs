@@ -37,6 +37,8 @@ pub struct Header {
     pub claude: bool,
     /// The shell has a child process.
     pub child: bool,
+    /// That child's command line.
+    pub command: Option<String>,
 }
 
 /// The branch of each folder asked about, and when.
@@ -85,6 +87,7 @@ impl HeaderJob {
                     child: terminal
                         .live_pid()
                         .is_some_and(|p| !table.children(p).is_empty()),
+                    command: terminal.live_pid().and_then(|p| table.command_line(p)),
                     folder,
                     branch,
                     has_doc: doc.is_some(),

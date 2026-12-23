@@ -11,6 +11,7 @@ mod cards_model;
 mod cards_panel;
 mod checks_panel;
 mod chips;
+mod close_prompt;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod console;
 mod diff_poll;

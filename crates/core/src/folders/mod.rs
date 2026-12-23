@@ -50,6 +50,31 @@ fn script<'a>(name: &str, cmd: &'a [String]) -> Option<&'a String> {
         .find(|a| !(a.starts_with('-') || (a.len() == 2 && a.starts_with('/'))))
 }
 
+/// The longest command line shown.
+const COMMAND_CHARS: usize = 60;
+
+/// `cmd` as it was typed, near enough: the program without its folders and extension, and an
+/// interpreter's script in the interpreter's place (`node npm-cli.js run dev` is `npm run dev`).
+fn typed(name: &str, cmd: &[String]) -> String {
+    let at = script(name, cmd).and_then(|s| cmd.iter().position(|a| a == s));
+    let at = at.unwrap_or(0);
+    let program = match cmd.get(at) {
+        // A command handed over whole (`sh -c "sleep 5"`), or a title a program gave itself.
+        Some(p) if p.contains(' ') && !p.contains(['/', '\\']) => p.clone(),
+        Some(p) => stem(p).trim_end_matches("-cli").to_owned(),
+        None => stem(name),
+    };
+    let line = std::iter::once(program)
+        .chain(cmd.iter().skip(at + 1).cloned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(COMMAND_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", &line[..end]),
+        None => line,
+    }
+}
+
 /// Whether a process is the program whose [`stem`] is `wanted`, itself or as the script of an
 /// interpreter.
 pub(crate) fn runs_program(name: &str, cmd: &[String], wanted: &str) -> bool {
@@ -243,6 +268,12 @@ impl ProcessTable {
             .collect()
     }
 
+    /// The command line of the first direct child of `root`, as a person would type it.
+    pub fn command_line(&self, root: u32) -> Option<String> {
+        let child = self.tree(root).iter().find(|p| p.parent == Some(0))?;
+        Some(typed(&child.name, &child.cmd))
+    }
+
     /// The folders of the terminal whose shell is `root`. `reported` is the shell's last
     /// report, `powershell` whether that shell is PowerShell.
     pub fn folders(&self, root: u32, reported: Option<PathBuf>, powershell: bool) -> Folders {
@@ -285,6 +316,26 @@ mod tests {
             cwd: Some(cwd.into()),
             ..Proc::default()
         }
+    }
+
+    #[test]
+    fn a_command_reads_as_it_was_typed() {
+        let typed = |cmd: &[&str]| {
+            let cmd: Vec<String> = cmd.iter().map(|a| (*a).to_owned()).collect();
+            super::typed(&cmd[0], &cmd)
+        };
+        assert_eq!(
+            typed(&["node", "/x/npm-cli.js", "run", "dev"]),
+            "npm run dev"
+        );
+        assert_eq!(
+            typed(&["cmd.exe", "/c", "npm.cmd", "run", "dev"]),
+            "npm run dev"
+        );
+        assert_eq!(typed(&["/usr/bin/sleep", "30"]), "sleep 30");
+        assert_eq!(typed(&["sh", "-c", "sleep 5"]), "sleep 5");
+        assert_eq!(typed(&["npm run dev"]), "npm run dev");
+        assert!(typed(&["x", &"a".repeat(100)]).ends_with('\u{2026}'));
     }
 
     #[test]
