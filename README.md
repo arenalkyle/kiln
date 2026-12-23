@@ -47,7 +47,7 @@ The app looks for `kiln-hook` and `kiln` beside its own binary.
 
 ## Contributing
 
-See [GLOSSARY.md](GLOSSARY.md), [docs/PLAN.md](docs/PLAN.md), [docs/PHASES.md](docs/PHASES.md) and [docs/adr/](docs/adr/). Current state: [STATUS.md](STATUS.md).
+See [GLOSSARY.md](GLOSSARY.md), [docs/PLAN.md](docs/PLAN.md), [docs/PHASES.md](docs/PHASES.md) and [docs/adr/](docs/adr/). Current state: [STATUS.md](STATUS.md). Progress artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG>.
 
 ## License
 
