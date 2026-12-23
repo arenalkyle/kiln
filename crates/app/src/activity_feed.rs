@@ -1,15 +1,18 @@
-//! The activity feed (19.2): a small card at the bottom right of a window with what the focused
-//! Session's agent last did, read from its event log (see [`kiln_core::activity`]). It is hidden
-//! while there is nothing to show, fades when nothing new happens, and a click grows the older
-//! steps out of it. The Session's unseen warnings are pinned above the steps (22.2); while there
-//! is one it neither hides nor fades.
+//! The activity log (19.2, 28.1): a small card at the bottom right of a window with what the
+//! focused Session's agent last did, read from its event log (see [`kiln_core::activity`]). It is
+//! opened from the status bar and goes away by itself. The Session's unseen warnings are the
+//! exception (22.2): they come up by themselves, without the steps, and stay until "Seen"; with
+//! the log open they are pinned above the steps.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, IntoElement, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    Context, Entity, FocusHandle, IntoElement, Render, ScrollHandle, SharedString, Window, div,
+    prelude::*, px,
+};
 use gpui_component::button::Button;
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable};
@@ -18,20 +21,20 @@ use kiln_core::session::SessionState;
 use kiln_core::warnings::Warning;
 use kiln_core::windows::WindowId;
 
-use crate::motion::{expand, settle};
+use crate::cards_panel::ClosePanel;
+use crate::motion::{expand, grow};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::paint_probe;
 use crate::warnings_model;
+use kiln_core::terminal::TerminalId;
 
 /// How often the focused Session's log is looked at (inside the Doherty threshold).
 const EVERY: Duration = Duration::from_millis(300);
-/// With nothing new for this long the feed fades.
+/// This long after the last step, or after the pointer was last over it, the log goes.
 const IDLE_AFTER: Duration = Duration::from_secs(8);
-const IDLE_OPACITY: f32 = 0.35;
-/// Steps shown closed, and in all when open.
-const CLOSED: usize = 3;
-const OPEN: usize = 30;
+/// Steps the log shows.
+const STEPS: usize = 30;
 const WIDTH: f32 = 300.0;
 
 /// What to read: a Session, its log and its folder.
@@ -68,10 +71,15 @@ pub struct ActivityFeed {
     session: String,
     /// The latest steps, oldest first.
     entries: Vec<ActivityEntry>,
-    changed_at: Instant,
-    idle: bool,
+    /// The last new step, or when the pointer was last over the log.
+    active_at: Instant,
     hovered: bool,
     open: bool,
+    /// The terminal the log was opened on: with another one focused it closes.
+    opened_on: Option<TerminalId>,
+    focus: FocusHandle,
+    prior: Option<FocusHandle>,
+    scroll: ScrollHandle,
     /// The unseen warnings last drawn, by ID.
     warned: Vec<String>,
 }
@@ -79,6 +87,9 @@ pub struct ActivityFeed {
 impl ActivityFeed {
     pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
         cx.observe(&area, |this, _, cx| {
+            if this.open && this.area.read(cx).active_terminal(this.window) != this.opened_on {
+                this.close(cx);
+            }
             let session = this.source(cx).map(|s| s.session).unwrap_or_default();
             let warned: Vec<String> = this
                 .area
@@ -110,7 +121,7 @@ impl ActivityFeed {
                         let ctx = PathCtx::new(&source.cwd, &source.cwd);
                         let tracker = cache.refreshed(&source.session, &source.log, &ctx).ok()?;
                         let all = tracker.entries();
-                        let latest = all[all.len().saturating_sub(OPEN)..].to_vec();
+                        let latest = all[all.len().saturating_sub(STEPS)..].to_vec();
                         Some((source.session, latest))
                     })
                     .await;
@@ -127,12 +138,57 @@ impl ActivityFeed {
             cache: Arc::default(),
             session: String::new(),
             entries: Vec::new(),
-            changed_at: Instant::now(),
-            idle: false,
+            active_at: cx.background_executor().now(),
             hovered: false,
             open: false,
+            opened_on: None,
+            focus: cx.focus_handle(),
+            prior: None,
+            scroll: ScrollHandle::new(),
             warned: Vec::new(),
         }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// The focused Session has a step, so there is a log to open.
+    pub fn has_steps(&self, cx: &gpui::App) -> bool {
+        !self.entries.is_empty() && self.source(cx).is_some_and(|s| s.session == self.session)
+    }
+
+    /// A press of the Activity button: opens the log, or closes it.
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return self.dismiss(window, cx);
+        }
+        if !self.has_steps(cx) {
+            return;
+        }
+        self.open = true;
+        self.opened_on = self.area.read(cx).active_terminal(self.window);
+        self.active_at = cx.background_executor().now();
+        self.prior = window.focused(cx);
+        window.focus(&self.focus, cx);
+        self.scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Closes on Esc or a second press: the keyboard goes back where it was.
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(prior) = self.prior.take() {
+            window.focus(&prior, cx);
+        }
+        self.close(cx);
+    }
+
+    /// Closes without a window at hand; the next draw gives the keyboard back if it is here.
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        // A card that goes away never hears the pointer leave.
+        self.hovered = false;
+        cx.notify();
     }
 
     /// The pinned warnings of the focused Session as (ID, words), and how many more are unseen.
@@ -166,8 +222,8 @@ impl ActivityFeed {
 
     fn apply(&mut self, read: Option<(String, Vec<ActivityEntry>)>, cx: &mut Context<Self>) {
         let (session, entries) = read.unwrap_or_default();
-        let changed = session != self.session || entries != self.entries;
-        if changed {
+        let now = cx.background_executor().now();
+        if session != self.session || entries != self.entries {
             if session != self.session {
                 self.open = false;
                 // Only the Sessions of open terminals are worth keeping.
@@ -188,18 +244,25 @@ impl ActivityFeed {
             }
             self.session = session;
             self.entries = entries;
-            self.changed_at = Instant::now();
-        }
-        let idle = self.changed_at.elapsed() >= IDLE_AFTER;
-        if changed || idle != self.idle {
-            self.idle = idle;
+            self.active_at = now;
+            self.scroll.scroll_to_bottom();
             cx.notify();
+        }
+        if self.open && !self.hovered && now.duration_since(self.active_at) >= IDLE_AFTER {
+            self.close(cx);
         }
     }
 }
 
 impl Render for ActivityFeed {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Closed by time or by another terminal, with the keyboard still here.
+        if !self.open
+            && let Some(prior) = self.prior.take()
+            && self.focus.is_focused(window)
+        {
+            window.focus(&prior, cx);
+        }
         let current = self.source(cx).map(|s| s.session);
         let (pinned, more) = self.pinned(cx);
         // The steps read may still be those of the Session focused before.
@@ -208,16 +271,8 @@ impl Render for ActivityFeed {
         } else {
             &[]
         };
-        if entries.is_empty() && pinned.is_empty() {
-            return div().into_any_element();
-        }
-        let quiet = self.idle && !self.hovered && !self.open && pinned.is_empty();
-        let opacity = settle(
-            "activity-fade",
-            if quiet { IDLE_OPACITY } else { 1.0 },
-            window,
-            cx,
-        );
+        let warned = !pinned.is_empty();
+        let show = warned || (self.open && !entries.is_empty());
         let theme = cx.theme().clone();
         let warnings: &[Warning] = current
             .as_ref()
@@ -247,7 +302,15 @@ impl Render for ActivityFeed {
                         .child(SharedString::from(line(e))),
                 )
         };
-        let rows: Vec<_> = entries.iter().map(row).collect();
+        let steps = div()
+            .id("activity-steps")
+            .w_full()
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .flex()
+            .flex_col()
+            .children(entries.iter().map(row));
         let terminal = self.area.read(cx).active_terminal(self.window);
         let pins: Vec<_> = pinned
             .into_iter()
@@ -297,17 +360,12 @@ impl Render for ActivityFeed {
                     )
             })
             .collect();
-        let mut older_rows = rows;
-        let latest = older_rows.split_off(older_rows.len().saturating_sub(CLOSED));
-        let older = div()
-            .id("activity-older")
-            .w_full()
-            .max_h(px(260.0))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .children(older_rows);
-        let older = expand("activity-expand", self.open, older, window, cx);
+        // With warnings up the card stays, so the steps grow inside it; alone they are the card.
+        let steps = if warned {
+            expand("activity-expand", self.open, steps, window, cx).into_any_element()
+        } else {
+            steps.into_any_element()
+        };
         let card = div()
             .id("activity-feed")
             .relative()
@@ -321,18 +379,17 @@ impl Render for ActivityFeed {
             .border_color(theme.border)
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
-            .opacity(opacity)
             .occlude()
-            .cursor_pointer()
+            .when(self.open, |d| {
+                d.key_context("KilnPanel")
+                    .track_focus(&self.focus)
+                    .on_action(
+                        cx.listener(|this, _: &ClosePanel, window, cx| this.dismiss(window, cx)),
+                    )
+            })
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.hovered = *hovered;
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open = !this.open;
-                this.changed_at = Instant::now();
-                this.idle = false;
-                cx.notify();
+                this.active_at = cx.background_executor().now();
             }))
             .children(pins)
             .children((more > 0).then(|| {
@@ -341,14 +398,15 @@ impl Render for ActivityFeed {
                     .text_color(theme.warning)
                     .child(format!("+{more}"))
             }))
-            .child(older)
-            .children(latest)
+            .child(steps)
             .child(paint_probe("activity-feed"));
+        // Called on every draw, so that the log also leaves behind its mask.
+        let card = grow("activity-grow", show, true, card, window, cx);
         div()
             .absolute()
             .right(space::MD)
             .bottom(space::SM)
-            .child(card)
+            .children(card)
             .into_any_element()
     }
 }

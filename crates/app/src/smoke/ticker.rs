@@ -109,6 +109,14 @@ pub(super) async fn ticker_step(
         !items(cx).iter().any(|i| i.kind == TickerKind::NeedsYou)
     })
     .await;
+    // The log is closed until asked for.
+    let feed = window.read_with(cx, |w, _| w.feed().clone());
+    wait_for(cx, "a step to open the activity log on", |cx| {
+        feed.read_with(cx, |f, cx| f.has_steps(cx))
+    })
+    .await;
+    cx.update(|w, app| feed.update(app, |f, fcx| f.toggle(w, fcx)))
+        .unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the activity feed to paint", |_| {
         has_painted("activity-feed")
     })

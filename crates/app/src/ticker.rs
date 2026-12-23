@@ -19,12 +19,13 @@ use gpui::{
     deferred, div, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::{ActiveTheme, IconNamed, Sizable as _};
+use gpui_component::{ActiveTheme, Icon, IconNamed, Selectable as _, Sizable as _};
 use kiln_core::session::Binding;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
+use crate::activity_feed::ActivityFeed;
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
@@ -57,6 +58,8 @@ const BOX_HEIGHT: f32 = 22.0;
 const CHIPS_KEEP: f32 = 200.0;
 /// The check button goes after the usage figures and before the Ticket buttons.
 const CHECKS_PRIORITY: u8 = 150;
+/// The Activity button drops just before the check button.
+const ACTIVITY_PRIORITY: u8 = CHECKS_PRIORITY - 1;
 /// Its scope goes first, then the changed count: both before the reset times.
 const SCOPE_PRIORITY: u8 = RESET_PRIORITY - 2;
 const CHANGED_PRIORITY: u8 = RESET_PRIORITY - 1;
@@ -120,6 +123,8 @@ pub struct Ticker {
     /// The part of the bar that last opened the usage table: it hangs from there.
     opener: &'static str,
     checks: Entity<ChecksPanel>,
+    /// The activity log of this window, which the Activity button opens.
+    feed: Entity<ActivityFeed>,
     run_ends: RunEnds,
 }
 
@@ -130,6 +135,8 @@ const MODELS: &str = "usage-models";
 const USAGE: &str = "usage";
 /// The check button, which opens its log.
 const CHECKS: &str = "checks";
+/// The Activity button.
+const ACTIVITY: &str = "activity";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
@@ -164,6 +171,7 @@ impl Ticker {
         area: Entity<TerminalArea>,
         window: WindowId,
         cards_panel: Entity<CardsPanel>,
+        feed: Entity<ActivityFeed>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&area, |_, _, cx| cx.notify()).detach();
@@ -195,7 +203,9 @@ impl Ticker {
         });
         let checks = cx.new(|cx| ChecksPanel::new(area.clone(), window, on_button, cx));
         cx.observe(&checks, |_, _, cx| cx.notify()).detach();
+        cx.observe(&feed, |_, _, cx| cx.notify()).detach();
         Self {
+            feed,
             checks,
             run_ends: RunEnds::default(),
             usage,
@@ -690,6 +700,11 @@ impl Ticker {
                                 p.dismiss(window, pcx);
                             }
                         });
+                        this.feed.update(cx, |f, fcx| {
+                            if f.is_open() {
+                                f.dismiss(window, fcx);
+                            }
+                        });
                         if !this.usage.read(cx).is_open() {
                             this.opener = key;
                         }
@@ -758,6 +773,11 @@ impl Ticker {
                         p.dismiss(window, pcx);
                     }
                 });
+                this.feed.update(cx, |f, fcx| {
+                    if f.is_open() {
+                        f.dismiss(window, fcx);
+                    }
+                });
                 let session = session.clone();
                 this.checks
                     .update(cx, |p, pcx| p.toggle(session, window, pcx));
@@ -766,6 +786,39 @@ impl Ticker {
             .child(label.text(scope, changed))
             .child(measure(&self.bounds, CHECKS.into()))
             .children(pulse("checks-pulse", pulses, theme.primary))
+            .into_any_element()
+    }
+}
+
+impl Ticker {
+    /// Opens the activity log, and closes it again.
+    fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new(ACTIVITY)
+            .ghost()
+            .small()
+            .w(HIT_TARGET)
+            .h(HIT_TARGET)
+            .icon(Icon::empty().path("icons/history.svg"))
+            .selected(self.feed.read(cx).is_open())
+            .tooltip("Activity")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.usage.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.checks.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.feed.update(cx, |f, fcx| f.toggle(window, fcx));
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .child(measure(&self.bounds, ACTIVITY.into()))
             .into_any_element()
     }
 }
@@ -808,6 +861,8 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
+        let activity =
+            focused.as_ref().is_some_and(|f| f.claude) && self.feed.read(cx).has_steps(cx);
         let has_terminal = {
             let area = self.area.read(cx);
             area.windows()
@@ -895,6 +950,7 @@ impl Render for Ticker {
                 let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
                 (RESET_PRIORITY, width + space::XS.as_f32())
             }))
+            .chain(activity.then(|| (ACTIVITY_PRIORITY, HIT_TARGET.as_f32() + gap)))
             .chain(check.iter().flat_map(|(label, _)| {
                 let part = |p: &Option<String>| p.as_ref().map_or(0.0, |t| text_width(t));
                 let stale = label
@@ -922,7 +978,8 @@ impl Render for Ticker {
         let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
-        let (reset_shown, check_shown) = shown.split_at(segments.len());
+        let (reset_shown, shown) = shown.split_at(segments.len());
+        let (activity_shown, check_shown) = shown.split_at(usize::from(activity));
 
         let cluster = || {
             div()
@@ -946,6 +1003,10 @@ impl Render for Ticker {
         self.bounds.borrow_mut().remove(CHECKS);
         if let (Some((label, session)), [true, scope, changed]) = (check, check_shown) {
             left.push(self.render_checks(&label, session, *scope, *changed, cx));
+        }
+        self.bounds.borrow_mut().remove(ACTIVITY);
+        if activity_shown == [true] {
+            left.push(self.render_activity(cx));
         }
         let right: Vec<(&Segment, bool)> = segments
             .iter()

@@ -129,6 +129,8 @@ fn two_sessions_on_one_file_name_each_other() {
     h.settle();
     assert!(says(&pinned(&h), "Session 2 also changed a.rs"));
     assert!(says(&pinned(&h), "Ran `git reset --hard`"));
+    // Warnings come up by themselves, without the log being opened.
+    assert!(!feed.read_with(&h.cx, |f, _| f.is_open()));
 
     h.cx.update(|cx| {
         h.view.update(cx, |v, cx| v.toggle_diff_panel(cx));
