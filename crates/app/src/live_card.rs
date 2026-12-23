@@ -271,21 +271,29 @@ impl LivePanel {
     /// The Session whose card is open.
     pub fn opened(&self, cx: &App) -> Option<String> {
         let listed = self.area.read(cx).session_card_records();
+        self.opened_among(listed.iter().map(|r| r.id.as_str()))
+    }
+
+    fn opened_among<'a>(
+        &self,
+        mut listed: impl Iterator<Item = &'a str> + Clone,
+    ) -> Option<String> {
+        let first = listed.clone().next();
         self.open
-            .as_ref()
-            .filter(|id| listed.iter().any(|r| r.id == **id))
-            .cloned()
-            .or_else(|| listed.first().map(|r| r.id.clone()))
+            .as_deref()
+            .filter(|open| listed.any(|id| id == *open))
+            .or(first)
+            .map(str::to_owned)
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.cache.is_none() {
             return;
         }
-        let open = self.opened(cx);
         let area = self.area.read(cx);
         let Some(ws) = area.workspace() else { return };
         let records = area.session_card_records();
+        let open = self.opened_among(records.iter().map(|r| r.id.as_str()));
         let ended: Vec<SessionRecord> = records
             .iter()
             .filter(|r| r.state == SessionState::Ended && !self.ended.contains_key(&r.id))
@@ -301,7 +309,8 @@ impl LivePanel {
                     .is_some_and(|c| c.is_due(&r.id, over, Instant::now()))
             })
             .map(|r| {
-                let touched = area.digests().get(&r.id).map(|d| d.touched.clone());
+                let digest = area.digests().get(&r.id).or_else(|| self.ended.get(&r.id));
+                let touched = digest.map(|d| d.touched.clone());
                 ((*r).clone(), touched.unwrap_or_default())
             });
         if ended.is_empty() && files.is_none() {
@@ -734,7 +743,10 @@ impl Render for LivePanel {
         let hold = self.focus.values().any(|f| f.contains_focused(window, cx));
         self.shown = held_order(&self.shown, fresh, hold);
         cards.sort_by_key(|c| self.shown.iter().position(|id| *id == c.card.session));
-        let open = self.opened(cx);
+        let open = self.opened_among(self.shown.iter().map(String::as_str));
+        if self.open.is_none() {
+            self.open.clone_from(&open);
+        }
         let rows: Vec<AnyElement> = cards
             .iter()
             .filter_map(|c| {

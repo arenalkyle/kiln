@@ -3,8 +3,10 @@
 use std::process::Command;
 
 use gpui_component::{Theme, ThemeMode};
+use kiln_core::cards::CardStore;
 use kiln_core::events::append_line;
 use kiln_core::live::CardState;
+use kiln_core::result::result_card;
 use kiln_core::settings::Settings;
 use kiln_core::terminal::AgentPhase;
 use kiln_core::time::OffsetDateTime;
@@ -13,6 +15,8 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_greeting};
+use crate::cards_model::{CardFilter, PanelTarget};
+use crate::cards_panel::CardCmd;
 use crate::session_bar::{Launch, SESSION_CARD};
 
 fn now() -> String {
@@ -174,6 +178,42 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         card(h).is_some_and(|c| c.live.finished.is_some() && c.state == CardState::Idle)
     });
     shots(&mut h, "live-card-finished");
+
+    let card = area.read_with(&h.cx, |a, _| {
+        let record = a.sessions().iter().find(|r| r.id == session);
+        result_card(record.expect("the record"), None, "1 file changed")
+    });
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    h.wait_for("the result card", |h| {
+        area.read_with(&h.cx, |a, _| a.cards().len() == 1)
+    });
+    h.cx.update(|cx| {
+        panel.update(cx, |p, pcx| p.set_filter(CardFilter::All, pcx));
+    });
+    h.settle();
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card(&card.id, window, pcx));
+    });
+    h.settle();
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| {
+            p.on_card(CardCmd::ShowSession(session.clone()), window, pcx);
+        });
+    });
+    h.settle();
+    assert!(panel.read_with(&h.cx, |p, cx| p.showing(PanelTarget::Sessions, cx)));
+    h.press("escape");
+    assert!(
+        !panel.read_with(&h.cx, |p, cx| p.is_open(cx)),
+        "Esc closes it"
+    );
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| {
+            p.toggle_session(session.clone(), SESSION_CARD, None, window, pcx);
+        });
+    });
 
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| {

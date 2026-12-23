@@ -80,7 +80,8 @@ enum Place {
 
 impl Place {
     /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
-    /// actions, so they outlast the usage figures.
+    /// actions, so they outlast the usage figures. "Session" does not: the Session bar has the
+    /// same button, so it drops before the models.
     fn priority(self) -> u8 {
         match self {
             Self::Doc => 210,

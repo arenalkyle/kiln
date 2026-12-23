@@ -889,6 +889,13 @@ impl CardsPanel {
         self.pressed_at
     }
 
+    /// Puts the keyboard on a card (tests).
+    #[cfg(test)]
+    pub fn focus_card(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.card_focus.get(id).expect("a drawn card").clone();
+        window.focus(&focus, cx);
+    }
+
     /// The Sessions view (tests).
     #[cfg(test)]
     pub fn live(&self) -> &Entity<LivePanel> {
@@ -934,13 +941,26 @@ impl CardsPanel {
     pub fn views(&self, cx: &App) -> Vec<CardView> {
         let a = self.area.read(cx);
         let now = OffsetDateTime::now_utc();
+        let listed = self.listed(cx);
         visible(a.cards(), &self.state, a.detail_ticket())
             .iter()
-            .map(|c| self.view_of(c, now, cx))
+            .map(|c| self.view_of(c, now, &listed, cx))
             .collect()
     }
 
-    fn view_of(&self, c: &Card, now: OffsetDateTime, cx: &App) -> CardView {
+    /// The Sessions with a live card.
+    fn listed(&self, cx: &App) -> HashSet<String> {
+        let records = self.area.read(cx).session_card_records();
+        records.into_iter().map(|r| r.id.clone()).collect()
+    }
+
+    fn view_of(
+        &self,
+        c: &Card,
+        now: OffsetDateTime,
+        listed: &HashSet<String>,
+        cx: &App,
+    ) -> CardView {
         let a = self.area.read(cx);
         let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
         v.delivery = a.delivery_view(&c.id);
@@ -949,10 +969,9 @@ impl CardsPanel {
             .as_ref()
             .and_then(|s| a.session_terminal(s.as_str()));
         v.show_session = v.facts.is_some()
-            && c.session.as_ref().is_some_and(|s| {
-                let listed = a.session_card_records();
-                listed.iter().any(|r| r.id == s.as_str())
-            });
+            && c.session
+                .as_ref()
+                .is_some_and(|s| listed.contains(s.as_str()));
         v.unfolded = self.state.unfolded.contains(&c.id);
         v.chosen = self.state.chosen.get(&c.id).cloned();
         v.noted = self
@@ -1199,11 +1218,11 @@ impl CardsPanel {
         .detach();
     }
 
-    fn on_card(&mut self, cmd: CardCmd, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn on_card(&mut self, cmd: CardCmd, window: &mut Window, cx: &mut Context<Self>) {
         let escape = matches!(cmd, CardCmd::Escape(_));
         // What answers a card leaves the keyboard on it; a card put away takes it with it.
         let focus = match &cmd {
-            CardCmd::Later(_) => Some(self.focus.clone()),
+            CardCmd::Later(_) | CardCmd::ShowSession(_) => Some(self.focus.clone()),
             _ => self
                 .answer_of(&cmd, cx)
                 .and_then(|(id, ..)| self.card_focus.get(&id).cloned()),
@@ -1221,7 +1240,7 @@ impl CardsPanel {
     }
 
     /// One tab per view with something in it, and always the one shown.
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(&self, sessions: bool, cx: &mut Context<Self>) -> AnyElement {
         let (needs, cards, tickets) = {
             let a = self.area.read(cx);
             (
@@ -1230,7 +1249,6 @@ impl CardsPanel {
                 !a.tickets_awaiting().is_empty(),
             )
         };
-        let sessions = !self.area.read(cx).session_card_records().is_empty();
         let tabs = [
             ("Sessions", PanelTarget::Sessions, sessions),
             ("Needs you", PanelTarget::NeedsYou, needs),
@@ -1363,7 +1381,12 @@ impl CardsPanel {
     }
 
     /// The Cards view: filters, the "show resolved" and "this ticket only" switches, the cards.
-    fn render_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_cards(
+        &mut self,
+        listed: &HashSet<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (cards, open_ticket) = {
             let a = self.area.read(cx);
@@ -1495,7 +1518,7 @@ impl CardsPanel {
         for (rank, c) in (0_u32..).zip(&drawn) {
             self.read_script(c, cx);
             let note = self.note_for(c, window, cx);
-            let view = self.view_of(c, now, cx);
+            let view = self.view_of(c, now, listed, cx);
             let focus = self
                 .card_focus
                 .get(&c.id)
@@ -1575,9 +1598,10 @@ pub(crate) fn scrolling(children: Vec<AnyElement>) -> impl IntoElement {
 impl Render for CardsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let tabs = self.render_tabs(cx);
+        let listed = self.listed(cx);
+        let tabs = self.render_tabs(!listed.is_empty(), cx);
         let body = match self.view {
-            PanelTarget::Cards(_) => self.render_cards(window, cx),
+            PanelTarget::Cards(_) => self.render_cards(&listed, window, cx),
             PanelTarget::NeedsYou => {
                 let mut rows = self.render_needs(cx);
                 if rows.is_empty() {

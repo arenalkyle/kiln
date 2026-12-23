@@ -394,6 +394,8 @@ pub struct TerminalArea {
     dirs: Dirs,
     /// Open Workspace and Settings, for starting Sessions.
     context: Option<(Workspace, Settings)>,
+    /// [`workspace_key_of`] the context's Workspace: it reads the disk, which render must not.
+    workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
     numbers: Numbers,
     /// Sessions being started, for the bar's busy sign.
@@ -702,6 +704,7 @@ impl TerminalArea {
             browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
+            workspace_key: workspace_key_of(&ws),
             context: Some((ws, settings)),
             numbers: Numbers::default(),
             starting: 0,
@@ -1060,12 +1063,12 @@ impl TerminalArea {
 
     /// The Sessions with a live card, in the order the cards are listed.
     pub fn session_card_records(&self) -> Vec<&SessionRecord> {
-        let Some((ws, _)) = &self.context else {
+        if self.context.is_none() {
             return Vec::new();
-        };
+        }
         crate::live_card::listed(
             &self.sessions,
-            &workspace_key_of(ws),
+            &self.workspace_key,
             std::process::id(),
             OffsetDateTime::now_utc(),
             |id| self.session_terminal(id).map(|(n, _)| n),
@@ -1082,12 +1085,12 @@ impl TerminalArea {
 
     /// One chip per running Session of this process (see [`chips::build`]).
     pub fn chips(&self) -> Vec<Chip> {
-        let Some((ws, _)) = &self.context else {
+        if self.context.is_none() {
             return Vec::new();
-        };
+        }
         let mut chips = chips::build(
             &self.sessions,
-            &workspace_key_of(ws),
+            &self.workspace_key,
             std::process::id(),
             &self.windows,
             &self.titles,
@@ -1679,6 +1682,7 @@ impl TerminalArea {
     }
 
     pub fn set_context(&mut self, ws: Workspace, settings: Settings) {
+        self.workspace_key = workspace_key_of(&ws);
         self.context = Some((ws, settings));
     }
 
