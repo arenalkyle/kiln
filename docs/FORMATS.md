@@ -551,7 +551,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ## Statusline snapshots
 
-`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
+`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}`, `rate_limits.spend_limit.{used_usd,limit_usd,period}`, `cost.{total_cost_usd,total_lines_added,total_lines_removed}`, `model.display_name`, `context_window.used_percentage` and `prompt_cache.{expires_at,ttl,warm,caching_observed}`; any of them may be missing. The per-Session ones are keyed by the line's `session` and are not copied to `usage.json`. Files older than 7 days are deleted.
 
 Hook handlers on Windows use exec form (`command` is the bare path, `args` is `[]`; Claude Code 2.1.139 or newer), so no shell reads the path; on macOS and Linux `command` is the quoted path, run by `sh`. `statusLine` has no `args` field, so it is a shell string: unquoted when the path needs none, else `'<path>' statusline` for Git Bash and `sh`, or `& '<path>' statusline` when Windows has no Git Bash (PowerShell).
 

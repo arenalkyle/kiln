@@ -34,4 +34,6 @@ Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take
 
 Checked in 9B.2. GPUI 0.3.0 has no element blur, so icons crossfade with opacity and scale. Not met: rubber band on virtualised lists (ticket list, diff rows) and terminal scrollback.
 
-Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown whenever there is scrollback (a press on the track pages). A full-screen program (alternate screen) keeps its own history, so it gets the wheel and no scrollbar.
+Terminals keep a 12 px gutter at the right edge for a draggable scrollbar, shown whenever there is scrollback (a press on the track pages). A full-screen program (alternate screen) keeps its own history: when it reads the mouse the gutter holds a relative thumb, which rests in the middle, turns a drag into wheel notches and springs back. Claude Code is started with its classic renderer by default, so it has real scrollback.
+
+The status bar is the one bar of a window: the focused terminal's place at the left, attention chips, usage at the right. Meters are green, amber from 75% and red from 90%. In a narrow window the least important parts drop (`app/src/status_bar_model.rs`); the chips scroll.

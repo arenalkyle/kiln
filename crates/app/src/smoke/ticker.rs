@@ -50,8 +50,8 @@ pub(super) async fn ticker_step(
             .is_some_and(|i| i.kind == TickerKind::NeedsYou)
     })
     .await;
-    wait_for(cx, "the Ticker's usage item", |cx| {
-        items(cx).iter().any(|i| i.kind == TickerKind::Usage)
+    wait_for(cx, "the usage totals", |cx| {
+        area.read_with(cx, |a, _| a.usage().total.week.total() > 0)
     })
     .await;
     let got = items(cx);
@@ -59,11 +59,20 @@ pub(super) async fn ticker_step(
     let want = [
         (TickerKind::NeedsYou, "Needs you \u{b7} Scratch"),
         (TickerKind::Decisions, "1 decision"),
-        // 100 + 20 + 1000 for msg_1 once, 50 + 30 for msg_2.
-        (TickerKind::Usage, "today 1.2k \u{b7} 7d 1.2k"),
     ];
     if texts != want {
         fail(&format!("unexpected Ticker items: {texts:?}"));
+    }
+    // 100 + 20 + 1000 for msg_1 once, 50 + 30 for msg_2.
+    let usage: Vec<String> = area.read_with(cx, |a, _| {
+        let now = kiln_core::time::OffsetDateTime::now_utc();
+        crate::status_bar_model::segments(a.usage(), None, now)
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
+    });
+    if usage != ["1.2k tokens today", "7d 1.2k tokens"] {
+        fail(&format!("unexpected usage section: {usage:?}"));
     }
     if got[0].dot != Some(Dot::Waiting) {
         fail("the needs-you item has no waiting dot");

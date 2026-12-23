@@ -36,7 +36,8 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 
 ## Cards, diffs, review
 
-- The strip along the bottom of the window has a chip for what needs you, open decisions and info cards, Tickets awaiting you, and usage; it is absent while there is nothing to show. Click a chip and its panel unfolds above it; **Session N** on a card goes to that terminal. A chip pulses when something new arrives; nothing opens by itself.
+- The status bar along the bottom of the window has a chip for what needs you, open decisions and info cards, and Tickets awaiting you. Click a chip and its panel unfolds from it.
+- On the right it shows usage: the 5-hour, 7-day and spend limits with a meter and the time until reset (amber from 75%, red from 90%), today's estimated cost and tokens, and for the focused Claude Session its model, context used, cost, lines added and removed, and the time left on its prompt cache. Only what Claude Code reports is shown. In a narrow window the least important parts drop.
 - **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.

@@ -970,6 +970,11 @@ impl TerminalArea {
             .is_some_and(|(_, s)| s.tickets_enabled)
     }
 
+    /// Usage totals, limits and each Session's statusline reading, as of the last poll.
+    pub fn usage(&self) -> &UsageReport {
+        &self.usage
+    }
+
     /// The status bar's chips now (see [`ticker_model::build`]).
     pub fn ticker_items(&self) -> Vec<TickerItem> {
         self.with_ticker_input(ticker_model::build)
@@ -997,7 +1002,6 @@ impl TerminalArea {
             chips: &chips,
             attention: &self.attention,
             cards: &self.cards,
-            usage: &self.usage,
             tickets: self.tickets_enabled(),
         })
     }
