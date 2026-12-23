@@ -46,6 +46,20 @@ pub const TERMINAL_FONT_SIZE_MAX: u32 = 28;
 pub const TERMINAL_FONT_SIZE_RANGE: std::ops::RangeInclusive<u32> =
     TERMINAL_FONT_SIZE_MIN..=TERMINAL_FONT_SIZE_MAX;
 
+/// A hand-edited size never stops the settings from loading: numbers are rounded and clamped,
+/// anything else gives the default.
+fn font_size_in_range<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<u32, D::Error> {
+    let size = match toml::Value::deserialize(d)? {
+        toml::Value::Integer(n) => n,
+        toml::Value::Float(f) if f.is_finite() => f.round() as i64,
+        _ => return Ok(DEFAULT_TERMINAL_FONT_SIZE),
+    };
+    let (min, max) = (TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
+    Ok(size.clamp(min.into(), max.into()) as u32)
+}
+
 /// An External ticket prefix (e.g. `UX`) and the URL template for its tickets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalPrefix {
@@ -112,6 +126,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_comment_repos: Vec<PathBuf>,
     /// Text size of Kiln's terminals, in points; `TERMINAL_FONT_SIZE_MIN` to `_MAX`.
+    /// A value outside the range in the file is brought into it on load.
+    #[serde(deserialize_with = "font_size_in_range")]
     pub terminal_font_size: u32,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
@@ -271,6 +287,24 @@ mod tests {
         s.terminal_font_size = 18;
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap().terminal_font_size, 18);
+    }
+
+    #[test]
+    fn terminal_font_size_out_of_range_is_clamped_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        for (written, read) in [
+            ("-3", 9),
+            ("0", 9),
+            ("400", 28),
+            ("9999999999", 28),
+            ("17.6", 18),
+            ("\"big\"", DEFAULT_TERMINAL_FONT_SIZE),
+        ] {
+            fs::write(&path, format!("terminal_font_size = {written}\n")).unwrap();
+            let s = Settings::load(&path).unwrap();
+            assert_eq!(s.terminal_font_size, read, "{written}");
+        }
     }
 
     #[test]

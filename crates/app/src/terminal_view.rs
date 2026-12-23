@@ -78,6 +78,14 @@ pub fn font_size(cx: &App) -> f32 {
         .map_or(DEFAULT_TERMINAL_FONT_SIZE, |g| g.0)
         .clamp(TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX) as f32
 }
+/// Rows and columns that fit a view of `width` by `height` pixels.
+fn grid_size(width: f32, height: f32, cell_w: f32, cell_h: f32) -> GridSize {
+    GridSize {
+        cols: (((width - GUTTER) / cell_w) as usize).max(2),
+        lines: ((height / cell_h) as usize).max(1),
+    }
+}
+
 /// The strip right of the grid that holds the scrollbar; all of it takes clicks. Always kept
 /// free, so that the program's width does not change when scrollback appears.
 pub const GUTTER: f32 = 12.0;
@@ -997,10 +1005,14 @@ impl Render for TerminalView {
                             ((ts.ascent(id, fsize) + ts.descent(id, fsize).abs()).as_f32() * 1.1)
                                 .ceil()
                                 .max(size);
-                        let cols =
-                            (((bounds.size.width.as_f32() - GUTTER) / cell_w) as usize).max(2);
-                        let rows = ((bounds.size.height.as_f32() / cell_h) as usize).max(1);
-                        handle.resize(GridSize { cols, lines: rows });
+                        let grid = grid_size(
+                            bounds.size.width.as_f32(),
+                            bounds.size.height.as_f32(),
+                            cell_w,
+                            cell_h,
+                        );
+                        let GridSize { cols, lines: rows } = grid;
+                        handle.resize(grid);
                         metrics.set(Metrics {
                             origin: bounds.origin,
                             cell_w,
@@ -1253,4 +1265,22 @@ fn paint_snapshot(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GUTTER, grid_size};
+
+    #[test]
+    fn a_larger_cell_gives_fewer_rows_and_columns() {
+        let at = |w, h| {
+            let g = grid_size(800.0 + GUTTER, 600.0, w, h);
+            (g.cols, g.lines)
+        };
+        assert_eq!(at(8.0, 20.0), (100, 30));
+        assert_eq!(at(10.0, 25.0), (80, 24));
+        // A view too small for one cell still gets a usable grid.
+        let g = grid_size(0.0, 0.0, 10.0, 25.0);
+        assert_eq!((g.cols, g.lines), (2, 1));
+    }
 }

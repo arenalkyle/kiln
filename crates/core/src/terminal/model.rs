@@ -238,6 +238,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_new_size_keeps_the_scrollback_and_the_scroll_position() {
+        let size = |cols, lines| GridSize { cols, lines };
+        let mut m = TermModel::new(size(80, 24), 50_000);
+        for i in 0..200 {
+            m.feed(format!("line {i}\r\n").as_bytes());
+        }
+        m.scroll_lines(40);
+        let lines = m.history_size() + 24;
+        let top: usize = m.visible_top_line()[5..].trim().parse().unwrap();
+        // A larger text size, then a smaller one, each with its rows and columns.
+        for (cols, rows) in [(60, 18), (100, 32)] {
+            m.resize(size(cols, rows));
+            assert_eq!(m.size(), size(cols, rows));
+            assert_eq!(m.history_size() + rows, lines, "no line is lost");
+            assert!(m.display_offset() > 0, "still scrolled up");
+            let now: usize = m.visible_top_line()[5..].trim().parse().unwrap();
+            assert!(now.abs_diff(top) <= 8, "top line went from {top} to {now}");
+        }
+    }
+
+    #[test]
     fn scrollback_stays_put_while_streaming() {
         let mut m = TermModel::new(
             GridSize {

@@ -648,3 +648,9 @@ Do each on Windows and one other system.
 2. **Shells.** Paste a screenshot into PowerShell, `cmd` and a POSIX shell. Pass: one path, quoted when it needs to be, nothing run.
 3. **Typing meanwhile.** Paste a full-screen screenshot and type at once. Pass: what you typed follows the path.
 4. **Text beside a picture.** Copy cells in a spreadsheet and paste. Pass: the text. On Linux under X11 the picture may win: GPUI reads it first there.
+
+## 37.1 Terminal text size
+
+1. **All at once.** Open several terminals: split panes, a hidden tab, a detached window, and a running `claude`. Scroll one up into its scrollback. In Settings raise the size to 18 and save. Pass: every visible terminal changes at once (a hidden tab when shown), Claude redraws cleanly, the scrolled terminal stays near the same lines, and text outside terminals is unchanged.
+2. **Pointer.** At 9 and at 28, select text, click a file path and use the wheel. Pass: each lands on the cell under the pointer.
+3. **Hand edit.** With Kiln closed set `terminal_font_size = 200` in `settings.toml` and start it. Pass: no error, terminals and Settings show 28.
