@@ -20,8 +20,12 @@ env:
 jobs:
   lint:
     name: lint (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # Windows and Linux use self-hosted runners for pushes and the owner's own same-repo pull requests; other people's
+    # pull requests (forks!) stay on GitHub-hosted runners. The runners' job-started hook enforces the same rule.
+    runs-on: >-
+      ${{ (matrix.os != 'macos-latest' && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner)))
+      && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,7 +77,7 @@ jobs:
           ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
@@ -87,8 +91,12 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # Windows and Linux use self-hosted runners for pushes and the owner's own same-repo pull requests; other people's
+    # pull requests (forks!) stay on GitHub-hosted runners. The runners' job-started hook enforces the same rule.
+    runs-on: >-
+      ${{ (matrix.os != 'macos-latest' && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner)))
+      && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,7 +148,7 @@ jobs:
           ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:
@@ -178,8 +186,12 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
-    # Linux runs on the self-hosted WSL runner for pushes only; pull requests (forks!) stay on GitHub-hosted runners.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && github.event_name != 'pull_request') && 'kiln-linux' || matrix.os }}
+    # Windows and Linux use self-hosted runners for pushes and the owner's own same-repo pull requests; other people's
+    # pull requests (forks!) stay on GitHub-hosted runners. The runners' job-started hook enforces the same rule.
+    runs-on: >-
+      ${{ (matrix.os != 'macos-latest' && (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == github.repository_owner)))
+      && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -231,7 +243,7 @@ jobs:
           ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
           rustc --version
 
-      # Hosted runners start empty, so they restore a cache (saved from main only). The self-hosted runner keeps target/ between runs.
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
         with:

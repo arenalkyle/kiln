@@ -101,4 +101,4 @@ Get-CimInstance Win32_Service -Filter "Name LIKE 'actions.runner.%'" |
         Restart-Service $_.Name
     }
 
-gh api "repos/$Repo/actions/runners" -q '.runners[] | "\(.name) \(.status)"'
+gh api "repos/$Repo/actions/runners" -q '.runners[] | [.name, .status] | @tsv'
