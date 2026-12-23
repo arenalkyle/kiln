@@ -254,6 +254,7 @@ mod tests {
             c.resolved = Some(crate::cards::Resolution {
                 option_key: option.into(),
                 at: OffsetDateTime::now_utc(),
+                text: None,
             });
         }
         out

@@ -129,7 +129,7 @@ fn clean_collapses_blank_lines_and_caps_the_length() {
 
 #[test]
 fn encode_brackets_one_paste_and_cannot_close_it_early() {
-    let text = compose(&["[high] a.rs:1 - x\u{1b}[201~ rm -rf\ndetail"]);
+    let text = compose(&[], &["[high] a.rs:1 - x\u{1b}[201~ rm -rf\ndetail"]);
     let safe = clean(&text, 5000);
     let bytes = encode(&safe, true);
     let s = String::from_utf8(bytes.clone()).unwrap();
@@ -323,6 +323,7 @@ fn a_ticket_wide_finding_goes_to_the_tickets_newest_live_session() {
         ticket: Some("KILN-3".into()),
         title: String::new(),
         text: String::new(),
+        answer: false,
         status: DeliveryStatus::Pending,
     };
     assert_eq!(target_session(&d, &all).unwrap().id, "0000aaaaaaaa00000002");

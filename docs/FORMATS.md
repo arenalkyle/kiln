@@ -357,6 +357,7 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - Drift cards (`meta.type` `drift`) offer `rebind` (append `session_rebound` to the Session's log with the other ticket), `keep` (no log line; no further drift cards for that ticket in that Session) and `discovered` (create a Ticket whose title is the first line of the prompt, at most 80 characters, with `discovered_from` the bound Ticket when it is a Workspace Ticket, then `session_rebound` to it). `meta.source` is `prompt`, `branch` or `command`; `hint` is the prompt's first line, the branch or the command. The side effect runs first and the `card_resolved` line is written after it, so a crash in between leaves the card open.
 
 - Agent Decision cards (`meta` `{"type":"agent_decision"}`, raised by `kiln decide`, ADR-0014) add optional keys, still `"v":1`; lines without them read as before and older Kiln ignores them. `title` is the question, `body_md` is empty (agent text is plain text, never Markdown) and `session` and `ticket` are the Session's. The card may carry `answer` (string), `urgent` (bool) and `evidence` (`{"files":[{"path":"/abs/a.rs","line":7}],"diff":true,"image":"/abs/p.png"}`; absolute paths, never contents). An option may carry `gives`, `gets`, `effect` (strings) and `recommended` (bool). Option keys are `1` to `3`.
+- An agent Decision card is answered with one of its option keys, `other` (needs `text`) or `decline`. `card_resolved` then may carry `text` (the user's note or own answer, at most 1,000 characters). `{"type":"card_put_aside","id":"...","on":true}` (`false` takes it back) keeps a card open but marked for later; the last record wins. An older Kiln skips it.
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
 
@@ -437,13 +438,15 @@ Finding cards are Decision cards (`accept`, `dismiss`) with `meta.type` `review_
 
 ### Deliveries
 
-`<local app data>/deliveries.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log (bad lines, other versions and an unfinished last line are skipped; the first record of a kind for an ID wins). The ID is the finding card's ID, so a card is delivered at most once. The file is not pruned.
+`<local app data>/deliveries.jsonl`, append-only JSON lines (`"v":1`, `"ts"`, `"type"`), same reading rules as the card log (bad lines, other versions and an unfinished last line are skipped; the first record of a kind for an ID wins). The ID is the finding or Decision card's ID, so a card is delivered at most once. The file is not pruned.
 
 ```json
 {"v":1,"ts":"2026-12-21T10:00:00.000Z","type":"queued","id":"<card id>","workspace":"/canonical/workspace","session":"<id>|null","ticket":"kiln-3|null","title":"[high] ...","text":"[high] src/a.rs:7 - Title\ndetail\nSuggestion: ..."}
 {"v":1,"ts":"...","type":"delivered","id":"<card id>","terminal":3}
 {"v":1,"ts":"...","type":"cancelled","id":"<card id>"}
 ```
+
+Answering an agent Decision card queues the same way, with `"kind":"answer"` added and `text` one of `Answer to your question "<question>": <label>. <effect> Note: <note>`, `...: none of the options: <text>` or `...: declined; do not do any of the options` (cleaned like finding text). A different answer to a card whose answer is already queued is refused. In one paste the answers come first, then the findings under their own heading.
 
 Accepting a finding card (`cards resolve <card> accept`, or Accept in the popover) writes `queued` first and then resolves the card; queuing a card twice is a no-op. `text` is the finding made safe for a terminal: escape sequences (CSI, OSC and other strings, two-character escapes), control characters, invisible and bidi characters removed (tab becomes a space), blank-line runs collapsed, each of title, detail and suggestion and the whole finding capped (1,500 characters). Dismissing queues nothing.
 

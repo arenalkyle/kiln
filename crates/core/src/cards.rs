@@ -45,6 +45,13 @@ impl CardKind {
 /// `meta.type` of a card an agent raised with `kiln decide` (ADR-0014).
 pub const DECISION_META: &str = "agent_decision";
 
+/// Answer keys every agent Decision card takes besides its own options.
+pub const OTHER: &str = "other";
+pub const DECLINE: &str = "decline";
+
+/// Longest note or own answer of a resolution, in characters.
+pub const ANSWER_TEXT_CHARS: usize = 1000;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardOption {
     pub key: String,
@@ -145,6 +152,8 @@ impl Evidence {
 pub struct Resolution {
     pub option_key: String,
     pub at: OffsetDateTime,
+    /// The user's note, or their own answer with [`OTHER`].
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +176,8 @@ pub struct Card {
     pub meta: Value,
     pub created: OffsetDateTime,
     pub resolved: Option<Resolution>,
+    /// The user said "later": still open. Kept by its own record, not by `card_created`.
+    pub put_aside: bool,
 }
 
 impl Card {
@@ -187,6 +198,7 @@ impl Card {
             meta: Value::Null,
             created: OffsetDateTime::now_utc(),
             resolved: None,
+            put_aside: false,
         }
     }
 
@@ -263,6 +275,7 @@ impl Card {
             meta: v.get("meta").cloned().unwrap_or(Value::Null),
             created: parse_ts(v.get("created")?.as_str()?)?,
             resolved: None,
+            put_aside: false,
         })
     }
 }
@@ -340,8 +353,38 @@ impl CardStore {
     }
 
     pub fn append_resolved(&self, id: &str, option_key: &str, at: OffsetDateTime) -> Result<()> {
-        let line = Self::line("card_resolved", at, json!({"id": id, "option": option_key}));
-        append_line(&self.path, &line)
+        self.append_answered(id, option_key, None, at)
+    }
+
+    /// [`Self::append_resolved`] with the user's text.
+    pub fn append_answered(
+        &self,
+        id: &str,
+        option_key: &str,
+        text: Option<&str>,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let mut fields = json!({"id": id, "option": option_key});
+        if let Some(text) = text {
+            fields["text"] = json!(text);
+        }
+        append_line(&self.path, &Self::line("card_resolved", at, fields))
+    }
+
+    /// Puts the open card `id` (or unique prefix) aside, or takes it back with `on` false.
+    /// Returns the card as it is now.
+    pub fn put_aside(&self, id: &str, on: bool) -> Result<Card> {
+        let mut card = self.load()?.find(id)?.clone();
+        if !card.is_open() {
+            return Err(Error::Card(format!("card {} is already resolved", card.id)));
+        }
+        if card.put_aside != on {
+            let fields = json!({"id": card.id, "on": on});
+            let line = Self::line("card_put_aside", OffsetDateTime::now_utc(), fields);
+            append_line(&self.path, &line)?;
+            card.put_aside = on;
+        }
+        Ok(card)
     }
 
     /// Replays the file. A missing file is empty. The first resolution of a card wins.
@@ -413,7 +456,19 @@ impl CardLog {
                     card.resolved = Some(Resolution {
                         option_key: option.to_owned(),
                         at,
+                        text: v.get("text").and_then(Value::as_str).map(str::to_owned),
                     });
+                }
+                true
+            }
+            Some("card_put_aside") => {
+                let id = v.get("id").and_then(Value::as_str);
+                let on = v.get("on").and_then(Value::as_bool);
+                let (Some(id), Some(on)) = (id, on) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {
+                    card.put_aside = on;
                 }
                 true
             }
@@ -487,7 +542,8 @@ mod tests {
             log.cards[0].resolved,
             Some(Resolution {
                 option_key: "b".into(),
-                at
+                at,
+                text: None,
             })
         );
         assert!(store.open_for("/w").unwrap().is_empty());

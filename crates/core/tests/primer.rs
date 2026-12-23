@@ -109,3 +109,17 @@ fn prepare_session_writes_the_primer_before_the_terminal_exists() {
         fs::read_to_string(env.dirs.events_dir().join(format!("{}.jsonl", prepared.id))).unwrap();
     assert!(log.contains(&format!("\"pid\":{}", std::process::id())));
 }
+
+#[test]
+fn every_primer_says_when_to_raise_a_card_within_eight_lines() {
+    let env = Env::new();
+    let t =
+        create_ticket_with(&env.ws, "Big", None, |t| t.set_body(&"word ".repeat(2000))).unwrap();
+    for binding in [Binding::Scratch, Binding::Ticket(t.id.to_string())] {
+        let text = primer_for(&env.ws, &env.dirs, &binding).unwrap();
+        assert!(text.len() <= PRIMER_CAP);
+        let section = &text[text.find("## Asking the user").unwrap()..];
+        assert!(section.lines().count() <= 8, "{section}");
+        assert!(section.contains("todo list is only for things"));
+    }
+}

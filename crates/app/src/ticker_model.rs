@@ -307,6 +307,7 @@ mod tests {
         c.resolved = resolved.then(|| Resolution {
             option_key: "ok".into(),
             at: at(1),
+            text: None,
         });
         c
     }

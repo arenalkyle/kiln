@@ -24,6 +24,7 @@ use gpui::{
 use gpui_component::{Root, TitleBar};
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
+use kiln_core::cards::DECISION_META;
 use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::{Endpoint, PageWatch};
 use kiln_core::drift::resolve_card;
@@ -882,11 +883,13 @@ impl TerminalArea {
         match report {
             Ok(r) => {
                 if !r.sent.is_empty() {
-                    let n: usize = r.sent.iter().map(|s| s.ids.len()).sum();
-                    self.notice = Some(format!(
-                        "Sent {n} accepted finding{} to the agent.",
-                        if n == 1 { "" } else { "s" }
-                    ));
+                    let ids: Vec<&String> = r.sent.iter().flat_map(|s| &s.ids).collect();
+                    let answers = self
+                        .deliveries
+                        .iter()
+                        .filter(|d| d.answer && ids.contains(&&d.id))
+                        .count();
+                    self.notice = Some(sent_notice(answers, ids.len() - answers));
                     self.deliveries = DeliveryStore::for_dirs(&self.dirs)
                         .load()
                         .unwrap_or_default();
@@ -896,7 +899,7 @@ impl TerminalArea {
                 changed
             }
             Err(e) => {
-                self.notice = Some(format!("Could not send accepted findings: {e}"));
+                self.notice = Some(format!("Could not send to the agent: {e}"));
                 true
             }
         }
@@ -1415,7 +1418,11 @@ impl TerminalArea {
                         if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
                             c.resolved = done.resolved;
                         }
+                        let answered = done.meta["type"] == DECISION_META;
                         a.notice = match option.as_str() {
+                            _ if answered => {
+                                Some("Answered: sent to the agent when it is idle.".to_owned())
+                            }
                             "attach" => Some("Result attached to the Working Doc.".to_owned()),
                             _ if accepted => {
                                 Some("Accepted: sent to the agent when it is idle.".to_owned())
@@ -2639,6 +2646,23 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         });
     })
     .detach();
+}
+
+/// The notice after a paste: what went to the agents.
+fn sent_notice(answers: usize, findings: usize) -> String {
+    let count = |n: usize, what: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        n => Some(format!("{n} {what}s")),
+    };
+    let parts: Vec<String> = [
+        count(answers, "answer"),
+        count(findings, "accepted finding"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    format!("Sent {} to the agent.", parts.join(" and "))
 }
 
 #[cfg(test)]
