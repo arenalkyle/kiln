@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System, UpdateKind};
 
 pub use report::{ReportScanner, is_powershell, powershell_args};
 
@@ -25,7 +25,7 @@ const SHELLS: [&str; 9] = [
     "zsh",
 ];
 
-fn is_shell(name: &str) -> bool {
+pub(crate) fn is_shell(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(&name))
 }
@@ -34,41 +34,53 @@ fn is_shell(name: &str) -> bool {
 const INTERPRETERS: [&str; 6] = ["bash", "bun", "cmd", "dash", "node", "sh"];
 
 /// The file name of a path (either separator) up to its first dot, lower case.
-fn stem(path: &str) -> String {
+pub(crate) fn stem(path: &str) -> String {
     let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
     file.split('.').next().unwrap_or(file).to_ascii_lowercase()
+}
+
+/// The script an interpreter runs: its first argument that is not an option (`-x`, or `/c` of
+/// cmd.exe).
+fn script<'a>(name: &str, cmd: &'a [String]) -> Option<&'a String> {
+    if !INTERPRETERS.contains(&stem(name).as_str()) {
+        return None;
+    }
+    cmd.iter()
+        .skip(1)
+        .find(|a| !(a.starts_with('-') || (a.len() == 2 && a.starts_with('/'))))
+}
+
+/// Whether a process is the program whose [`stem`] is `wanted`, itself or as the script of an
+/// interpreter.
+pub(crate) fn runs_program(name: &str, cmd: &[String], wanted: &str) -> bool {
+    let program = cmd.first().map(String::as_str).unwrap_or_default();
+    stem(name) == wanted
+        || stem(program) == wanted
+        || script(name, cmd).is_some_and(|s| stem(s) == wanted)
 }
 
 /// Whether a process is Claude Code, from its name and command line: the native program (also
 /// when the file it runs from is a version number, as on macOS), or a script run by `node` or
 /// a shell (the npm package).
 fn is_claude_process(name: &str, cmd: &[String]) -> bool {
-    let program = cmd.first().map(String::as_str).unwrap_or_default();
-    if stem(name) == "claude" || stem(program) == "claude" {
-        return true;
-    }
-    if !INTERPRETERS.contains(&stem(name).as_str()) {
-        return false;
-    }
-    // The first argument that is not an option (`-x`, or `/c` of cmd.exe).
-    let script = cmd
-        .iter()
-        .skip(1)
-        .find(|a| !(a.starts_with('-') || (a.len() == 2 && a.starts_with('/'))));
-    script.is_some_and(|s| {
-        stem(s) == "claude" || s.replace('\\', "/").contains("/@anthropic-ai/claude-code/")
-    })
+    runs_program(name, cmd, "claude")
+        || script(name, cmd)
+            .is_some_and(|s| s.replace('\\', "/").contains("/@anthropic-ai/claude-code/"))
 }
 
 /// One process of a terminal's tree, the shell itself first.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Proc {
-    pid: u32,
-    claude: bool,
-    shell: bool,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Proc {
+    pub(crate) pid: u32,
+    /// Seconds since the Unix epoch; with `pid`, what tells one process from another.
+    pub(crate) start: u64,
+    pub(crate) name: String,
+    pub(crate) cmd: Vec<String>,
+    pub(crate) claude: bool,
+    pub(crate) shell: bool,
     /// Index of the parent within the tree.
-    parent: Option<usize>,
-    cwd: Option<PathBuf>,
+    pub(crate) parent: Option<usize>,
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 /// What is known about one terminal's folders at one moment.
@@ -129,6 +141,7 @@ impl ProcessTable {
         for (pid, p) in system.processes() {
             if let Some(parent) = p.parent()
                 && p.thread_kind().is_none()
+                && p.status() != ProcessStatus::Zombie
                 // A reused ID must not adopt an older process (Windows keeps the dead one).
                 && system
                     .process(parent)
@@ -145,7 +158,10 @@ impl ProcessTable {
         let mut members: Vec<(u32, Members)> = Vec::new();
         for &root in roots {
             let pid = Pid::from_u32(root);
-            if system.process(pid).is_none() {
+            if system
+                .process(pid)
+                .is_none_or(|p| p.status() == ProcessStatus::Zombie)
+            {
                 continue;
             }
             let mut list = vec![(pid, None)];
@@ -184,12 +200,16 @@ impl ProcessTable {
                             .iter()
                             .map(|a| a.to_string_lossy().into_owned())
                             .collect();
+                        let name = p
+                            .map(|p| p.name().to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         Proc {
                             pid: pid.as_u32(),
-                            claude: p.is_some_and(|p| {
-                                is_claude_process(&p.name().to_string_lossy(), &cmd)
-                            }),
-                            shell: p.is_some_and(|p| is_shell(&p.name().to_string_lossy())),
+                            start: p.map_or(0, |p| p.start_time()),
+                            claude: is_claude_process(&name, &cmd),
+                            shell: is_shell(&name),
+                            name,
+                            cmd,
                             parent,
                             cwd: p.and_then(|p| p.cwd()).map(Path::to_path_buf),
                         }
@@ -199,6 +219,12 @@ impl ProcessTable {
             })
             .collect();
         Self { trees }
+    }
+
+    /// The tree under `root`, `root` first and every parent before its children; empty when
+    /// `root` is not running.
+    pub(crate) fn tree(&self, root: u32) -> &[Proc] {
+        self.trees.get(&root).map_or(&[], Vec::as_slice)
     }
 
     /// Whether Claude Code runs in the terminal whose process is `root`, at any depth.
@@ -257,6 +283,7 @@ mod tests {
             shell,
             parent,
             cwd: Some(cwd.into()),
+            ..Proc::default()
         }
     }
 

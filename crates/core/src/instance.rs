@@ -123,7 +123,7 @@ fn listen(dirs: &Dirs) -> io::Result<(TcpListener, String)> {
     remove_if_present(&path)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
     let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
     let info = InstanceFile {
         version: VERSION,

@@ -29,6 +29,7 @@ pub mod notify;
 pub mod pathref;
 pub mod primer;
 pub mod proc;
+pub mod processes;
 pub mod quickopen;
 pub mod recovery;
 pub mod repos;
