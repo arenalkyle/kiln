@@ -12,17 +12,21 @@
 
 Windows smoke cannot run on a self-hosted runner: a Windows service has no desktop, so GPUI starts headless and opens no window.
 
+A push or pull request that changes only `docs/`, root `*.md` files or `LICENSE` starts no `ci` run, so the last code commit's run is the one to check.
+
 One run per push: a pull request from a `ci/` branch of this repository skips its jobs, because the push already ran them on the branch itself (not on its merge with the base). Forks and other branches run on `pull_request`.
 
 ## Keeping other people off the machines
 
 The repository is public, and a pull request can rewrite the workflows, so `runs-on` is only routing. What protects the machines:
 
-1. **GitHub holds fork runs.** Settings, Actions, General: approval is required for all external contributors. Keep it so.
+1. **GitHub holds fork runs.** Settings, Actions, General: approval is required for all external contributors; only GitHub's actions, `Swatinem/rust-cache` and `taiki-e/install-action` are allowed, pinned to a full commit hash; the workflow token is read-only. Keep it so. A new third-party action has to be added to that list.
 2. **A gate on each runner** (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, outside the repository). A job runs only if the owner started it and started this attempt, and, for a pull request, wrote it on a branch of this repository. Approving or re-running someone else's run does not get it through. A refused job's runner process is killed, because a failed hook alone still lets `if: always()` steps run.
 3. **A separate Windows account** (`kiln-ci`, not an administrator), denied access to `C:\Development`. It cannot change its gate or runner environment.
 
 On Linux the runners run as `kiln-ci` too, without sudo. The gate and each runner's `.env` belong to root. A job can still alter the runner's own program files, which `kiln-ci` must own for self-updates. Network and SSH hardening of the machine is not part of the setup script.
+
+The gate takes nothing from the workflow: a workflow's `env:` does not reach the hook.
 
 Third-party actions are pinned to commit hashes. To update one, change the hash and the version comment together.
 
@@ -46,6 +50,6 @@ ssh -t $box "bash setup-linux-runners.sh arenalkyle/kiln $token 5"
 
 ## Package builds
 
-`gh workflow run package.yml --ref <branch>`. It runs only by hand, one run at a time (a newer waiting run replaces an older waiting one). The runners of one machine share a release build folder (`package-target`, beside the runner folders). Dependencies stay built there; Kiln's own crates are rebuilt each run. A run with `publish` ticked builds from nothing.
+`gh workflow run package.yml --ref <branch>`. It runs only by hand and only for the owner, one run at a time (a newer waiting run replaces an older waiting one). The runners of one machine share a release build folder (`package-target`, beside the runner folders). Dependencies stay built there; Kiln's own crates are rebuilt each run. A run with `publish` ticked builds from nothing. Installers are kept as run artifacts for 14 days.
 
 No Docker: it cannot build the macOS or the Windows MSVC installers, the build is already reused outside a container, and giving `kiln-ci` access to Docker would be as good as root.
