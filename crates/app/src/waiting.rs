@@ -104,6 +104,7 @@ pub fn pane_mark(waiting: WaitingFor, dark: bool, top: f32, beside: f32) -> Div 
                 .top(px(top))
                 .right(relative(beside))
                 .px(space::SM)
+                .whitespace_nowrap()
                 .rounded(radius::SM)
                 .bg(colour)
                 .text_color(tokens::on_waiting(dark))
