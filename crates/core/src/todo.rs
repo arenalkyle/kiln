@@ -1,5 +1,5 @@
 //! The user's todo list: `todo.md` in the Workspace, a markdown task list under `## High`,
-//! `## Normal`, `## Low` and `## Done` (docs/FORMATS.md, ADR-0012). The order of the lines is the
+//! `## Medium` (read: `## Normal` too), `## Low` and `## Done` (docs/FORMATS.md, ADR-0012). The order of the lines is the
 //! priority. Every edit splices lines, so whatever else the file holds survives byte for byte.
 
 use std::path::{Path, PathBuf};
@@ -22,17 +22,28 @@ const ATTEMPTS: usize = 5;
 #[serde(rename_all = "lowercase")]
 pub enum Band {
     High,
-    Normal,
+    Medium,
     Low,
 }
 
 impl Band {
-    pub const ALL: [Band; 3] = [Band::High, Band::Normal, Band::Low];
+    pub const ALL: [Band; 3] = [Band::High, Band::Medium, Band::Low];
+
+    /// The band a heading or a `!word` names. `Normal` is the legacy name of Medium (ADR-0013).
+    pub fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("normal") {
+            return Some(Self::Medium);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|b| name.eq_ignore_ascii_case(b.title()))
+    }
 
     pub fn title(self) -> &'static str {
         match self {
             Self::High => "High",
-            Self::Normal => "Normal",
+            Self::Medium => "Medium",
             Self::Low => "Low",
         }
     }
@@ -51,7 +62,7 @@ pub struct ItemRef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub key: ItemRef,
-    /// The section's priority; Normal outside the three priority sections.
+    /// The section's priority; Medium outside the three priority sections.
     pub band: Band,
 }
 
@@ -87,7 +98,7 @@ pub enum Op {
         item: ItemRef,
         text: String,
     },
-    /// Ticking moves the item to the top of Done; unticking moves it back to the end of Normal.
+    /// Ticking moves the item to the top of Done; unticking moves it back to the end of Medium.
     SetDone {
         item: ItemRef,
         done: bool,
@@ -159,10 +170,7 @@ impl Kind {
         if title.eq_ignore_ascii_case("done") {
             return Self::Done;
         }
-        Band::ALL
-            .into_iter()
-            .find(|b| title.eq_ignore_ascii_case(b.title()))
-            .map_or(Self::Other, Self::Band)
+        Band::from_name(title).map_or(Self::Other, Self::Band)
     }
 }
 
@@ -281,7 +289,7 @@ impl TodoDoc {
                 .count();
             let band = match sections[f.section].kind {
                 Kind::Band(b) => b,
-                _ => Band::Normal,
+                _ => Band::Medium,
             };
             out.push((
                 Item {
@@ -358,7 +366,7 @@ impl TodoDoc {
         }
         if self.lines.iter().all(|l| l.trim().is_empty()) {
             self.lines = vec!["# Todo".into(), String::new()];
-            for t in ["High", "Normal", "Low", "Done"] {
+            for t in ["High", "Medium", "Low", "Done"] {
                 self.lines.push(format!("## {t}"));
                 self.lines.push(String::new());
             }
@@ -391,6 +399,16 @@ impl TodoDoc {
         }
         let (sections, _) = self.scan();
         sections.iter().position(|s| s.kind == kind).unwrap_or(0)
+    }
+
+    /// The last section of `kind`, made when there is none: where "the end of the priority" is.
+    /// Adds go to the first section (ADR-0013); moves and unticks go to the last.
+    fn end_section(&mut self, kind: Kind, title: &str) -> usize {
+        let (sections, _) = self.scan();
+        match sections.iter().rposition(|s| s.kind == kind) {
+            Some(i) => i,
+            None => self.section(kind, title),
+        }
     }
 
     /// Puts `block` at position `index` among the section's items (at the end when too large);
@@ -457,7 +475,7 @@ impl TodoDoc {
             items.into_iter().find(|f| f.start == line)
         }) {
             Some(f) => (f.section, self.index_in_section(&f)),
-            None => (self.section(Kind::Band(band), band.title()), usize::MAX),
+            None => (self.end_section(Kind::Band(band), band.title()), usize::MAX),
         };
         let at = self.insert(section, index, block);
         Ok(Outcome {
@@ -561,7 +579,7 @@ impl TodoDoc {
                     let section = self.section(Kind::Done, "Done");
                     self.insert(section, 0, block)
                 } else if in_done {
-                    let section = self.section(Kind::Band(Band::Normal), Band::Normal.title());
+                    let section = self.end_section(Kind::Band(Band::Medium), Band::Medium.title());
                     self.insert(section, usize::MAX, block)
                 } else {
                     // Ticked by hand where it was: it stays there.

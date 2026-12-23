@@ -13,7 +13,7 @@ One unit of work, stored as a markdown file, in one of three states: Not Started
 _Avoid_: Issue, task
 
 **Todo**:
-One line of the user's own quick list, `todo.md` in the Workspace, ordered by priority (High, Normal, Low). Not a Ticket: no ID, no state machine, no Session.
+One line of the user's own quick list, `todo.md` in the Workspace, ordered by priority (High, Medium, Low). Not a Ticket: no ID, no state machine, no Session.
 _Avoid_: Task, to-do ticket
 
 **Ticket ID**:
