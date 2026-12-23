@@ -13,7 +13,8 @@ pub const WINDOWS_APP_ID: &str = "dev.kiln.app";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
-    pub terminal: TerminalId,
+    /// The terminal it is about; `None` for one about Kiln as a whole.
+    pub terminal: Option<TerminalId>,
     pub title: String,
     pub body: String,
     /// Kiln plays its own sound: the notification makes none.
@@ -22,7 +23,7 @@ pub struct Notice {
 
 pub trait Notifier: Send + Sync {
     /// Shows `notice` without blocking; a click sends its terminal to `clicked`.
-    fn show(&self, notice: Notice, clicked: flume::Sender<TerminalId>);
+    fn show(&self, notice: Notice, clicked: flume::Sender<Option<TerminalId>>);
 }
 
 /// The notifier of this run.
@@ -34,7 +35,7 @@ impl Global for Desktop {}
 pub struct OsNotifier;
 
 impl Notifier for OsNotifier {
-    fn show(&self, notice: Notice, clicked: flume::Sender<TerminalId>) {
+    fn show(&self, notice: Notice, clicked: flume::Sender<Option<TerminalId>>) {
         let spawned = std::thread::Builder::new()
             .name("notify".into())
             .spawn(move || {
@@ -49,7 +50,7 @@ impl Notifier for OsNotifier {
 }
 
 #[cfg(windows)]
-fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), String> {
+fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
     let terminal = notice.terminal;
     let mut toast = tauri_winrt_notification::Toast::new(WINDOWS_APP_ID);
     if notice.silent {
@@ -69,7 +70,7 @@ fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), S
 
 /// Waits, on its own thread, until the notification is clicked or closed.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), String> {
+fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
     let mut toast = notify_rust::Notification::new();
     if notice.silent {
         toast.hint(notify_rust::Hint::SuppressSound(true));
@@ -93,7 +94,7 @@ fn show_now(notice: &Notice, clicked: flume::Sender<TerminalId>) -> Result<(), S
 }
 
 #[cfg(target_os = "macos")]
-fn show_now(notice: &Notice, _clicked: flume::Sender<TerminalId>) -> Result<(), String> {
+fn show_now(notice: &Notice, _clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
     // No sound name is set, so it is silent either way.
     // Files it under Kiln's bundle, so a click opens Kiln. Fails outside the installed app (and
     // on every call but the first): the notification still shows.

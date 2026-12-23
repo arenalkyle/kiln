@@ -20,6 +20,7 @@ pub mod gitinfo;
 pub mod idle;
 pub mod index;
 pub mod layout;
+pub mod limit_alert;
 pub mod live;
 pub mod md;
 pub mod notify;

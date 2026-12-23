@@ -7,6 +7,7 @@ use std::time::Instant;
 use gpui::Context;
 use kiln_core::attention::SessionAttention;
 use kiln_core::cards::{Card, CardKind};
+use kiln_core::limit_alert::{self, LimitAlert};
 use kiln_core::notify::{Gate, Reason, hook_signals, message};
 use kiln_core::session::SessionState;
 use kiln_core::terminal::{Signal, TerminalId};
@@ -26,6 +27,7 @@ pub struct Notifications {
     active: Option<WindowId>,
     /// Open Decision cards already seen; `None` before the first read, whose cards are old.
     decisions: Option<HashSet<String>>,
+    limit: LimitAlert,
 }
 
 impl Notifications {
@@ -147,6 +149,54 @@ impl TerminalArea {
         }
     }
 
+    /// Warns once per window that the 5-hour limit is nearly used up, after a poll: by a desktop
+    /// notification, or on the notice line when none is sent.
+    pub fn check_limit(&mut self, cx: &mut Context<Self>) {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        let limits = self.usage().limits;
+        let Some(used) = self.notifications.limit.check(&limits, now) else {
+            return;
+        };
+        let resets_at = limits.five_hour.and_then(|l| l.resets_at);
+        let (title, body) = limit_alert::message(used, resets_at, now);
+        if self.may_notify() {
+            self.show_notice(None, title, body, false, cx);
+        } else if body.is_empty() {
+            self.set_notice(title, cx);
+        } else {
+            self.set_notice(format!("{title}. {body}"), cx);
+        }
+    }
+
+    /// Whether a desktop notification may be shown now: they are on and
+    /// [`Self::looking_at`] does not hold them back.
+    fn may_notify(&self) -> bool {
+        !self.looking_at() && self.settings().is_some_and(|s| s.notifications)
+    }
+
+    /// The one way to [`Desktop`]: shows nothing unless [`Self::may_notify`].
+    fn show_notice(
+        &self,
+        terminal: Option<TerminalId>,
+        title: String,
+        body: String,
+        silent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.may_notify() {
+            return;
+        }
+        if let Some(desktop) = cx.try_global::<Desktop>() {
+            let notice = Notice {
+                terminal,
+                title,
+                body,
+                silent,
+            };
+            desktop.0.clone().show(notice, self.clicked().clone());
+        }
+    }
+
     fn notify_user(&mut self, id: TerminalId, reason: Reason, cx: &mut Context<Self>) {
         let Some(settings) = self.settings() else {
             return;
@@ -162,7 +212,7 @@ impl TerminalArea {
     }
 
     /// Shows the notification about terminal `id` that `text` writes from its Session number
-    /// and folder, unless notifications are off or [`Self::looking_at`] holds it back.
+    /// and folder, unless [`Self::may_notify`] says no.
     pub(crate) fn send_notice(
         &mut self,
         id: TerminalId,
@@ -170,7 +220,7 @@ impl TerminalArea {
         cx: &mut Context<Self>,
         text: impl FnOnce(u32, Option<&str>) -> (String, String),
     ) {
-        if self.looking_at() || !self.settings().is_some_and(|s| s.notifications) {
+        if !self.may_notify() {
             return;
         }
         let Some(number) = self
@@ -187,15 +237,7 @@ impl TerminalArea {
             .unwrap_or_else(|| self.cwd().to_path_buf());
         let folder = folder.file_name().map(|n| n.to_string_lossy().into_owned());
         let (title, body) = text(number, folder.as_deref());
-        if let Some(desktop) = cx.try_global::<Desktop>() {
-            let notice = Notice {
-                terminal: id,
-                title,
-                body,
-                silent,
-            };
-            desktop.0.clone().show(notice, self.clicked().clone());
-        }
+        self.show_notice(Some(id), title, body, silent, cx);
     }
 }
 
