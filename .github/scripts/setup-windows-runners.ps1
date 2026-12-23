@@ -61,6 +61,20 @@ $zip = "$Root\$($asset.name)"
 if (-not (Test-Path $zip)) { Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing }
 if ("sha256:$((Get-FileHash $zip -Algorithm SHA256).Hash)" -ne $asset.digest) { throw "Checksum mismatch: $zip" }
 
+# The repo is public: take only pushes, manual and scheduled runs, and the owner's own pull requests.
+$gate = @'
+$ErrorActionPreference = 'Stop'
+$owner = '__OWNER__'
+if ($env:GITHUB_EVENT_NAME -in 'push', 'workflow_dispatch', 'schedule') { exit 0 }
+if ($env:GITHUB_EVENT_NAME -in 'pull_request', 'pull_request_target') {
+    $pr = (Get-Content -Raw -Encoding UTF8 $env:GITHUB_EVENT_PATH | ConvertFrom-Json).pull_request
+    if ($pr.user.login -eq $owner -and $pr.head.repo.full_name -eq $env:GITHUB_REPOSITORY) { exit 0 }
+}
+Write-Host "::error::this self-hosted runner refuses $env:GITHUB_EVENT_NAME jobs not opened by $owner"
+exit 1
+'@
+[IO.File]::WriteAllText("$Root\job-gate.ps1", $gate.Replace('__OWNER__', $Repo.Split('/')[0]))
+
 # Git's bash must come first: System32\bash.exe is WSL.
 $path = "$git\bin;$env:CARGO_HOME\bin;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
 
@@ -69,7 +83,7 @@ foreach ($i in 1..$Count) {
     $dir = "$Root\$name"
     if (Test-Path "$dir\.runner") { Write-Host "$name is already configured"; continue }
     Expand-Archive $zip $dir -Force
-    $envLines = "PATH=$path", "RUSTUP_HOME=$env:RUSTUP_HOME", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs"
+    $envLines = "PATH=$path", "RUSTUP_HOME=$env:RUSTUP_HOME", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
     [IO.File]::WriteAllLines("$dir\.env", [string[]]$envLines)
     $token = gh api -X POST "repos/$Repo/actions/runners/registration-token" -q .token
     Assert-Exit 'gh api (registration token)'

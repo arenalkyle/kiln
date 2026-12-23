@@ -10,7 +10,7 @@ count=${3:-3}
 # The same packages as .github/workflows/ci.yml installs on hosted runners, plus git and curl.
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  git curl ca-certificates \
+  git curl ca-certificates python3 fontconfig fonts-dejavu-core fonts-dejavu-extra \
   build-essential pkg-config clang cmake \
   libasound2-dev libfontconfig-dev libfreetype-dev \
   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
@@ -35,6 +35,34 @@ tarball="actions-runner-linux-x64-$version.tar.gz"
 [ -f "$HOME/$tarball" ] ||
   curl -fL -o "$HOME/$tarball" "https://github.com/actions/runner/releases/download/v$version/$tarball"
 
+# The screenshot baselines were rendered with DejaVu only.
+mkdir -p "$HOME/ci-fonts/cache"
+cat >"$HOME/ci-fonts/fonts.conf" <<EOF
+<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig><dir>/usr/share/fonts/truetype/dejavu</dir><cachedir>$HOME/ci-fonts/cache</cachedir></fontconfig>
+EOF
+
+# The repo is public: take only pushes, manual and scheduled runs, and the owner's own pull requests.
+cat >"$HOME/kiln-job-gate.sh" <<EOF
+#!/bin/bash
+exec /usr/bin/python3 -I - <<'PY'
+import json, os, sys
+OWNER = "${repo%/*}"
+event = os.environ.get("GITHUB_EVENT_NAME", "")
+if event in ("push", "workflow_dispatch", "schedule"):
+    sys.exit(0)
+if event in ("pull_request", "pull_request_target"):
+    with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+        pr = json.load(f)["pull_request"]
+    head = (pr["head"].get("repo") or {}).get("full_name")
+    if pr["user"]["login"] == OWNER and head == os.environ.get("GITHUB_REPOSITORY"):
+        sys.exit(0)
+print(f"::error::this self-hosted runner refuses {event} jobs not opened by {OWNER}")
+sys.exit(1)
+PY
+EOF
+chmod +x "$HOME/kiln-job-gate.sh"
+
 for i in $(seq 1 "$count"); do
   name="$(hostname)-$i"
   dir="$HOME/actions-runner-$i"
@@ -48,6 +76,9 @@ for i in $(seq 1 "$count"); do
     cd "$dir"
     ./config.sh --unattended --replace --url "https://github.com/$repo" --token "$token" \
       --name "$name" --labels kiln-linux
+    printf '%s\n' LANG=C.UTF-8 RUSTUP_SELF_UPDATE=disable \
+      "FONTCONFIG_FILE=$HOME/ci-fonts/fonts.conf" \
+      "ACTIONS_RUNNER_HOOK_JOB_STARTED=$HOME/kiln-job-gate.sh" >>.env
     sudo ./svc.sh install "$USER"
     sudo ./svc.sh start
   )
