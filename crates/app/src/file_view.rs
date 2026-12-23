@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Editor, EditorState, InputEvent, Position};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable};
 use kiln_core::md::Doc;
 use kiln_core::pathref;
 use kiln_core::textfile::{self, Loaded, Saved, TextFile};
@@ -373,6 +373,15 @@ impl FileView {
         cx.notify();
     }
 
+    /// The header's `x`: asks first when there are unsaved edits.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.dirty {
+            self.ask_close(cx);
+        } else {
+            cx.emit(FileEvent::Close);
+        }
+    }
+
     pub fn save_and_close(&mut self, cx: &mut Context<Self>) {
         self.close_after_save = true;
         self.save(false, cx);
@@ -601,6 +610,17 @@ impl FileView {
                     .ghost()
                     .label("Open in external editor")
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.open_external(cx))),
+            )
+            .child(
+                Button::new("file-close")
+                    .small()
+                    .w(HIT_TARGET)
+                    .h(HIT_TARGET)
+                    .flex_none()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .tooltip("Close")
+                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.close(cx))),
             )
             .into_any_element()
     }
