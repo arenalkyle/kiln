@@ -19,7 +19,7 @@ use super::model::{GridSize, Listener, TermModel, new_term};
 use super::status::Found;
 
 /// How long a run may stay unconfirmed.
-const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
+pub(super) const CONFIRM_WITHIN: Duration = Duration::from_secs(10);
 /// The most output kept to undo an unconfirmed run.
 const MAX_UNCONFIRMED: usize = 1024 * 1024;
 
@@ -37,23 +37,43 @@ pub(super) enum RunState {
         lead: usize,
         since: Instant,
         output: Vec<u8>,
+        /// A paused run's screen: it comes back only if this run turns out to be Claude.
+        paused: Option<(Screen, usize)>,
     },
     /// The run's screen is in front.
-    Run { shell: Screen, lead: usize },
+    Run {
+        shell: Screen,
+        lead: usize,
+        since: Instant,
+    },
     /// The shell's screen is in front; the ended run's is kept in case it was only paused
     /// (external editor, Ctrl+Z).
     Paused { run: Screen, lead: usize },
 }
 
 impl RunState {
-    /// The screen that is not in front.
-    pub(super) fn parked_mut(&mut self) -> Option<&mut Term<Listener>> {
-        match self {
-            Self::Shell => None,
-            Self::Unconfirmed { shell, .. } | Self::Run { shell, .. } => Some(shell),
-            Self::Paused { run, .. } => Some(run),
-        }
+    /// The screens that are not in front.
+    pub(super) fn parked_mut(&mut self) -> impl Iterator<Item = &mut Term<Listener>> {
+        let (first, second) = match self {
+            Self::Shell => (None, None),
+            Self::Unconfirmed { shell, paused, .. } => {
+                (Some(shell), paused.as_mut().map(|(run, _)| run))
+            }
+            Self::Run { shell, .. } => (Some(shell), None),
+            Self::Paused { run, .. } => (Some(run), None),
+        };
+        first.into_iter().chain(second).map(|screen| &mut **screen)
     }
+}
+
+/// What can change the front screen with no output to show for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Watch {
+    Nothing,
+    /// An unconfirmed run is undone at this time.
+    Unconfirmed(Instant),
+    /// A run is in front since then.
+    Run(Instant),
 }
 
 /// Feeds Kiln's own sequences to a screen, past the program's parser.
@@ -145,11 +165,19 @@ impl TermModel {
         if mode.contains(TermMode::ALT_SCREEN) {
             return;
         }
-        if let RunState::Paused { run, lead } = mem::take(&mut self.run) {
-            let shell = self.bring_front(run);
-            self.run = RunState::Run { shell, lead };
-            return;
-        }
+        let paused = match mem::take(&mut self.run) {
+            RunState::Paused { run, lead } if claude => {
+                let shell = self.bring_front(run);
+                self.run = RunState::Run {
+                    shell,
+                    lead,
+                    since: now,
+                };
+                return;
+            }
+            RunState::Paused { run, lead } => Some((run, lead)),
+            _ => None,
+        };
         let (row, col) = cursor(&self.term);
         let mut run = Box::new(new_term(self.size, self.scrollback, self.listener.clone()));
         move_to(&mut run, row, col);
@@ -162,13 +190,18 @@ impl TermModel {
         }
         let shell = self.bring_front(run);
         self.run = if claude {
-            RunState::Run { shell, lead: row }
+            RunState::Run {
+                shell,
+                lead: row,
+                since: now,
+            }
         } else {
             RunState::Unconfirmed {
                 shell,
                 lead: row,
                 since: now,
                 output: Vec::new(),
+                paused,
             }
         };
     }
@@ -177,10 +210,7 @@ impl TermModel {
     fn run_end(&mut self) {
         match self.run {
             RunState::Unconfirmed { .. } => self.undo_run(),
-            RunState::Run { .. } => {
-                self.flush_sync();
-                self.leave_run(false);
-            }
+            RunState::Run { .. } => self.leave_run(false),
             RunState::Shell | RunState::Paused { .. } => {}
         }
     }
@@ -191,11 +221,45 @@ impl TermModel {
         self.drop_paused();
     }
 
-    fn confirm_run(&mut self) {
-        self.run = match mem::take(&mut self.run) {
-            RunState::Unconfirmed { shell, lead, .. } => RunState::Run { shell, lead },
-            other => other,
-        };
+    pub(super) fn confirm_run(&mut self) {
+        match mem::take(&mut self.run) {
+            RunState::Unconfirmed {
+                shell,
+                lead,
+                since,
+                output,
+                paused,
+            } => {
+                // Claude back from a pause: what it wrote since belongs on its own screen.
+                let lead = match paused {
+                    Some((run, kept)) => {
+                        self.bring_front(run);
+                        self.replay(&output);
+                        kept
+                    }
+                    None => lead,
+                };
+                self.run = RunState::Run { shell, lead, since };
+            }
+            other => self.run = other,
+        }
+    }
+
+    pub(super) fn watch(&self) -> Watch {
+        match self.run {
+            RunState::Unconfirmed { since, .. } => Watch::Unconfirmed(since + CONFIRM_WITHIN),
+            RunState::Run { since, .. } => Watch::Run(since),
+            RunState::Shell | RunState::Paused { .. } => Watch::Nothing,
+        }
+    }
+
+    /// The process list shows nothing running under the shell, though the run that started
+    /// `since` is in front: it was killed with no end marker and no prompt report.
+    pub(super) fn shell_idle(&mut self, started: Instant) {
+        if matches!(self.run, RunState::Run { since, .. } if since == started) {
+            self.leave_run(true);
+            self.drop_paused();
+        }
     }
 
     /// What the process list shows now and showed before.
@@ -246,8 +310,9 @@ impl TermModel {
     /// With `align` (Windows) the shell's cursor moves to where the run's was: ConPTY keeps a
     /// screen of its own and PowerShell draws at rows counted from there.
     fn leave_run_on(&mut self, prompt_drawn: bool, align: bool) {
+        self.flush_sync();
         let (shell, lead) = match mem::take(&mut self.run) {
-            RunState::Run { shell, lead } => (shell, lead),
+            RunState::Run { shell, lead, .. } => (shell, lead),
             other => {
                 self.run = other;
                 return;
@@ -305,18 +370,31 @@ impl TermModel {
 
     /// Gives an unconfirmed run's output to the shell's screen, as if there had been no marker.
     fn undo_run(&mut self) {
-        let (shell, output) = match mem::take(&mut self.run) {
-            RunState::Unconfirmed { shell, output, .. } => (shell, output),
+        let (shell, output, paused) = match mem::take(&mut self.run) {
+            RunState::Unconfirmed {
+                shell,
+                output,
+                paused,
+                ..
+            } => (shell, output, paused),
             other => {
                 self.run = other;
                 return;
             }
         };
         self.bring_front(shell);
+        if let Some((run, lead)) = paused {
+            self.run = RunState::Paused { run, lead };
+        }
+        self.replay(&output);
+    }
+
+    /// Feeds output already seen to the screen now in front.
+    fn replay(&mut self, output: &[u8]) {
         // The kept output starts between sequences; the parser that read it may not be there.
         self.parser = Processor::new();
         self.listener.muted.store(true, Ordering::Relaxed);
-        self.parser.advance(&mut self.term, &output);
+        self.parser.advance(&mut self.term, output);
         self.listener.muted.store(false, Ordering::Relaxed);
     }
 

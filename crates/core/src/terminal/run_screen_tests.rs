@@ -236,6 +236,10 @@ fn a_paused_run_comes_back_with_its_screen() {
     f.model.user_input();
     f.feed("\x1b[?2031l\x1b[?1049l");
     f.feed(START);
+    f.feed("back\r\n");
+    assert!(!f.has("run 0"), "not yet known to be Claude");
+    f.feed(CONFIRM);
+    assert!(f.has("back"));
     assert!(f.has("run 0") && !f.has("shell 0"));
 }
 
@@ -271,4 +275,65 @@ fn a_marker_inside_a_synchronized_update_keeps_its_order() {
     assert!(!f.has("before"));
     f.feed(END);
     assert!(f.has("before"));
+}
+
+#[test]
+fn a_listed_claude_resumes_its_screen_at_once() {
+    let mut f = Fake::running(3, 20);
+    f.feed(END);
+    f.claude = true;
+    f.feed(START);
+    assert!(f.has("run 0"));
+}
+
+#[test]
+fn another_program_does_not_take_a_paused_screen() {
+    let mut f = Fake::running(3, 20);
+    f.feed(END);
+    f.feed(START);
+    f.feed("fish\r\n");
+    f.model.resize(GridSize { cols: 30, lines: 8 });
+    f.feed("\x1b[?2031l");
+    assert!(f.has("fish") && f.has("shell 0") && !f.has("run 0"));
+    f.claude = true;
+    f.feed(START);
+    assert!(f.has("run 0"));
+    assert_eq!(f.model.term().grid().columns(), 30);
+}
+
+#[test]
+fn a_silent_unconfirmed_run_is_undone_on_time() {
+    let mut f = Fake::new();
+    f.lines("shell", 3);
+    f.feed(START);
+    let Watch::Unconfirmed(deadline) = f.model.watch() else {
+        panic!("no deadline");
+    };
+    assert_eq!(deadline, f.now + CONFIRM_WITHIN);
+    f.model.buffer_unconfirmed(&[], deadline);
+    assert_eq!(f.model.watch(), Watch::Nothing);
+    assert!(f.has("shell 0"));
+}
+
+#[test]
+fn a_claude_killed_mid_update_leaves_its_last_line() {
+    for how in 0..2 {
+        let mut f = Fake::running(3, 2);
+        f.feed("\x1b[?2026hPS> ");
+        if how == 0 {
+            f.model.claude_listed(true, false, f.now);
+        } else {
+            f.model.agent_gone();
+        }
+        assert_eq!(f.model.line_text(f.row() as i32), "PS>", "case {how}");
+    }
+}
+
+#[test]
+fn an_idle_shell_ends_the_run_it_was_read_for() {
+    let mut f = Fake::running(3, 2);
+    f.model.shell_idle(f.now + CONFIRM_WITHIN);
+    assert!(f.has("run 0"), "another run");
+    f.model.shell_idle(f.now);
+    assert!(f.has("shell 0") && !f.has("run 0"));
 }

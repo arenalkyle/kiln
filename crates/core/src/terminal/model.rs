@@ -133,7 +133,7 @@ impl TermModel {
         if size != self.size {
             self.size = size;
             self.term.resize(size);
-            if let Some(other) = self.run.parked_mut() {
+            for other in self.run.parked_mut() {
                 other.resize(size);
             }
         }

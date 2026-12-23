@@ -61,6 +61,67 @@ read x"#;
     }
 }
 
+/// Prints "shell", sets mode 2031, sends `report`, prints "inside" and waits, as a program
+/// that is not Claude does, or a Claude that was killed with its shell left idle.
+fn silent_program(dir: &Path, report: bool) -> SpawnSpec {
+    let spec = fake_claude(dir);
+    let report = if report { "]7501;state=idle" } else { "]0;x" };
+    if cfg!(windows) {
+        let script = dir.join("silent.ps1");
+        std::fs::write(
+            &script,
+            format!(
+                r#"$e = [char]27
+[Console]::WriteLine("shell")
+[Console]::Write("$e[?2031h$e{report}$e\")
+[Console]::WriteLine("inside")
+[void][Console]::ReadLine()
+"#
+            ),
+        )
+        .unwrap();
+        let mut args = spec.args.clone();
+        *args.last_mut().unwrap() = script.display().to_string();
+        SpawnSpec { args, ..spec }
+    } else {
+        let script = format!(
+            r#"echo shell
+printf '\033[?2031h\033{report}\033\\'
+echo inside
+read x"#
+        );
+        SpawnSpec {
+            args: vec!["-c".into(), script],
+            ..spec
+        }
+    }
+}
+
+/// The shell comes back although the program writes nothing more.
+#[cfg_attr(
+    all(windows, not(target_arch = "x86_64")),
+    ignore = "no vendored ConPTY"
+)]
+#[test]
+fn a_silent_run_gives_the_shell_back() {
+    let svc = TerminalService::new();
+    // Unconfirmed (undone on time), and confirmed but never in the process list.
+    let runs: Vec<_> = [false, true]
+        .map(|report| {
+            let tmp = tempfile::tempdir().unwrap();
+            let spec = silent_program(tmp.path(), report);
+            let t = svc.get(svc.spawn(spec).unwrap()).unwrap();
+            assert!(t.wait_for(WAIT, |m| m.screen_epoch() >= 1));
+            (tmp, t)
+        })
+        .into();
+    for (_tmp, t) in runs {
+        assert!(t.wait_for(WAIT, |m| m.screen_epoch() == 2
+            && m.has_line_anywhere("shell")));
+        t.kill();
+    }
+}
+
 #[cfg_attr(
     all(windows, not(target_arch = "x86_64")),
     ignore = "no vendored ConPTY"
