@@ -301,6 +301,16 @@ impl RestoreStore {
         write_atomic(&self.current, &text)
     }
 
+    /// Makes `rest` the record on offer: what a restore could not bring back. Without a
+    /// terminal in it the offer is dropped.
+    pub fn keep(&self, rest: &RestoreFile) -> Result<()> {
+        if rest.tabs().is_empty() {
+            return self.dismiss();
+        }
+        let text = serde_json::to_vec(rest).map_err(|e| Error::Session(e.to_string()))?;
+        write_atomic(&self.last, &text)
+    }
+
     /// Drops the offer for good: it was used or closed.
     pub fn dismiss(&self) -> Result<()> {
         match fs::remove_file(&self.last) {
@@ -482,6 +492,60 @@ impl Offer {
             })
             .collect();
         Self { file, items }
+    }
+
+    /// The offer of the `keep` items alone, in the trees they were saved in.
+    pub fn only(&self, keep: &BTreeSet<usize>) -> Self {
+        fn prune(node: &Node, next: &mut usize, keep: &BTreeSet<usize>) -> Option<Node> {
+            match node {
+                Node::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                } => match (prune(first, next, keep), prune(second, next, keep)) {
+                    (Some(a), Some(b)) => Some(Node::Split {
+                        axis: *axis,
+                        ratio: *ratio,
+                        first: Box::new(a),
+                        second: Box::new(b),
+                    }),
+                    (a, b) => a.or(b),
+                },
+                Node::Pane { tabs, active } => {
+                    let (mut kept, mut shown) = (Vec::new(), 0);
+                    for (i, tab) in tabs.iter().enumerate() {
+                        if keep.contains(next) {
+                            if i <= *active {
+                                shown = kept.len();
+                            }
+                            kept.push(tab.clone());
+                        }
+                        *next += 1;
+                    }
+                    (!kept.is_empty()).then_some(Node::Pane {
+                        tabs: kept,
+                        active: shown,
+                    })
+                }
+            }
+        }
+        let mut next = 0;
+        let windows = self.file.windows.iter().filter_map(|w| {
+            let tree = prune(&w.tree, &mut next, keep)?;
+            Some(SavedWindow { kind: w.kind, tree })
+        });
+        let windows = windows.collect();
+        Self {
+            file: RestoreFile {
+                windows,
+                ..self.file.clone()
+            },
+            items: keep
+                .iter()
+                .filter_map(|i| self.items.get(*i).cloned())
+                .collect(),
+        }
     }
 }
 

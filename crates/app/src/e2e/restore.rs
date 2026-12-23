@@ -155,7 +155,7 @@ fn the_last_sessions_come_back_on_a_click_only() {
             a.restore_offer().is_none() && a.restore_progress().is_none()
         }) && second.read_with(&h.cx, |a, _| a.summary().terminals) == 2
     });
-    assert!(!h.dirs.restore_last_file().exists());
+    h.wait_for("the record to go", |h| !h.dirs.restore_last_file().exists());
 
     let (axis, ratio, claude, shell) = split(&before).expect("the split before");
     h.wait_for("the layout to be saved", |h| {
@@ -174,6 +174,44 @@ fn the_last_sessions_come_back_on_a_click_only() {
     let log = fs::read_to_string(h.dirs.events_dir().join(format!("{session}.jsonl")))
         .expect("the new log");
     assert!(log.contains(&format!("\"resumed_from\":\"{CONVERSATION}\"")));
+}
+
+#[test]
+fn what_fails_or_is_cut_short_stays_on_offer() {
+    let mut h = Harness::new("restore-fails");
+    let (ws, _) = a_run_with_claude_and_a_shell(&mut h);
+    restart(&mut h, ws.clone());
+    let second = area(&mut h);
+    h.wait_for("the offer", |h| {
+        second.read_with(&h.cx, |a, _| a.restore_offer().is_some())
+    });
+    let settings = Settings {
+        agent_command: "another-agent".into(),
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    h.cx.update(|cx| {
+        second.update(cx, |a, cx| {
+            a.set_context(ws, settings);
+            a.restore_run(&[0, 1].into(), cx);
+        });
+    });
+    h.wait_for("the Claude item to be offered again", |h| {
+        second.read_with(&h.cx, |a, _| {
+            a.restore_progress().is_none() && a.restore_offer().is_some_and(|o| o.items.len() == 1)
+        })
+    });
+    h.wait_for("the record of it", |h| {
+        fs::read_to_string(h.dirs.restore_last_file())
+            .is_ok_and(|t| t.contains("\"claude\"") && !t.contains("\"shell\""))
+    });
+
+    h.cx.update(|cx| {
+        second.update(cx, |a, cx| {
+            a.restore_run(&[0].into(), cx);
+            a.restore_quit();
+        });
+    });
+    assert!(h.dirs.restore_last_file().exists());
 }
 
 #[test]

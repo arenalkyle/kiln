@@ -19,6 +19,8 @@ use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, space};
 
 const LIST_HEIGHT: f32 = 240.0;
+/// Narrower than this the cost moves to a line of its own: it is never cut off.
+const COST_WIDTH: f32 = 240.0;
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
@@ -264,12 +266,12 @@ impl Render for RestoreBar {
             )
         };
         let top = line()
+            .flex_wrap()
             .child(div().flex_none().child(summary_text(&offer.items)))
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
+                    .min_w(px(COST_WIDTH))
                     .text_color(muted)
                     .children(cost),
             )

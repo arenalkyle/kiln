@@ -493,3 +493,35 @@ fn the_last_usage_line_is_found_far_from_the_end() {
     fs::write(&file, format!("{usage}\n{filler}\n")).unwrap();
     assert_eq!(last_tokens(&file), Some(8));
 }
+
+#[test]
+fn what_is_kept_of_an_offer_keeps_its_place_in_the_tree() {
+    let tab = |dir: &str| SavedTab {
+        kind: TabKind::Shell,
+        cwd: PathBuf::from(dir),
+        session: None,
+        binding: None,
+    };
+    let pane = |tabs, active| Node::Pane { tabs, active };
+    let file = RestoreFile {
+        version: RESTORE_VERSION,
+        pid: 1,
+        saved_at: String::new(),
+        windows: vec![SavedWindow {
+            kind: WindowKind::Main,
+            tree: Node::Split {
+                axis: Axis::Row,
+                ratio: 0.3,
+                first: Box::new(pane(vec![tab("a")], 0)),
+                second: Box::new(pane(vec![tab("b"), tab("c")], 1)),
+            },
+        }],
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(dir.path().join("c"), dir.path().join("d"));
+    let offer = Offer::build(&dirs, file, &HashSet::new(), now());
+    let rest = offer.only(&BTreeSet::from([2]));
+    assert_eq!(rest.items.len(), 1);
+    assert_eq!(rest.file.windows[0].tree, pane(vec![tab("c")], 0));
+    assert!(offer.only(&BTreeSet::new()).file.windows.is_empty());
+}

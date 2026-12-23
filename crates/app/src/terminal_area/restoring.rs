@@ -9,8 +9,8 @@ use std::time::Duration;
 use gpui::Context;
 use kiln_core::layout::{Node, PaneId, Tab, TabSpec};
 use kiln_core::restore::{
-    Item, Offer, Place, RestoreStore, SavedTab, SavedWindow, Start, Step, TabKind, WindowKind,
-    plan, saved_tree,
+    CacheState, Item, Offer, Place, RestoreStore, SavedTab, SavedWindow, Start, Step, TabKind,
+    WindowKind, conversation, plan, saved_tree,
 };
 use kiln_core::session::{
     Binding, PreparedSession, SessionId, StartOptions, default_hook_path, prepare_session_opts,
@@ -200,7 +200,10 @@ impl TerminalArea {
 
     /// `None` ends the saving task: there is nothing new to write.
     fn restore_next_save(&mut self) -> Option<(crate::writes::Turn, Vec<SavedWindow>)> {
-        let due = std::mem::take(&mut self.restore.dirty) && !self.restore.quitting;
+        // A half-restored layout is not saved: the record stays whole until the restore ends.
+        let due = std::mem::take(&mut self.restore.dirty)
+            && !self.restore.quitting
+            && self.restore.progress.is_none();
         let windows = due.then(|| self.saved_windows());
         let windows = windows.filter(|w| self.restore.saved.as_ref() != Some(w));
         let next = windows.and_then(|windows| {
@@ -220,6 +223,9 @@ impl TerminalArea {
             return;
         }
         self.restore.writes.drain(QUIT_LIMIT);
+        if self.restore.progress.is_some() {
+            return;
+        }
         let windows = self.saved_windows();
         if let Err(e) = self.restore.store.save(windows, OffsetDateTime::now_utc()) {
             eprintln!("kiln: could not save the open terminals: {e}");
@@ -253,23 +259,65 @@ impl TerminalArea {
 
     /// Brings back the `chosen` items of the offer, one after another. Windows and splits come
     /// back when the main window has no terminal yet; else all become tabs of its focused pane.
+    /// The offer is looked at again first: when what it says of a chosen item no longer holds,
+    /// it is shown anew and nothing starts. The record is dropped only when the restore ends.
     pub fn restore_run(&mut self, chosen: &BTreeSet<usize>, cx: &mut Context<Self>) {
         let Some(offer) = self.restore.offer.clone() else {
             return;
         };
-        let steps = plan(&offer, chosen);
-        if steps.is_empty() {
+        let steps = plan(&offer, chosen).len();
+        if steps == 0 {
             return;
         }
-        self.restore_dismiss(cx);
+        self.restore.offer = None;
+        self.restore.progress = Some((1, steps));
+        cx.notify();
+        let dirs = self.dirs.clone();
+        let sessions: Vec<String> = self.restore.agents.values().map(|a| a.0.clone()).collect();
+        let chosen = chosen.clone();
+        cx.spawn(async move |this, cx| {
+            let shown = offer.clone();
+            let fresh = cx
+                .background_executor()
+                .spawn(async move {
+                    let open = sessions
+                        .iter()
+                        .filter_map(|s| conversation(&dirs, s).id)
+                        .collect();
+                    let file = shown.file.clone();
+                    Offer::build(&dirs, file, &open, OffsetDateTime::now_utc())
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| a.restore_steps(&offer, fresh, &chosen, acx));
+        })
+        .detach();
+    }
+
+    fn restore_steps(
+        &mut self,
+        shown: &Offer,
+        offer: Offer,
+        chosen: &BTreeSet<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if chosen
+            .iter()
+            .any(|i| changed(&shown.items[*i], &offer.items[*i]))
+        {
+            self.restore.progress = None;
+            self.restore.offer = Some(Arc::new(offer));
+            self.set_notice("The offer has changed: look again".into(), cx);
+            return;
+        }
+        let steps = plan(&offer, chosen);
         let full = !self
             .windows
             .layout(MAIN_WINDOW)
             .is_some_and(|l| l.terminal_ids().iter().any(|t| self.views.contains_key(t)));
-        self.restore.progress = Some((1, steps.len()));
         cx.spawn(async move |this, cx| {
             let mut placed = HashMap::new();
             let mut failed = Vec::new();
+            let mut left = BTreeSet::new();
             for (n, step) in steps.iter().enumerate() {
                 let item = &offer.items[step.item];
                 let Ok(job) = this.update(cx, |a, acx| {
@@ -299,14 +347,52 @@ impl TerminalArea {
                             placed.insert(step.item, id);
                             a.after_change(acx);
                         }
-                        Err(e) => failed.push(format!("{}: {e}", item.cwd.display())),
+                        Err(e) => {
+                            left.insert(step.item);
+                            failed.push(format!("{}: {e}", item.cwd.display()));
+                        }
                     }
                 }) else {
                     return;
                 };
             }
+            let rest = offer.only(&left);
             let _ = this.update(cx, |a, acx| {
-                a.restore_finish(&steps, full, &placed, failed, acx)
+                a.restore_finish(&steps, full, &placed, failed, acx);
+                a.restore_settle(rest, acx);
+            });
+        })
+        .detach();
+    }
+
+    /// Saves what is open now, then makes `rest` (what failed) the record and the offer: in
+    /// that order, so that a crash in between loses nothing.
+    fn restore_settle(&mut self, rest: Offer, cx: &mut Context<Self>) {
+        let record = rest.file.clone();
+        self.restore.offer = (!rest.items.is_empty()).then(|| Arc::new(rest));
+        cx.notify();
+        self.restore.ops += 1;
+        let op = self.restore.ops.to_string();
+        let Some(turn) = self.restore.writes.begin("restore", &op) else {
+            return;
+        };
+        let windows = self.saved_windows();
+        self.restore.saved = Some(windows.clone());
+        let (id, store) = (turn.id, self.restore.store.clone());
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(turn.run(move || {
+                    store.save(windows, OffsetDateTime::now_utc())?;
+                    store.keep(&record)
+                }))
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.restore.writes.finish(id);
+                if let Err(e) = done {
+                    a.restore.saved = None;
+                    a.set_notice(format!("Could not save the open terminals: {e}"), acx);
+                }
             });
         })
         .detach();
@@ -434,6 +520,12 @@ impl TerminalArea {
         }
         self.after_change(cx);
     }
+}
+
+/// Whether what was shown of an item, and so what a click on it costs or does, no longer holds.
+fn changed(shown: &Item, now: &Item) -> bool {
+    let warm = |i: &Item| matches!(i.cache, Some(CacheState::Warm { .. }));
+    shown.blocked != now.blocked || shown.tokens != now.tokens || warm(shown) != warm(now)
 }
 
 /// The path of the split that `pane` is a side of, for [`kiln_core::layout::Layout::set_ratio`].

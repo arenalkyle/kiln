@@ -48,6 +48,7 @@ When you start Kiln after a run that had terminals, a line above the panes offer
 - Shells are new shells in the same folder. Their output, history and running programs are not kept, and no command is run again.
 - **Choose…** lists every terminal with a check box. One that cannot come back says why: the folder or transcript is gone, it is already open, or the agent is not Claude.
 - Windows and splits come back when the main window has no terminal yet; else everything opens as tabs.
+- What could not be restored stays on offer. If what the line said has changed by the time you click (for example the cache expired), nothing starts and you are asked to look again.
 - Closing the line drops the offer for good.
 - If Claude Code asks how to resume, answer it yourself. Kiln sends a resumed conversation nothing (answers, findings, pastes) until your first message in it.
 
