@@ -118,6 +118,25 @@ pub struct Cost {
     pub week: u64,
 }
 
+/// One model's share of the estimate, in millionths of a US dollar. Approximate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelCost {
+    pub today: u64,
+    /// In the current 5-hour window.
+    pub window: u64,
+    pub week: u64,
+}
+
+/// An increase of a session's cost.
+#[derive(Debug, Clone)]
+struct Increase {
+    /// Unix seconds.
+    ts: i64,
+    micros: u64,
+    /// The model of that reading.
+    model: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Reading {
     /// Unix milliseconds of the snapshot.
@@ -130,8 +149,8 @@ struct Spend {
     /// The session's running total at `at`, in micro-dollars.
     total: u64,
     at: i64,
-    /// `(unix seconds, micro-dollars spent since the reading before)`.
-    samples: Vec<(i64, u64)>,
+    /// What was spent since the reading before, one per reading that grew.
+    samples: Vec<Increase>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -199,7 +218,12 @@ impl Reported {
                 // A smaller total is a count that started over.
                 let delta = total.checked_sub(spend.total).unwrap_or(total);
                 if delta > 0 {
-                    spend.samples.push((at / 1000, delta));
+                    let model = payload.get("model").and_then(|m| m.get("id"));
+                    spend.samples.push(Increase {
+                        ts: at / 1000,
+                        micros: delta,
+                        model: super::model_id(model.and_then(Value::as_str)),
+                    });
                 }
                 spend.total = total;
                 spend.at = at;
@@ -256,7 +280,7 @@ impl Reported {
     pub(super) fn prune(&mut self, now: OffsetDateTime) {
         let cut = now.unix_timestamp() - WEEK;
         for spend in self.costs.values_mut() {
-            spend.samples.retain(|(ts, _)| *ts >= cut);
+            spend.samples.retain(|i| i.ts >= cut);
         }
         // Kept a day longer than the snapshots, so that none of them is counted twice.
         self.costs
@@ -287,16 +311,43 @@ impl Reported {
     pub(super) fn cost(&self, now: i64) -> Cost {
         let today_from = now - now.rem_euclid(DAY);
         let mut cost = Cost::default();
-        for (ts, usd) in self.costs.values().flat_map(|s| &s.samples) {
-            if *ts < now - WEEK || *ts > now {
-                continue;
-            }
-            cost.week += usd;
-            if *ts >= today_from {
-                cost.today += usd;
+        for i in self.increases(now) {
+            cost.week += i.micros;
+            if i.ts >= today_from {
+                cost.today += i.micros;
             }
         }
         cost
+    }
+
+    /// The same estimate by model; `window` is the current 5-hour window.
+    pub(super) fn model_costs(
+        &self,
+        now: i64,
+        window: Option<(i64, i64)>,
+    ) -> BTreeMap<String, ModelCost> {
+        let today_from = now - now.rem_euclid(DAY);
+        let mut costs: BTreeMap<String, ModelCost> = BTreeMap::new();
+        for i in self.increases(now) {
+            let model = i.model.as_deref().unwrap_or(super::UNKNOWN_MODEL);
+            let cost = costs.entry(model.to_owned()).or_default();
+            cost.week += i.micros;
+            if i.ts >= today_from {
+                cost.today += i.micros;
+            }
+            if window.is_some_and(|(a, b)| i.ts >= a && i.ts < b) {
+                cost.window += i.micros;
+            }
+        }
+        costs
+    }
+
+    /// The increases of the last 7 days.
+    fn increases(&self, now: i64) -> impl Iterator<Item = &Increase> {
+        self.costs
+            .values()
+            .flat_map(|s| &s.samples)
+            .filter(move |i| i.ts >= now - WEEK && i.ts <= now)
     }
 
     /// The `limits` and `costs` keys of `usage.json`.
@@ -313,7 +364,12 @@ impl Reported {
             .costs
             .iter()
             .map(|(k, s)| {
-                let row = json!({"total": s.total, "at": s.at, "samples": s.samples});
+                let samples: Vec<Value> = s
+                    .samples
+                    .iter()
+                    .map(|i| json!([i.ts, i.micros, i.model]))
+                    .collect();
+                let row = json!({"total": s.total, "at": s.at, "samples": samples});
                 (k.clone(), row)
             })
             .collect::<serde_json::Map<_, _>>();
@@ -338,7 +394,13 @@ impl Reported {
                     .get("samples")?
                     .as_array()?
                     .iter()
-                    .filter_map(|s| Some((s.get(0)?.as_i64()?, s.get(1)?.as_u64()?)))
+                    .filter_map(|s| {
+                        Some(Increase {
+                            ts: s.get(0)?.as_i64()?,
+                            micros: s.get(1)?.as_u64()?,
+                            model: s.get(2).and_then(Value::as_str).map(str::to_owned),
+                        })
+                    })
                     .collect();
                 let spend = Spend {
                     total: row.get("total")?.as_u64()?,

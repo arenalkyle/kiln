@@ -2,12 +2,14 @@
 //! see [`limits`]) comes first; tokens are read from its transcripts (the
 //! `transcript_path` of the hook payloads). Every assistant line carries `message.usage`; its four
 //! token counts are summed, deduplicated by message (a streamed message is written several times).
-//! Transcripts are read incrementally by byte offset and kept as small samples in
+//! Sub-agents write to `<transcript without .jsonl>/subagents/*.jsonl`; those count for the same
+//! Session. Transcripts are read incrementally by byte offset and kept as small samples in
 //! `<data>/usage.json` (docs/FORMATS.md, "Usage file"), so startup does not re-read them.
 //!
 //! Totals are for today (UTC), the current 5-hour window (it starts at the first message after
 //! the previous window ended) and the last 7 days. Kiln does not ask for the user's plan.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -22,7 +24,7 @@ use crate::error::{Error, Result};
 use crate::settings::write_atomic;
 
 mod limits;
-pub use limits::{Cost, Limit, Limits, PromptCache, SessionStatus, SpendAmount};
+pub use limits::{Cost, Limit, Limits, ModelCost, PromptCache, SessionStatus, SpendAmount};
 
 /// Current `usage.json` format version.
 pub const USAGE_VERSION: u64 = 1;
@@ -30,6 +32,15 @@ pub const USAGE_VERSION: u64 = 1;
 pub const WINDOW_HOURS: i64 = 5;
 /// How far back samples are kept.
 pub const WEEK_DAYS: i64 = 7;
+/// The model of a message or cost that names none.
+pub const UNKNOWN_MODEL: &str = "unknown";
+
+/// A model ID as usage is grouped: without a context suffix (`[1m]`), `None` when missing or
+/// `<synthetic>`.
+fn model_id(raw: Option<&str>) -> Option<String> {
+    let id = raw?.split('[').next()?.trim();
+    (!id.is_empty() && id != "<synthetic>" && id != UNKNOWN_MODEL).then(|| id.to_owned())
+}
 
 /// The four counts of a message's `usage`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -42,7 +53,20 @@ pub struct Tokens {
 
 impl Tokens {
     pub fn total(&self) -> u64 {
-        self.input + self.output + self.cache_creation + self.cache_read
+        self.input_all() + self.output
+    }
+
+    /// Everything that went in: input, cache write and cache read.
+    pub fn input_all(&self) -> u64 {
+        self.input + self.cache_creation + self.cache_read
+    }
+
+    /// Cache reads as a share (0 to 1) of [`Self::input_all`]; `None` without input.
+    pub fn efficiency(&self) -> Option<f64> {
+        // Display only.
+        #[allow(clippy::cast_precision_loss)]
+        let share = |all: u64| self.cache_read as f64 / all as f64;
+        Some(self.input_all()).filter(|all| *all > 0).map(share)
     }
 
     fn add(&mut self, o: &Self) {
@@ -92,6 +116,8 @@ struct Sample {
     tokens: Tokens,
     /// `message.id` and `requestId` joined; samples without one are never merged.
     key: Option<String>,
+    /// `message.model`; `None` is [`UNKNOWN_MODEL`].
+    model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -101,8 +127,19 @@ struct Transcript {
     samples: Vec<Sample>,
 }
 
-/// One usage line of a transcript: when, how many tokens, and the dedupe key.
-pub fn parse_transcript_line(line: &str) -> Option<(i64, Tokens, Option<String>)> {
+/// What one usage line of a transcript says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageLine {
+    /// Unix seconds.
+    pub ts: i64,
+    pub tokens: Tokens,
+    /// The dedupe key.
+    pub key: Option<String>,
+    pub model: Option<String>,
+}
+
+/// Reads one usage line of a transcript.
+pub fn parse_transcript_line(line: &str) -> Option<UsageLine> {
     let v: Value = serde_json::from_str(line).ok()?;
     let message = v.get("message")?;
     let role = message
@@ -134,7 +171,12 @@ pub fn parse_transcript_line(line: &str) -> Option<(i64, Tokens, Option<String>)
             b.unwrap_or_default()
         )),
     };
-    Some((ts, tokens, key))
+    Some(UsageLine {
+        ts,
+        tokens,
+        key,
+        model: model_id(message.get("model").and_then(Value::as_str)),
+    })
 }
 
 impl Transcript {
@@ -148,7 +190,13 @@ impl Transcript {
             .collect();
         let mut changed = false;
         for line in text.lines() {
-            let Some((ts, tokens, key)) = parse_transcript_line(line) else {
+            let Some(UsageLine {
+                ts,
+                tokens,
+                key,
+                model,
+            }) = parse_transcript_line(line)
+            else {
                 continue;
             };
             match key.as_ref().and_then(|k| by_key.get(k)).copied() {
@@ -159,12 +207,21 @@ impl Transcript {
                         self.samples[i].tokens = merged;
                         changed = true;
                     }
+                    if self.samples[i].model.is_none() && model.is_some() {
+                        self.samples[i].model = model;
+                        changed = true;
+                    }
                 }
                 None => {
                     if let Some(k) = &key {
                         by_key.insert(k.clone(), self.samples.len());
                     }
-                    self.samples.push(Sample { ts, tokens, key });
+                    self.samples.push(Sample {
+                        ts,
+                        tokens,
+                        key,
+                        model,
+                    });
                     changed = true;
                 }
             }
@@ -185,6 +242,8 @@ pub struct Periods {
 pub struct SessionUsage {
     pub session: String,
     pub periods: Periods,
+    /// By model ID; they add up to `periods`.
+    pub models: BTreeMap<String, Periods>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +252,11 @@ pub struct UsageReport {
     /// Start and end of the current 5-hour window; `None` when the last message is older.
     pub window: Option<(OffsetDateTime, OffsetDateTime)>,
     pub total: Periods,
+    /// Tokens by model ID; they add up to `total`.
+    pub models: BTreeMap<String, Periods>,
+    /// Claude Code's cost estimate by model ID. Approximate: it reports cost per session, so
+    /// each increase counts for the model of that statusline reading (sub-agents included).
+    pub model_costs: BTreeMap<String, ModelCost>,
     /// Sessions with usage in the last 7 days, by Session ID.
     pub sessions: Vec<SessionUsage>,
     /// The plan or spend limits Claude Code reported that have not reset.
@@ -255,6 +319,8 @@ impl Default for UsageReport {
             now: OffsetDateTime::UNIX_EPOCH,
             window: None,
             total: Periods::default(),
+            models: BTreeMap::new(),
+            model_costs: BTreeMap::new(),
             sessions: Vec::new(),
             limits: Limits::default(),
             cost: Cost::default(),
@@ -303,7 +369,16 @@ impl UsageStore {
         else {
             return store;
         };
+        // Written before the model was kept.
+        let mut without_model = Vec::new();
         for (path, t) in map {
+            let rows = t.get("samples").and_then(Value::as_array);
+            if rows.is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r.as_array().is_some_and(|r| r.len() < 7))
+            }) {
+                without_model.push(path);
+            }
             let n = |v: &Value| v.as_u64().unwrap_or(0);
             let samples = t
                 .get("samples")
@@ -321,6 +396,7 @@ impl UsageStore {
                                     cache_read: n(r.get(4)?),
                                 },
                                 key: r.get(5).and_then(Value::as_str).map(str::to_owned),
+                                model: r.get(6).and_then(Value::as_str).map(str::to_owned),
                             })
                         })
                         .collect()
@@ -339,7 +415,24 @@ impl UsageStore {
                 },
             );
         }
+        for path in without_model {
+            store.read_again(path);
+        }
         store
+    }
+
+    /// Reads a transcript from the start, to learn its models. Keeps what is cached when the
+    /// file is gone or unreadable.
+    fn read_again(&mut self, path: &str) {
+        if !Path::new(path).is_file() {
+            return;
+        }
+        let Some(old) = self.transcripts.remove(path) else {
+            return;
+        };
+        if self.refresh(&old.session, Path::new(path)).is_err() {
+            self.transcripts.insert(path.to_owned(), old);
+        }
     }
 
     /// Writes `usage.json` atomically.
@@ -358,7 +451,8 @@ impl UsageStore {
                             s.tokens.output,
                             s.tokens.cache_creation,
                             s.tokens.cache_read,
-                            s.key
+                            s.key,
+                            s.model
                         ])
                     })
                     .collect();
@@ -376,9 +470,23 @@ impl UsageStore {
         write_atomic(path, text.as_bytes())
     }
 
-    /// Reads what was appended to `transcript` (Session `session`'s) since the last call.
-    /// A missing file is not an error. Returns whether any sample changed.
+    /// Reads what was appended to `transcript` (Session `session`'s) and to its sub-agents'
+    /// transcripts since the last call. A missing file is not an error. Returns whether any
+    /// sample changed.
     pub fn refresh(&mut self, session: &str, transcript: &Path) -> Result<bool> {
+        let mut changed = self.refresh_file(session, transcript)?;
+        let subagents = transcript.with_extension("").join("subagents");
+        for entry in fs::read_dir(subagents).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|x| x == "jsonl") {
+                // One unreadable sub-agent file must not hide the others.
+                changed |= self.refresh_file(session, &path).unwrap_or(false);
+            }
+        }
+        Ok(changed)
+    }
+
+    fn refresh_file(&mut self, session: &str, transcript: &Path) -> Result<bool> {
         let Ok(meta) = fs::metadata(transcript) else {
             return Ok(false);
         };
@@ -450,26 +558,50 @@ impl UsageStore {
             .filter(|t| *t >= week_from)
             .collect();
         let window = window_of(times, now_ts);
-        let place = |p: &mut Periods, s: &Sample| {
-            if s.ts < week_from || s.ts > now_ts {
-                return;
+        // A Session can hold a message twice: a sub-agent's file may repeat its parent's.
+        let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
+        let mut samples: Vec<(&str, i64, Tokens, Option<&str>)> = Vec::new();
+        for t in self.transcripts.values() {
+            for s in &t.samples {
+                let model = s.model.as_deref();
+                if let Some(key) = &s.key {
+                    match seen.entry((&t.session, key)) {
+                        Entry::Occupied(at) => {
+                            let kept = &mut samples[*at.get()];
+                            kept.2.max(&s.tokens);
+                            kept.3 = kept.3.or(model);
+                            continue;
+                        }
+                        Entry::Vacant(at) => {
+                            at.insert(samples.len());
+                        }
+                    }
+                }
+                samples.push((&t.session, s.ts, s.tokens, model));
             }
-            p.week.add(&s.tokens);
-            if s.ts >= today_from {
-                p.today.add(&s.tokens);
+        }
+        let place = |p: &mut Periods, ts: i64, tokens: &Tokens| {
+            p.week.add(tokens);
+            if ts >= today_from {
+                p.today.add(tokens);
             }
-            if window.is_some_and(|(a, b)| s.ts >= a && s.ts < b) {
-                p.window.add(&s.tokens);
+            if window.is_some_and(|(a, b)| ts >= a && ts < b) {
+                p.window.add(tokens);
             }
         };
         let mut total = Periods::default();
-        let mut per: BTreeMap<&str, Periods> = BTreeMap::new();
-        for t in self.transcripts.values() {
-            let mine = per.entry(&t.session).or_default();
-            for s in &t.samples {
-                place(&mut total, s);
-                place(mine, s);
+        let mut models: BTreeMap<String, Periods> = BTreeMap::new();
+        let mut per: BTreeMap<&str, (Periods, BTreeMap<String, Periods>)> = BTreeMap::new();
+        for (session, ts, tokens, model) in samples {
+            if ts < week_from || ts > now_ts || tokens.total() == 0 {
+                continue;
             }
+            let model = model.unwrap_or(UNKNOWN_MODEL);
+            let (mine, my_models) = per.entry(session).or_default();
+            place(&mut total, ts, &tokens);
+            place(mine, ts, &tokens);
+            place(models.entry(model.to_owned()).or_default(), ts, &tokens);
+            place(my_models.entry(model.to_owned()).or_default(), ts, &tokens);
         }
         let ts =
             |x: i64| OffsetDateTime::from_unix_timestamp(x).unwrap_or(OffsetDateTime::UNIX_EPOCH);
@@ -477,12 +609,15 @@ impl UsageStore {
             now,
             window: window.map(|(a, b)| (ts(a), ts(b))),
             total,
+            models,
+            model_costs: self.reported.model_costs(now_ts, window),
             sessions: per
                 .into_iter()
-                .filter(|(s, p)| !s.is_empty() && p.week.total() > 0)
-                .map(|(s, p)| SessionUsage {
+                .filter(|(s, _)| !s.is_empty())
+                .map(|(s, (periods, models))| SessionUsage {
                     session: s.to_owned(),
-                    periods: p,
+                    periods,
+                    models,
                 })
                 .collect(),
             limits: self.reported.limits(now_ts),

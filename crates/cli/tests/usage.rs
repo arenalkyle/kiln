@@ -74,6 +74,9 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     assert_eq!(v["total"]["window"]["cache_read"], 2000);
     assert_eq!(v["sessions"][0]["session"], id);
     assert_eq!(v["sessions"][0]["week"]["input"], 200);
+    assert_eq!(v["models"]["unknown"]["week"]["total"], 2212);
+    assert_eq!(v["sessions"][0]["models"]["unknown"]["week"]["total"], 2212);
+    assert!(v["total"]["week"]["efficiency"].as_f64().unwrap() > 0.9);
     assert!(v["window"]["start"].is_string());
     assert!(dirs.usage_file().is_file());
     // A second run reads the cache and does not count again.
