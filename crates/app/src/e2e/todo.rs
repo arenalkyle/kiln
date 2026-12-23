@@ -101,11 +101,12 @@ fn todo_list_by_keyboard_and_from_outside() {
     // Editing in place: Enter writes, Escape keeps the old text.
     h.press("down");
     h.press("enter");
-    h.type_text("!");
+    h.type_text("! x");
+    h.press("backspace");
     h.press("enter");
     let edited = open_items(&mut h, &panel);
     assert!(
-        edited[0].0.contains('!') && edited[0].0.len() == "from outside!".len(),
+        edited[0].0.contains('!') && edited[0].0.len() == "from outside! ".trim().len(),
         "{edited:?}"
     );
     h.press("enter");

@@ -819,7 +819,13 @@ impl Render for TodoPanel {
             .child(
                 div()
                     .id("todo-list")
-                    .key_context("TodoList")
+                    // Not while editing: the list's keys would take Enter, Space and
+                    // Backspace from the input inside it.
+                    .key_context(if self.editing.is_some() {
+                        "TodoEditing"
+                    } else {
+                        "TodoList"
+                    })
                     .track_focus(&self.list_focus)
                     .flex_1()
                     .min_h_0()
