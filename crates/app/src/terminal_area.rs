@@ -49,6 +49,7 @@ use kiln_core::ticket::{Ticket, ensure_external_stub};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::ui_state::{load_open_tabs, restorable_tabs, save_open_tabs};
 use kiln_core::usage::{UsageReport, UsageStore};
+use kiln_core::warnings::Warning;
 use kiln_core::windows::{MAIN_WINDOW, WindowId, Windows, window_at};
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 use kiln_core::{Dirs, Settings, Workspace};
@@ -66,6 +67,7 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
 
 /// Where a dragged tab would land: a zone of one pane of one window.
@@ -416,6 +418,8 @@ pub struct TerminalArea {
     usage: UsageReport,
     /// What each live Session's log says beyond its activity, as of the last poll.
     digests: HashMap<String, Digest>,
+    /// Warnings the user has marked "Seen".
+    seen_warnings: Seen,
     /// Shared with the poll thread, which reads the logs and transcripts.
     ticker: Arc<Mutex<TickerState>>,
     /// Accepted findings and why the pending ones are not sent yet (9.2).
@@ -708,6 +712,7 @@ impl TerminalArea {
             attention: HashMap::new(),
             usage: UsageReport::default(),
             digests: HashMap::new(),
+            seen_warnings: Seen::new(OffsetDateTime::now_utc()),
             ticker: Arc::default(),
             polled: false,
             deliveries: Vec::new(),
@@ -1121,6 +1126,40 @@ impl TerminalArea {
             .into_iter()
             .find(|(_, t)| *t == terminal)
             .map(|(n, _)| (n, terminal))
+    }
+
+    /// The live Session of this process in terminal `id`.
+    pub fn session_in(&self, id: TerminalId) -> Option<&SessionRecord> {
+        let own = std::process::id();
+        self.sessions.iter().rev().find(|s| {
+            s.terminal == Some(id.0)
+                && s.pid.is_none_or(|p| p == own)
+                && s.state != SessionState::Ended
+        })
+    }
+
+    /// What follows "Session " for `session`: its terminal's number, else its short ID.
+    pub fn session_name(&self, session: &str) -> String {
+        self.sessions
+            .iter()
+            .find(|s| s.id == session)
+            .and_then(|s| self.numbers.get(TerminalId(s.terminal?)))
+            .map_or_else(|| session.chars().take(8).collect(), |n| n.to_string())
+    }
+
+    /// The warnings of `session` not marked "Seen", newest first.
+    pub fn unseen_warnings(&self, session: &str) -> Vec<&Warning> {
+        self.digests.get(session).map_or_else(Vec::new, |d| {
+            d.warnings
+                .iter()
+                .filter(|w| self.seen_warnings.unseen(w))
+                .collect()
+        })
+    }
+
+    pub fn mark_warning_seen(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.seen_warnings.mark(id);
+        cx.notify();
     }
 
     /// Every live Session's digest, as of the last poll.

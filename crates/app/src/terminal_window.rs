@@ -186,6 +186,11 @@ impl TerminalWindow {
     }
 
     /// The Ticker strip of this window.
+    #[cfg(test)]
+    pub fn feed(&self) -> &Entity<ActivityFeed> {
+        &self.feed
+    }
+
     pub fn ticker(&self) -> &Entity<Ticker> {
         &self.ticker
     }

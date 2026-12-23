@@ -41,6 +41,7 @@ mod sessions;
 mod shots;
 mod status_bar;
 mod todo;
+mod warnings;
 
 /// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
 /// tests ran.

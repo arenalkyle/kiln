@@ -41,6 +41,12 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "icons/triangle-alert.svg",
+        icon!(
+            r#"<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+        ),
+    ),
+    (
         "icons/globe.svg",
         icon!(
             r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18"/>"#
