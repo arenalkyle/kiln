@@ -36,6 +36,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
 
+## Restore offer
+
+One line above the panes of the main window, revealed with a mask, when the last run left terminals: what there was, what the next message in each Claude conversation re-reads and whether the cache has expired, then **Restore last Sessions**, **Choose…** and a close button, whose tooltip says the offer does not come back. **Choose…** grows the list out of the line: a check box per terminal; one that cannot come back is off and says why, and the button reads **Restore selected**. While it runs the line says "Restoring 2 of 5". Nothing is started without a click.
+
 ## Todo panel
 
 Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.

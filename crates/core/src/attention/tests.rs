@@ -347,3 +347,15 @@ fn a_failed_call_closes_its_tool_and_a_permission_request_changes_nothing() {
     ));
     assert!(tracker.pending.is_empty());
 }
+
+#[test]
+fn a_resumed_conversation_is_held_until_its_first_prompt() {
+    let line = r#"{"v":1,"ts":"2026-01-01T00:00:00Z","session":"s","kiln":{"type":"session_started","binding":{"kind":"scratch"},"workspace":"w","cwd":"c","agent":"claude","resumed_from":"abc"}}"#;
+    let mut t = AttentionTracker::default();
+    t.push(&parse_line(line).expect("line"));
+    assert!(t.state().resumed_unprompted);
+    t.push(&rec(1, with("SessionStart", json!({"source": "resume"}))));
+    assert!(t.state().resumed_unprompted);
+    t.push(&rec(2, with("UserPromptSubmit", json!({"prompt": "go"}))));
+    assert!(!t.state().resumed_unprompted);
+}

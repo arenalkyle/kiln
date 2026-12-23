@@ -946,3 +946,26 @@ fn an_open_call_in_the_pump_is_never_written_to_even_forced() {
     assert!(fake.written.borrow().is_empty());
     assert_eq!(r.pending[&card.id], Verdict::Wait(Wait::ToolOpen));
 }
+
+#[test]
+fn nothing_is_written_to_a_resumed_conversation_before_its_first_prompt() {
+    let s = session("s", SessionState::Running, Some(1));
+    let held = SessionAttention {
+        resumed_unprompted: true,
+        ..idle()
+    };
+    for force in [false, true] {
+        let verdict = decide(&Facts {
+            session: Some(&s),
+            attention: Some(&held),
+            term: agent(),
+            inputs: &[],
+            own_pid: s.pid.unwrap_or(1),
+            now: ts(500),
+            last_sent: None,
+            force,
+        });
+        assert_eq!(verdict, Verdict::Wait(Wait::Resumed));
+    }
+    assert!(!Verdict::Wait(Wait::Resumed).forceable());
+}

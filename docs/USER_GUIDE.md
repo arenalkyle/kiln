@@ -40,6 +40,18 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. Its statusline setting goes through Kiln too, to read the usage Claude Code reports; your own statusline command still runs and looks as before. When a Session seems to work on a different Ticket, a Decision card asks you.
 
+### Restore last Sessions
+
+When you start Kiln after a run that had terminals, a line above the panes offers to bring them back. Nothing starts until you press **Restore last Sessions**.
+
+- Claude conversations come back with `claude --resume`, in the same folder and with the same Ticket, as new Sessions. The line says about how many tokens the next message in each re-reads and whether the prompt cache has expired.
+- Shells are new shells in the same folder. Their output, history and running programs are not kept, and no command is run again.
+- **Choose…** lists every terminal with a check box. One that cannot come back says why: the folder or transcript is gone, it is already open, or the agent is not Claude.
+- Windows and splits come back when the main window has no terminal yet; else everything opens as tabs.
+- What could not be restored stays on offer. If what the line said has changed by the time you click (for example the cache expired), nothing starts and you are asked to look again.
+- Closing the line drops the offer for good.
+- If Claude Code asks how to resume, answer it yourself. Kiln sends a resumed conversation nothing (answers, findings, pastes) until your first message in it.
+
 ## Notifications
 
 Kiln shows a desktop notification when a Claude Session you are not looking at (no Kiln window active, or another pane or tab focused) needs you: a permission prompt, a question, an error, a new Decision card, or a finished turn. It names the Session's number and folder, never your prompt or files. Each change is reported once. Settings has two switches: all notifications, and finished turns.

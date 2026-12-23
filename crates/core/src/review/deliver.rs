@@ -549,6 +549,8 @@ impl Terminals for TerminalService {
 /// Not now, but it may become possible by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
+    /// See [`SessionAttention::resumed_unprompted`].
+    Resumed,
     /// No hook event yet: the agent may still show a start-up dialog.
     Starting,
     MidTurn,
@@ -592,6 +594,9 @@ impl Verdict {
         match self {
             Self::Send => "ready to send",
             Self::Wait(Wait::Starting) => "waiting for the agent to start",
+            Self::Wait(Wait::Resumed) => {
+                "the conversation was resumed; sent after your first message in it"
+            }
             Self::Wait(Wait::MidTurn) => "the agent is working; sent when it is idle",
             Self::Wait(Wait::Settling) => "the agent just reported in; sent in a moment",
             Self::Wait(Wait::JustSent) => {
@@ -673,6 +678,10 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
     };
     if s.state == SessionState::Starting {
         return Verdict::Wait(Wait::Starting);
+    }
+    // Not forceable: a paste with Enter would answer Claude Code's resume dialog.
+    if a.resumed_unprompted {
+        return Verdict::Wait(Wait::Resumed);
     }
     match a.waiting.as_ref().map(|w| w.kind) {
         Some(WaitKind::Permission) => return Verdict::Wait(Wait::Permission),

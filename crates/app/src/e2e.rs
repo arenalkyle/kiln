@@ -36,6 +36,7 @@ mod checks;
 mod clipboard;
 mod no_comments;
 mod notify;
+mod restore;
 mod scroll;
 mod sessions;
 mod shots;

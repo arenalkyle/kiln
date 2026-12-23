@@ -58,6 +58,17 @@ impl Numbers {
         })
     }
 
+    /// Hands the numbers these terminals hold out again, lowest first, in the order given.
+    pub fn reorder(&mut self, terminals: &[TerminalId]) {
+        let mut numbers: Vec<u32> = terminals.iter().filter_map(|t| self.get(*t)).collect();
+        numbers.sort_unstable();
+        let held = terminals
+            .iter()
+            .filter(|t| self.by_terminal.contains_key(t));
+        let order: Vec<TerminalId> = held.copied().collect();
+        self.by_terminal.extend(order.into_iter().zip(numbers));
+    }
+
     pub fn remove(&mut self, terminal: TerminalId) {
         self.by_terminal.remove(&terminal);
     }
