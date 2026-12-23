@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -20,9 +21,12 @@ use crate::layout::{self, Axis};
 use crate::session::{Binding, is_claude, split_command};
 use crate::settings::write_atomic;
 use crate::usage::parse_transcript_line;
+use crate::workspace::WorkspaceLock;
 
 /// Format version of `restore.json` and `restore-last.json`.
 pub const RESTORE_VERSION: u64 = 1;
+
+const TAIL_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -190,7 +194,7 @@ pub fn is_living_kiln(pid: u32) -> bool {
     };
     match process.exe() {
         Some(exe) => name(exe) == name(&me),
-        None => true,
+        None => false,
     }
 }
 
@@ -208,6 +212,7 @@ pub enum Start {
 pub struct RestoreStore {
     current: PathBuf,
     last: PathBuf,
+    lock: PathBuf,
     pid: u32,
     alive: fn(u32) -> bool,
 }
@@ -222,6 +227,7 @@ impl RestoreStore {
         Self {
             current: dirs.restore_file(),
             last: dirs.restore_last_file(),
+            lock: dirs.data_dir().join("restore.lock"),
             pid,
             alive,
         }
@@ -238,6 +244,15 @@ impl RestoreStore {
         Ok(true)
     }
 
+    /// Held from looking at the owner until this process's file is written, so that two
+    /// processes starting together cannot both own it.
+    fn lock(&self) -> Result<WorkspaceLock> {
+        if let Some(dir) = self.lock.parent() {
+            fs::create_dir_all(dir).map_err(|e| Error::io("create", dir, e))?;
+        }
+        WorkspaceLock::acquire(&self.lock, std::time::Duration::from_secs(2))
+    }
+
     fn keep_as_last(&self) -> Result<()> {
         if read(&self.current).is_some_and(|f| !f.tabs().is_empty()) {
             fs::rename(&self.current, &self.last)
@@ -248,6 +263,7 @@ impl RestoreStore {
 
     /// Call once when the app starts, before the first [`Self::save`].
     pub fn start(&self, now: OffsetDateTime) -> Result<Start> {
+        let _lock = self.lock()?;
         match owner(&self.current) {
             Some(pid) if pid != self.pid && (self.alive)(pid) => return Ok(Start::Held),
             // A file with this process's ID at start is a dead run's: the ID was reused.
@@ -259,7 +275,12 @@ impl RestoreStore {
 
     /// Records what is open. `false`, and nothing written, while another living Kiln owns the
     /// file.
+    ///
+    /// The caller runs its saves one after another, so that an older layout never lands after a
+    /// newer one, and never saves the layout emptied by closing every terminal at quit, which
+    /// would leave nothing to restore.
     pub fn save(&self, windows: Vec<SavedWindow>, now: OffsetDateTime) -> Result<bool> {
+        let _lock = self.lock()?;
         if !self.take_over()? {
             return Ok(false);
         }
@@ -313,7 +334,36 @@ pub fn is_conversation_id(id: &str) -> bool {
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
-/// Reads the conversation of the Kiln Session `session` from its log. Empty without a log.
+/// The `transcript_path` any Session's log names for the conversation `id`, newest log first.
+fn transcript_of(dirs: &Dirs, id: &str) -> Option<PathBuf> {
+    let mut logs: Vec<PathBuf> = fs::read_dir(dirs.events_dir())
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    logs.iter().find_map(|log| {
+        let bytes = fs::read(log).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        text.lines()
+            .rev()
+            .filter(|l| l.contains(id))
+            .filter_map(|l| parse_line(l).ok())
+            .find_map(|rec| match rec.entry {
+                Entry::Hook(h)
+                    if !h.subagent
+                        && h.raw.get("session_id").and_then(Value::as_str) == Some(id) =>
+                {
+                    let path = h.raw.get("transcript_path")?.as_str()?;
+                    (!path.is_empty()).then(|| path.into())
+                }
+                _ => None,
+            })
+    })
+}
+
+/// Reads the conversation of the Kiln Session `session` from its log. Empty without a log. A
+/// resumed Session without a hook event yet has the conversation it resumed.
 pub fn conversation(dirs: &Dirs, session: &str) -> Conversation {
     let mut out = Conversation::default();
     if !is_conversation_id(session) {
@@ -327,7 +377,13 @@ pub fn conversation(dirs: &Dirs, session: &str) -> Conversation {
         .filter_map(|l| parse_line(l).ok())
     {
         match rec.entry {
-            Entry::Kiln(KilnEvent::SessionStarted { agent, cwd, .. }) => {
+            Entry::Kiln(KilnEvent::SessionStarted {
+                agent,
+                cwd,
+                resumed_from,
+                ..
+            }) => {
+                out.id = resumed_from.filter(|id| is_conversation_id(id));
                 out.agent = Some(agent);
                 out.cwd = Some(cwd.into());
             }
@@ -347,6 +403,11 @@ pub fn conversation(dirs: &Dirs, session: &str) -> Conversation {
             }
             _ => {}
         }
+    }
+    if out.transcript.is_none()
+        && let Some(id) = &out.id
+    {
+        out.transcript = transcript_of(dirs, id);
     }
     out
 }
@@ -455,7 +516,9 @@ fn claude_item(
         None
     };
     let age = found.last_event.map(|t| now - t);
-    let snapshot = fs::read_to_string(dirs.statusline_dir().join(format!("{session}.json"))).ok();
+    let snapshot = is_conversation_id(session)
+        .then(|| dirs.statusline_dir().join(format!("{session}.json")))
+        .and_then(|p| fs::read_to_string(p).ok());
     Item {
         kind: tab.kind,
         cwd,
@@ -482,15 +545,32 @@ fn cache_state(snapshot: Option<&str>, age: Option<Duration>, now: OffsetDateTim
     }
 }
 
-/// Input and output of the transcript's last usage line.
+/// Input and output of the transcript's last usage line. Reads from the end, a larger piece
+/// each time none is found.
 fn last_tokens(transcript: &Path) -> Option<u64> {
-    let bytes = fs::read(transcript).ok()?;
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .rev()
-        .filter_map(parse_transcript_line)
-        .map(|l| l.tokens.input_all() + l.tokens.output)
-        .find(|n| *n > 0)
+    let mut file = fs::File::open(transcript).ok()?;
+    let len = file.metadata().ok()?.len();
+    let mut size = TAIL_BYTES;
+    loop {
+        let start = len.saturating_sub(size);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        let found = text
+            .lines()
+            .skip(usize::from(start > 0))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .filter_map(parse_transcript_line)
+            .map(|l| l.tokens.input_all() + l.tokens.output)
+            .find(|n| *n > 0);
+        if found.is_some() || start == 0 {
+            return found;
+        }
+        size = size.saturating_mul(8);
+    }
 }
 
 /// Where a restored terminal goes. `item` names an item placed by an earlier step.

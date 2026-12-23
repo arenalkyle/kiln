@@ -457,3 +457,39 @@ fn a_statusline_snapshot_decides_the_cache() {
         CacheState::Unknown
     );
 }
+
+#[test]
+fn a_resumed_session_without_a_hook_keeps_its_conversation() {
+    let (tmp, dirs) = dirs();
+    let transcript = tmp.path().join("t.jsonl");
+    started(&dirs, "a1", tmp.path(), "claude");
+    turn(&dirs, "a1", 9, "c-1", &transcript);
+    turn(&dirs, "a1", 8, "c-2", &tmp.path().join("other.jsonl"));
+    let event = KilnEvent::SessionStarted {
+        binding: Binding::Scratch,
+        workspace: "w".into(),
+        cwd: tmp.path().to_string_lossy().into_owned(),
+        agent: "claude".into(),
+        branch: None,
+        pid: None,
+        resumed_from: Some("c-1".into()),
+    };
+    append_line(
+        &dirs.events_dir().join("b2.jsonl"),
+        &kiln_line("b2", now(), &event),
+    )
+    .unwrap();
+    let found = conversation(&dirs, "b2");
+    assert_eq!(found.id.as_deref(), Some("c-1"));
+    assert_eq!(found.transcript, Some(transcript));
+}
+
+#[test]
+fn the_last_usage_line_is_found_far_from_the_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("t.jsonl");
+    let usage = r#"{"type":"assistant","timestamp":"2026-12-01T00:00:00Z","message":{"usage":{"input_tokens":7,"output_tokens":1}}}"#;
+    let filler = "x".repeat(TAIL_BYTES as usize * 2);
+    fs::write(&file, format!("{usage}\n{filler}\n")).unwrap();
+    assert_eq!(last_tokens(&file), Some(8));
+}
