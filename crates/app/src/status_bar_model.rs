@@ -1,9 +1,10 @@
 //! The usage section of the status bar (pure, no GPUI): what it says about the plan limits,
-//! today's use and the focused Claude Session, and what drops first when the bar is narrow.
+//! spend, today's tokens and models and the focused Claude Session, in which group, and what
+//! drops first when the bar is narrow.
 //! A figure Claude Code did not report is simply not there.
 
 use kiln_core::time::OffsetDateTime;
-use kiln_core::usage::{Limit, SessionStatus, UsageReport, format_cost, format_tokens};
+use kiln_core::usage::{Limit, SessionStatus, Tokens, UsageReport, format_cost, format_tokens};
 
 /// A meter at or above this is a warning.
 pub const WARNING_AT: u32 = 75;
@@ -25,56 +26,220 @@ pub fn level(percentage: u32) -> Level {
     }
 }
 
-/// In display order: the focused Session, then the account.
+/// In display order. [`SegmentKey::group`] says which belong together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentKey {
-    Model,
-    Context,
-    SessionCost,
-    Lines,
-    Cache,
     FiveHour,
-    FiveHourReset,
     SevenDay,
-    SevenDayReset,
     Spend,
-    SpendReset,
     CostToday,
+    SessionCost,
     TokensToday,
-    TokensWeek,
+    Models,
+    Context,
+    Cache,
+    Lines,
 }
 
+/// The groups of the bar, a rule between those that show anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    Limits,
+    Spend,
+    Tokens,
+    Models,
+    Rest,
+}
+
+/// How long a box's reset time stays: it drops before the tokens, never before its box.
+pub const RESET_PRIORITY: u8 = 40;
+
 impl SegmentKey {
-    /// Higher stays longer. A reset time is lower than its meter, so it never stands alone.
+    /// Higher stays longer.
     pub fn priority(self) -> u8 {
         match self {
-            Self::FiveHour => 90,
-            Self::Context => 85,
-            Self::SevenDay => 80,
-            Self::Spend => 65,
-            Self::Model => 60,
-            Self::FiveHourReset => 58,
-            Self::CostToday => 50,
-            Self::SevenDayReset => 45,
-            Self::SessionCost => 40,
-            Self::TokensToday => 35,
-            Self::TokensWeek => 30,
-            Self::SpendReset => 25,
-            Self::Cache => 52,
-            Self::Lines => 20,
+            Self::FiveHour => 110,
+            Self::Context => 100,
+            Self::SevenDay => 90,
+            Self::Spend => 80,
+            Self::Cache => 70,
+            Self::CostToday => 60,
+            Self::TokensToday => 50,
+            Self::Models => 30,
+            Self::SessionCost => 20,
+            Self::Lines => 10,
         }
+    }
+
+    pub fn group(self) -> Group {
+        match self {
+            Self::FiveHour | Self::SevenDay => Group::Limits,
+            Self::Spend | Self::CostToday | Self::SessionCost => Group::Spend,
+            Self::TokensToday => Group::Tokens,
+            Self::Models => Group::Models,
+            Self::Context | Self::Cache | Self::Lines => Group::Rest,
+        }
+    }
+
+    /// Drawn with a border round its label, meter, percentage and reset time.
+    pub fn boxed(self) -> bool {
+        matches!(self, Self::FiveHour | Self::SevenDay | Self::Spend)
+    }
+}
+
+/// A piece of a segment with its own tooltip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    pub text: String,
+    pub tooltip: Option<String>,
+    /// The focused Session's model.
+    pub marked: bool,
+}
+
+fn part(text: impl Into<String>) -> Part {
+    Part {
+        text: text.into(),
+        tooltip: None,
+        marked: false,
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub key: SegmentKey,
-    pub text: String,
-    /// Draw a meter filled this far (percent; over 100 is full).
+    /// A box's label and value; the three token counts; the models.
+    pub parts: Vec<Part>,
+    /// Draw a meter filled this far (percent; over 100 is full), after a box's label.
     pub meter: Option<u32>,
     /// Colour of the text when it is a warning by itself (a meter has its own).
     pub level: Level,
-    pub tooltip: Option<&'static str>,
+    /// A box's time until reset, dropped before the box is.
+    pub reset: Option<String>,
+}
+
+impl Segment {
+    fn new(key: SegmentKey, parts: Vec<Part>) -> Self {
+        Self {
+            key,
+            parts,
+            meter: None,
+            level: Level::Normal,
+            reset: None,
+        }
+    }
+
+    /// The parts in one line, without the reset time.
+    pub fn text(&self) -> String {
+        let parts: Vec<&str> = self.parts.iter().map(|p| p.text.as_str()).collect();
+        parts.join(" ")
+    }
+}
+
+/// Models named in the bar; the table has the rest.
+const MODELS_SHOWN: usize = 3;
+const EFFICIENCY_TOOLTIP: &str =
+    "Cache reads as a share of all input tokens (input + cache write + cache read).";
+
+/// "claude-opus-5-6" as "Opus 5.6"; an ID of another shape is left as it is.
+pub fn short_model(id: &str) -> String {
+    let Some(rest) = id.strip_prefix("claude-") else {
+        return id.to_owned();
+    };
+    let (numbers, words): (Vec<&str>, Vec<&str>) = rest
+        .split('-')
+        .partition(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let version: Vec<&str> = numbers.into_iter().filter(|n| n.len() <= 2).collect();
+    let [family] = words[..] else {
+        return id.to_owned();
+    };
+    let mut chars = family.chars();
+    let Some(first) = chars.next() else {
+        return id.to_owned();
+    };
+    let name = format!("{}{}", first.to_uppercase(), chars.as_str());
+    if version.is_empty() {
+        name
+    } else {
+        format!("{name} {}", version.join("."))
+    }
+}
+
+/// "91%": the share of [`Tokens::efficiency`].
+pub fn percent_of(tokens: &Tokens) -> Option<String> {
+    tokens.efficiency().map(|e| format!("{:.0}%", e * 100.0))
+}
+
+fn token_parts(today: &Tokens) -> Vec<Part> {
+    let mut input = part(format!("in {}", format_tokens(today.input_all())));
+    input.tooltip = Some(format!(
+        "Input {} \u{b7} cache write {} \u{b7} cache read {}",
+        format_tokens(today.input),
+        format_tokens(today.cache_creation),
+        format_tokens(today.cache_read)
+    ));
+    let mut parts = vec![input, part(format!("out {}", format_tokens(today.output)))];
+    if let Some(share) = percent_of(today) {
+        let mut eff = part(format!("eff {share}"));
+        eff.tooltip = Some(EFFICIENCY_TOOLTIP.to_owned());
+        parts.push(eff);
+    }
+    parts
+}
+
+/// The models used today, most tokens first, at most three, then "+n". The focused Session's
+/// model is marked, and takes the last place if it would not be named.
+fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Part> {
+    let mut used: Vec<(&str, u64)> = report
+        .models
+        .iter()
+        .map(|(id, p)| (id.as_str(), p.today.total()))
+        .filter(|(_, total)| *total > 0)
+        .collect();
+    used.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    let mut ids: Vec<&str> = used.iter().map(|(id, _)| *id).collect();
+    let focused = session.and_then(|s| s.model_id.as_deref());
+    if let Some(id) = focused {
+        let at = ids.iter().position(|other| *other == id);
+        if at.is_none_or(|at| at >= MODELS_SHOWN) {
+            if let Some(at) = at {
+                ids.remove(at);
+            }
+            ids.insert(ids.len().min(MODELS_SHOWN - 1), id);
+        }
+    }
+    let mut parts: Vec<Part> = ids
+        .iter()
+        .take(MODELS_SHOWN)
+        .map(|id| {
+            let marked = focused == Some(*id);
+            Part {
+                text: short_model(id),
+                tooltip: Some(if marked {
+                    format!("{id}: the focused Session's model")
+                } else {
+                    (*id).to_owned()
+                }),
+                marked,
+            }
+        })
+        .collect();
+    // A reading without a model ID still names the model.
+    if focused.is_none()
+        && let Some(name) = session.and_then(|s| s.model.as_deref())
+    {
+        parts.truncate(MODELS_SHOWN - 1);
+        parts.push(Part {
+            text: name.to_owned(),
+            tooltip: Some("The focused Session's model".to_owned()),
+            marked: true,
+        });
+    }
+    let named = parts.iter().filter(|p| !p.marked).count()
+        + usize::from(focused.is_some_and(|id| used.iter().any(|(other, _)| *other == id)));
+    if used.len() > named {
+        parts.push(part(format!("+{}", used.len() - named)));
+    }
+    parts
 }
 
 /// How close to going cold an hour-long prompt cache is warned about.
@@ -102,44 +267,70 @@ fn dollars(micros: u64) -> String {
     format_cost(micros).trim_start_matches('~').to_owned()
 }
 
-/// The section's parts. `session` is the focused Claude Session's latest statusline reading.
+/// The section's segments, in display order. `session` is the focused Claude Session's latest
+/// statusline reading.
 pub fn segments(
     report: &UsageReport,
     session: Option<&SessionStatus>,
     now: OffsetDateTime,
 ) -> Vec<Segment> {
-    let mut out = Vec::new();
-    let mut add = |key, text: String, meter| {
-        out.push(Segment {
-            key,
-            text,
-            meter,
-            level: Level::Normal,
-            tooltip: None,
-        });
-    };
-    if let Some(s) = session {
-        if let Some(model) = &s.model {
-            add(SegmentKey::Model, model.clone(), None);
-        }
-        if let Some(p) = s.context_percentage {
-            add(SegmentKey::Context, format!("context {p}%"), Some(p));
-        }
-        if let Some(cost) = s.cost_micros {
-            let text = format!("session {}", format_cost(cost));
-            add(SegmentKey::SessionCost, text, None);
-        }
-        if s.lines_added.is_some() || s.lines_removed.is_some() {
-            let text = format!(
-                "+{} \u{2212}{}",
-                s.lines_added.unwrap_or(0),
-                s.lines_removed.unwrap_or(0)
-            );
-            add(SegmentKey::Lines, text, None);
-        }
-    }
     let now = now.unix_timestamp();
-    if let Some(cache) = session.and_then(|s| s.cache) {
+    let mut out = Vec::new();
+    let spend_money = report.spend_amount.as_ref().map_or(String::new(), |a| {
+        let period = a.period.as_ref().map_or(String::new(), |p| format!(" {p}"));
+        format!(
+            " ({} of {}{period})",
+            dollars(a.used_micros),
+            dollars(a.limit_micros)
+        )
+    });
+    let limit = |key, name: &str, extra: &str, limit: Option<Limit>| {
+        limit.map(|l| {
+            let p = l.used_percentage;
+            Segment {
+                meter: Some(p),
+                reset: l.resets_at.and_then(|at| resets_in(at, now)),
+                ..Segment::new(key, vec![part(name), part(format!("{p}%{extra}"))])
+            }
+        })
+    };
+    let limits = report.limits;
+    out.extend(limit(SegmentKey::FiveHour, "5h", "", limits.five_hour));
+    out.extend(limit(SegmentKey::SevenDay, "7d", "", limits.seven_day));
+    out.extend(limit(
+        SegmentKey::Spend,
+        "spend",
+        &spend_money,
+        limits.spend,
+    ));
+    if report.cost.week > 0 {
+        let text = format!("{} today", format_cost(report.cost.today));
+        out.push(Segment::new(SegmentKey::CostToday, vec![part(text)]));
+    }
+    if let Some(cost) = session.and_then(|s| s.cost_micros) {
+        let text = format!("session {}", format_cost(cost));
+        out.push(Segment::new(SegmentKey::SessionCost, vec![part(text)]));
+    }
+    if report.total.today.total() > 0 {
+        out.push(Segment::new(
+            SegmentKey::TokensToday,
+            token_parts(&report.total.today),
+        ));
+    }
+    let models = model_parts(report, session);
+    if !models.is_empty() {
+        out.push(Segment::new(SegmentKey::Models, models));
+    }
+    let Some(s) = session else {
+        return out;
+    };
+    if let Some(p) = s.context_percentage {
+        out.push(Segment {
+            meter: Some(p),
+            ..Segment::new(SegmentKey::Context, vec![part(format!("context {p}%"))])
+        });
+    }
+    if let Some(cache) = s.cache {
         let left = cache.expires_at.map_or(0, |at| at.saturating_sub(now));
         let (text, level) = if left <= 0 {
             ("cache cold".to_owned(), Level::Normal)
@@ -152,73 +343,20 @@ pub fn segments(
             // Rounded up, so that the last minute does not read as none.
             (format!("cache {}m", (left + 59) / 60), level)
         };
+        let mut text = part(text);
+        text.tooltip = Some(CACHE_TOOLTIP.to_owned());
         out.push(Segment {
-            key: SegmentKey::Cache,
-            text,
-            meter: None,
             level,
-            tooltip: Some(CACHE_TOOLTIP),
+            ..Segment::new(SegmentKey::Cache, vec![text])
         });
     }
-    let mut add = |key, text: String, meter| {
-        out.push(Segment {
-            key,
-            text,
-            meter,
-            level: Level::Normal,
-            tooltip: None,
-        });
-    };
-    let spend_money = report.spend_amount.as_ref().map_or(String::new(), |a| {
-        let period = a.period.as_ref().map_or(String::new(), |p| format!(" {p}"));
-        format!(
-            " ({} of {}{period})",
-            dollars(a.used_micros),
-            dollars(a.limit_micros)
-        )
-    });
-    let mut limit = |key, reset_key, name: &str, extra: &str, limit: Option<Limit>| {
-        let Some(l) = limit else { return };
-        let p = l.used_percentage;
-        add(key, format!("{name} {p}%{extra}"), Some(p));
-        if let Some(text) = l.resets_at.and_then(|at| resets_in(at, now)) {
-            add(reset_key, text, None);
-        }
-    };
-    limit(
-        SegmentKey::FiveHour,
-        SegmentKey::FiveHourReset,
-        "5h",
-        "",
-        report.limits.five_hour,
-    );
-    limit(
-        SegmentKey::SevenDay,
-        SegmentKey::SevenDayReset,
-        "7d",
-        "",
-        report.limits.seven_day,
-    );
-    limit(
-        SegmentKey::Spend,
-        SegmentKey::SpendReset,
-        "spend",
-        &spend_money,
-        report.limits.spend,
-    );
-    if report.cost.week > 0 {
-        let text = format!("{} today", format_cost(report.cost.today));
-        add(SegmentKey::CostToday, text, None);
-    }
-    if report.total.week.total() > 0 {
-        let today = format_tokens(report.total.today.total());
-        add(
-            SegmentKey::TokensToday,
-            format!("{today} tokens today"),
-            None,
+    if s.lines_added.is_some() || s.lines_removed.is_some() {
+        let text = format!(
+            "+{} \u{2212}{}",
+            s.lines_added.unwrap_or(0),
+            s.lines_removed.unwrap_or(0)
         );
-        let week = format_tokens(report.total.week.total());
-        add(SegmentKey::TokensWeek, format!("7d {week} tokens"), None);
+        out.push(Segment::new(SegmentKey::Lines, vec![part(text)]));
     }
     out
 }
@@ -244,7 +382,7 @@ pub fn fit(items: &[(u8, f32)], available: f32) -> Vec<bool> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use kiln_core::usage::{Cost, Limits, Periods, PromptCache, SpendAmount, Tokens};
+    use kiln_core::usage::{Cost, Limits, Periods, PromptCache, SpendAmount};
 
     fn at(secs: i64) -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(secs).unwrap()
@@ -269,17 +407,26 @@ mod tests {
         assert_eq!(say(-60), None);
     }
 
-    #[test]
-    fn everything_reported_is_said() {
+    fn periods(input: u64, output: u64, cache_read: u64) -> Periods {
+        let tokens = Tokens {
+            input,
+            output,
+            cache_read,
+            cache_creation: 0,
+        };
+        Periods {
+            today: tokens,
+            window: tokens,
+            week: tokens,
+        }
+    }
+
+    fn full() -> (UsageReport, SessionStatus) {
         let limit = |p, at| {
             Some(Limit {
                 used_percentage: p,
                 resets_at: at,
             })
-        };
-        let tokens = Tokens {
-            output: 1200,
-            ..Tokens::default()
         };
         let report = UsageReport {
             limits: Limits {
@@ -296,15 +443,13 @@ mod tests {
                 today: 3_100_000,
                 week: 4_000_000,
             },
-            total: Periods {
-                today: tokens,
-                window: tokens,
-                week: tokens,
-            },
+            total: periods(100, 1200, 900),
+            models: [("claude-opus-5-6".to_owned(), periods(100, 1200, 900))].into(),
             ..UsageReport::default()
         };
         let session = SessionStatus {
             model: Some("Opus".into()),
+            model_id: Some("claude-opus-5-6".into()),
             context_percentage: Some(42),
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
@@ -314,26 +459,122 @@ mod tests {
                 hour: true,
             }),
         };
+        (report, session)
+    }
+
+    #[test]
+    fn everything_reported_is_said_group_by_group() {
+        let (report, session) = full();
         let got = segments(&report, Some(&session), at(1000));
-        let texts: Vec<&str> = got.iter().map(|s| s.text.as_str()).collect();
+        let texts: Vec<String> = got.iter().map(Segment::text).collect();
         assert_eq!(
             texts,
             [
-                "Opus",
-                "context 42%",
-                "session ~$1.25",
-                "+7 \u{2212}0",
-                "cache 42m",
                 "5h 23%",
-                "resets in 1h 0m",
                 "7d 41%",
                 "spend 50% ($5.00 of $10.00 daily)",
                 "~$3.10 today",
-                "1.2k tokens today",
-                "7d 1.2k tokens",
+                "session ~$1.25",
+                "in 1k out 1.2k eff 90%",
+                "Opus 5.6",
+                "context 42%",
+                "cache 42m",
+                "+7 \u{2212}0",
             ]
         );
-        assert_eq!(got[1].meter, Some(42));
+        let mut groups: Vec<Group> = got.iter().map(|s| s.key.group()).collect();
+        groups.dedup();
+        use Group::{Limits as L, Models, Rest, Spend, Tokens as T};
+        assert_eq!(groups, [L, Spend, T, Models, Rest]);
+        assert_eq!(got[0].reset.as_deref(), Some("resets in 1h 0m"));
+        assert_eq!(got[1].reset, None);
+        assert_eq!(got[0].meter, Some(23));
+    }
+
+    #[test]
+    fn the_token_counts_explain_themselves() {
+        let (report, _) = full();
+        let got = segments(&report, None, at(1000));
+        let tokens = got.iter().find(|s| s.key == SegmentKey::TokensToday);
+        let tips: Vec<Option<&str>> = tokens
+            .unwrap()
+            .parts
+            .iter()
+            .map(|p| p.tooltip.as_deref())
+            .collect();
+        assert_eq!(
+            tips,
+            [
+                Some("Input 100 \u{b7} cache write 0 \u{b7} cache read 900"),
+                None,
+                Some(EFFICIENCY_TOOLTIP),
+            ]
+        );
+    }
+
+    #[test]
+    fn models_read_by_short_name_and_others_as_they_are() {
+        assert_eq!(short_model("claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(short_model("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        assert_eq!(short_model("claude-3-5-sonnet-20241022"), "Sonnet 3.5");
+        assert_eq!(short_model("claude-fable-5"), "Fable 5");
+        assert_eq!(short_model("unknown"), "unknown");
+        assert_eq!(short_model("gpt-9"), "gpt-9");
+        assert_eq!(short_model("claude-"), "claude-");
+    }
+
+    #[test]
+    fn three_models_are_named_and_the_focused_one_among_them() {
+        let report = UsageReport {
+            models: [
+                ("claude-opus-5-6".to_owned(), periods(0, 50, 0)),
+                ("claude-sonnet-5-6".to_owned(), periods(0, 40, 0)),
+                ("claude-fable-5-2".to_owned(), periods(0, 30, 0)),
+                ("claude-haiku-5-5".to_owned(), periods(0, 20, 0)),
+                ("unknown".to_owned(), periods(0, 10, 0)),
+                ("claude-old-1".to_owned(), periods(0, 0, 0)),
+            ]
+            .into(),
+            ..UsageReport::default()
+        };
+        let named = |focused: Option<&str>| {
+            let session = SessionStatus {
+                model_id: focused.map(str::to_owned),
+                ..SessionStatus::default()
+            };
+            let parts = model_parts(&report, Some(&session));
+            let marked: Vec<String> = parts
+                .iter()
+                .filter(|p| p.marked)
+                .map(|p| p.text.clone())
+                .collect();
+            let all: Vec<String> = parts.into_iter().map(|p| p.text).collect();
+            (all.join(", "), marked.join(", "))
+        };
+        let first = (
+            "Opus 5.6, Sonnet 5.6, Fable 5.2, +2".to_owned(),
+            String::new(),
+        );
+        assert_eq!(named(None), first);
+        assert_eq!(
+            named(Some("claude-sonnet-5-6")),
+            (first.0.clone(), "Sonnet 5.6".to_owned())
+        );
+        assert_eq!(
+            named(Some("claude-haiku-5-5")),
+            (
+                "Opus 5.6, Sonnet 5.6, Haiku 5.5, +2".to_owned(),
+                "Haiku 5.5".to_owned()
+            )
+        );
+        // Not used today: named all the same, and the others are counted without it.
+        assert_eq!(
+            named(Some("claude-new-9")),
+            (
+                "Opus 5.6, Sonnet 5.6, New 9, +3".to_owned(),
+                "New 9".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -347,7 +588,7 @@ mod tests {
                 ..SessionStatus::default()
             };
             let got = segments(&UsageReport::default(), Some(&session), at(1000));
-            (got[0].text.clone(), got[0].level)
+            (got[0].text(), got[0].level)
         };
         assert_eq!(say(660, true), ("cache 11m".into(), Level::Normal));
         assert_eq!(say(600, true), ("cache 10m".into(), Level::Warning));
@@ -359,6 +600,33 @@ mod tests {
     fn nothing_reported_says_nothing() {
         let session = SessionStatus::default();
         assert!(segments(&UsageReport::default(), Some(&session), at(0)).is_empty());
+    }
+
+    #[test]
+    fn a_narrow_bar_drops_parts_in_the_agreed_order() {
+        use SegmentKey as K;
+        // Lines first, then down to the 5-hour box.
+        let order = [
+            K::Lines.priority(),
+            K::SessionCost.priority(),
+            K::Models.priority(),
+            RESET_PRIORITY,
+            K::TokensToday.priority(),
+            K::CostToday.priority(),
+            K::Cache.priority(),
+            K::Spend.priority(),
+            K::SevenDay.priority(),
+            K::Context.priority(),
+            K::FiveHour.priority(),
+        ];
+        assert!(order.windows(2).all(|p| p[0] < p[1]), "{order:?}");
+        let items: Vec<(u8, f32)> = order.iter().map(|p| (*p, 10.0)).collect();
+        for kept in 0..=items.len() {
+            #[allow(clippy::cast_precision_loss)]
+            let shown = fit(&items, 10.0 * kept as f32);
+            let want: Vec<bool> = (0..items.len()).map(|i| i >= items.len() - kept).collect();
+            assert_eq!(shown, want, "{kept} fit");
+        }
     }
 
     #[test]

@@ -84,6 +84,10 @@ struct Harness {
 
 impl Harness {
     fn new(name: &str) -> Self {
+        Self::sized(name, 1000.0)
+    }
+
+    fn sized(name: &str, width: f32) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
@@ -101,7 +105,7 @@ impl Harness {
         let slot = Rc::new(RefCell::new(None));
         let (out, app_dirs) = (slot.clone(), dirs.clone());
         let window = cx
-            .open_window(size(px(1000.0), px(700.0)), move |window, cx| {
+            .open_window(size(px(width), px(700.0)), move |window, cx| {
                 Theme::change(ThemeMode::Dark, Some(window), cx);
                 let view = cx.new(|cx| AppView::new(app_dirs, window, cx));
                 *out.borrow_mut() = Some(view.clone());

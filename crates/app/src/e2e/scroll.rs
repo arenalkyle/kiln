@@ -62,7 +62,7 @@ fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
     );
 }
 
-fn down(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn down(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseDown(MouseDownEvent {
@@ -85,7 +85,7 @@ fn drag_to(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
-fn up(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn up(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseUp(MouseUpEvent {

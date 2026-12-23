@@ -49,6 +49,8 @@ pub struct SpendAmount {
 pub struct SessionStatus {
     /// The model's display name.
     pub model: Option<String>,
+    /// Its ID, as [`super::UsageReport::models`] names it.
+    pub model_id: Option<String>,
     /// How full the context window is.
     pub context_percentage: Option<u32>,
     /// Claude Code's estimate for this session, in micro-dollars.
@@ -91,6 +93,7 @@ fn status_of(payload: &Value) -> SessionStatus {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned),
+        model_id: super::model_id(get("model", "id").and_then(Value::as_str)),
         context_percentage: number(get("context_window", "used_percentage")).map(percent),
         cost_micros: number(get("cost", "total_cost_usd")).map(micros),
         lines_added: count("cost", "total_lines_added"),
@@ -398,7 +401,7 @@ impl Reported {
                         Some(Increase {
                             ts: s.get(0)?.as_i64()?,
                             micros: s.get(1)?.as_u64()?,
-                            model: s.get(2).and_then(Value::as_str).map(str::to_owned),
+                            model: super::model_id(s.get(2).and_then(Value::as_str)),
                         })
                     })
                     .collect();

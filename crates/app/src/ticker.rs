@@ -1,7 +1,8 @@
 //! The status bar (8.2, 19.1): the one strip along the bottom of a window's terminal area. From
 //! the left: the focused terminal's folder, branch and Working Doc; chips for the Sessions that
 //! need you, open cards and Tickets awaiting you ([`crate::ticker_model`]); and usage
-//! ([`crate::status_bar_model`]). A chip grows the card panel out of itself; a chip with
+//! ([`crate::status_bar_model`]), in groups with a rule between them. A click on the tokens or
+//! models grows the usage table ([`crate::usage_panel`]). A chip grows the card panel out of itself; a chip with
 //! something new pulses. The bar is there while the window has a terminal or anything to say.
 //! The chips scroll horizontally when they overflow (wheel, trackpad, drag), never on their own;
 //! when the bar is narrow the least important parts drop.
@@ -13,8 +14,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, canvas, div,
-    point, prelude::*, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, canvas,
+    deferred, div, point, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme, Sizable as _};
@@ -24,13 +25,16 @@ use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
-use crate::motion::{pulse, rubber_band, settle};
-use crate::status_bar_model::{self, Level, Segment, fit, level};
+use crate::motion::{grow, pulse, rubber_band, settle};
+use crate::status_bar_model::{
+    self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, fit, level,
+};
 use crate::terminal_area::{TerminalArea, doc_target};
 use crate::terminal_header::Header;
 use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
+use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
 /// Height of the strip: a row of chips as tall as the hit target, and its border.
 pub const STRIP_HEIGHT: f32 = 32.0;
@@ -44,6 +48,7 @@ const COUNTDOWN_EVERY: Duration = Duration::from_secs(30);
 const CHAR_WIDTH: f32 = 6.2;
 const METER_WIDTH: f32 = 36.0;
 const METER_HEIGHT: f32 = 6.0;
+const BOX_HEIGHT: f32 = 22.0;
 /// Room the chips keep when the rest of the bar would push them out; past it they scroll.
 const CHIPS_KEEP: f32 = 200.0;
 
@@ -62,15 +67,14 @@ enum Place {
 }
 
 impl Place {
-    /// See [`status_bar_model::SegmentKey::priority`].
     /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
     /// actions, so they outlast the usage figures.
     fn priority(self) -> u8 {
         match self {
-            Self::Doc => 100,
-            Self::Ticket => 96,
-            Self::DocSource => 95,
-            Self::Link => 94,
+            Self::Doc => 210,
+            Self::Ticket => 206,
+            Self::DocSource => 205,
+            Self::Link => 204,
         }
     }
 }
@@ -98,7 +102,14 @@ pub struct Ticker {
     bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     arrivals: Arrivals,
     pulses: Pulses,
+    usage: Entity<UsagePanel>,
 }
+
+/// The parts of the bar that open the usage table.
+const TOKENS: &str = "usage-tokens";
+const MODELS: &str = "usage-models";
+/// The key of the usage section in `bounds`.
+const USAGE: &str = "usage";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
@@ -123,8 +134,8 @@ fn measure(
 
 /// How far from the strip's left edge a panel opened from a chip at `chip` starts: under its
 /// left edge, pulled back so that it stays inside the strip.
-fn panel_left(chip: f32, strip_left: f32, strip_width: f32) -> f32 {
-    let most = (strip_width - PANEL_WIDTH - PANEL_MARGIN).max(PANEL_MARGIN);
+fn panel_left(chip: f32, strip_left: f32, strip_width: f32, panel_width: f32) -> f32 {
+    let most = (strip_width - panel_width - PANEL_MARGIN).max(PANEL_MARGIN);
     (chip - strip_left).clamp(PANEL_MARGIN, most)
 }
 
@@ -145,7 +156,18 @@ impl Ticker {
             }
         })
         .detach();
+        let bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>> = Rc::default();
+        let openers = bounds.clone();
+        let on_opener = Box::new(move |at| {
+            let bounds = openers.borrow();
+            [TOKENS, MODELS]
+                .iter()
+                .any(|key| bounds.get(*key).is_some_and(|b| b.contains(&at)))
+        });
+        let usage = cx.new(|cx| UsagePanel::new(area.clone(), window, on_opener, cx));
+        cx.observe(&usage, |_, _, cx| cx.notify()).detach();
         Self {
+            usage,
             area,
             window,
             cards_panel,
@@ -153,7 +175,7 @@ impl Ticker {
             drag: None,
             moved: false,
             over: 0.0,
-            bounds: Rc::default(),
+            bounds,
             arrivals: Arrivals::default(),
             pulses: Pulses::default(),
         }
@@ -161,13 +183,30 @@ impl Ticker {
 
     /// Where the panel grown from chip `id` starts, from the strip's left edge.
     pub fn anchor(&self, id: &str) -> Option<f32> {
+        self.anchor_of(id, PANEL_WIDTH)
+    }
+
+    fn anchor_of(&self, id: &str, width: f32) -> Option<f32> {
         let bounds = self.bounds.borrow();
         let (chip, strip) = (bounds.get(id)?, bounds.get(STRIP)?);
         Some(panel_left(
             chip.left().as_f32(),
             strip.left().as_f32(),
             strip.size.width.as_f32(),
+            width,
         ))
+    }
+
+    /// The usage table of this window.
+    #[cfg(test)]
+    pub fn usage_panel(&self) -> &Entity<UsagePanel> {
+        &self.usage
+    }
+
+    /// Where a part of the bar was last painted.
+    #[cfg(test)]
+    pub fn painted(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.bounds.borrow().get(key).copied()
     }
 
     /// The focused pane's terminal; `None` when its tab is a document, diff or file.
@@ -426,19 +465,57 @@ impl Ticker {
     }
 }
 
-fn render_segment(segment: &Segment, theme: &gpui_component::Theme) -> AnyElement {
-    let color = segment.meter.map(|p| match level(p) {
+fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoElement {
+    let color = match level(p) {
         Level::Normal => theme.success,
         Level::Warning => theme.warning,
         Level::Danger => theme.danger,
-    });
+    };
+    // Over the limit reads as full.
+    #[allow(clippy::cast_precision_loss)]
+    let filled = METER_WIDTH * p.min(100) as f32 / 100.0;
+    div()
+        .flex_none()
+        .w(px(METER_WIDTH))
+        .h(px(METER_HEIGHT))
+        .rounded_full()
+        .bg(theme.border)
+        .child(div().h_full().w(px(filled)).rounded_full().bg(color))
+}
+
+fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
     let text_color = match segment.level {
         Level::Normal => theme.muted_foreground,
         Level::Warning => theme.warning,
         Level::Danger => theme.danger,
     };
+    let boxed = segment.key.boxed();
+    let mut parts: Vec<AnyElement> = segment
+        .parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            div()
+                .id(SharedString::from(format!("usage-{:?}-{i}", segment.key)))
+                .when(part.marked, |d| {
+                    d.text_color(theme.foreground)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
+                .when_some(part.tooltip.clone(), |d, tip| {
+                    d.tooltip(move |window, cx| {
+                        gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                })
+                .child(part.text.clone())
+                .into_any_element()
+        })
+        .collect();
+    if let Some(p) = segment.meter {
+        // In a box the meter is between the label and the percentage.
+        let at = if boxed { 1 } else { parts.len() };
+        parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
+    }
     div()
-        .id(SharedString::from(format!("usage-{:?}", segment.key)))
         .flex_none()
         .flex()
         .items_center()
@@ -446,25 +523,101 @@ fn render_segment(segment: &Segment, theme: &gpui_component::Theme) -> AnyElemen
         .whitespace_nowrap()
         .text_size(text::SMALL)
         .text_color(text_color)
-        .when_some(segment.tooltip, |d, tip| {
-            d.tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tip).build(window, cx)
-            })
+        .when(boxed, |d| {
+            d.h(px(BOX_HEIGHT))
+                .px(space::XS)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(radius::MD)
         })
-        .child(segment.text.clone())
-        .children(segment.meter.zip(color).map(|(p, color)| {
-            // Over the limit reads as full.
-            #[allow(clippy::cast_precision_loss)]
-            let filled = METER_WIDTH * p.min(100) as f32 / 100.0;
-            div()
-                .flex_none()
-                .w(px(METER_WIDTH))
-                .h(px(METER_HEIGHT))
-                .rounded_full()
-                .bg(theme.border)
-                .child(div().h_full().w(px(filled)).rounded_full().bg(color))
-        }))
+        .children(parts)
+        .children(
+            segment
+                .reset
+                .clone()
+                .filter(|_| reset)
+                .map(|text| div().child(text)),
+        )
         .into_any_element()
+}
+
+/// The width a segment takes without its reset time, its gap included.
+fn segment_width(s: &Segment) -> f32 {
+    let inner = space::XS.as_f32();
+    let parts: f32 = s.parts.iter().map(|p| text_width(&p.text) + inner).sum();
+    let meter = s.meter.map_or(0.0, |_| METER_WIDTH + inner);
+    let frame = match s.key {
+        k if k.boxed() => 2.0 * inner + 2.0,
+        // The button round the group.
+        SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner,
+        _ => 0.0,
+    };
+    parts + meter + frame + space::SM.as_f32() - inner
+}
+
+impl Ticker {
+    /// The groups that show anything, a thin rule between them.
+    fn render_usage(
+        &self,
+        shown: &[(&Segment, bool)],
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let open = self.usage.read(cx).is_open();
+        let mut out = Vec::new();
+        for group in shown.chunk_by(|a, b| a.0.key.group() == b.0.key.group()) {
+            if !out.is_empty() {
+                out.push(
+                    div()
+                        .flex_none()
+                        .w(px(1.0))
+                        .h(px(BOX_HEIGHT))
+                        .bg(theme.border)
+                        .into_any_element(),
+                );
+            }
+            let items = group
+                .iter()
+                .map(|(s, reset)| render_segment(s, *reset, theme));
+            let (key, name) = match group[0].0.key.group() {
+                Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
+                Group::Models => (MODELS, "Models used today: show the usage table"),
+                Group::Limits | Group::Spend | Group::Rest => {
+                    out.extend(items);
+                    continue;
+                }
+            };
+            let hover = theme.border;
+            out.push(
+                div()
+                    .id(key)
+                    .role(gpui::accesskit::Role::Button)
+                    .aria_label(name)
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(HIT_TARGET)
+                    .px(space::XS)
+                    .rounded(radius::MD)
+                    .border_1()
+                    .border_color(if open {
+                        theme.primary
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.usage.update(cx, |p, pcx| p.toggle(window, pcx));
+                    }))
+                    .children(items)
+                    .child(measure(&self.bounds, key.into()))
+                    .into_any_element(),
+            );
+        }
+        out
+    }
 }
 
 /// The chip ID of the kinds that open the panel.
@@ -493,7 +646,8 @@ impl Render for Ticker {
                 .layout(self.window)
                 .is_some_and(|l| l.terminal_ids().into_iter().any(|t| area.view(t).is_some()))
         };
-        if !has_terminal && items.is_empty() && segments.is_empty() {
+        let open = self.usage.read(cx).is_open();
+        if !has_terminal && items.is_empty() && segments.is_empty() && !open {
             return div().into_any_element();
         }
         let theme = cx.theme().clone();
@@ -555,19 +709,29 @@ impl Render for Ticker {
                 let width = (text_width(text) + 2.0 * gap).min(PLACE_MAX);
                 (p.priority(), width + gap)
             })
+            .chain(
+                segments
+                    .iter()
+                    .map(|s| (s.key.priority(), segment_width(s))),
+            )
             .chain(segments.iter().map(|s| {
-                let meter = s.meter.map_or(0.0, |_| METER_WIDTH + space::XS.as_f32());
-                (s.key.priority(), text_width(&s.text) + meter + gap)
+                let width = s.reset.as_ref().map_or(0.0, |r| text_width(r));
+                (RESET_PRIORITY, width + space::XS.as_f32())
             }))
             .collect();
+        let mut groups: Vec<Group> = segments.iter().map(|s| s.key.group()).collect();
+        groups.dedup();
+        #[allow(clippy::cast_precision_loss)]
+        let rules = groups.len().saturating_sub(1) as f32 * (gap + 1.0);
         let chips: f32 = items.iter().map(|i| text_width(&i.text) + 3.0 * gap).sum();
         let width = self
             .bounds
             .borrow()
             .get(STRIP)
             .map_or(f32::MAX, |b| b.size.width.as_f32());
-        let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap);
-        let (place_shown, segment_shown) = shown.split_at(places.len());
+        let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
+        let (place_shown, shown) = shown.split_at(places.len());
+        let (segment_shown, reset_shown) = shown.split_at(segments.len());
 
         let cluster = || {
             div()
@@ -586,12 +750,29 @@ impl Render for Ticker {
                 .collect(),
             None => Vec::new(),
         };
-        let right: Vec<AnyElement> = segments
+        let right: Vec<(&Segment, bool)> = segments
             .iter()
-            .zip(segment_shown)
-            .filter(|(_, shown)| **shown)
-            .map(|(s, _)| render_segment(s, &theme))
+            .zip(segment_shown.iter().zip(reset_shown))
+            .filter(|(_, (shown, _))| **shown)
+            .map(|(s, (_, reset))| (s, *reset))
             .collect();
+        // Where the table hangs, from the last paint.
+        let left_of = [TOKENS, MODELS]
+            .iter()
+            .find_map(|key| self.anchor_of(key, USAGE_WIDTH));
+        // A group that is not painted any more must not be found where it was.
+        for key in [TOKENS, MODELS] {
+            self.bounds.borrow_mut().remove(key);
+        }
+        let right = self.render_usage(&right, &theme, cx);
+        let table = grow("usage-grow", open, true, self.usage.clone(), window, cx).map(|wipe| {
+            let place = div().absolute().bottom_full();
+            let place = match left_of {
+                Some(x) => place.left(px(x)),
+                None => place.right(space::SM),
+            };
+            deferred(place.child(wipe))
+        });
         let strip_bounds = self.bounds.clone();
         let view = cx.entity().downgrade();
         let measure_strip = canvas(
@@ -610,7 +791,7 @@ impl Render for Ticker {
         .top_0()
         .left_0()
         .size_full();
-        div()
+        let strip = div()
             .id("ticker")
             .relative()
             .flex_none()
@@ -626,7 +807,17 @@ impl Render for Ticker {
             .child(measure_strip)
             .children((!left.is_empty()).then(|| cluster().children(left)))
             .child(row)
-            .children((!right.is_empty()).then(|| cluster().children(right)))
+            .children((!right.is_empty()).then(|| {
+                cluster()
+                    .relative()
+                    .children(right)
+                    .child(measure(&self.bounds, USAGE.into()))
+            }));
+        div()
+            .relative()
+            .w_full()
+            .child(strip)
+            .children(table)
             .into_any_element()
     }
 }
@@ -637,13 +828,13 @@ mod tests {
 
     #[test]
     fn the_panel_starts_under_its_chip_and_stays_inside_the_strip() {
-        assert_eq!(panel_left(300.0, 200.0, 1000.0), 100.0);
-        assert_eq!(panel_left(200.0, 200.0, 1000.0), PANEL_MARGIN);
+        assert_eq!(panel_left(300.0, 200.0, 1000.0, PANEL_WIDTH), 100.0);
+        assert_eq!(panel_left(200.0, 200.0, 1000.0, PANEL_WIDTH), PANEL_MARGIN);
         assert_eq!(
-            panel_left(1100.0, 200.0, 1000.0),
+            panel_left(1100.0, 200.0, 1000.0, PANEL_WIDTH),
             1000.0 - PANEL_WIDTH - PANEL_MARGIN
         );
         // A strip narrower than the panel keeps the margin.
-        assert_eq!(panel_left(250.0, 200.0, 300.0), PANEL_MARGIN);
+        assert_eq!(panel_left(250.0, 200.0, 300.0, PANEL_WIDTH), PANEL_MARGIN);
     }
 }

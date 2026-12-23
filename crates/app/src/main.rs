@@ -43,6 +43,7 @@ mod todo_panel;
 mod tokens;
 mod toolbar;
 mod ui;
+mod usage_panel;
 mod webview;
 mod window_state;
 mod writes;
