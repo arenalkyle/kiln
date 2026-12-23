@@ -494,8 +494,11 @@ impl Layout {
         self.split(self.focus, axis, tab).is_some()
     }
 
-    /// Whether the tab of `terminal` is hidden behind a terminal in its pane.
+    /// Whether `terminal` is a File, diff or document tab hidden behind a terminal in its pane.
     pub fn is_behind_terminal(&self, terminal: TerminalId) -> bool {
+        if !self.tab(terminal).is_some_and(|t| t.spec.is_viewer()) {
+            return false;
+        }
         self.pane_of(terminal)
             .and_then(|p| self.pane(p))
             .and_then(Pane::active_tab)
@@ -865,6 +868,9 @@ mod tests {
         assert!(!l.is_behind_terminal(TerminalId(1)));
         l.add_tab(pane, term(2));
         assert!(l.is_behind_terminal(TerminalId(1)));
+        assert!(!l.is_behind_terminal(TerminalId(2)));
+        // A terminal behind a terminal is not moved.
+        l.add_tab(pane, term(4));
         assert!(!l.is_behind_terminal(TerminalId(2)));
         l.add_tab(pane, file(3));
         assert!(!l.is_behind_terminal(TerminalId(1)));

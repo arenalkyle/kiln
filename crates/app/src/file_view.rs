@@ -582,34 +582,47 @@ impl FileView {
                     .text_color(theme.muted_foreground)
                     .child(format!("{marker}{}", self.path.display())),
             )
-            .when(editable && is_markdown(&self.path), |d| {
-                d.child(
-                    Button::new("file-preview")
-                        .small()
-                        .h(HIT_TARGET)
-                        .ghost()
-                        .label("Preview")
-                        .selected(self.preview.is_some())
-                        .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.toggle_preview(cx))),
-                )
-            })
-            .when(editable, |d| {
-                d.child(
-                    Button::new("file-save")
-                        .small()
-                        .h(HIT_TARGET)
-                        .label("Save")
-                        .disabled(!self.dirty || self.saving)
-                        .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.save(false, cx))),
-                )
-            })
+            // Cut off before the `x` in a narrow pane.
             .child(
-                Button::new("file-external")
-                    .small()
-                    .h(HIT_TARGET)
-                    .ghost()
-                    .label("Open in external editor")
-                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.open_external(cx))),
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap(space::SM)
+                    .when(editable && is_markdown(&self.path), |d| {
+                        d.child(
+                            Button::new("file-preview")
+                                .small()
+                                .h(HIT_TARGET)
+                                .ghost()
+                                .label("Preview")
+                                .selected(self.preview.is_some())
+                                .on_click(
+                                    cx.listener(|v, _: &ClickEvent, _, cx| v.toggle_preview(cx)),
+                                ),
+                        )
+                    })
+                    .when(editable, |d| {
+                        d.child(
+                            Button::new("file-save")
+                                .small()
+                                .h(HIT_TARGET)
+                                .label("Save")
+                                .disabled(!self.dirty || self.saving)
+                                .on_click(
+                                    cx.listener(|v, _: &ClickEvent, _, cx| v.save(false, cx)),
+                                ),
+                        )
+                    })
+                    .child(
+                        Button::new("file-external")
+                            .small()
+                            .h(HIT_TARGET)
+                            .ghost()
+                            .label("Open in external editor")
+                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.open_external(cx))),
+                    ),
             )
             .child(
                 Button::new("file-close")
@@ -620,6 +633,7 @@ impl FileView {
                     .ghost()
                     .icon(IconName::Close)
                     .tooltip("Close")
+                    .accessibility_label("Close")
                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| v.close(cx))),
             )
             .into_any_element()

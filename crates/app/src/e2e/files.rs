@@ -1,11 +1,42 @@
 //! A file opened from a terminal of the real app: it takes its own pane and leaves the terminal.
 
+use gpui::{Entity, MouseUpEvent};
 use gpui::{Focusable, Modifiers, MouseButton, MouseDownEvent, PlatformInput, point, px};
 use kiln_core::layout::TabSpec;
+use kiln_core::terminal::TerminalId;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::sessions::area;
+use crate::file_view::Prompt;
+use crate::terminal_area::TerminalArea;
+
+/// A left click on the `x` at the right end of the header of the File tab `file`.
+fn click_x(h: &mut Harness, area: &Entity<TerminalArea>, file: TerminalId) {
+    let pane = area.read_with(&h.cx, |a, _| {
+        let pane = a.layout().pane_of(file).expect("a pane");
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
+    });
+    // The header's padding, then half of the button.
+    let at = point(pane.right() - px(22.0), pane.top() + px(18.0));
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    ] {
+        h.update(|window, cx| window.dispatch_event(event, cx));
+        h.settle();
+    }
+}
 
 /// Ctrl+clicks a path in a terminal of a window `width` wide, closes the file with its `x`, and
 /// returns whether the file's pane was at the right of the terminal (else below it).
@@ -85,8 +116,18 @@ fn open_and_close(name: &str, width: f32) -> bool {
     });
     h.screenshot_pending(name);
 
-    h.cx.update(|cx| view.update(cx, |v, cx| v.close(cx)));
+    // Unsaved edits: the `x` asks.
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_text("two\n", window, cx)));
     h.settle();
+    click_x(&mut h, &area, file);
+    assert_eq!(
+        view.read_with(&h.cx, |v, _| v.prompt()),
+        Some(Prompt::Close)
+    );
+    assert_eq!(area.read_with(&h.cx, |a, _| a.summary().panes), 2);
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_text("one\n", window, cx)));
+    h.settle();
+    click_x(&mut h, &area, file);
     area.read_with(&h.cx, |a, _| {
         assert_eq!(a.summary().panes, 1);
         assert_eq!(a.active_terminal(MAIN_WINDOW), Some(shell));
@@ -109,4 +150,53 @@ fn a_clicked_path_opens_beside_the_terminal() {
 #[test]
 fn a_narrow_window_opens_it_below() {
     assert!(!open_and_close("file-below", 800.0));
+}
+
+#[test]
+fn a_tab_brought_up_never_covers_a_terminal() {
+    let mut h = Harness::sized("file-uncover", 1600.0);
+    let ws = h.open_workspace();
+    let [one, two] = ["one.txt", "two.txt"].map(|name| {
+        let path = ws.root().join(name);
+        std::fs::write(&path, "x\n").expect("a file");
+        path
+    });
+    let area = area(&mut h);
+    // As restored files: in the main pane, then a terminal joins them.
+    let (file, shell) = h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            let file = a.open_tab(MAIN_WINDOW, TabSpec::file_tab(&one), cx);
+            let shell = a.open_tab(MAIN_WINDOW, TabSpec::default(), cx);
+            (file.expect("a File tab"), shell.expect("a terminal"))
+        })
+    });
+    h.settle();
+    let check = |h: &mut Harness, shown: TerminalId| {
+        area.read_with(&h.cx, |a, _| {
+            let layout = a.layout();
+            let front = |id| {
+                let pane = layout.pane(layout.pane_of(id).expect("in the layout"));
+                pane.and_then(|p| p.active_tab()).map(|t| t.terminal)
+            };
+            assert_eq!(front(shell), Some(shell), "the terminal is covered");
+            assert_eq!(front(shown), Some(shown));
+            assert_eq!(a.summary().panes, 2);
+        });
+    };
+    // The Session bar.
+    h.cx.update(|cx| area.update(cx, |a, cx| a.show_numbered(MAIN_WINDOW, file, cx)));
+    h.settle();
+    check(&mut h, file);
+
+    // A tab behind another file, with the terminal's pane focused, stays in its pane.
+    h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(&two, cx)))
+        .expect("a second File tab");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.activate(shell, cx);
+            a.show_numbered(MAIN_WINDOW, file, cx);
+        })
+    });
+    h.settle();
+    check(&mut h, file);
 }

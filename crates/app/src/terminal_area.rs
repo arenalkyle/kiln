@@ -1286,7 +1286,6 @@ impl TerminalArea {
                 .is_some_and(|f| path_inside(f, path) && path_inside(path, f))
         });
         if let Some(id) = existing {
-            self.uncover(id);
             self.activate(id, cx);
             self.raise_window_of(id, cx);
             return Ok(());
@@ -2413,7 +2412,9 @@ impl TerminalArea {
             .and_then(|l| l.pane(pane))
             .and_then(kiln_core::layout::Pane::active_tab)
             .is_some_and(|t| t.terminal == id);
-        if !shown {
+        // A viewer tab stays out of the terminals' pane; `activate` shows it.
+        let viewer = self.windows.tab(id).is_some_and(|t| t.spec.is_viewer());
+        if !shown && !viewer {
             if at == window {
                 if let Some(l) = self.windows.layout_mut(window) {
                     l.move_tab(id, l.focus());
@@ -2789,8 +2790,10 @@ impl TerminalArea {
         self.after_change(cx);
     }
 
-    /// Selects a tab and focuses its pane and window.
+    /// Selects a tab and focuses its pane and window. A File, diff or document tab that a
+    /// terminal covers moves beside it first.
     pub fn activate(&mut self, terminal: TerminalId, cx: &mut Context<Self>) {
+        self.uncover(terminal);
         if let Some(w) = self.windows.window_of(terminal) {
             if let Some(l) = self.windows.layout_mut(w) {
                 l.activate(terminal);
