@@ -61,6 +61,16 @@ fn open_and_close(name: &str, width: f32) -> bool {
             a.terminal(shell).expect("terminal"),
         )
     });
+    // Input ahead of the prompt is echoed twice, which the screenshot would show.
+    h.wait_for("the prompt", |_| {
+        t.with_model(|m| {
+            (0..m.size().lines).any(|l| {
+                m.line_text(l as i32)
+                    .trim_end()
+                    .ends_with(['>', '$', '#', '%'])
+            })
+        })
+    });
     t.write(b"echo zzznote.txt\r");
     h.wait_for("the output", |_| {
         t.with_model(|m| m.has_line_anywhere("zzznote.txt"))
