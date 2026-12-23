@@ -81,7 +81,7 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 
 ## Session cards
 
-A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
+A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. An open card shows at the right of its header how long the Session has been working, waiting or done, and how full its context is, with a meter; a closed card shows the time. Hovering a Claude entry of the Session bar shows both too. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
 
 ## Activity log
 

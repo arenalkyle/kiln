@@ -16,6 +16,7 @@ use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
+use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestTracker};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
@@ -124,6 +125,44 @@ pub fn one_line(card: &LiveCard) -> Option<String> {
         return Some(format!("Permission: {} {text}", p.tool));
     }
     doing_line(card).or_else(|| card.live.finished.as_deref().and_then(first))
+}
+
+/// How long `record` has been in its phase and how full its context is, as of the last poll.
+pub fn vitals_of(area: &TerminalArea, record: &SessionRecord) -> (Option<Clock>, Option<u32>) {
+    let clock = area
+        .attention()
+        .get(&record.id)
+        .and_then(|a| clock::of_record(record, a));
+    let context = area
+        .usage()
+        .statuses
+        .get(&record.id)
+        .and_then(|s| s.context_percentage);
+    (clock, context)
+}
+
+/// "working 12 min · context 41%"; what is not known is left out.
+pub fn vitals_line(
+    clock: Option<Clock>,
+    context: Option<u32>,
+    now: OffsetDateTime,
+) -> Option<String> {
+    let mut parts: Vec<String> = clock.map(|c| clock::text(c, now)).into_iter().collect();
+    parts.extend(context.map(|p| format!("context {p}%")));
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+}
+
+/// The right end of a card's header: quiet words, whatever the phase.
+fn vitals_view(line: String, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .items_end()
+        .gap(space::XS)
+        .text_size(text::CAPTION)
+        .text_color(theme.muted_foreground)
+        .child(SharedString::from(line))
 }
 
 /// A card with everything it is drawn from.
@@ -248,6 +287,8 @@ impl LivePanel {
                         let go = this.showing(cx);
                         if go {
                             this.refresh(cx);
+                            // The clocks move on without new events.
+                            cx.notify();
                         }
                         this.ticking = go;
                         go
@@ -359,7 +400,8 @@ impl LivePanel {
                     .or_else(|| self.ended.get(&record.id))
                     .unwrap_or(&none);
                 let files = self.files.get(&record.id).cloned().unwrap_or_default();
-                let card = LiveCard::new(record, digest, files);
+                let mut card = LiveCard::new(record, digest, files);
+                (card.clock, card.context_percentage) = vitals_of(a, record);
                 let binding = chips::shown_binding(&record.binding, tickets);
                 let header = header(&a.session_name(&record.id), binding.id(), &card);
                 let terminal = (record.state != SessionState::Ended)
@@ -420,8 +462,20 @@ impl LivePanel {
             }))
             .child(
                 div()
-                    .text_size(text::SMALL)
-                    .child(SharedString::from(shown.header.clone())),
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(text::SMALL)
+                            .child(SharedString::from(shown.header.clone())),
+                    )
+                    .children(
+                        vitals_line(shown.card.clock, None, OffsetDateTime::now_utc())
+                            .map(|line| vitals_view(line, &theme)),
+                    ),
             )
             .children(one_line(&shown.card).map(|line| {
                 div()
@@ -453,6 +507,15 @@ impl LivePanel {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(shown.header.clone())),
         );
+        let now = OffsetDateTime::now_utc();
+        if let Some(line) = vitals_line(card.clock, card.context_percentage, now) {
+            head = head.child(
+                vitals_view(line, &theme).children(
+                    card.context_percentage
+                        .map(|p| crate::ticker::meter_bar(p, &theme)),
+                ),
+            );
+        }
         if let Some(terminal) = shown.terminal {
             let area = self.area.clone();
             head = head.child(
@@ -828,6 +891,28 @@ mod tests {
             ids(&["a", "c", "d"])
         );
         assert_eq!(held_order(&shown, fresh.clone(), false), fresh);
+    }
+
+    #[test]
+    fn the_time_and_context_leave_out_what_is_not_known() {
+        let now = OffsetDateTime::UNIX_EPOCH + Duration::from_secs(720);
+        let clock = Some(Clock {
+            phase: clock::Phase::Working,
+            since: OffsetDateTime::UNIX_EPOCH,
+        });
+        assert_eq!(
+            vitals_line(clock, Some(41), now).as_deref(),
+            Some("working 12 min \u{b7} context 41%")
+        );
+        assert_eq!(
+            vitals_line(clock, None, now).as_deref(),
+            Some("working 12 min")
+        );
+        assert_eq!(
+            vitals_line(None, Some(41), now).as_deref(),
+            Some("context 41%")
+        );
+        assert_eq!(vitals_line(None, None, now), None);
     }
 
     #[test]
