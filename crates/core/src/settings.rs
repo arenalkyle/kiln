@@ -82,6 +82,9 @@ pub struct Settings {
     pub notifications: bool,
     /// Also when a Claude Session finishes its turn; only while `notifications` is on.
     pub notify_when_finished: bool,
+    /// Ask Claude Code for its classic renderer in Kiln's terminals, so that the conversation is
+    /// in Kiln's scrollback with a real scrollbar (on by default).
+    pub claude_scrollback: bool,
     /// Alert when a Claude Session has had no message for this long; 0 turns it off.
     pub idle_alert_minutes: u32,
     /// Kiln's own sounds; the switches below only count while this is on.
@@ -115,6 +118,7 @@ impl Default for Settings {
             scratch_result_cards: false,
             notifications: true,
             notify_when_finished: true,
+            claude_scrollback: true,
             idle_alert_minutes: DEFAULT_IDLE_ALERT_MINUTES,
             sounds: true,
             sound_permission: true,
@@ -165,6 +169,24 @@ impl Settings {
     }
 }
 
+/// The variable that makes Claude Code draw on the normal screen
+/// (<https://code.claude.com/docs/en/env-vars>).
+pub const ENV_CLASSIC_RENDERER: &str = "CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN";
+/// The other variable the user can choose a renderer with.
+const ENV_NO_FLICKER: &str = "CLAUDE_CODE_NO_FLICKER";
+
+impl Settings {
+    /// What a terminal Kiln opens gets added to its environment for
+    /// [`Self::claude_scrollback`]: nothing when off, or when the user already chose a renderer
+    /// with a variable (`set` tells whether one is in Kiln's environment).
+    pub fn terminal_env(&self, set: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        if !self.claude_scrollback || set(ENV_CLASSIC_RENDERER) || set(ENV_NO_FLICKER) {
+            return Vec::new();
+        }
+        vec![(ENV_CLASSIC_RENDERER.to_owned(), "1".to_owned())]
+    }
+}
+
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
     if let Some(parent) = parent {
@@ -200,6 +222,20 @@ mod tests {
         assert_eq!(s.done_retention_days, 30);
         assert_eq!(s.reviewer_cli, ReviewerCli::None);
         assert_eq!(s.workspace_path, None);
+    }
+
+    #[test]
+    fn claude_gets_scrollback_unless_off_or_already_chosen() {
+        let mut s = Settings::default();
+        assert_eq!(
+            s.terminal_env(|_| false),
+            [(ENV_CLASSIC_RENDERER.to_owned(), "1".to_owned())]
+        );
+        for chosen in [ENV_CLASSIC_RENDERER, ENV_NO_FLICKER] {
+            assert!(s.terminal_env(|k| k == chosen).is_empty());
+        }
+        s.claude_scrollback = false;
+        assert!(s.terminal_env(|_| false).is_empty());
     }
 
     #[test]

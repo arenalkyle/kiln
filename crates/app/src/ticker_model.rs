@@ -1,14 +1,13 @@
 //! The status bar's view model (pure, no GPUI): which chips the strip shows, what each one
 //! lists in the card panel, and when a chip has something new.
-//! Order: Sessions that need you, open Decision cards, open Info cards, Tickets awaiting you,
-//! usage. A chip with nothing to show is not there.
+//! Order: Sessions that need you, open Decision cards, open Info cards, Tickets awaiting you.
+//! A chip with nothing to show is not there. Usage is [`crate::status_bar_model`]'s.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kiln_core::attention::SessionAttention;
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::terminal::TerminalId;
-use kiln_core::usage::UsageReport;
 
 use crate::cards_model::{CardFilter, PanelTarget, open_counts};
 use crate::chips::Chip;
@@ -40,7 +39,6 @@ pub enum TickerKind {
     Decisions,
     Info,
     Tickets,
-    Usage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +59,6 @@ pub struct TickerInput<'a> {
     pub chips: &'a [Chip],
     pub attention: &'a HashMap<String, SessionAttention>,
     pub cards: &'a [Card],
-    pub usage: &'a UsageReport,
     /// Settings has Tickets on.
     pub tickets: bool,
 }
@@ -218,16 +215,6 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             emphasis: false,
         });
     }
-    if input.usage.has_content() {
-        items.push(TickerItem {
-            id: "usage".into(),
-            kind: TickerKind::Usage,
-            text: input.usage.compact(),
-            dot: None,
-            action: TickerAction::None,
-            emphasis: false,
-        });
-    }
     items
 }
 
@@ -295,7 +282,6 @@ mod tests {
     use kiln_core::cards::Resolution;
     use kiln_core::session::{Binding, SessionState};
     use kiln_core::time::OffsetDateTime;
-    use kiln_core::usage::{Periods, Tokens};
     use kiln_core::windows::MAIN_WINDOW;
 
     fn at(secs: i64) -> OffsetDateTime {
@@ -337,32 +323,15 @@ mod tests {
         }
     }
 
-    fn usage(window: u64, week: u64) -> UsageReport {
-        let t = |n| Tokens {
-            output: n,
-            ..Tokens::default()
-        };
-        UsageReport {
-            total: Periods {
-                today: t(window),
-                window: t(window),
-                week: t(week),
-            },
-            ..UsageReport::default()
-        }
-    }
-
     fn input<'a>(
         chips: &'a [Chip],
         attention: &'a HashMap<String, SessionAttention>,
         cards: &'a [Card],
-        usage: &'a UsageReport,
     ) -> TickerInput<'a> {
         TickerInput {
             chips,
             attention,
             cards,
-            usage,
             tickets: true,
         }
     }
@@ -392,12 +361,11 @@ mod tests {
             card("2", CardKind::Decision, false),
             card("3", CardKind::Decision, true),
         ];
-        let usage = usage(10, 20);
-        let items = build(&input(&chips, &attention, &cards, &usage));
+        let items = build(&input(&chips, &attention, &cards));
         let got: Vec<(TickerKind, &str)> =
             items.iter().map(|i| (i.kind, i.text.as_str())).collect();
         assert_eq!(
-            got[..4],
+            got[..],
             [
                 (TickerKind::NeedsYou, "Needs you \u{b7} Scratch"),
                 (TickerKind::Decisions, "1 decision"),
@@ -405,9 +373,8 @@ mod tests {
                 (TickerKind::Tickets, "1 Ticket awaiting"),
             ]
         );
-        assert_eq!(got[4].0, TickerKind::Usage);
+        assert_eq!(got.len(), 4);
         assert!(items[0].emphasis);
-        assert_eq!(items[4].action, TickerAction::None);
     }
 
     #[test]
@@ -415,8 +382,7 @@ mod tests {
         let chips = [chip("a", "Scratch", 1)];
         let attention = HashMap::from([("a".to_owned(), idle(true))]);
         let cards = [card("3", CardKind::Decision, true)];
-        let usage = usage(0, 0);
-        assert!(build(&input(&chips, &attention, &cards, &usage)).is_empty());
+        assert!(build(&input(&chips, &attention, &cards)).is_empty());
     }
 
     #[test]
@@ -428,8 +394,7 @@ mod tests {
         ]);
         let rows = needs_you(&chips, &attention);
         assert_eq!(rows[0].message, "first");
-        let usage = usage(0, 0);
-        let items = build(&input(&chips, &attention, &[], &usage));
+        let items = build(&input(&chips, &attention, &[]));
         assert_eq!(items[0].text, "Needs you \u{b7} 2");
     }
 
@@ -443,8 +408,7 @@ mod tests {
         let mut other = card("2", CardKind::Decision, false);
         other.ticket = Some("kiln-3".into());
         let cards = [decision, other];
-        let usage = usage(0, 0);
-        let mut i = input(&chips, &attention, &cards, &usage);
+        let mut i = input(&chips, &attention, &cards);
         let got: Vec<(String, String, bool)> = tickets_awaiting(&i)
             .into_iter()
             .map(|r| (r.id, r.why, r.terminal.is_some()))
@@ -473,10 +437,9 @@ mod tests {
             card("1", CardKind::Decision, false),
             card("2", CardKind::Info, false),
         ];
-        let usage = usage(0, 0);
         let mut arrivals = Arrivals::default();
         let keys = |cards: &[Card], attention: &HashMap<String, SessionAttention>| {
-            chip_keys(&input(&chips, attention, cards, &usage))
+            chip_keys(&input(&chips, attention, cards))
         };
         assert!(arrivals.update(keys(&one, &none)).is_empty(), "at launch");
         assert_eq!(arrivals.update(keys(&two, &none)), [INFO]);

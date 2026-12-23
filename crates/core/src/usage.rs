@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::settings::write_atomic;
 
 mod limits;
-pub use limits::{Cost, Limit, Limits};
+pub use limits::{Cost, Limit, Limits, PromptCache, SessionStatus, SpendAmount};
 
 /// Current `usage.json` format version.
 pub const USAGE_VERSION: u64 = 1;
@@ -198,6 +198,9 @@ pub struct UsageReport {
     /// The plan or spend limits Claude Code reported that have not reset.
     pub limits: Limits,
     pub cost: Cost,
+    pub spend_amount: Option<SpendAmount>,
+    /// The latest statusline reading of each Session, by Session ID.
+    pub statuses: BTreeMap<String, SessionStatus>,
 }
 
 /// "~$3.10": micro-dollars, to the cent.
@@ -255,6 +258,8 @@ impl Default for UsageReport {
             sessions: Vec::new(),
             limits: Limits::default(),
             cost: Cost::default(),
+            spend_amount: None,
+            statuses: BTreeMap::new(),
         }
     }
 }
@@ -482,6 +487,8 @@ impl UsageStore {
                 .collect(),
             limits: self.reported.limits(now_ts),
             cost: self.reported.cost(now_ts),
+            spend_amount: self.reported.spend_amount(now_ts),
+            statuses: self.reported.sessions.clone(),
         }
     }
 }

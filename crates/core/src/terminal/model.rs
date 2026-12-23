@@ -122,6 +122,10 @@ impl TermModel {
         &self.term
     }
 
+    pub(super) fn term_mut(&mut self) -> &mut Term<Listener> {
+        &mut self.term
+    }
+
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }

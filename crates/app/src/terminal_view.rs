@@ -1,6 +1,3 @@
-//! GPUI view onto a [`TerminalHandle`]. Owns only view state (sub-line scroll,
-//! focus, layout metrics); the pty and emulator live in the handle.
-
 //! GPUI view onto a terminal in `kiln-core`'s service. Owns only view state (sub-line scroll,
 //! focus, layout metrics); the pty and emulator live in core.
 
@@ -10,24 +7,31 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    App, Bounds, Context, DispatchPhase, EventEmitter, FocusHandle, Focusable, FontStyle,
-    FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString, StrikethroughStyle,
-    Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions, canvas, div, fill, font,
-    point, prelude::*, px, size,
+    AnyElement, App, Bounds, ClipboardItem, Context, DispatchPhase, EventEmitter, FocusHandle,
+    Focusable, FontStyle, FontWeight, Hsla, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
+    StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, actions,
+    anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
+use gpui_component::ActiveTheme;
 use kiln_core::pathref;
 use kiln_core::terminal::colors::Palette;
-use kiln_core::terminal::keys::{KeyMods, encode_key};
+use kiln_core::terminal::keys::{
+    ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key, image_paste_key,
+};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
-use kiln_core::terminal::scroll::{Thumb, WheelOutcome, WheelRouter};
+use kiln_core::terminal::scroll::{
+    RelativeDrag, RelativeThumb, Thumb, WheelOutcome, WheelRouter, wheel_reports,
+};
+use kiln_core::terminal::select::{SelectAt, SelectBy};
 use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
-use crate::tokens::term;
+use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
-actions!(kiln_terminal, [Paste]);
+// Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
+actions!(kiln_terminal, [Paste, SendTab, SendBackTab]);
 
 /// Emitted when something a tab bar shows (title, exit state) changed.
 pub struct TerminalChanged;
@@ -62,6 +66,17 @@ const FONT_SIZE: f32 = 14.0;
 pub const GUTTER: f32 = 12.0;
 const THUMB_WIDTH: f32 = 6.0;
 const MIN_THUMB: f32 = 28.0;
+/// Height of the thumb of a full-screen program, which has no position to show.
+const RELATIVE_THUMB: f32 = 56.0;
+
+/// A drag in progress: the scrollbar thumb, or a selection.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// Where the pointer holds the thumb, in pixels below its top.
+    History(f32),
+    Relative(RelativeDrag),
+    Select,
+}
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
 
@@ -80,8 +95,9 @@ pub struct TerminalView {
     handle: TerminalHandle,
     focus: FocusHandle,
     router: WheelRouter,
-    /// Where the pointer holds the scrollbar thumb (pixels below its top) while dragging it.
-    thumb_grab: Option<f32>,
+    drag: Option<Drag>,
+    /// Where the right-click menu is open.
+    menu: Option<Point<Pixels>>,
     /// The pointer is over the scrollbar gutter.
     over_bar: bool,
     metrics: Rc<Cell<Metrics>>,
@@ -135,7 +151,8 @@ impl TerminalView {
             handle,
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
-            thumb_grab: None,
+            drag: None,
+            menu: None,
             over_bar: false,
             metrics: Rc::new(Cell::new(Metrics::default())),
             want_focus: true,
@@ -314,6 +331,19 @@ impl TerminalView {
     fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
+        self.menu = None;
+        let mods = KeyMods {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+        };
+        let selected = self.selection_text().is_some();
+        let mac = cfg!(target_os = "macos");
+        match clipboard_key(&ks.key, mods, m.platform, mac, selected) {
+            Some(ClipKey::Copy) => return self.copy(cx),
+            Some(ClipKey::Paste) => return self.paste(cx),
+            None => {}
+        }
         if m.platform || m.function {
             return;
         }
@@ -322,29 +352,183 @@ impl TerminalView {
         let bytes = if m.control && m.alt && key_char.is_some_and(|s| !s.is_empty()) {
             key_char.map(|s| s.as_bytes().to_vec())
         } else {
-            let mods = KeyMods {
-                ctrl: m.control,
-                alt: m.alt,
-                shift: m.shift,
-            };
-            let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
-            encode_key(&ks.key, key_char, mods, app_cursor)
+            self.encode(&ks.key, key_char, mods)
         };
         if let Some(bytes) = bytes {
-            self.handle.with_model(|t| t.scroll_to_bottom());
-            self.router.pixel.reset();
-            self.handle.write_user(&bytes);
+            self.send(&bytes, cx);
+        }
+    }
+
+    fn encode(&self, key: &str, key_char: Option<&str>, mods: KeyMods) -> Option<Vec<u8>> {
+        let mode = self.mode();
+        let ctx = KeyContext {
+            app_cursor: mode.contains(TermMode::APP_CURSOR),
+            alt_screen: mode.contains(TermMode::ALT_SCREEN),
+            claude: self.handle.runs_claude(),
+            windows: cfg!(windows),
+        };
+        encode_terminal_key(key, key_char, mods, ctx)
+    }
+
+    /// What the user typed: the view goes to the live screen and the selection goes.
+    fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        self.handle.with_model(|t| {
+            t.clear_selection();
+            t.scroll_to_bottom();
+        });
+        self.router.pixel.reset();
+        self.handle.write_user(bytes);
+        cx.notify();
+    }
+
+    fn send_tab(&mut self, shift: bool, cx: &mut Context<Self>) {
+        let mods = KeyMods {
+            shift,
+            ..KeyMods::default()
+        };
+        if let Some(bytes) = self.encode("tab", None, mods) {
+            self.send(&bytes, cx);
+        }
+    }
+
+    /// Left edge of the grid in window coordinates, as of the last frame.
+    #[cfg(test)]
+    pub fn origin_x(&self) -> Pixels {
+        self.metrics.get().origin.x
+    }
+
+    pub fn selection_text(&self) -> Option<String> {
+        self.handle.with_model(|t| t.selection_text())
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.handle.with_model(|t| t.clear_selection());
             cx.notify();
         }
     }
 
-    fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-            self.handle.with_model(|t| t.scroll_to_bottom());
-            self.router.pixel.reset();
-            self.handle.paste(&text);
-            cx.notify();
+    /// Pastes the clipboard's text. Without text, Claude Code is asked to take the image: it
+    /// reads the clipboard itself.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        match text.filter(|t| !t.is_empty()) {
+            Some(text) => {
+                self.handle.with_model(|t| {
+                    t.clear_selection();
+                    t.scroll_to_bottom();
+                });
+                self.router.pixel.reset();
+                self.handle.paste(&text);
+                cx.notify();
+            }
+            None if self.handle.runs_claude() => self.send(image_paste_key(cfg!(windows)), cx),
+            None => {}
         }
+    }
+
+    fn on_paste(&mut self, _: &Paste, _w: &mut Window, cx: &mut Context<Self>) {
+        self.paste(cx);
+    }
+
+    /// The cell and half under `pos`, clamped to the screen.
+    fn select_at(&self, pos: Point<Pixels>) -> SelectAt {
+        let m = self.metrics.get();
+        let x = (pos.x - m.origin.x).as_f32().max(0.0) / m.cell_w.max(1.0);
+        let cell = self.cell_at(pos);
+        SelectAt {
+            row: cell.row,
+            col: cell.col,
+            right_half: x.fract() >= 0.5 || x >= m.cols as f32,
+        }
+    }
+
+    /// A press that selects: Shift extends what is there, else a new selection starts.
+    fn press_selection(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        let at = self.select_at(ev.position);
+        let by = SelectBy::clicks(ev.click_count);
+        self.handle.with_model(|t| {
+            if !(ev.modifiers.shift && ev.click_count < 2 && t.extend_selection(at)) {
+                t.start_selection(at, by);
+            }
+        });
+        self.drag = Some(Drag::Select);
+        cx.notify();
+    }
+
+    /// Extends the selection to `pos`, scrolling when it is above or below the terminal.
+    fn drag_selection(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        let m = self.metrics.get();
+        let lh = m.cell_h.max(1.0);
+        let y = (pos.y - m.origin.y).as_f32();
+        // A display-sized count of lines.
+        #[allow(clippy::cast_possible_truncation)]
+        let lines = if y < 0.0 {
+            (-y / lh).ceil() as i32
+        } else if y > m.height {
+            -(((y - m.height) / lh).ceil() as i32)
+        } else {
+            0
+        };
+        if lines != 0 {
+            self.router.pixel.reset();
+            self.handle.with_model(|t| t.scroll_lines(lines));
+        }
+        let at = self.select_at(pos);
+        self.handle.with_model(|t| t.extend_selection(at));
+        cx.notify();
+    }
+
+    fn render_menu(&self, pos: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let selected = self.selection_text().is_some();
+        let row = |name: &'static str, on: bool, action: ClipKey, cx: &mut Context<Self>| {
+            div()
+                .id(name)
+                .flex()
+                .items_center()
+                .min_h(HIT_TARGET)
+                .px(space::MD)
+                .rounded(radius::MD)
+                .text_size(text::SMALL)
+                .text_color(if on {
+                    theme.popover_foreground
+                } else {
+                    theme.muted_foreground
+                })
+                .when(on, |d| d.cursor_pointer().hover(|d| d.bg(theme.border)))
+                .child(name)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |v, _: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        v.menu = None;
+                        match action {
+                            ClipKey::Copy => v.copy(cx),
+                            ClipKey::Paste => v.paste(cx),
+                        }
+                        cx.notify();
+                    }),
+                )
+        };
+        let menu = div()
+            .occlude()
+            .flex()
+            .flex_col()
+            .min_w(px(120.0))
+            .p(space::XS)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .on_mouse_down_out(cx.listener(|v, _: &MouseDownEvent, _, cx| {
+                v.menu = None;
+                cx.notify();
+            }))
+            .child(row("Copy", selected, ClipKey::Copy, cx))
+            .child(row("Paste", true, ClipKey::Paste, cx));
+        deferred(anchored().position(pos).snap_to_window().child(menu)).into_any_element()
     }
 
     /// The scrollbar thumb, when there is scrollback to move through.
@@ -354,6 +538,31 @@ impl TerminalView {
             .handle
             .with_model(|t| (t.history_size(), t.display_offset()));
         Thumb::new(history, m.rows, offset, m.height, MIN_THUMB)
+    }
+
+    /// The thumb of a full-screen program that reads the mouse, which has no scrollback here:
+    /// dragging it turns the wheel.
+    pub fn relative_thumb(&self) -> Option<RelativeThumb> {
+        let offset = match self.drag {
+            Some(Drag::Relative(d)) => d.offset,
+            _ => 0.0,
+        };
+        relative_thumb(self.mode(), self.metrics.get().height, offset)
+    }
+
+    /// Sends `steps` wheel notches (positive = up) at the middle of the screen.
+    fn turn_wheel(&mut self, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        let m = self.metrics.get();
+        let cell = MCell {
+            col: m.cols / 2,
+            row: m.rows / 2,
+        };
+        let sgr = self.mode().contains(TermMode::SGR_MOUSE);
+        self.handle
+            .write(&wheel_reports(sgr, steps, MouseMods::default(), cell));
     }
 
     /// The scrollbar gutter in window coordinates, as of the last frame.
@@ -377,11 +586,24 @@ impl TerminalView {
 
     /// A press in the gutter: take hold of the thumb, or page towards the press on the track.
     fn press_scrollbar(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(thumb) = self.thumb() else { return };
         let m = self.metrics.get();
         let y = (pos.y - m.origin.y).as_f32();
+        let Some(thumb) = self.thumb() else {
+            let Some(thumb) = self.relative_thumb() else {
+                return;
+            };
+            if (thumb.top..thumb.top + thumb.height).contains(&y) {
+                self.drag = Some(Drag::Relative(RelativeDrag::new(y)));
+                cx.notify();
+            } else {
+                // A press on the track turns a few notches that way.
+                let notches = i32::try_from(m.rows / 4).unwrap_or(0).max(3);
+                self.turn_wheel(if y < thumb.top { notches } else { -notches });
+            }
+            return;
+        };
         if (thumb.top..thumb.top + thumb.height).contains(&y) {
-            self.thumb_grab = Some(y - thumb.top);
+            self.drag = Some(Drag::History(y - thumb.top));
             cx.notify();
         } else {
             let offset = self.handle.with_model(|t| t.display_offset());
@@ -395,17 +617,35 @@ impl TerminalView {
     }
 
     fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(grab) = self.thumb_grab else { return };
+        let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
             return self.release_scrollbar(cx);
         }
-        let Some(thumb) = self.thumb() else { return };
-        let top = (ev.position.y - self.metrics.get().origin.y).as_f32() - grab;
-        self.scroll_to_offset(thumb.offset_at(top), cx);
+        if let Drag::Select = drag {
+            return self.drag_selection(ev.position, cx);
+        }
+        let y = (ev.position.y - self.metrics.get().origin.y).as_f32();
+        match drag {
+            Drag::History(grab) => {
+                let Some(thumb) = self.thumb() else { return };
+                self.scroll_to_offset(thumb.offset_at(y - grab), cx);
+            }
+            Drag::Relative(mut d) => {
+                // The program may have left the full screen while the thumb was held.
+                if self.relative_thumb().is_none() {
+                    return self.release_scrollbar(cx);
+                }
+                let steps = d.drag_to(y);
+                self.drag = Some(Drag::Relative(d));
+                self.turn_wheel(steps);
+                cx.notify();
+            }
+            Drag::Select => {}
+        }
     }
 
     fn release_scrollbar(&mut self, cx: &mut Context<Self>) {
-        if self.thumb_grab.take().is_some() {
+        if self.drag.take().is_some() {
             cx.notify();
         }
     }
@@ -425,6 +665,7 @@ impl TerminalView {
             alt: ev.modifiers.alt,
             ctrl: ev.modifiers.control,
         };
+        self.menu = None;
         let cell = self.cell_at(ev.position);
         let router = &mut self.router;
         let frac = router.pixel.frac;
@@ -434,6 +675,10 @@ impl TerminalView {
         match outcome {
             WheelOutcome::Report(bytes) | WheelOutcome::Keys(bytes) => self.handle.write(&bytes),
             WheelOutcome::Scrolled(_) => {
+                // The wheel during a drag selects on into the scrollback.
+                if let Some(Drag::Select) = self.drag {
+                    self.drag_selection(ev.position, cx);
+                }
                 self.check_hover();
                 cx.notify();
             }
@@ -465,7 +710,9 @@ impl TerminalView {
         let Some(button) = Self::button_kind(ev.button) else {
             return;
         };
-        if ev.position.x >= self.gutter().origin.x && self.thumb().is_some() {
+        if ev.position.x >= self.gutter().origin.x
+            && (self.thumb().is_some() || self.relative_thumb().is_some())
+        {
             if button == MouseButtonKind::Left {
                 self.press_scrollbar(ev.position, cx);
             }
@@ -478,7 +725,18 @@ impl TerminalView {
         {
             return;
         }
+        match button {
+            MouseButtonKind::Left if !mouse_mode => return self.press_selection(ev, cx),
+            MouseButtonKind::Right if !mouse_mode => {
+                self.menu = Some(ev.position);
+                return cx.notify();
+            }
+            _ => {}
+        }
         if mouse_mode {
+            // The program has the mouse now; Kiln's selection would only be stale.
+            self.handle.with_model(|t| t.clear_selection());
+            cx.notify();
             let cell = self.cell_at(ev.position);
             self.pressed = Some(button);
             self.last_cell = Some(cell);
@@ -513,7 +771,7 @@ impl TerminalView {
             cx.notify();
         }
         // The drag itself is followed window-wide (see `render`).
-        if self.thumb_grab.is_some() {
+        if self.drag.is_some() {
             return;
         }
         let cell = self.cell_at(ev.position);
@@ -547,7 +805,8 @@ struct Prepared {
     cell_w: f32,
     cell_h: f32,
     fg: Rgb,
-    thumb: Option<Thumb>,
+    /// Top and height of the scrollbar thumb.
+    thumb: Option<(f32, f32)>,
 }
 
 impl Render for TerminalView {
@@ -566,7 +825,11 @@ impl Render for TerminalView {
             .as_ref()
             .map(|h| h.cells.clone())
             .unwrap_or_default();
-        let dragging = self.thumb_grab.is_some();
+        let dragging = self.drag.is_some();
+        let relative_drag = match self.drag {
+            Some(Drag::Relative(d)) => d.offset,
+            _ => 0.0,
+        };
         let alpha = match (dragging, self.over_bar) {
             (true, _) => 0.65,
             (false, true) => 0.5,
@@ -584,6 +847,8 @@ impl Render for TerminalView {
             .track_focus(&self.focus)
             .key_context("Terminal")
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(|v, _: &SendTab, _, cx| v.send_tab(false, cx)))
+            .on_action(cx.listener(|v, _: &SendBackTab, _, cx| v.send_tab(true, cx)))
             .on_key_down(cx.listener(Self::on_key))
             .on_scroll(cx.listener(Self::on_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -633,14 +898,20 @@ impl Render for TerminalView {
                             height: bounds.size.height.as_f32(),
                         });
                         let snap = handle.snapshot(frac > 0.0, &pal);
+                        let height = bounds.size.height.as_f32();
                         let thumb = handle.with_model(|t| {
                             Thumb::new(
                                 t.history_size(),
                                 rows,
                                 t.display_offset(),
-                                bounds.size.height.as_f32(),
+                                height,
                                 MIN_THUMB,
                             )
+                            .map(|t| (t.top, t.height))
+                            .or_else(|| {
+                                relative_thumb(t.mode(), height, relative_drag)
+                                    .map(|t| (t.top, t.height))
+                            })
                         });
                         Prepared {
                             snap,
@@ -667,14 +938,27 @@ impl Render for TerminalView {
                 )
                 .size_full(),
             )
+            .children(self.menu.map(|pos| self.render_menu(pos, cx)))
     }
 }
 
-fn paint_thumb(bounds: Bounds<Pixels>, thumb: Thumb, color: Hsla, window: &mut Window) {
+/// See [`TerminalView::relative_thumb`].
+fn relative_thumb(mode: TermMode, track: f32, drag: f32) -> Option<RelativeThumb> {
+    (mode.contains(TermMode::ALT_SCREEN) && mode.intersects(TermMode::MOUSE_MODE))
+        .then(|| RelativeThumb::new(track, RELATIVE_THUMB, drag))
+        .flatten()
+}
+
+fn paint_thumb(
+    bounds: Bounds<Pixels>,
+    (top, height): (f32, f32),
+    color: Hsla,
+    window: &mut Window,
+) {
     let x = bounds.origin.x + bounds.size.width - px((GUTTER + THUMB_WIDTH) / 2.0);
     let b = Bounds::new(
-        point(x, bounds.origin.y + px(thumb.top)),
-        size(px(THUMB_WIDTH), px(thumb.height)),
+        point(x, bounds.origin.y + px(top)),
+        size(px(THUMB_WIDTH), px(height)),
     );
     window.paint_quad(fill(b, color).corner_radii(px(THUMB_WIDTH / 2.0)));
 }
@@ -743,6 +1027,16 @@ fn paint_snapshot(
                     size(cw * bg.cells as f32, ch),
                 );
                 window.paint_quad(fill(b, rgb_to_hsla(bg.color)));
+            }
+        }
+        for row in &snap.rows {
+            if let Some((col, cells)) = row.selected {
+                let b = Bounds::new(point(x_of(col), y_of(row.row)), size(cw * cells as f32, ch));
+                let tint = Hsla {
+                    a: 0.3,
+                    ..rgb_to_hsla(fg)
+                };
+                window.paint_quad(fill(b, tint));
             }
         }
         if let Some(cur) = snap.cursor {

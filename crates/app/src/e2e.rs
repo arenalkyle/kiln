@@ -30,10 +30,12 @@ use kiln_core::{Dirs, Settings, Workspace};
 use crate::app::{AppView, ScreenKind};
 
 mod bar;
+mod clipboard;
 mod notify;
 mod scroll;
 mod sessions;
 mod shots;
+mod status_bar;
 mod todo;
 
 /// Real time a condition may take (watcher threads and shells are real).

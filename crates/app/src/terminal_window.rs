@@ -162,7 +162,7 @@ impl TerminalWindow {
             area.update(cx, |a, _| a.set_window_active(id, true));
         }
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
-        let ticker = cx.new(|cx| Ticker::new(area.clone(), cards_panel.clone(), cx));
+        let ticker = cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
         let bar =
             (id != MAIN_WINDOW).then(|| cx.new(|cx| SessionBar::new(area.clone(), id, window, cx)));

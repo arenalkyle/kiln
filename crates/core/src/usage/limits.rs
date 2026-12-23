@@ -35,6 +35,82 @@ pub struct Limits {
     pub spend: Option<Limit>,
 }
 
+/// The money behind a spend limit, when the gateway reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpendAmount {
+    pub used_micros: u64,
+    pub limit_micros: u64,
+    /// `daily`, `weekly` or `monthly`.
+    pub period: Option<String>,
+}
+
+/// What a Session's latest statusline input says about it. Every field may be missing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionStatus {
+    /// The model's display name.
+    pub model: Option<String>,
+    /// How full the context window is.
+    pub context_percentage: Option<u32>,
+    /// Claude Code's estimate for this session, in micro-dollars.
+    pub cost_micros: Option<u64>,
+    pub lines_added: Option<u64>,
+    pub lines_removed: Option<u64>,
+    /// The main conversation's prompt cache; `None` when not reported or not in use.
+    pub cache: Option<PromptCache>,
+}
+
+/// `prompt_cache` of the statusline input
+/// (<https://code.claude.com/docs/en/statusline>, "Prompt cache fields").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptCache {
+    /// Unix seconds; `None` when the last response reported no cache tokens.
+    pub expires_at: Option<i64>,
+    /// The cache lives an hour, not five minutes.
+    pub hour: bool,
+}
+
+fn cache_of(payload: &Value) -> Option<PromptCache> {
+    let cache = payload.get("prompt_cache")?.as_object()?;
+    let expires_at = cache.get("expires_at").and_then(Value::as_i64);
+    // Caching off, or a provider that does not report it: nothing to count down.
+    let observed = cache.get("caching_observed").and_then(Value::as_bool);
+    if expires_at.is_none() && (observed == Some(false) || !cache.contains_key("warm")) {
+        return None;
+    }
+    Some(PromptCache {
+        expires_at,
+        hour: cache.get("ttl").and_then(Value::as_str) == Some("1h"),
+    })
+}
+
+fn status_of(payload: &Value) -> SessionStatus {
+    let get = |a: &str, b: &str| payload.get(a).and_then(|v| v.get(b));
+    let count = |a, b| get(a, b).and_then(Value::as_u64);
+    SessionStatus {
+        model: get("model", "display_name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
+        context_percentage: number(get("context_window", "used_percentage")).map(percent),
+        cost_micros: number(get("cost", "total_cost_usd")).map(micros),
+        lines_added: count("cost", "total_lines_added"),
+        lines_removed: count("cost", "total_lines_removed"),
+        cache: cache_of(payload),
+    }
+}
+
+/// Saturating: display only.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn percent(x: f64) -> u32 {
+    x.round() as u32
+}
+
+/// Saturating: display only.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn micros(usd: f64) -> u64 {
+    (usd * 1e6).round() as u64
+}
+
 /// Claude Code's cost estimate, in millionths of a US dollar.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Cost {
@@ -63,6 +139,10 @@ pub(super) struct Reported {
     limits: BTreeMap<String, Reading>,
     /// By Claude Code session ID: its cost counts up from 0 per session.
     costs: BTreeMap<String, Spend>,
+    /// By Kiln Session ID. Not saved: the snapshots are read again after a restart.
+    pub(super) sessions: BTreeMap<String, SessionStatus>,
+    /// When it was read, in Unix milliseconds. Not saved either.
+    spend_amount: Option<(i64, SpendAmount)>,
 }
 
 /// Dollars or percent as reported: finite and not negative.
@@ -81,12 +161,10 @@ impl Reported {
             let Some(used) = number(window.get("used_percentage")) else {
                 continue;
             };
-            // Saturating: display only.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
             let reading = Reading {
                 at,
                 limit: Limit {
-                    used_percentage: used.round() as u32,
+                    used_percentage: percent(used),
                     resets_at: window.get("resets_at").and_then(Value::as_i64),
                 },
             };
@@ -95,11 +173,27 @@ impl Reported {
                 changed = true;
             }
         }
+        let spend = payload
+            .get("rate_limits")
+            .and_then(|r| r.get("spend_limit"));
+        let usd = |k| number(spend.and_then(|s| s.get(k))).map(micros);
+        if let (Some(used_micros), Some(limit_micros)) = (usd("used_usd"), usd("limit_usd"))
+            && self.spend_amount.as_ref().is_none_or(|(old, _)| at >= *old)
+        {
+            let amount = SpendAmount {
+                used_micros,
+                limit_micros,
+                period: spend
+                    .and_then(|s| s.get("period"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            self.spend_amount = Some((at, amount));
+        }
         let session = payload.get("session_id").and_then(Value::as_str);
         let cost = number(payload.get("cost").and_then(|c| c.get("total_cost_usd")));
         if let (Some(session), Some(usd)) = (session, cost) {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let total = (usd * 1e6).round() as u64;
+            let total = micros(usd);
             let spend = self.costs.entry(session.to_owned()).or_default();
             if at > spend.at {
                 // A smaller total is a count that started over.
@@ -150,6 +244,10 @@ impl Reported {
         for (at, line) in found {
             if let Some(payload) = line.get("payload") {
                 changed |= self.ingest(at, payload);
+                if let Some(session) = line.get("session").and_then(Value::as_str) {
+                    let status = status_of(payload);
+                    self.sessions.insert(session.to_owned(), status);
+                }
             }
         }
         changed
@@ -178,6 +276,12 @@ impl Reported {
             seven_day,
             spend,
         }
+    }
+
+    /// The money of the spend limit; only while that limit stands.
+    pub(super) fn spend_amount(&self, now: i64) -> Option<SpendAmount> {
+        self.limits(now).spend?;
+        self.spend_amount.as_ref().map(|(_, a)| a.clone())
     }
 
     pub(super) fn cost(&self, now: i64) -> Cost {
@@ -244,6 +348,10 @@ impl Reported {
                 Some((k.clone(), spend))
             })
             .collect();
-        Self { limits, costs }
+        Self {
+            limits,
+            costs,
+            ..Self::default()
+        }
     }
 }

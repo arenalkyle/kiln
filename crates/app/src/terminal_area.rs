@@ -324,6 +324,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
+        KeyBinding::new(
+            "shift-tab",
+            crate::terminal_view::SendBackTab,
+            Some("Terminal"),
+        ),
     ]);
 }
 
@@ -701,6 +707,11 @@ impl TerminalArea {
                     branches = used;
                     let applied = this.update(cx, |a, acx| {
                         if a.headers != headers {
+                            for (id, header) in &headers {
+                                if let Some(t) = a.service.get(*id) {
+                                    t.set_claude_seen(header.claude);
+                                }
+                            }
                             a.headers = headers;
                             acx.notify();
                         }
@@ -1007,6 +1018,11 @@ impl TerminalArea {
             .is_some_and(|(_, s)| s.tickets_enabled)
     }
 
+    /// Usage totals, limits and each Session's statusline reading, as of the last poll.
+    pub fn usage(&self) -> &UsageReport {
+        &self.usage
+    }
+
     /// The status bar's chips now (see [`ticker_model::build`]).
     pub fn ticker_items(&self) -> Vec<TickerItem> {
         self.with_ticker_input(ticker_model::build)
@@ -1034,7 +1050,6 @@ impl TerminalArea {
             chips: &chips,
             attention: &self.attention,
             cards: &self.cards,
-            usage: &self.usage,
             tickets: self.tickets_enabled(),
         })
     }
@@ -1295,7 +1310,6 @@ impl TerminalArea {
 
     /// Opens the stub of an External ticket in the default editor, creating it first when it
     /// is missing.
-    #[allow(dead_code)] // For the status bar's Ticket button.
     pub fn open_external_stub(&mut self, id: &str, url: &str) -> Result<(), String> {
         let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
         ensure_external_stub(ws, id, url).map_err(|e| e.to_string())?;
@@ -1761,7 +1775,15 @@ impl TerminalArea {
         }
     }
 
-    fn spawn_spec(&mut self, sp: SpawnSpec, cx: &mut Context<Self>) -> Result<TerminalId, String> {
+    fn spawn_spec(
+        &mut self,
+        mut sp: SpawnSpec,
+        cx: &mut Context<Self>,
+    ) -> Result<TerminalId, String> {
+        if let Some((_, settings)) = &self.context {
+            sp.env
+                .extend(settings.terminal_env(|k| std::env::var_os(k).is_some()));
+        }
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));
