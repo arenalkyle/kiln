@@ -1,0 +1,452 @@
+//! Saving what is open to `restore.json` and bringing the last run's terminals back on request
+//! (ADR-0017). Saves and the other writes to the record run one at a time, in the order asked.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::Context;
+use kiln_core::layout::{Node, PaneId, Tab, TabSpec};
+use kiln_core::restore::{
+    Item, Offer, Place, RestoreStore, SavedTab, SavedWindow, Start, Step, TabKind, WindowKind,
+    plan, saved_tree,
+};
+use kiln_core::session::{
+    Binding, PreparedSession, SessionId, StartOptions, default_hook_path, prepare_session_opts,
+};
+use kiln_core::terminal::TerminalId;
+use kiln_core::time::OffsetDateTime;
+use kiln_core::windows::MAIN_WINDOW;
+
+use super::{TerminalArea, new_shell};
+use crate::writes::{QUIT_LIMIT, Writes};
+
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+pub(super) struct Restoring {
+    store: RestoreStore,
+    writes: Writes,
+    /// Makes each write its own, as [`Writes`] drops repeats.
+    ops: u64,
+    saved: Option<Vec<SavedWindow>>,
+    saving: bool,
+    dirty: bool,
+    /// Set at quit: the layout emptied by closing every terminal is never saved.
+    quitting: bool,
+    /// The Session and start binding of every Session terminal.
+    pub(super) agents: HashMap<TerminalId, (String, Binding)>,
+    /// Terminals Kiln runs for itself (a reviewer), which are not the user's to restore.
+    pub(super) background: HashSet<TerminalId>,
+    offer: Option<Arc<Offer>>,
+    progress: Option<(usize, usize)>,
+}
+
+impl Restoring {
+    pub(super) fn new(store: RestoreStore) -> Self {
+        Self {
+            store,
+            writes: Writes::default(),
+            ops: 0,
+            saved: None,
+            saving: false,
+            dirty: false,
+            quitting: false,
+            agents: HashMap::new(),
+            background: HashSet::new(),
+            offer: None,
+            progress: None,
+        }
+    }
+}
+
+/// One terminal to bring back.
+enum Job {
+    Shell(PathBuf),
+    Claude(Box<dyn FnOnce() -> Result<PreparedSession, String> + Send>),
+}
+
+impl TerminalArea {
+    /// The last run's terminals, while they are on offer.
+    pub fn restore_offer(&self) -> Option<&Arc<Offer>> {
+        self.restore.offer.as_ref()
+    }
+
+    /// `(current, total)` while a restore runs.
+    pub fn restore_progress(&self) -> Option<(usize, usize)> {
+        self.restore.progress
+    }
+
+    /// Takes over the record and looks for what to offer. Call once, before any save.
+    pub(super) fn restore_start(&mut self, cx: &mut Context<Self>) {
+        let Some(turn) = self.restore.writes.begin("restore", "start") else {
+            return;
+        };
+        let id = turn.id;
+        let (store, dirs) = (self.restore.store.clone(), self.dirs.clone());
+        cx.spawn(async move |this, cx| {
+            let started = cx
+                .background_executor()
+                .spawn(turn.run(move || store.start(OffsetDateTime::now_utc())))
+                .await;
+            let file = this.update(cx, |a, acx| {
+                a.restore.writes.finish(id);
+                match started {
+                    Ok(Start::Owned(file)) => file,
+                    Ok(Start::Held) => None,
+                    Err(e) => {
+                        a.set_notice(format!("Could not read the last Sessions: {e}"), acx);
+                        None
+                    }
+                }
+            });
+            let Ok(Some(file)) = file else { return };
+            let offer = cx
+                .background_executor()
+                .spawn(async move {
+                    Offer::build(&dirs, file, &HashSet::new(), OffsetDateTime::now_utc())
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.restore.offer = Some(Arc::new(offer));
+                acx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn saved_windows(&self) -> Vec<SavedWindow> {
+        self.windows
+            .ids()
+            .into_iter()
+            .filter_map(|id| {
+                let root = self.windows.layout(id)?.root();
+                let tree = saved_tree(root, &|tab| self.saved_tab(tab))?;
+                let kind = if id == MAIN_WINDOW {
+                    WindowKind::Main
+                } else {
+                    WindowKind::Detached
+                };
+                Some(SavedWindow { kind, tree })
+            })
+            .collect()
+    }
+
+    fn saved_tab(&self, tab: &Tab) -> Option<SavedTab> {
+        let id = tab.terminal;
+        if !self.views.contains_key(&id) || self.restore.background.contains(&id) {
+            return None;
+        }
+        let started_in = || tab.spec.cwd.clone().unwrap_or_else(|| self.cwd.clone());
+        Some(match self.restore.agents.get(&id) {
+            Some((session, binding)) => SavedTab {
+                kind: TabKind::Claude,
+                cwd: started_in(),
+                session: Some(session.clone()),
+                binding: Some(
+                    self.sessions
+                        .iter()
+                        .find(|s| &s.id == session)
+                        .map_or_else(|| binding.clone(), |s| s.binding.clone()),
+                ),
+            },
+            None => SavedTab {
+                kind: TabKind::Shell,
+                cwd: self
+                    .headers
+                    .get(&id)
+                    .and_then(|h| h.folder.clone())
+                    .unwrap_or_else(started_in),
+                session: None,
+                binding: None,
+            },
+        })
+    }
+
+    /// Something that is saved may have changed: writes it off the UI thread, at most once per
+    /// [`SAVE_EVERY`].
+    pub(super) fn restore_changed(&mut self, cx: &mut Context<Self>) {
+        self.restore.dirty = true;
+        if std::mem::replace(&mut self.restore.saving, true) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(Some((turn, windows))) = this.update(cx, |a, _| a.restore_next_save())
+                else {
+                    break;
+                };
+                let (id, store) = (turn.id, this.update(cx, |a, _| a.restore.store.clone()));
+                let Ok(store) = store else { break };
+                let saved = cx
+                    .background_executor()
+                    .spawn(turn.run(move || store.save(windows, OffsetDateTime::now_utc())))
+                    .await;
+                let done = this.update(cx, |a, acx| {
+                    a.restore.writes.finish(id);
+                    if let Err(e) = saved {
+                        a.restore.saved = None;
+                        a.set_notice(format!("Could not save the open terminals: {e}"), acx);
+                    }
+                });
+                if done.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(SAVE_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// `None` ends the saving task: there is nothing new to write.
+    fn restore_next_save(&mut self) -> Option<(crate::writes::Turn, Vec<SavedWindow>)> {
+        let due = std::mem::take(&mut self.restore.dirty) && !self.restore.quitting;
+        let windows = due.then(|| self.saved_windows());
+        let windows = windows.filter(|w| self.restore.saved.as_ref() != Some(w));
+        let next = windows.and_then(|windows| {
+            self.restore.ops += 1;
+            let op = self.restore.ops.to_string();
+            let turn = self.restore.writes.begin("restore", &op)?;
+            self.restore.saved = Some(windows.clone());
+            Some((turn, windows))
+        });
+        self.restore.saving = next.is_some();
+        next
+    }
+
+    /// The last save, before the terminals are closed. Later changes are not saved.
+    pub(crate) fn restore_quit(&mut self) {
+        if std::mem::replace(&mut self.restore.quitting, true) {
+            return;
+        }
+        self.restore.writes.drain(QUIT_LIMIT);
+        let windows = self.saved_windows();
+        if let Err(e) = self.restore.store.save(windows, OffsetDateTime::now_utc()) {
+            eprintln!("kiln: could not save the open terminals: {e}");
+        }
+    }
+
+    /// Ends the offer for good.
+    pub fn restore_dismiss(&mut self, cx: &mut Context<Self>) {
+        self.restore.offer = None;
+        cx.notify();
+        self.restore.ops += 1;
+        let op = self.restore.ops.to_string();
+        let Some(turn) = self.restore.writes.begin("restore", &op) else {
+            return;
+        };
+        let (id, store) = (turn.id, self.restore.store.clone());
+        cx.spawn(async move |this, cx| {
+            let dropped = cx
+                .background_executor()
+                .spawn(turn.run(move || store.dismiss()))
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.restore.writes.finish(id);
+                if let Err(e) = dropped {
+                    a.set_notice(format!("Could not drop the last Sessions: {e}"), acx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Brings back the `chosen` items of the offer, one after another. Windows and splits come
+    /// back when the main window has no terminal yet; else all become tabs of its focused pane.
+    pub fn restore_run(&mut self, chosen: &BTreeSet<usize>, cx: &mut Context<Self>) {
+        let Some(offer) = self.restore.offer.clone() else {
+            return;
+        };
+        let steps = plan(&offer, chosen);
+        if steps.is_empty() {
+            return;
+        }
+        self.restore_dismiss(cx);
+        let full = !self
+            .windows
+            .layout(MAIN_WINDOW)
+            .is_some_and(|l| l.terminal_ids().iter().any(|t| self.views.contains_key(t)));
+        self.restore.progress = Some((1, steps.len()));
+        cx.spawn(async move |this, cx| {
+            let mut placed = HashMap::new();
+            let mut failed = Vec::new();
+            for (n, step) in steps.iter().enumerate() {
+                let item = &offer.items[step.item];
+                let Ok(job) = this.update(cx, |a, acx| {
+                    a.restore.progress = Some((n + 1, steps.len()));
+                    acx.notify();
+                    a.restore_job(item)
+                }) else {
+                    return;
+                };
+                let prepared = match job {
+                    Ok(Job::Claude(prepare)) => cx
+                        .background_executor()
+                        .spawn(async move { prepare() })
+                        .await
+                        .map(Ok),
+                    Ok(Job::Shell(folder)) => Ok(Err(folder)),
+                    Err(e) => Err(e),
+                };
+                let Ok(()) = this.update(cx, |a, acx| {
+                    let terminal = prepared.and_then(|p| match p {
+                        Ok(p) => a.spawn_session(&p, acx).inspect_err(|e| p.failed(e)),
+                        Err(folder) => a.restore_shell(folder, acx),
+                    });
+                    match terminal {
+                        Ok((id, spec)) => {
+                            a.restore_place(step, Tab { terminal: id, spec }, full, &placed);
+                            placed.insert(step.item, id);
+                            a.after_change(acx);
+                        }
+                        Err(e) => failed.push(format!("{}: {e}", item.cwd.display())),
+                    }
+                }) else {
+                    return;
+                };
+            }
+            let _ = this.update(cx, |a, acx| {
+                a.restore_finish(&steps, full, &placed, failed, acx)
+            });
+        })
+        .detach();
+    }
+
+    fn restore_job(&mut self, item: &Item) -> Result<Job, String> {
+        if item.kind == TabKind::Shell {
+            return Ok(Job::Shell(item.cwd.clone()));
+        }
+        let (ws, settings) = self.context.clone().ok_or("no Workspace is open")?;
+        let hook = default_hook_path().map_err(|e| e.to_string())?;
+        let dirs = self.dirs.clone();
+        let binding = item.binding.clone().unwrap_or(Binding::Scratch);
+        let cwd = item.cwd.clone();
+        let opts = StartOptions {
+            id: Some(SessionId::generate()),
+            shell: Some(new_shell()),
+            resume: item.conversation.clone(),
+            ..StartOptions::default()
+        };
+        Ok(Job::Claude(Box::new(move || {
+            prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
+                .map_err(|e| e.to_string())
+        })))
+    }
+
+    fn restore_shell(
+        &mut self,
+        folder: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalId, TabSpec), String> {
+        if !folder.is_dir() {
+            return Err("the folder is gone".into());
+        }
+        let spec = TabSpec {
+            cwd: Some(folder),
+            ..self.default_spec()
+        };
+        let id = self
+            .spawn_terminal(&spec, cx)
+            .ok_or("could not start a shell")?;
+        Ok((id, spec))
+    }
+
+    fn restore_place(
+        &mut self,
+        step: &Step,
+        tab: Tab,
+        full: bool,
+        placed: &HashMap<usize, TerminalId>,
+    ) {
+        let terminal = tab.terminal;
+        let at = |item: usize| placed.get(&item).and_then(|t| self.windows.pane_of(*t));
+        let done = full
+            && match step.place {
+                Place::First => {
+                    let added = self.windows.add_tab(MAIN_WINDOW, tab.clone());
+                    if added && step.window > 0 {
+                        self.windows.detach(terminal);
+                    }
+                    added
+                }
+                Place::SplitOf {
+                    item,
+                    axis,
+                    ratio,
+                    before,
+                } => at(item).is_some_and(|(window, pane)| {
+                    let Some(layout) = self.windows.layout_mut(window) else {
+                        return false;
+                    };
+                    let Some(new) = layout.split_at(pane, axis, tab.clone(), before) else {
+                        return false;
+                    };
+                    if let Some(path) = split_path(layout.root(), new) {
+                        layout.set_ratio(&path, ratio);
+                    }
+                    true
+                }),
+                Place::TabOf { item } => at(item).is_some_and(|(window, pane)| {
+                    self.windows
+                        .layout_mut(window)
+                        .is_some_and(|l| l.add_tab(pane, tab.clone()))
+                }),
+            };
+        if !done {
+            self.windows.add_tab(MAIN_WINDOW, tab);
+        }
+    }
+
+    fn restore_finish(
+        &mut self,
+        steps: &[Step],
+        full: bool,
+        placed: &HashMap<usize, TerminalId>,
+        failed: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.restore.progress = None;
+        let mut saved_order: Vec<_> = placed.iter().collect();
+        saved_order.sort();
+        let terminals: Vec<TerminalId> = saved_order.iter().map(|(_, t)| **t).collect();
+        self.numbers.reorder(&terminals);
+        if full {
+            for step in steps.iter().filter(|s| s.active) {
+                let Some(t) = placed.get(&step.item) else {
+                    continue;
+                };
+                if let Some(w) = self.windows.window_of(*t)
+                    && let Some(l) = self.windows.layout_mut(w)
+                {
+                    l.activate(*t);
+                }
+            }
+            let first = steps.first().and_then(|s| placed.get(&s.item));
+            if let Some((w, pane)) = first.and_then(|t| self.windows.pane_of(*t))
+                && let Some(l) = self.windows.layout_mut(w)
+            {
+                l.set_focus(pane);
+            }
+            self.windows.set_focused(MAIN_WINDOW);
+        }
+        if !failed.is_empty() {
+            self.notice = Some(format!("Could not restore {}", failed.join("; ")));
+        }
+        self.after_change(cx);
+    }
+}
+
+/// The path of the split that `pane` is a side of, for [`kiln_core::layout::Layout::set_ratio`].
+fn split_path(node: &Node, pane: PaneId) -> Option<Vec<bool>> {
+    let Node::Split(s) = node else { return None };
+    for (second, child) in [(false, &s.first), (true, &s.second)] {
+        if matches!(&**child, Node::Pane(p) if p.id == pane) {
+            return Some(Vec::new());
+        }
+        if let Some(mut path) = split_path(child, pane) {
+            path.insert(0, second);
+            return Some(path);
+        }
+    }
+    None
+}

@@ -36,6 +36,7 @@ use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
 use kiln_core::recovery;
+use kiln_core::restore::RestoreStore;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
 use kiln_core::session::SessionState;
 use kiln_core::session::{
@@ -67,6 +68,9 @@ use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
 use crate::writes::{QUIT_LIMIT, Writes};
+use restoring::Restoring;
+
+mod restoring;
 
 /// Where a dragged tab would land: a zone of one pane of one window.
 pub type DropTarget = (WindowId, PaneId, DropZone);
@@ -440,6 +444,8 @@ pub struct TerminalArea {
     pane_bounds: PaneBounds,
     /// Where the tab being dragged would land.
     drop_preview: Option<DropTarget>,
+    /// What is saved for the next run, and the last run's offer.
+    restore: Restoring,
     _quit: Subscription,
 }
 
@@ -646,7 +652,7 @@ const DETACHED_SIZE: (f32, f32) = (800.0, 520.0);
 
 impl TerminalArea {
     /// Creates the hub and reopens the remembered document, diff and File tabs. No terminal is
-    /// started (15.2).
+    /// started: the last run's are only offered (ADR-0017).
     /// Call [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
     pub fn new(
         dirs: &Dirs,
@@ -671,6 +677,7 @@ impl TerminalArea {
             this.card_writes.drain(QUIT_LIMIT);
             this.save_tabs();
             this.save_usage();
+            this.restore_quit();
             this.service.close_all();
             std::future::ready(())
         });
@@ -723,9 +730,10 @@ impl TerminalArea {
             recent: Vec::new(),
             pane_bounds: Rc::default(),
             drop_preview: None,
+            restore: Restoring::new(RestoreStore::new(dirs)),
             _quit: quit,
         };
-        // Terminals and splits are never restored; only documents, diffs and files come back.
+        // Only documents, diffs and files come back by themselves; terminals wait for a click.
         let tickets = this.tickets_enabled();
         let (open, held) = restorable_tabs(load_open_tabs(&this.dirs), tickets);
         this.held_tabs = held;
@@ -734,6 +742,7 @@ impl TerminalArea {
                 this.windows.add_tab(MAIN_WINDOW, Tab { terminal, spec });
             }
         }
+        this.restore_start(cx);
         this.start_polling(cx);
         this.start_headers(cx);
         this
@@ -762,6 +771,7 @@ impl TerminalArea {
                                 }
                             }
                             a.headers = headers;
+                            a.restore_changed(acx);
                             acx.notify();
                         }
                     });
@@ -849,6 +859,7 @@ impl TerminalArea {
         self.cards = cards;
         if result.sessions != self.sessions {
             self.sessions = result.sessions;
+            self.restore_changed(cx);
             cx.emit(AreaEvent::SessionsChanged);
         }
         if result.tickets_changed {
@@ -1927,6 +1938,8 @@ impl TerminalArea {
 
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.restore.agents.remove(&id);
+        self.restore.background.remove(&id);
         self.notifications.forget(id);
         self.idle.forget(id);
         self.numbers.remove(id);
@@ -1958,6 +1971,7 @@ impl TerminalArea {
     /// Persists the open tabs, syncs OS windows, focuses the active terminal and repaints.
     fn after_change(&mut self, cx: &mut Context<Self>) {
         self.save_tabs();
+        self.restore_changed(cx);
         self.sync_windows(cx);
         self.sync_browser_panels(cx);
         self.focus_active(cx);
@@ -2325,6 +2339,7 @@ impl TerminalArea {
             file: None,
         };
         self.numbers.assign(terminal);
+        self.restore.background.insert(terminal);
         let window = self.windows.focused();
         if !self.windows.add_tab(window, Tab { terminal, spec }) {
             self.numbers.remove(terminal);
@@ -2466,6 +2481,22 @@ impl TerminalArea {
         cx: &mut Context<Self>,
     ) -> Result<TerminalId, String> {
         let window = self.open_window_or_main(window);
+        let (terminal, spec) = self.spawn_session(prepared, cx)?;
+        if !self.windows.add_tab(window, Tab { terminal, spec }) {
+            self.forget_terminal(terminal);
+            return Err("could not add the tab".into());
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+        Ok(terminal)
+    }
+
+    /// The terminal of a Session, not yet in any window.
+    fn spawn_session(
+        &mut self,
+        prepared: &PreparedSession,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalId, TabSpec), String> {
         let terminal = self.spawn_spec(prepared.spawn.clone(), cx)?;
         let spec = TabSpec {
             title: prepared.title.clone(),
@@ -2476,11 +2507,11 @@ impl TerminalArea {
             diff: None,
             file: None,
         };
-        if !self.windows.add_tab(window, Tab { terminal, spec }) {
-            self.forget_terminal(terminal);
-            return Err("could not add the tab".into());
-        }
         self.session_labels.insert(terminal, prepared.title.clone());
+        self.restore.agents.insert(
+            terminal,
+            (prepared.id.to_string(), prepared.binding.clone()),
+        );
         if let Some(handle) = self.service.get(terminal) {
             prepared.attached(&handle);
         }
@@ -2495,9 +2526,7 @@ impl TerminalArea {
             };
             self.browsers.insert(terminal, link);
         }
-        self.windows.set_focused(window);
-        self.after_change(cx);
-        Ok(terminal)
+        Ok((terminal, spec))
     }
 
     /// Splits the focused pane with a new shell, started like any other: in the focused
@@ -2668,6 +2697,7 @@ impl TerminalArea {
         if let Some(l) = self.windows.layout_mut(window) {
             l.set_ratio(path, ratio);
         }
+        self.restore_changed(cx);
         cx.notify();
     }
 

@@ -27,6 +27,7 @@ mod motion;
 mod notifications;
 mod notifier;
 mod quick_open;
+mod restore_bar;
 mod session_bar;
 mod settings_view;
 mod sidebar;

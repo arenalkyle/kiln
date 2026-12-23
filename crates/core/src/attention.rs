@@ -27,7 +27,7 @@ use time::{Duration, OffsetDateTime};
 
 use crate::dirs::Dirs;
 use crate::error::Result;
-use crate::events::{Entry, HookKind, Record, read_from};
+use crate::events::{Entry, HookKind, KilnEvent, Record, read_from};
 use crate::session::{SessionRecord, SessionState};
 
 /// Longest message kept for a wait, in characters.
@@ -65,6 +65,9 @@ pub struct SessionAttention {
     pub last_tool: Option<String>,
     /// The main agent finished its turn (or has not started one): nothing is running.
     pub idle: bool,
+    /// A resumed conversation that has had no prompt from the user yet. Claude Code may be
+    /// asking how to resume it, so nothing is written to it.
+    pub resumed_unprompted: bool,
     /// Main-agent tool calls with a `PreToolUse` and no `PostToolUse` or clearing event yet. While
     /// there are any, a permission prompt may be on screen before its `Notification` arrives.
     pub open_tools: usize,
@@ -89,6 +92,7 @@ impl Default for SessionAttention {
             blocked_calls: 0,
             last_tool: None,
             idle: true,
+            resumed_unprompted: false,
             open_tools: 0,
             last_prompt: None,
             answer_windows: Vec::new(),
@@ -246,6 +250,13 @@ impl AttentionTracker {
 
     /// Takes one event of the log.
     pub fn push(&mut self, rec: &Record) {
+        if let Entry::Kiln(KilnEvent::SessionStarted {
+            resumed_from: Some(_),
+            ..
+        }) = &rec.entry
+        {
+            self.state.resumed_unprompted = true;
+        }
         let Entry::Hook(h) = &rec.entry else { return };
         if h.subagent || matches!(h.kind, HookKind::PermissionAsk { .. }) {
             return;
@@ -284,6 +295,7 @@ impl AttentionTracker {
             } => self.end_call(tool, input, Some(error), rec.ts),
             HookKind::UserPrompt { .. } => {
                 self.state.last_prompt = Some(rec.ts);
+                self.state.resumed_unprompted = false;
                 self.state.waiting = None;
                 self.state.idle = false;
                 self.forget_pending(rec.ts);
