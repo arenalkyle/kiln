@@ -27,7 +27,7 @@ use kiln_core::browser::Browser;
 use kiln_core::cards::DECISION_META;
 use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::{Endpoint, PageWatch};
-use kiln_core::drift::resolve_card;
+use kiln_core::drift::answer_card;
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
@@ -1394,12 +1394,55 @@ impl TerminalArea {
         }
     }
 
+    /// Puts the open card `id` aside, or brings it back. Not an answer: it stays open.
+    pub fn put_card_aside(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        let op = if on { "put aside" } else { "bring back" };
+        let Some(turn) = self.card_writes.begin(id, op) else {
+            return;
+        };
+        let write = turn.id;
+        let (dirs, card) = (self.dirs.clone(), id.to_owned());
+        let job = cx.background_spawn(turn.run(move || {
+            CardStore::new(dirs.cards_file())
+                .put_aside(&card, on)
+                .map_err(|e| e.to_string())
+        }));
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |a, cx| {
+                a.card_writes.finish(write);
+                match result {
+                    Ok(done) => {
+                        if let Some(c) = a.cards.iter_mut().find(|c| c.id == done.id) {
+                            c.put_aside = done.put_aside;
+                        }
+                    }
+                    Err(e) => a.notice = Some(format!("Could not put the card aside: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Carries out `option` of the open card `id` (off the UI thread: `attach` writes the
     /// Working Doc) and marks it resolved in the list. The receiver gets whether it resolved.
     pub fn resolve_card_option(
         &mut self,
         id: &str,
         option: &str,
+        cx: &mut Context<Self>,
+    ) -> flume::Receiver<bool> {
+        self.answer_card_option(id, option, None, cx)
+    }
+
+    /// [`Self::resolve_card_option`] with the user's note, or their own answer.
+    pub fn answer_card_option(
+        &mut self,
+        id: &str,
+        option: &str,
+        text: Option<String>,
         cx: &mut Context<Self>,
     ) -> flume::Receiver<bool> {
         let (tx, rx) = flume::bounded(1);
@@ -1412,7 +1455,8 @@ impl TerminalArea {
         let write = turn.id;
         let (dirs, card, key) = (self.dirs.clone(), id.to_owned(), option.to_owned());
         let job = cx.background_spawn(turn.run(move || {
-            let done = resolve_card(&ws, &dirs, &card, &key).map_err(|e| e.to_string())?;
+            let done =
+                answer_card(&ws, &dirs, &card, &key, text.as_deref()).map_err(|e| e.to_string())?;
             let deliveries = DeliveryStore::for_dirs(&dirs).load().unwrap_or_default();
             Ok::<_, String>((done, deliveries))
         }));

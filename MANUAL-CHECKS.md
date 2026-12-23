@@ -201,7 +201,7 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. A Workspace is o
 1. **Primer reaches Claude Code.** Press **Start Session** on the first Ticket. In the Claude Code TUI ask "What Ticket are you working on? Which Scripts exist?". Pass: it names the Ticket (ID and title), mentions the Script if you made one, and `<local app data>/primers/<session id>.md` exists. Run `/clear`: the Primer is injected again (the hook runs at every `SessionStart`).
 2. **Scratch and External Primers.** Start a Scratch Session and ask what it knows: it should say it is a Scratch Session. Start another Scratch Session whose first prompt is `look at UX-5` with a `UX` prefix in Settings: after the Session binds, the tab title changes from "Scratch" to `UX-5` within a few seconds.
 3. **Drift card from a prompt.** In the first Ticket's Session type `now please work on kiln-2`. Pass: within a few seconds the status bar shows a "1 decision" chip; clicking it lists "Is Session <n> now working on kiln-2?" with three buttons; the agent was not interrupted. Type another prompt naming kiln-2: still one card.
-4. **Resolve.** Click "Switch this Session to kiln-2": the card disappears, the tab title becomes `kiln-2`, `kiln session show <id>` shows the `ticket` binding `kiln-2`. Repeat with a new Session and "Keep ...": mention the other Ticket again, no new card. Repeat with "New Ticket discovered ...": `kiln list` shows a new Ticket whose title is the prompt's first line and whose `discovered_from` is the first Ticket; the tab shows the new ID.
+4. **Resolve.** Choose "Switch this Session to kiln-2" and send it: the card folds to the answer, the tab title becomes `kiln-2`, `kiln session show <id>` shows the `ticket` binding `kiln-2`. Repeat with a new Session and choose "Keep ...": mention the other Ticket again, no new card. Repeat with "New Ticket discovered ...": `kiln list` shows a new Ticket whose title is the prompt's first line and whose `discovered_from` is the first Ticket; the tab shows the new ID.
 5. **CLI.** `kiln cards list`, `kiln cards show <id>`, `kiln cards resolve <id> keep` agree with the app (`--json` too).
 6. **Drift from a command and a branch.** In a Ticket Session make Claude run `kiln comment kiln-2 "x"`: a drift card appears. In a repository, switch to a branch like `feature/kiln-2-x` while a Ticket Session on kiln-1 runs, then let the agent finish a turn: a card appears after that turn.
 7. **Stale Sessions.** Start a Session, then kill the Kiln process from the task manager (not the tab). Start Kiln again and run `kiln session list`. Pass: the old Session is `ended` with reason `stale`.
@@ -588,3 +588,10 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 1. In a Claude Session ask: "raise a test decision with kiln decide, then stop". Click an option on the card while Claude is idle. Pass: the answer arrives as one message ("Answer to your question ..."), once, and Claude reacts to it.
 2. Repeat, answering while Claude is mid-turn. Pass: the card says why it is not sent yet; it is sent when the turn ends.
 3. Repeat, then `/exit` Claude before answering. Pass: nothing is typed into the shell; the card says why.
+
+## P4.6.2 Answering Decision cards
+
+1. **Real Session.** Have Claude raise a card with `kiln decide`. Choose a row, add a note, send. Pass: the agent gets one message with the label and the note once it is idle, and nothing is typed while a permission prompt is up.
+2. **Keys and text.** Type `1`, `l` and Enter in the text box. Pass: they are just text, and nothing reaches the terminal. Esc goes back to the card.
+3. **Fold and look.** Press `L`, open **Put aside**, **Bring back**. Pass: the status bar count follows, and the answered card's pulse and fold look right in both themes.
+

@@ -485,3 +485,84 @@ fn todo() {
     h.screenshot_pending("todo");
     h.finish();
 }
+
+/// One card alone in the panel, pictured in both themes.
+fn card_shots(name: &str, card: impl FnOnce(&Workspace) -> Card, answer: Option<&str>) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let card = card(&ws);
+    let id = card.id.clone();
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    let area = h.area();
+    h.wait_for("the card", |h| {
+        area.read_with(&h.cx, |a, _| a.cards().len() == 1)
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.settle();
+    if let Some(key) = answer {
+        // By key, so that the answered card stays in the panel.
+        h.press(if key == "1" { "1" } else { "2" });
+        h.press("enter");
+        h.wait_for("the answer", |h| {
+            area.read_with(&h.cx, |a, _| {
+                a.cards().iter().any(|c| c.id == id && !c.is_open())
+                    && a.delivery_view(&id).is_some()
+            })
+        });
+    }
+    h.screenshot_pending(name);
+    h.update(|window, cx| Theme::change(ThemeMode::Light, Some(window), cx));
+    h.settle();
+    h.screenshot_pending(&format!("{name}-light"));
+    h.finish();
+}
+
+fn question(ws: &Workspace) -> Card {
+    super::cards::agent_card(ws, "sample-card-agent", "Add the backoff now?", 5)
+}
+
+#[test]
+fn decision_card_of_an_agent() {
+    card_shots("card-agent", question, None);
+}
+
+#[test]
+fn decision_card_of_a_finding() {
+    let finding = |ws: &Workspace| {
+        let mut card = Card::new(
+            CardKind::Decision,
+            "Fix this high finding in src/main.rs?",
+            workspace_key_of(ws),
+        );
+        card.id = "sample-card-finding".to_owned();
+        card.created = OffsetDateTime::now_utc() - kiln_core::time::Duration::seconds(750);
+        card.answer = Some("The wait grows without a cap.".to_owned());
+        card.body_md = "`src/main.rs` multiplies the wait by the attempt.".to_owned();
+        let option = |key: &str, label: &str, gives: &str, gets: &str| CardOption {
+            key: key.to_owned(),
+            label: label.to_owned(),
+            gives: Some(gives.to_owned()),
+            gets: Some(gets.to_owned()),
+            recommended: key == "accept",
+            ..Default::default()
+        };
+        card.options = vec![
+            option(
+                "accept",
+                "Fix it",
+                "a little of the agent's time",
+                "a capped wait",
+            ),
+            option("dismiss", "Dismiss", "the cap", "no more work now"),
+        ];
+        card
+    };
+    card_shots("card-finding", finding, None);
+}
+
+#[test]
+fn decision_card_answered() {
+    card_shots("card-resolved", question, Some("2"));
+}

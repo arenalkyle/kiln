@@ -2,9 +2,9 @@
 //! is condensed, and what a card says about itself. The card component and the 8.2 Ticker
 //! render [`CardView`]s built here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, FileRef};
+use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, OTHER};
 use kiln_core::drift::short_id;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
@@ -138,6 +138,12 @@ pub struct PanelState {
     pub expanded: BTreeSet<String>,
     /// Cards whose evidence is folded out.
     pub unfolded: BTreeSet<String>,
+    /// The option chosen on a card, not sent yet.
+    pub chosen: BTreeMap<String, String>,
+    /// Cards answered since the panel opened: they stay listed, resolved.
+    pub answered: BTreeSet<String>,
+    /// The put-aside cards are folded out.
+    pub show_put_aside: bool,
 }
 
 impl PanelState {
@@ -170,7 +176,7 @@ pub fn visible<'a>(
 ) -> Vec<&'a Card> {
     let mut out: Vec<&Card> = cards
         .iter()
-        .filter(|c| c.is_open() || state.show_resolved)
+        .filter(|c| c.is_open() || state.show_resolved || state.answered.contains(&c.id))
         .filter(|c| state.filter.admits(c.kind))
         .filter(|c| match (state.ticket_only, open_ticket) {
             (true, Some(t)) => c
@@ -204,9 +210,14 @@ pub fn hold_order<'a>(mut cards: Vec<&'a Card>, held: &[String]) -> Vec<&'a Card
     cards
 }
 
-/// Open cards by kind, as `(decisions, infos)`.
+/// Whether a card waits under the "Put aside" fold.
+pub fn is_put_aside(card: &Card) -> bool {
+    card.is_open() && card.put_aside
+}
+
+/// Open cards by kind, as `(decisions, infos)`. Put-aside cards are not counted.
 pub fn open_counts(cards: &[Card]) -> (usize, usize) {
-    let open = cards.iter().filter(|c| c.is_open());
+    let open = cards.iter().filter(|c| c.is_open() && !c.put_aside);
     open.fold((0, 0), |(d, i), c| match c.kind {
         CardKind::Decision => (d + 1, i),
         CardKind::Info => (d, i + 1),
@@ -270,6 +281,43 @@ pub fn primary_option(card: &Card) -> Option<&CardOption> {
     }
 }
 
+/// What sending a card does, as the option key and the text that goes with it. `agent` cards
+/// take a note or an answer of the user's own; `from_box` is Ctrl+Enter in the text box, which
+/// alone sends the text as that answer. `None` when there is nothing to send.
+pub fn outgoing(
+    agent: bool,
+    chosen: Option<&str>,
+    text: &str,
+    from_box: bool,
+) -> Option<(String, Option<String>)> {
+    let text = Some(text.trim()).filter(|t| agent && !t.is_empty());
+    match chosen {
+        Some(key) => Some((key.to_owned(), text.map(str::to_owned))),
+        None if from_box => text.map(|t| (OTHER.to_owned(), Some(t.to_owned()))),
+        None => None,
+    }
+}
+
+/// The answer a resolved card shows: the option's label and the note.
+fn answer_given(card: &Card) -> Option<String> {
+    let r = card.resolved.as_ref()?;
+    let note = r.text.as_deref();
+    let label = match r.option_key.as_str() {
+        OTHER => return Some(format!("Something else: {}", note.unwrap_or_default())),
+        DECLINE => "Declined".to_owned(),
+        key => card
+            .options
+            .iter()
+            .find(|o| o.key == key)
+            .filter(|_| card.kind == CardKind::Decision && !script::is_script(card))
+            .map_or_else(|| key.to_owned(), |o| o.label.clone()),
+    };
+    Some(match note {
+        Some(note) => format!("{label}. Note: {note}"),
+        None => label,
+    })
+}
+
 /// Everything a card component draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
@@ -285,6 +333,13 @@ pub struct CardView {
     pub answer: Option<String>,
     /// The options of an open Decision card, compared in rows.
     pub rows: Vec<OptionRow>,
+    /// An agent raised it (ADR-0014): it takes a note, something else and decline.
+    pub agent: bool,
+    /// The row chosen and not yet sent.
+    pub chosen: Option<String>,
+    /// The text box holds something.
+    pub noted: bool,
+    pub put_aside: bool,
     /// What backs the card up, folded until asked for.
     pub evidence: Option<EvidenceView>,
     /// The evidence is folded out.
@@ -468,8 +523,19 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     } else {
         Vec::new()
     };
+    // A resolved Decision folds to its question and the answer given.
+    let folded = card.kind == CardKind::Decision && !card.is_open() && !script::is_script(card);
+    let body = if folded {
+        Condensed {
+            text: String::new(),
+            truncated: false,
+        }
+    } else {
+        body
+    };
     let detail = if leads { card.body_md.trim() } else { "" };
-    let evidence = (!detail.is_empty() || !card.evidence.is_empty()).then(|| EvidenceView {
+    let backed = !folded && (!detail.is_empty() || !card.evidence.is_empty());
+    let evidence = backed.then(|| EvidenceView {
         detail: detail.to_owned(),
         files: card.evidence.files.clone(),
         diff: card.evidence.diff,
@@ -483,17 +549,22 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         who: who_line(card, None),
         age: relative_time(card.created, now),
         urgent: card.urgent && card.is_open(),
-        answer: card.answer.clone(),
+        answer: card.answer.clone().filter(|_| !folded),
         rows,
+        agent: card.meta["type"] == DECISION_META,
+        chosen: None,
+        noted: false,
+        put_aside: is_put_aside(card),
         evidence,
         unfolded: false,
         facts: card
             .meta
             .get("facts")
             .and_then(|f| f.as_str())
+            .filter(|_| !folded)
             .map(str::to_owned),
         body,
-        expandable,
+        expandable: expandable && !folded,
         expanded: show_full,
         options: if card.is_open() {
             card.options
@@ -508,13 +579,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         primary: primary_option(card)
             .filter(|_| card.is_open() && !is_script)
             .map(|o| o.key.clone()),
-        // An agent card's keys are bare numbers: show the answer instead.
-        resolved: card.resolved.as_ref().map(|r| {
-            card.options
-                .iter()
-                .find(|o| o.key == r.option_key && card.meta["type"] == DECISION_META)
-                .map_or_else(|| r.option_key.clone(), |o| o.label.clone())
-        }),
+        resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
         delivery: None,
         script: is_script.then_some(ScriptView::Loading),
@@ -835,7 +900,7 @@ mod tests {
         let v = card_view(&c, false, at(0));
         assert!(v.options.is_empty());
         assert_eq!(v.primary, None);
-        assert_eq!(v.resolved.as_deref(), Some("keep"));
+        assert_eq!(v.resolved.as_deref(), Some("Keep"), "the label");
     }
 
     #[test]
@@ -877,5 +942,56 @@ mod tests {
         assert!(done.sent && !done.can_cancel && done.label == "Sent to the agent");
         d.status = DeliveryStatus::Cancelled { at };
         assert!(!delivery_view(&d, None).sent);
+    }
+
+    #[test]
+    fn sending_takes_the_chosen_row_or_the_typed_answer() {
+        let send = |agent, chosen, text, from_box| outgoing(agent, chosen, text, from_box);
+        let owned = |k: &str, t: Option<&str>| Some((k.to_owned(), t.map(str::to_owned)));
+        assert_eq!(
+            send(true, Some("1"), " why ", false),
+            owned("1", Some("why"))
+        );
+        assert_eq!(send(true, Some("1"), "why", true), owned("1", Some("why")));
+        assert_eq!(send(true, None, "mine", true), owned("other", Some("mine")));
+        assert_eq!(
+            send(true, None, "mine", false),
+            None,
+            "Enter needs a choice"
+        );
+        assert_eq!(send(true, None, "  ", true), None);
+        assert_eq!(send(false, Some("keep"), "x", false), owned("keep", None));
+        assert_eq!(send(false, None, "x", true), None);
+    }
+
+    #[test]
+    fn put_aside_cards_leave_the_count_and_an_answered_card_stays_folded() {
+        let mut aside = card(CardKind::Decision, "aside", 0, None);
+        aside.put_aside = true;
+        let mut done = card(CardKind::Decision, "done", 10, None);
+        done.answer = Some("Keep it.".into());
+        done.body_md = "Detail".into();
+        done.meta = serde_json::json!({"type": DECISION_META});
+        done.options = vec![CardOption {
+            key: "1".into(),
+            label: "Keep".into(),
+            ..Default::default()
+        }];
+        done.resolved = Some(Resolution {
+            option_key: "1".into(),
+            at: at(20),
+            text: Some("not yet".into()),
+        });
+        let cards = vec![aside, done];
+        assert_eq!(open_counts(&cards), (0, 0));
+        let mut state = PanelState::default();
+        assert_eq!(visible(&cards, &state, None).len(), 1);
+        state.answered.insert("done".into());
+        assert_eq!(visible(&cards, &state, None).len(), 2);
+        let v = card_view(&cards[1], false, at(30));
+        assert_eq!(v.resolved.as_deref(), Some("Keep. Note: not yet"));
+        assert_eq!((v.answer, v.evidence), (None, None));
+        assert!(v.body.text.is_empty() && v.rows.is_empty());
+        assert!(card_view(&cards[0], false, at(30)).put_aside);
     }
 }
