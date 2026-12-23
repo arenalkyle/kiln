@@ -62,7 +62,7 @@ After the Ticket and Working Doc buttons, a focused Claude Session has one check
 
 ## Warnings
 
-Amber with a triangle icon, always with words (`app/src/warnings_model.rs`). The activity feed pins the focused Session's unseen warnings above the steps, newest first, at most three and then "+n", each with a 28 px "Seen" button, and neither hides nor fades while one is unseen; the step stays in the list, marked. A Session bar entry with unseen warnings has a small amber triangle and says how many in its tooltip, apart from the red idle ring. A file in the diff sidebar that another live Session also edited says "also Session 2" in muted text. No sound, notification or card, and nothing blocks a command.
+Amber with a triangle icon, always with words (`app/src/warnings_model.rs`). The activity feed pins the focused Session's unseen warnings above the steps, newest first, at most three and then "+n", each with a 28 px "Seen" button (a destructive command in a shared checkout is one row that says both), and neither hides nor fades while one is unseen; the step stays in the list, marked. A Session bar entry with unseen warnings has a small amber triangle and says how many in its tooltip, apart from the red idle ring. A file in the diff sidebar that another live Session also edited says "also Session 2" in muted text. No sound, notification or card, and nothing blocks a command.
 
 ## Decision cards
 

@@ -36,6 +36,34 @@ impl Seen {
     pub fn mark(&mut self, id: &str) {
         self.ids.insert(id.to_owned());
     }
+
+    /// Marks the row `id` of `rows`, and with it the warning it restates.
+    pub fn mark_row<'a>(&mut self, id: &str, rows: impl IntoIterator<Item = &'a Warning>) {
+        if let Some(base) = rows.into_iter().find(|w| w.id == id).and_then(restated) {
+            self.mark(base);
+        }
+        self.mark(id);
+    }
+}
+
+/// The destructive warning a same-checkout warning about this Session's own command restates.
+pub fn restated(warning: &Warning) -> Option<&str> {
+    match &warning.kind {
+        WarningKind::SameCheckout {
+            other,
+            by_other: false,
+        } => warning.id.strip_suffix(other.as_str())?.strip_suffix(':'),
+        _ => None,
+    }
+}
+
+/// One row per command: a destructive warning goes when a same-checkout one says it too.
+pub fn merged<'a>(warnings: Vec<&'a Warning>) -> Vec<&'a Warning> {
+    let restated: HashSet<&str> = warnings.iter().filter_map(|w| restated(w)).collect();
+    warnings
+        .into_iter()
+        .filter(|w| !restated.contains(w.id.as_str()))
+        .collect()
 }
 
 /// Of the unseen warnings, newest first, those pinned and how many more there are.
@@ -142,6 +170,24 @@ mod tests {
         assert!(!seen.unseen(&warning("b", start - Duration::from_secs(3601))));
         seen.mark("a");
         assert!(!seen.unseen(&recent));
+    }
+
+    #[test]
+    fn one_command_in_a_shared_checkout_is_one_row_and_stays_seen() {
+        let ts = OffsetDateTime::UNIX_EPOCH;
+        let own = warning("s:1:0", ts);
+        let mut shared = warning("s:1:0:other", ts);
+        shared.kind = WarningKind::SameCheckout {
+            other: "other".into(),
+            by_other: false,
+        };
+        let rows = merged(vec![&shared, &own]);
+        assert_eq!(rows, vec![&shared]);
+
+        let mut seen = Seen::new(ts);
+        seen.mark_row(&shared.id, rows);
+        assert!(!seen.unseen(&shared));
+        assert!(!seen.unseen(&own));
     }
 
     #[test]

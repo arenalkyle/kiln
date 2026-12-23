@@ -1161,15 +1161,14 @@ impl TerminalArea {
     /// The warnings of `session` not marked "Seen", newest first.
     pub fn unseen_warnings(&self, session: &str) -> Vec<&Warning> {
         self.digests.get(session).map_or_else(Vec::new, |d| {
-            d.warnings
-                .iter()
-                .filter(|w| self.seen_warnings.unseen(w))
-                .collect()
+            let unseen = d.warnings.iter().filter(|w| self.seen_warnings.unseen(w));
+            crate::warnings_model::merged(unseen.collect())
         })
     }
 
     pub fn mark_warning_seen(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.seen_warnings.mark(id);
+        let all = self.digests.values().flat_map(|d| &d.warnings);
+        self.seen_warnings.mark_row(id, all);
         cx.notify();
     }
 
