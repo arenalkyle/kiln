@@ -25,6 +25,8 @@ const MAX_RUNS: usize = 200;
 pub struct Digest {
     /// Newest first.
     pub checks: Vec<CheckRun>,
+    /// The Session, sub-agents included, has edited a file.
+    pub changed_file: bool,
 }
 
 /// A call that has a `PreToolUse` and nothing after it yet.
@@ -241,6 +243,7 @@ pub struct DigestTracker {
     runs: Vec<Run>,
     repos: HashMap<String, String>,
     ended: bool,
+    changed_file: bool,
 }
 
 impl DigestTracker {
@@ -255,6 +258,7 @@ impl DigestTracker {
 
     pub fn digest(&self) -> Digest {
         Digest {
+            changed_file: self.changed_file,
             checks: self.runs.iter().rev().map(|r| r.check.clone()).collect(),
         }
     }
@@ -271,6 +275,7 @@ impl DigestTracker {
             self.offset = 0;
             self.runs.clear();
             self.ended = false;
+            self.changed_file = false;
         }
         if len > self.offset {
             let tail = read_from(log, self.offset)?;
@@ -394,6 +399,7 @@ impl DigestTracker {
                     return;
                 };
                 let path = resolve(raw, &self.cwd(h));
+                self.changed_file = true;
                 for run in &mut self.runs {
                     if relative_to(&path, &run.repo).is_some() {
                         run.edited.insert(path.clone());

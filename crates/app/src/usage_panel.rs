@@ -204,7 +204,7 @@ impl UsagePanel {
     }
 
     /// Closes on Esc or a second click: the keyboard goes back where it was.
-    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prior) = self.prior.take() {
             window.focus(&prior, cx);
         }

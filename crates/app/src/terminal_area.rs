@@ -22,11 +22,14 @@ use gpui::{
     Subscription, Task, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
 };
 use gpui_component::{Root, TitleBar};
+use kiln_core::activity::context_for;
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
 use kiln_core::cards::DECISION_META;
 use kiln_core::cards::{Card, CardStore, visible_cards};
 use kiln_core::cdp::{Endpoint, PageWatch};
+use kiln_core::checks::CheckEntry;
+use kiln_core::digest::{Digest, DigestCache};
 use kiln_core::drift::answer_card;
 use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
@@ -411,6 +414,8 @@ pub struct TerminalArea {
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    /// What each live Session's log says beyond its activity, as of the last poll.
+    digests: HashMap<String, Digest>,
     /// Shared with the poll thread, which reads the logs and transcripts.
     ticker: Arc<Mutex<TickerState>>,
     /// Accepted findings and why the pending ones are not sent yet (9.2).
@@ -466,6 +471,7 @@ fn recent_cards(store: &CardStore, key: &str) -> kiln_core::Result<Vec<Card>> {
 #[derive(Default)]
 struct TickerState {
     attention: AttentionCache,
+    digests: DigestCache,
     /// Loaded from `usage.json` by the first poll.
     usage: Option<UsageStore>,
     unsaved: bool,
@@ -508,6 +514,25 @@ impl TickerState {
         (states, store.report(now))
     }
 
+    /// The digest of each of `sessions` (ID and repository root) from its event log.
+    fn digests(
+        &mut self,
+        dirs: &Dirs,
+        sessions: &[(String, String)],
+        entries: &[CheckEntry],
+    ) -> HashMap<String, Digest> {
+        self.digests
+            .retain(|id| sessions.iter().any(|(s, _)| s == id));
+        sessions
+            .iter()
+            .filter_map(|(id, root)| {
+                let log = dirs.events_dir().join(format!("{id}.jsonl"));
+                let tracker = self.digests.refreshed(id, &log, root, entries).ok()?;
+                Some((id.clone(), tracker.digest()))
+            })
+            .collect()
+    }
+
     fn save(&mut self, dirs: &Dirs) {
         if let (true, Some(store)) = (self.unsaved, &self.usage) {
             let _ = store.save(&dirs.usage_file());
@@ -539,6 +564,7 @@ struct PollResult {
     titles: HashMap<String, String>,
     attention: HashMap<String, SessionAttention>,
     usage: UsageReport,
+    digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
 }
 
@@ -590,7 +616,13 @@ impl PollJob {
                 titles.insert(title_key(id), title);
             }
         }
+        let roots: Vec<(String, String)> = running
+            .iter()
+            .map(|s| (s.id.clone(), context_for(&index, s).root))
+            .collect();
+        let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
         Some(PollResult {
+            digests,
             cards,
             sessions,
             tickets_changed,
@@ -671,6 +703,7 @@ impl TerminalArea {
             cards_window: MAIN_WINDOW,
             attention: HashMap::new(),
             usage: UsageReport::default(),
+            digests: HashMap::new(),
             ticker: Arc::default(),
             polled: false,
             deliveries: Vec::new(),
@@ -842,6 +875,8 @@ impl TerminalArea {
                 changed = true;
             }
         }
+        changed |= result.digests != self.digests;
+        self.digests = result.digests;
         self.deliveries = result.deliveries;
         changed |= self.pump_deliveries(None);
         if changed {
@@ -1082,6 +1117,11 @@ impl TerminalArea {
             .into_iter()
             .find(|(_, t)| *t == terminal)
             .map(|(n, _)| (n, terminal))
+    }
+
+    /// Every live Session's digest, as of the last poll.
+    pub fn digests(&self) -> &HashMap<String, Digest> {
+        &self.digests
     }
 
     /// Writes `usage.json` when it has unsaved changes.

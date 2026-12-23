@@ -8,6 +8,7 @@ mod brief_panel;
 mod browser_panel;
 mod cards_model;
 mod cards_panel;
+mod checks_panel;
 mod chips;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod console;
