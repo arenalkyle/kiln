@@ -9,6 +9,7 @@ pub mod keys;
 pub mod linktext;
 mod model;
 pub mod mouse;
+mod run_screen;
 pub mod scroll;
 #[cfg(test)]
 mod scroll_regression;
@@ -19,8 +20,8 @@ mod status;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -29,6 +30,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 pub use alacritty_terminal::term::TermMode;
 pub use alacritty_terminal::vte::ansi::{CursorShape, Rgb};
 pub use model::{DEFAULT_SCROLLBACK, GridSize, Listener, TermModel};
+use run_screen::{CONFIRM_WITHIN, Watch};
 pub use status::Signal;
 use status::{Found, STATUS_QUERY_REPLY, StatusScanner};
 
@@ -153,7 +155,14 @@ struct Inner {
     signals: Mutex<Vec<Signal>>,
     /// The program sends status reports, so its bells add nothing.
     reports_status: AtomicBool,
+    /// A `run-watch` thread runs. Changed only with the model locked.
+    watching: AtomicBool,
 }
+
+/// How often a run in front is looked at, and how often the process list is read for one it
+/// never showed.
+const WATCH_EVERY: Duration = Duration::from_millis(500);
+const IDLE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
 /// Signals kept until [`TerminalHandle::take_signals`]; older ones are dropped.
 const MAX_SIGNALS: usize = 32;
@@ -162,37 +171,117 @@ impl Inner {
     /// Feeds output to the emulator, noting what it says about needing the user. A status
     /// query is answered where it stands, so the answer precedes the reply to whatever query
     /// follows it (programs send one to learn that no answer is coming).
-    fn feed(&self, scanner: &mut StatusScanner, bytes: &[u8]) {
+    fn feed(self: &Arc<Self>, scanner: &mut StatusScanner, bytes: &[u8]) {
         let found = scanner.feed(bytes);
         self.reports_status
             .store(scanner.reports_status(), Ordering::Release);
-        let mut model = self.model.lock();
-        let mut fed = 0;
-        for (end, what) in found {
-            match what {
-                Found::Query => {
-                    model.feed(&bytes[fed..end]);
-                    fed = end;
-                    if let Some(w) = self.writer.lock().as_mut() {
-                        let _ = w.write_all(STATUS_QUERY_REPLY);
-                        let _ = w.flush();
-                    }
-                }
-                Found::Signal(signal) => {
-                    let mut signals = self.signals.lock();
-                    signals.push(signal);
-                    if signals.len() > MAX_SIGNALS {
-                        signals.remove(0);
-                    }
+        for (_, what) in &found {
+            if let Found::Signal(signal) = *what {
+                let mut signals = self.signals.lock();
+                signals.push(signal);
+                if signals.len() > MAX_SIGNALS {
+                    signals.remove(0);
                 }
             }
         }
-        model.feed(&bytes[fed..]);
+        let claude = self.claude_runs();
+        let mut model = self.model.lock();
+        model.feed_scanned(bytes, &found, claude, Instant::now(), || {
+            if let Some(w) = self.writer.lock().as_mut() {
+                let _ = w.write_all(STATUS_QUERY_REPLY);
+                let _ = w.flush();
+            }
+        });
+        if model.watch() != Watch::Nothing && !self.watching.swap(true, Ordering::AcqRel) {
+            let weak = Arc::downgrade(self);
+            let spawned = std::thread::Builder::new()
+                .name(format!("run-watch-{}", self.id.0))
+                .spawn(move || watch_run(&weak));
+            if spawned.is_err() {
+                self.watching.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    /// Typed by Kiln, or seen in the process list.
+    fn claude_runs(&self) -> bool {
+        let typed = matches!(
+            *self.agent_phase.lock(),
+            AgentPhase::Starting | AgentPhase::Running
+        );
+        typed || self.claude_seen.load(Ordering::Acquire)
+    }
+
+    /// Runs `f` on the emulator and wakes the views if it swapped screens.
+    fn change_screen(&self, f: impl FnOnce(&mut TermModel)) {
+        let swapped = {
+            let mut model = self.model.lock();
+            let before = model.screen_epoch();
+            f(&mut model);
+            model.screen_epoch() != before
+        };
+        if swapped {
+            self.generation.fetch_add(1, Ordering::Relaxed);
+            self.wake();
+        }
     }
 
     fn wake(&self) {
         if !self.pending_wake.swap(true, Ordering::AcqRel) {
             self.subscribers.lock().retain(|tx| tx.send(()).is_ok());
+        }
+    }
+}
+
+/// Changes the front screen when no output will: an unconfirmed run that stays silent, and a
+/// run killed before the process list ever showed it, in a shell that reports no prompt. Ends
+/// once no run is in front or the process list has shown Claude, which then ends the run.
+fn watch_run(weak: &Weak<Inner>) {
+    let mut next_read = Instant::now();
+    let mut idle = 0;
+    loop {
+        std::thread::sleep(WATCH_EVERY);
+        let Some(inner) = weak.upgrade() else { return };
+        let now = Instant::now();
+        let since = {
+            let model = inner.model.lock();
+            match model.watch() {
+                Watch::Run(since) if !inner.claude_seen.load(Ordering::Acquire) => Some(since),
+                Watch::Unconfirmed(_) => None,
+                Watch::Run(_) | Watch::Nothing => {
+                    inner.watching.store(false, Ordering::Release);
+                    return;
+                }
+            }
+        };
+        let Some(since) = since else {
+            let claude = inner.claude_runs();
+            inner.change_screen(|m| {
+                if claude {
+                    m.confirm_run();
+                }
+                m.buffer_unconfirmed(&[], now);
+            });
+            continue;
+        };
+        let alive = inner.exit.lock().is_none();
+        let Some(pid) = inner.pid.filter(|_| alive) else {
+            continue;
+        };
+        if now < since + CONFIRM_WITHIN || now < next_read {
+            continue;
+        }
+        next_read = now + IDLE_CHECK_EVERY;
+        let table = ProcessTable::read(&[pid]);
+        // Twice in a row: a single reading can miss a process that is just starting.
+        idle = if !table.has_claude(pid) && table.children(pid).is_empty() {
+            idle + 1
+        } else {
+            0
+        };
+        if idle >= 2 {
+            inner.change_screen(|m| m.shell_idle(since));
+            idle = 0;
         }
     }
 }
@@ -327,6 +416,7 @@ impl TerminalHandle {
             reported_cwd: Mutex::new(None),
             signals: Mutex::default(),
             reports_status: AtomicBool::new(false),
+            watching: AtomicBool::new(false),
         });
 
         let weak = Arc::downgrade(&inner);
@@ -401,20 +491,21 @@ impl TerminalHandle {
 
     /// Whether Claude Code runs in the terminal now: typed by Kiln, or seen in the process list.
     pub fn runs_claude(&self) -> bool {
-        let typed = matches!(
-            self.agent_phase(),
-            AgentPhase::Starting | AgentPhase::Running
-        );
-        self.is_alive() && (typed || self.0.claude_seen.load(Ordering::Acquire))
+        self.is_alive() && self.0.claude_runs()
     }
 
     /// Records whether the process list shows Claude Code here, however it was started.
     pub fn set_claude_seen(&self, seen: bool) {
-        self.0.claude_seen.store(seen, Ordering::Release);
+        let before = self.0.claude_seen.swap(seen, Ordering::AcqRel);
+        self.0
+            .change_screen(|m| m.claude_listed(before, seen, Instant::now()));
     }
 
     pub(crate) fn set_agent_phase(&self, phase: AgentPhase) {
         *self.0.agent_phase.lock() = phase;
+        if phase == AgentPhase::Exited {
+            self.0.change_screen(TermModel::agent_gone);
+        }
     }
 
     /// Bumps whenever new output was processed.
@@ -502,6 +593,7 @@ impl TerminalHandle {
         if let Some(chars) = typed_chars(bytes) {
             self.note_text_input(chars);
         }
+        self.with_model(TermModel::user_input);
         self.write(bytes);
     }
 
@@ -525,7 +617,10 @@ impl TerminalHandle {
     /// Writes pasted text by the user, bracketed when the program asked for it.
     pub fn paste(&self, text: &str) {
         self.note_text_input(u32::try_from(text.chars().count()).unwrap_or(u32::MAX));
-        let bracketed = self.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE));
+        let bracketed = self.with_model(|m| {
+            m.user_input();
+            m.mode().contains(TermMode::BRACKETED_PASTE)
+        });
         self.write(&keys::paste_bytes(text, bracketed, self.runs_claude()));
     }
 

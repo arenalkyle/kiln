@@ -25,6 +25,7 @@ pub(super) async fn ticker_step(
     decision.options = vec![kiln_core::cards::CardOption {
         key: "ok".into(),
         label: "Ok".into(),
+        ..Default::default()
     }];
     store
         .append_created(&decision)
@@ -68,10 +69,10 @@ pub(super) async fn ticker_step(
         let now = kiln_core::time::OffsetDateTime::now_utc();
         crate::status_bar_model::segments(a.usage(), None, now)
             .into_iter()
-            .map(|s| s.text)
+            .map(|s| s.text())
             .collect()
     });
-    if usage != ["1.2k tokens today", "7d 1.2k tokens"] {
+    if usage != ["in 1.1k out 50 eff 87%", "unknown"] {
         fail(&format!("unexpected usage section: {usage:?}"));
     }
     if got[0].dot != Some(Dot::Waiting) {
@@ -79,7 +80,7 @@ pub(super) async fn ticker_step(
     }
     wait_for(cx, "the Ticker strip paint", |_| has_painted("ticker")).await;
     println!(
-        "smoke: Ticker shows the Session first as needing you, 1 decision, and usage today 1.2k"
+        "smoke: Ticker shows the Session first as needing you, 1 decision, and tokens in 1.1k out 50"
     );
     // Nothing opened by itself.
     if area.read_with(cx, |a, _| a.cards_open()) {

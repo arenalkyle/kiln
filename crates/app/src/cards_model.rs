@@ -2,9 +2,9 @@
 //! is condensed, and what a card says about itself. The card component and the 8.2 Ticker
 //! render [`CardView`]s built here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_core::cards::{Card, CardKind, CardOption};
+use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, OTHER};
 use kiln_core::drift::short_id;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
@@ -136,6 +136,14 @@ pub struct PanelState {
     pub ticket_only: bool,
     /// Cards whose body is shown in full.
     pub expanded: BTreeSet<String>,
+    /// Cards whose evidence is folded out.
+    pub unfolded: BTreeSet<String>,
+    /// The option chosen on a card, not sent yet.
+    pub chosen: BTreeMap<String, String>,
+    /// Cards answered since the panel opened: they stay listed, resolved.
+    pub answered: BTreeSet<String>,
+    /// The put-aside cards are folded out.
+    pub show_put_aside: bool,
 }
 
 impl PanelState {
@@ -145,14 +153,22 @@ impl PanelState {
         }
     }
 
-    /// Closes the expansion of `id`; false when it was not expanded.
+    pub fn toggle_evidence(&mut self, id: &str) {
+        if !self.unfolded.remove(id) {
+            self.unfolded.insert(id.to_owned());
+        }
+    }
+
+    /// Closes what `id` has folded out (body or evidence); false when nothing was.
     pub fn collapse(&mut self, id: &str) -> bool {
-        self.expanded.remove(id)
+        let body = self.expanded.remove(id);
+        let evidence = self.unfolded.remove(id);
+        body || evidence
     }
 }
 
-/// The cards to list: open ones before resolved ones (when shown), Decisions before Infos, newest
-/// first. `open_ticket` is the Ticket open in the sidebar, used by `ticket_only`.
+/// The cards to list: open ones before those put aside before resolved ones (when shown),
+/// Decisions before Infos, urgent ones first, then the oldest first. `open_ticket` is the Ticket open in the sidebar, used by `ticket_only`.
 pub fn visible<'a>(
     cards: &'a [Card],
     state: &PanelState,
@@ -160,7 +176,7 @@ pub fn visible<'a>(
 ) -> Vec<&'a Card> {
     let mut out: Vec<&Card> = cards
         .iter()
-        .filter(|c| c.is_open() || state.show_resolved)
+        .filter(|c| c.is_open() || state.show_resolved || state.answered.contains(&c.id))
         .filter(|c| state.filter.admits(c.kind))
         .filter(|c| match (state.ticket_only, open_ticket) {
             (true, Some(t)) => c
@@ -170,19 +186,38 @@ pub fn visible<'a>(
             _ => true,
         })
         .collect();
-    let rank = |c: &Card| (!c.is_open(), c.kind != CardKind::Decision);
+    let rank = |c: &Card| {
+        let state = match (c.is_open(), c.put_aside) {
+            (true, false) => 0,
+            (true, true) => 1,
+            (false, _) => 2,
+        };
+        (state, c.kind != CardKind::Decision, !c.urgent)
+    };
     out.sort_by(|a, b| {
         rank(a)
             .cmp(&rank(b))
-            .then_with(|| b.created.cmp(&a.created))
-            .then_with(|| b.id.cmp(&a.id))
+            .then_with(|| a.created.cmp(&b.created))
+            .then_with(|| a.id.cmp(&b.id))
     });
     out
 }
 
-/// Open cards by kind, as `(decisions, infos)`.
+/// Keeps the order of the list on screen (`held`, card IDs) while the user reads or types in it:
+/// cards not in it go to the end, in their own order.
+pub fn hold_order<'a>(mut cards: Vec<&'a Card>, held: &[String]) -> Vec<&'a Card> {
+    cards.sort_by_key(|c| held.iter().position(|id| *id == c.id).unwrap_or(held.len()));
+    cards
+}
+
+/// Whether a card waits under the "Put aside" fold.
+pub fn is_put_aside(card: &Card) -> bool {
+    card.is_open() && card.put_aside
+}
+
+/// Open cards by kind, as `(decisions, infos)`. Put-aside cards are not counted.
 pub fn open_counts(cards: &[Card]) -> (usize, usize) {
-    let open = cards.iter().filter(|c| c.is_open());
+    let open = cards.iter().filter(|c| c.is_open() && !c.put_aside);
     open.fold((0, 0), |(d, i), c| match c.kind {
         CardKind::Decision => (d + 1, i),
         CardKind::Info => (d, i + 1),
@@ -200,42 +235,44 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "kiln-3 / Session 0000aaaaaaaa / 5m ago": the Ticket or External ID when known, the Session's
-/// short ID when it has one, and the age.
-pub fn source_line(card: &Card, now: OffsetDateTime) -> String {
-    let mut parts = Vec::new();
-    if let Some(t) = &card.ticket {
-        parts.push(t.clone());
-    }
-    if let Some(s) = &card.session {
-        parts.push(format!("Session {}", short_id(s.as_str())));
-    }
-    parts.push(relative_time(card.created, now));
-    parts.join(" \u{b7} ")
+/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else its short
+/// ID, then the Ticket or External ID. Either part is left out when the card has none.
+pub fn who_line(card: &Card, number: Option<u32>) -> String {
+    let session = number.map(|n| n.to_string()).or_else(|| {
+        let s = card.session.as_ref()?;
+        Some(short_id(s.as_str()).to_owned())
+    });
+    let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
+    parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
 }
 
-/// Gives the view the number of the Session's terminal, when it is still open. The number's
-/// button then stands for the Session, so the source line drops its ID.
-pub fn with_session(
-    mut view: CardView,
-    card: &Card,
-    open: Option<(u32, TerminalId)>,
-    now: OffsetDateTime,
-) -> CardView {
-    if open.is_some() {
-        let mut bare = card.clone();
-        bare.session = None;
-        view.source = source_line(&bare, now);
+/// Gives the view the number of the Session's terminal, when it is still open: the header then
+/// names it, and so does a title that named the Session by its ID.
+pub fn with_session(mut view: CardView, card: &Card, open: Option<(u32, TerminalId)>) -> CardView {
+    if let (Some((number, _)), Some(s)) = (open, &card.session) {
+        view.who = who_line(card, Some(number));
+        view.title = view.title.replace(
+            &format!("Session {}", short_id(s.as_str())),
+            &format!("Session {number}"),
+        );
     }
     view.terminal = open;
     view
 }
 
-/// What Enter does on a focused card: a Decision's first option; an Info card's `dismiss` (never
+/// What Enter does on a focused card: a Decision's recommended option, else its first; an Info card's `dismiss` (never
 /// a side effect such as `attach`), else its first option.
 pub fn primary_option(card: &Card) -> Option<&CardOption> {
     match card.kind {
-        CardKind::Decision => card.options.first(),
+        CardKind::Decision => card
+            .options
+            .iter()
+            .find(|o| o.recommended)
+            .or_else(|| card.options.first()),
         CardKind::Info => card
             .options
             .iter()
@@ -244,13 +281,69 @@ pub fn primary_option(card: &Card) -> Option<&CardOption> {
     }
 }
 
+/// What sending a card does, as the option key and the text that goes with it. `agent` cards
+/// take a note or an answer of the user's own; `from_box` is Ctrl+Enter in the text box, which
+/// alone sends the text as that answer. `None` when there is nothing to send.
+pub fn outgoing(
+    agent: bool,
+    chosen: Option<&str>,
+    text: &str,
+    from_box: bool,
+) -> Option<(String, Option<String>)> {
+    let text = Some(text.trim()).filter(|t| agent && !t.is_empty());
+    match chosen {
+        Some(key) => Some((key.to_owned(), text.map(str::to_owned))),
+        None if from_box => text.map(|t| (OTHER.to_owned(), Some(t.to_owned()))),
+        None => None,
+    }
+}
+
+/// The answer a resolved card shows: the option's label and the note.
+fn answer_given(card: &Card) -> Option<String> {
+    let r = card.resolved.as_ref()?;
+    let note = r.text.as_deref();
+    let label = match r.option_key.as_str() {
+        OTHER => return Some(format!("Something else: {}", note.unwrap_or_default())),
+        DECLINE => "Declined".to_owned(),
+        key => card
+            .options
+            .iter()
+            .find(|o| o.key == key)
+            .filter(|_| card.kind == CardKind::Decision && !script::is_script(card))
+            .map_or_else(|| key.to_owned(), |o| o.label.clone()),
+    };
+    Some(match note {
+        Some(note) => format!("{label}. Note: {note}"),
+        None => label,
+    })
+}
+
 /// Everything a card component draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
     pub id: String,
     pub kind: CardKind,
     pub title: String,
-    pub source: String,
+    /// Session and Ticket, at the top left (see [`who_line`]).
+    pub who: String,
+    /// The age, at the top right.
+    pub age: String,
+    pub urgent: bool,
+    /// The one-sentence answer under the title.
+    pub answer: Option<String>,
+    /// The options of an open Decision card, compared in rows.
+    pub rows: Vec<OptionRow>,
+    /// An agent raised it (ADR-0014): it takes a note, something else and decline.
+    pub agent: bool,
+    /// The row chosen and not yet sent.
+    pub chosen: Option<String>,
+    /// The text box holds something.
+    pub noted: bool,
+    pub put_aside: bool,
+    /// What backs the card up, folded until asked for.
+    pub evidence: Option<EvidenceView>,
+    /// The evidence is folded out.
+    pub unfolded: bool,
     /// The facts line of a result card (duration, files changed, exit status).
     pub facts: Option<String>,
     pub body: Condensed,
@@ -271,6 +364,63 @@ pub struct CardView {
     pub script: Option<ScriptView>,
     /// The number and terminal of the card's Session, while its terminal is open.
     pub terminal: Option<(u32, TerminalId)>,
+}
+
+/// One option of a Decision card: its mark, label and what it gives up, gets and does. A card
+/// written before these fields existed has the label alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionRow {
+    pub key: String,
+    pub label: String,
+    pub gives: Option<String>,
+    pub gets: Option<String>,
+    pub effect: Option<String>,
+    pub recommended: bool,
+}
+
+impl From<&CardOption> for OptionRow {
+    fn from(o: &CardOption) -> Self {
+        Self {
+            key: o.key.clone(),
+            label: o.label.clone(),
+            gives: o.gives.clone(),
+            gets: o.gets.clone(),
+            effect: o.effect.clone(),
+            recommended: o.recommended,
+        }
+    }
+}
+
+/// The folded part of a card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceView {
+    /// Markdown: the body of a card that leads with an answer.
+    pub detail: String,
+    pub files: Vec<FileRef>,
+    pub diff: bool,
+    pub image: Option<String>,
+}
+
+impl EvidenceView {
+    /// What the fold holds, as its button says it.
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if !self.detail.is_empty() {
+            parts.push("details".to_owned());
+        }
+        match self.files.len() {
+            0 => {}
+            1 => parts.push("1 file".to_owned()),
+            n => parts.push(format!("{n} files")),
+        }
+        if self.diff {
+            parts.push("diff".to_owned());
+        }
+        if self.image.is_some() {
+            parts.push("image".to_owned());
+        }
+        format!("Evidence: {}", parts.join(", "))
+    }
 }
 
 /// An open Script card's text on its way to the screen (11.2).
@@ -347,13 +497,16 @@ pub fn delivery_view(d: &Delivery, verdict: Option<Verdict>) -> DeliveryView {
 }
 
 /// The view of `card`. Info cards condense to [`INFO_LINES`] lines, Decision cards to
-/// [`DECISION_LINES`]; an expanded card shows its whole body.
+/// [`DECISION_LINES`]; an expanded card shows its whole body. A card with an answer keeps its
+/// body in the evidence fold; an older one draws it where the answer would be.
 pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     let (lines, chars) = match card.kind {
         CardKind::Info => (INFO_LINES, INFO_CHARS),
         CardKind::Decision => (DECISION_LINES, DECISION_CHARS),
     };
-    let short = condense(&card.body_md, lines, chars);
+    let leads = card.kind == CardKind::Decision && card.answer.is_some();
+    let shown_body = if leads { "" } else { card.body_md.as_str() };
+    let short = condense(shown_body, lines, chars);
     let expandable = short.truncated;
     let show_full = expanded && expandable;
     let body = if show_full {
@@ -365,19 +518,53 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         short
     };
     let is_script = card.is_open() && script::is_script(card);
+    let rows = if card.kind == CardKind::Decision && card.is_open() && !script::is_script(card) {
+        card.options.iter().map(OptionRow::from).collect()
+    } else {
+        Vec::new()
+    };
+    // A resolved Decision folds to its question and the answer given.
+    let folded = card.kind == CardKind::Decision && !card.is_open() && !script::is_script(card);
+    let body = if folded {
+        Condensed {
+            text: String::new(),
+            truncated: false,
+        }
+    } else {
+        body
+    };
+    let detail = if leads { card.body_md.trim() } else { "" };
+    let backed = !folded && (!detail.is_empty() || !card.evidence.is_empty());
+    let evidence = backed.then(|| EvidenceView {
+        detail: detail.to_owned(),
+        files: card.evidence.files.clone(),
+        diff: card.evidence.diff,
+        image: card.evidence.image.clone(),
+    });
     CardView {
         terminal: None,
         id: card.id.clone(),
         kind: card.kind,
         title: card.title.clone(),
-        source: source_line(card, now),
+        who: who_line(card, None),
+        age: relative_time(card.created, now),
+        urgent: card.urgent && card.is_open(),
+        answer: card.answer.clone().filter(|_| !folded),
+        rows,
+        agent: card.meta["type"] == DECISION_META,
+        chosen: None,
+        noted: false,
+        put_aside: is_put_aside(card),
+        evidence,
+        unfolded: false,
         facts: card
             .meta
             .get("facts")
             .and_then(|f| f.as_str())
+            .filter(|_| !folded)
             .map(str::to_owned),
         body,
-        expandable,
+        expandable: expandable && !folded,
         expanded: show_full,
         options: if card.is_open() {
             card.options
@@ -392,7 +579,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         primary: primary_option(card)
             .filter(|_| card.is_open() && !is_script)
             .map(|o| o.key.clone()),
-        resolved: card.resolved.as_ref().map(|r| r.option_key.clone()),
+        resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
         delivery: None,
         script: is_script.then_some(ScriptView::Loading),
@@ -427,6 +614,7 @@ mod tests {
             .map(|k| CardOption {
                 key: k.into(),
                 label: k.into(),
+                ..Default::default()
             })
             .to_vec();
         let keys = |v: &CardView| v.options.iter().map(|o| o.key.clone()).collect::<Vec<_>>();
@@ -509,11 +697,12 @@ mod tests {
     }
 
     #[test]
-    fn order_is_open_before_resolved_decisions_before_info_newest_first() {
+    fn order_is_open_before_resolved_decisions_before_info_oldest_first() {
         let mut old_decision = card(CardKind::Decision, "d1", 10, None);
         old_decision.options = vec![CardOption {
             key: "a".into(),
             label: "A".into(),
+            ..Default::default()
         }];
         let new_decision = card(CardKind::Decision, "d2", 30, None);
         let old_info = card(CardKind::Info, "i1", 20, None);
@@ -522,6 +711,7 @@ mod tests {
         done.resolved = Some(Resolution {
             option_key: "a".into(),
             at: at(60),
+            text: None,
         });
         let cards = vec![old_info, done, new_decision, new_info, old_decision];
         let ids = |s: &PanelState| -> Vec<String> {
@@ -531,13 +721,13 @@ mod tests {
                 .collect()
         };
         let mut state = PanelState::default();
-        assert_eq!(ids(&state), ["d2", "d1", "i2", "i1"], "resolved hidden");
+        assert_eq!(ids(&state), ["d1", "d2", "i1", "i2"], "resolved hidden");
         state.show_resolved = true;
-        assert_eq!(ids(&state), ["d2", "d1", "i2", "i1", "d3"]);
+        assert_eq!(ids(&state), ["d1", "d2", "i1", "i2", "d3"]);
         state.filter = CardFilter::Info;
-        assert_eq!(ids(&state), ["i2", "i1"]);
+        assert_eq!(ids(&state), ["i1", "i2"]);
         state.filter = CardFilter::Decisions;
-        assert_eq!(ids(&state), ["d2", "d1", "d3"]);
+        assert_eq!(ids(&state), ["d1", "d2", "d3"]);
     }
 
     #[test]
@@ -557,25 +747,29 @@ mod tests {
         assert_eq!(ids(Some("KILN-2"), &state), ["b"]);
         assert_eq!(
             ids(None, &state),
-            ["c", "b", "a"],
+            ["c", "a", "b"],
             "no open Ticket, no filter"
         );
         state.ticket_only = false;
-        assert_eq!(ids(Some("kiln-2"), &state), ["c", "b", "a"]);
+        assert_eq!(ids(Some("kiln-2"), &state), ["c", "a", "b"]);
         assert_eq!(open_counts(&cards), (1, 2));
     }
 
     #[test]
-    fn source_line_names_ticket_session_and_age() {
-        let mut c = card(CardKind::Info, "x", 0, Some("kiln-3"));
+    fn the_header_names_the_session_and_ticket_and_the_age_stands_apart() {
+        let mut c = card(CardKind::Decision, "x", 0, Some("kiln-3"));
         c.session = Some(SessionId::parse("0000aaaaaaaa00000001").unwrap());
-        assert_eq!(
-            source_line(&c, at(5 * 60 + 3)),
-            "kiln-3 \u{b7} Session 0000aaaaaaaa \u{b7} 5m ago"
-        );
+        c.title = "Is Session 0000aaaaaaaa now working on kiln-2?".into();
+        let v = card_view(&c, false, at(5 * 60 + 3));
+        assert_eq!(v.who, "Session 0000aaaaaaaa \u{b7} kiln-3");
+        assert_eq!(v.age, "5m ago");
+        let v = with_session(v, &c, Some((3, TerminalId(7))));
+        assert_eq!(v.who, "Session 3 \u{b7} kiln-3");
+        assert_eq!(v.title, "Is Session 3 now working on kiln-2?");
         c.ticket = None;
         c.session = None;
-        assert_eq!(source_line(&c, at(10)), "just now");
+        assert_eq!(who_line(&c, None), "");
+        assert_eq!(relative_time(at(0), at(10)), "just now");
         assert_eq!(relative_time(at(0), at(3 * 3600)), "3h ago");
         assert_eq!(relative_time(at(0), at(2 * 86_400)), "2d ago");
         assert_eq!(
@@ -586,14 +780,97 @@ mod tests {
     }
 
     #[test]
+    fn put_aside_waits_after_open_and_urgent_leads_its_group() {
+        let mut aside = card(CardKind::Decision, "aside", 0, None);
+        aside.put_aside = true;
+        let plain = card(CardKind::Decision, "plain", 10, None);
+        let mut urgent = card(CardKind::Decision, "urgent", 20, None);
+        urgent.urgent = true;
+        let info = card(CardKind::Info, "info", 0, None);
+        let cards = vec![aside, info, plain, urgent];
+        let ids: Vec<&str> = visible(&cards, &PanelState::default(), None)
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["urgent", "plain", "info", "aside"]);
+    }
+
+    #[test]
+    fn a_held_order_stays_and_new_cards_go_to_the_end() {
+        let old = card(CardKind::Decision, "old", 0, None);
+        let next = card(CardKind::Decision, "next", 10, None);
+        let mut new = card(CardKind::Decision, "new", 20, None);
+        new.urgent = true;
+        let newer = card(CardKind::Info, "newer", 30, None);
+        let cards = vec![old, next, new, newer];
+        let held = ["next".to_owned(), "gone".to_owned(), "old".to_owned()];
+        let ids: Vec<&str> = hold_order(visible(&cards, &PanelState::default(), None), &held)
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect();
+        assert_eq!(ids, ["next", "old", "new", "newer"]);
+    }
+
+    #[test]
+    fn an_agent_card_leads_with_its_answer_and_compares_its_options() {
+        let mut c = card(CardKind::Decision, "a", 0, None);
+        c.answer = Some("Keep the old parser.".into());
+        c.options = vec![CardOption {
+            key: "1".into(),
+            label: "Keep".into(),
+            gives: Some("speed".into()),
+            gets: Some("no risk".into()),
+            effect: Some("Leaves it.".into()),
+            recommended: true,
+        }];
+        let v = card_view(&c, false, at(0));
+        assert_eq!(v.answer.as_deref(), Some("Keep the old parser."));
+        assert_eq!(v.rows, [OptionRow::from(&c.options[0])]);
+        assert_eq!(v.evidence, None);
+        assert!(v.body.text.is_empty());
+        c.body_md = "Detail".into();
+        c.evidence.files = vec![FileRef {
+            path: "/r/a.rs".into(),
+            line: Some(3),
+        }];
+        c.evidence.diff = true;
+        let v = card_view(&c, false, at(0));
+        assert!(v.body.text.is_empty(), "the detail is folded");
+        let e = v.evidence.unwrap();
+        assert_eq!(e.detail, "Detail");
+        assert_eq!(e.summary(), "Evidence: details, 1 file, diff");
+    }
+
+    #[test]
+    fn an_old_card_draws_its_body_and_labelled_rows() {
+        let mut c = card(CardKind::Decision, "old", 0, None);
+        c.body_md = "The latest prompt mentions **kiln-2**.".into();
+        c.options = vec![CardOption {
+            key: "rebind".into(),
+            label: "Switch".into(),
+            ..Default::default()
+        }];
+        let v = card_view(&c, false, at(0));
+        assert_eq!(v.body.text, c.body_md);
+        assert_eq!((v.answer, v.evidence), (None, None));
+        assert_eq!(v.rows.len(), 1);
+        assert!(v.rows[0].gets.is_none() && !v.rows[0].recommended);
+        c.kind = CardKind::Info;
+        assert!(card_view(&c, false, at(0)).rows.is_empty());
+    }
+
+    #[test]
     fn enter_picks_the_first_decision_option_but_never_attaches() {
         let opt = |k: &str| CardOption {
             key: k.into(),
             label: k.into(),
+            ..Default::default()
         };
         let mut d = card(CardKind::Decision, "d", 0, None);
         d.options = vec![opt("rebind"), opt("keep")];
         assert_eq!(primary_option(&d).unwrap().key, "rebind");
+        d.options[1].recommended = true;
+        assert_eq!(primary_option(&d).unwrap().key, "keep", "recommended");
         let mut i = card(CardKind::Info, "i", 0, None);
         i.options = vec![opt("attach"), opt("dismiss")];
         assert_eq!(primary_option(&i).unwrap().key, "dismiss");
@@ -609,6 +886,7 @@ mod tests {
         c.options = vec![CardOption {
             key: "keep".into(),
             label: "Keep".into(),
+            ..Default::default()
         }];
         let v = card_view(&c, false, at(0));
         assert_eq!(v.options.len(), 1);
@@ -617,11 +895,12 @@ mod tests {
         c.resolved = Some(Resolution {
             option_key: "keep".into(),
             at: at(5),
+            text: None,
         });
         let v = card_view(&c, false, at(0));
         assert!(v.options.is_empty());
         assert_eq!(v.primary, None);
-        assert_eq!(v.resolved.as_deref(), Some("keep"));
+        assert_eq!(v.resolved.as_deref(), Some("Keep"), "the label");
     }
 
     #[test]
@@ -635,6 +914,7 @@ mod tests {
             ticket: None,
             title: String::new(),
             text: String::new(),
+            answer: false,
             status: DeliveryStatus::Pending,
         };
         let v = delivery_view(&d, None);
@@ -662,5 +942,56 @@ mod tests {
         assert!(done.sent && !done.can_cancel && done.label == "Sent to the agent");
         d.status = DeliveryStatus::Cancelled { at };
         assert!(!delivery_view(&d, None).sent);
+    }
+
+    #[test]
+    fn sending_takes_the_chosen_row_or_the_typed_answer() {
+        let send = |agent, chosen, text, from_box| outgoing(agent, chosen, text, from_box);
+        let owned = |k: &str, t: Option<&str>| Some((k.to_owned(), t.map(str::to_owned)));
+        assert_eq!(
+            send(true, Some("1"), " why ", false),
+            owned("1", Some("why"))
+        );
+        assert_eq!(send(true, Some("1"), "why", true), owned("1", Some("why")));
+        assert_eq!(send(true, None, "mine", true), owned("other", Some("mine")));
+        assert_eq!(
+            send(true, None, "mine", false),
+            None,
+            "Enter needs a choice"
+        );
+        assert_eq!(send(true, None, "  ", true), None);
+        assert_eq!(send(false, Some("keep"), "x", false), owned("keep", None));
+        assert_eq!(send(false, None, "x", true), None);
+    }
+
+    #[test]
+    fn put_aside_cards_leave_the_count_and_an_answered_card_stays_folded() {
+        let mut aside = card(CardKind::Decision, "aside", 0, None);
+        aside.put_aside = true;
+        let mut done = card(CardKind::Decision, "done", 10, None);
+        done.answer = Some("Keep it.".into());
+        done.body_md = "Detail".into();
+        done.meta = serde_json::json!({"type": DECISION_META});
+        done.options = vec![CardOption {
+            key: "1".into(),
+            label: "Keep".into(),
+            ..Default::default()
+        }];
+        done.resolved = Some(Resolution {
+            option_key: "1".into(),
+            at: at(20),
+            text: Some("not yet".into()),
+        });
+        let cards = vec![aside, done];
+        assert_eq!(open_counts(&cards), (0, 0));
+        let mut state = PanelState::default();
+        assert_eq!(visible(&cards, &state, None).len(), 1);
+        state.answered.insert("done".into());
+        assert_eq!(visible(&cards, &state, None).len(), 2);
+        let v = card_view(&cards[1], false, at(30));
+        assert_eq!(v.resolved.as_deref(), Some("Keep. Note: not yet"));
+        assert_eq!((v.answer, v.evidence), (None, None));
+        assert!(v.body.text.is_empty() && v.rows.is_empty());
+        assert!(card_view(&cards[0], false, at(30)).put_aside);
     }
 }

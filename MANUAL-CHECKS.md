@@ -118,6 +118,11 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 12. **Paste an image.** Take a screenshot, focus `claude`, press Ctrl+V (Cmd+V). Pass: an `[Image #1]` chip appears.
 13. **Multi-line paste.** Paste three lines into `claude`'s prompt. Pass: all three are in the prompt and nothing was sent.
 14. **Editing keys and menu.** In `claude` and in a shell, Ctrl+Left/Right, Ctrl+Backspace and Ctrl+Delete act on words, Home/End move, Shift+Tab cycles Claude's mode, Tab completes. Right-click shows Copy and Paste at the pointer and a click elsewhere closes it.
+15. **A run's own scrollback.** In a shell print 200 lines, run `claude` and hold a long conversation. Pass: scrolling to the top stops at Claude's own banner, with none of the shell's lines and no large blank gap.
+16. **External editor.** In that conversation press Ctrl+G, save and close the editor. Pass: the conversation and its scrollback are as before, and typing continues on the right row.
+17. **`/clear`.** Run `/clear`. Pass: the screen is redrawn cleanly and no shell text appears.
+18. **Resume.** Exit, run `claude --resume` and pick the long conversation. Pass: its history is in the scrollback, without shell lines. Exit again.
+19. **Ctrl+C twice.** Exit Claude with Ctrl+C twice. Pass: the shell's earlier lines and history are back, the resume hint and the prompt stand below them, and a command answers on the row under it.
 
 ### 4.1 Results
 
@@ -195,8 +200,8 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. A Workspace is o
 
 1. **Primer reaches Claude Code.** Press **Start Session** on the first Ticket. In the Claude Code TUI ask "What Ticket are you working on? Which Scripts exist?". Pass: it names the Ticket (ID and title), mentions the Script if you made one, and `<local app data>/primers/<session id>.md` exists. Run `/clear`: the Primer is injected again (the hook runs at every `SessionStart`).
 2. **Scratch and External Primers.** Start a Scratch Session and ask what it knows: it should say it is a Scratch Session. Start another Scratch Session whose first prompt is `look at UX-5` with a `UX` prefix in Settings: after the Session binds, the tab title changes from "Scratch" to `UX-5` within a few seconds.
-3. **Drift card from a prompt.** In the first Ticket's Session type `now please work on kiln-2`. Pass: within a few seconds the status bar shows a "1 decision" chip; clicking it lists "Session <id> may be working on kiln-2 instead of kiln-1" with three buttons; the agent was not interrupted. Type another prompt naming kiln-2: still one card.
-4. **Resolve.** Click "Switch this Session to kiln-2": the card disappears, the tab title becomes `kiln-2`, `kiln session show <id>` shows the `ticket` binding `kiln-2`. Repeat with a new Session and "Keep ...": mention the other Ticket again, no new card. Repeat with "New Ticket discovered ...": `kiln list` shows a new Ticket whose title is the prompt's first line and whose `discovered_from` is the first Ticket; the tab shows the new ID.
+3. **Drift card from a prompt.** In the first Ticket's Session type `now please work on kiln-2`. Pass: within a few seconds the status bar shows a "1 decision" chip; clicking it lists "Is Session <n> now working on kiln-2?" with three buttons; the agent was not interrupted. Type another prompt naming kiln-2: still one card.
+4. **Resolve.** Choose "Switch this Session to kiln-2" and send it: the card folds to the answer, the tab title becomes `kiln-2`, `kiln session show <id>` shows the `ticket` binding `kiln-2`. Repeat with a new Session and choose "Keep ...": mention the other Ticket again, no new card. Repeat with "New Ticket discovered ...": `kiln list` shows a new Ticket whose title is the prompt's first line and whose `discovered_from` is the first Ticket; the tab shows the new ID.
 5. **CLI.** `kiln cards list`, `kiln cards show <id>`, `kiln cards resolve <id> keep` agree with the app (`--json` too).
 6. **Drift from a command and a branch.** In a Ticket Session make Claude run `kiln comment kiln-2 "x"`: a drift card appears. In a repository, switch to a branch like `feature/kiln-2-x` while a Ticket Session on kiln-1 runs, then let the agent finish a turn: a card appears after that turn.
 7. **Stale Sessions.** Start a Session, then kill the Kiln process from the task manager (not the tab). Start Kiln again and run `kiln session list`. Pass: the old Session is `ended` with reason `stale`.
@@ -577,3 +582,28 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] **Permission sound.** With Claude Code 2.1.295 or later, give Claude a task that asks permission, once while watching the terminal and once with Kiln behind another window. Pass: the chime comes as the prompt appears (no six-second wait), once, with no second system sound from the notification.
 - [ ] **Idle blink.** Set the idle alert to 1 minute and leave a Claude Session alone. Pass: after a minute its Session bar entry blinks red about once a second, one notification and one chime, none repeated; a shell entry does not blink. Sending a message stops it.
 - [ ] **Sleep.** Put the computer to sleep past the time. Pass: one alert on wake.
+
+## P4.5.2 Answers to a real Claude
+
+1. In a Claude Session ask: "raise a test decision with kiln decide, then stop". Click an option on the card while Claude is idle. Pass: the answer arrives as one message ("Answer to your question ..."), once, and Claude reacts to it.
+2. Repeat, answering while Claude is mid-turn. Pass: the card says why it is not sent yet; it is sent when the turn ends.
+3. Repeat, then `/exit` Claude before answering. Pass: nothing is typed into the shell; the card says why.
+
+## P4.6.2 Answering Decision cards
+
+1. **Real Session.** Have Claude raise a card with `kiln decide`. Choose a row, add a note, send. Pass: the agent gets one message with the label and the note once it is idle, and nothing is typed while a permission prompt is up.
+2. **Keys and text.** Type `1`, `l` and Enter in the text box. Pass: they are just text, and nothing reaches the terminal. Esc goes back to the card.
+3. **Fold and look.** Press `L`, open **Put aside**, **Bring back**. Pass: the status bar count follows, and the answered card's pulse and fold look right in both themes.
+
+## No code comments
+
+1. **Turn it on for Kiln.** Settings, **No code comments**, **Add repository…**, pick a worktree of the Kiln repository, **Save**. Pass: the main checkout is listed, and a Session started afterwards, asked "what do your instructions say about code comments?", names it.
+2. **Outside git.** Add a folder that is in no repository. Pass: it is refused with the reason under the list.
+
+## 24.2 Restore last Sessions
+
+- [ ] Have a real Claude conversation in one pane and a shell in a split beside it, quit Kiln, start it: one line offers both and nothing opens. Restore: same split and folders, and the conversation is there.
+- [ ] The same after ending the Kiln process from Task Manager.
+- [ ] With a large, hour-old conversation, check whether Claude Code asks how to resume. While it asks, answer a card of that Ticket: nothing is typed into the terminal, and the card says it is sent after your first message.
+- [ ] Choose…, leave one item out, restore. Close the line in another run: it does not come back.
+- [ ] Keyboard: Tab reaches the buttons and check boxes, Enter and Space press them.

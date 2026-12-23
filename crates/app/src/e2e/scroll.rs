@@ -5,7 +5,7 @@ use gpui::{
     Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
     PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
 };
-use kiln_core::layout::TabSpec;
+use kiln_core::layout::{Axis, TabSpec};
 use kiln_core::terminal::TerminalHandle;
 use kiln_core::windows::MAIN_WINDOW;
 
@@ -62,7 +62,7 @@ fn wheel(h: &mut Harness, position: Point<Pixels>, lines: f32, shift: bool) {
     );
 }
 
-fn down(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn down(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseDown(MouseDownEvent {
@@ -85,7 +85,7 @@ fn drag_to(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
-fn up(h: &mut Harness, position: Point<Pixels>) {
+pub(super) fn up(h: &mut Harness, position: Point<Pixels>) {
     send(
         h,
         PlatformInput::MouseUp(MouseUpEvent {
@@ -101,20 +101,30 @@ fn up(h: &mut Harness, position: Point<Pixels>) {
 fn shell_scrollback_by_wheel_and_scrollbar() {
     let mut h = Harness::new("scroll-shell");
     h.open_workspace();
+    let cwd = h.neutral().to_path_buf();
+    let area = super::sessions::area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
     let (view, t) = open(&mut h, None);
     assert!(
         view.read_with(&h.cx, |v, _| v.thumb().is_none()),
         "no history yet"
     );
+    // The shell then waits for input: a newline or prompt still on its way after the last row
+    // would add a line of history under the scrolled view.
     let print = if cfg!(windows) {
-        "1..200 | % { \"row $_\" }\r"
+        "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {
-        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done\r"
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
+    // Typed before the prompt, the line would be echoed twice.
+    if cfg!(unix) {
+        h.wait_for("the prompt", |_| t.with_model(|m| m.has_line_anywhere("$")));
+    }
     t.write(print.as_bytes());
     h.wait_for("200 lines", |_| {
-        t.with_model(|m| m.has_line_anywhere("row 200"))
+        t.with_model(|m| m.has_line_anywhere("done:"))
     });
+    assert!(t.with_model(|m| m.has_line_anywhere("row 200")));
     let history = t.with_model(|m| m.history_size());
     let offset = || t.with_model(|m| m.display_offset());
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
@@ -201,9 +211,10 @@ fn shift_wheel_scrolls_kiln_while_the_program_reads_the_mouse() {
     let mut h = Harness::new("scroll-shift");
     h.open_workspace();
     let (view, t) = open(&mut h, None);
-    t.write(b"1..200 | % { \"row $_\" }\r");
+    // The shell then waits for input, so no late line lands under the scrolled view.
+    t.write(b"1..200 | % { \"row $_\" }; $null = Read-Host done\r");
     h.wait_for("200 lines", |_| {
-        t.with_model(|m| m.has_line_anywhere("row 200"))
+        t.with_model(|m| m.has_line_anywhere("done:"))
     });
     t.with_model(|m| m.feed(b"\x1b[?1000h\x1b[?1006h"));
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
@@ -225,3 +236,136 @@ while ([K.C]::ReadFile($in, $b, 256, [ref]$n, [IntPtr]::Zero)) {
     [IO.File]::AppendAllText($log, [Text.Encoding]::ASCII.GetString($b, 0, $n))
 }
 "#;
+
+/// Stands in for Claude Code: 100 lines of shell output, then on Enter a run of its own
+/// marked like Claude's, with 60 lines on the next Enter, ended by the one after.
+fn fake_claude(dir: &std::path::Path) -> TabSpec {
+    let (program, args, name, script): (_, &[&str], _, _) = if cfg!(windows) {
+        (
+            "powershell.exe",
+            &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"],
+            "claude.ps1",
+            r#"$e = [char]27
+1..100 | ForEach-Object { [Console]::WriteLine("shell $_") }
+[void][Console]::ReadLine()
+[Console]::Write("$e[?2004h$e[?2031h$e]7501;state=idle$e\")
+[Console]::WriteLine("ready")
+[void][Console]::ReadLine()
+1..60 | ForEach-Object { [Console]::WriteLine("run $_") }
+[void][Console]::ReadLine()
+[Console]::Write("$e[?2031l$e[?2004l")
+[Console]::WriteLine("after")
+[void][Console]::ReadLine()
+"#,
+        )
+    } else {
+        (
+            "/bin/sh",
+            &[],
+            "claude.sh",
+            r#"i=1; while [ $i -le 100 ]; do echo "shell $i"; i=$((i+1)); done
+read x
+printf '\033[?2004h\033[?2031h\033]7501;state=idle\033\\'
+echo ready
+read x
+i=1; while [ $i -le 60 ]; do echo "run $i"; i=$((i+1)); done
+read x
+printf '\033[?2031l\033[?2004l'
+echo after
+read x
+"#,
+        )
+    };
+    let path = std::path::absolute(dir).expect("scratch path").join(name);
+    std::fs::write(&path, script).expect("script");
+    TabSpec {
+        title: "claude".into(),
+        program: Some(program.into()),
+        args: args
+            .iter()
+            .map(|a| (*a).to_string())
+            .chain([path.display().to_string()])
+            .collect(),
+        ..TabSpec::default()
+    }
+}
+
+/// A run swaps the terminal's screen: the scrollbar measures what is in front, and nothing
+/// held on the old screen (scroll position, thumb drag, selection) carries over.
+#[cfg_attr(
+    all(windows, not(target_arch = "x86_64")),
+    ignore = "no vendored ConPTY"
+)]
+#[test]
+fn a_claude_run_swaps_the_scrollback() {
+    let mut h = Harness::new("scroll-claude-run");
+    h.open_workspace();
+    let spec = fake_claude(&h.root);
+    let (view, t) = open(&mut h, Some(spec));
+    h.wait_for("the shell's lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("shell 100"))
+    });
+    let history = || t.with_model(|m| m.history_size());
+    let offset = || t.with_model(|m| m.display_offset());
+    let thumb = |h: &Harness| view.read_with(&h.cx, |v, _| v.thumb().map(|t| t.height));
+    let shell_history = history();
+    let shell_thumb = thumb(&h).expect("a scrollbar");
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let over_text = point(gutter.left() - px(100.0), gutter.center().y);
+
+    // A selection dragged in the shell, still held when the run starts.
+    down(&mut h, over_text);
+    drag_to(&mut h, over_text - point(px(100.0), px(40.0)));
+    assert!(view.read_with(&h.cx, |v, _| v.selection_text().is_some()));
+    t.write(b"\r");
+    h.wait_for("the run's screen", |_| {
+        t.with_model(|m| m.has_line_anywhere("ready"))
+    });
+    drag_to(&mut h, point(px(2.0), px(0.0)));
+    assert!(view.read_with(&h.cx, |v, _| v.selection_text().is_none()));
+    assert!(thumb(&h).is_none(), "nothing to scroll at the start");
+    up(&mut h, point(px(2.0), px(0.0)));
+
+    t.write(b"\r");
+    h.wait_for("the run's lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("run 60"))
+    });
+    assert!(!t.with_model(|m| m.has_line_anywhere("shell 100")));
+    assert!(history() < shell_history, "only the run");
+
+    // A split resizes the terminal while the run is in front.
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area");
+    let cols = t.with_model(|m| m.size().cols);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
+    h.wait_for("the narrower terminal", |_| {
+        t.with_model(|m| m.size().cols < cols)
+    });
+    assert!(t.with_model(|m| m.has_line_anywhere("run 60")));
+
+    // Scrolled up with the thumb held when the run ends.
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let thumb_at = view.read_with(&h.cx, |v, _| v.thumb().expect("a scrollbar"));
+    let grab = point(
+        gutter.center().x,
+        gutter.top() + px(thumb_at.top + thumb_at.height / 2.0),
+    );
+    down(&mut h, grab);
+    drag_to(&mut h, point(grab.x, gutter.top()));
+    assert!(offset() > 0);
+    t.write(b"\r");
+    h.wait_for("the shell's screen", |_| {
+        t.with_model(|m| m.has_line_anywhere("after"))
+    });
+    assert_eq!(offset(), 0, "the live screen");
+    drag_to(&mut h, point(grab.x, gutter.top()));
+    assert_eq!(offset(), 0, "the drag is over");
+    assert!(t.with_model(|m| m.has_line_anywhere("shell 1")));
+    assert!(!t.with_model(|m| m.has_line_anywhere("run 60")));
+    assert!(history() >= shell_history / 2);
+    assert!(thumb(&h).is_some_and(|now| now < shell_thumb * 2.0));
+    up(&mut h, grab);
+    h.finish();
+}

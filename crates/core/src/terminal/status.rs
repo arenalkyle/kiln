@@ -2,6 +2,9 @@
 //! (`OSC 7501`, which Claude Code 2.1.295+ speaks to terminals that answer its query), and the
 //! older "look at me" signals: `BEL` and the `OSC 9`, `OSC 777;notify` and `OSC 99`
 //! notifications. Only the states are kept; message text is never read.
+//!
+//! It also marks where a run's own screen starts and ends (see `run_screen`): private mode
+//! 2031 and the shell's prompt reports.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +12,10 @@ use std::collections::BTreeMap;
 const MAX_OSC: usize = 4096;
 /// Records kept per terminal.
 const MAX_RECORDS: usize = 64;
+/// Parameter bytes of a CSI kept; a longer one is no mode list of interest.
+const MAX_CSI: usize = 64;
+/// The private mode Claude Code sets when it starts and resets when it ends.
+const RUN_MODE: &[u8] = b"2031";
 
 /// The answer to `OSC 7501;?`: this terminal reads status reports.
 pub const STATUS_QUERY_REPLY: &[u8] = b"\x1b]7501;?\x1b\\";
@@ -45,6 +52,8 @@ enum State {
     #[default]
     Text,
     Escape,
+    /// Inside a CSI.
+    Csi,
     Osc,
     OscEscape,
     /// Inside a DCS, APC, PM or SOS string, whose bells are data.
@@ -69,6 +78,14 @@ pub enum Found {
     Signal(Signal),
     /// The program asks whether status reports are read.
     Query,
+    /// A status report of any kind.
+    Report,
+    /// Private mode 2031 was set.
+    RunStart,
+    /// Private mode 2031 was reset.
+    RunEnd,
+    /// The shell reports a new prompt (`OSC 9;9`, `OSC 7` or `OSC 133;A`).
+    Prompt,
 }
 
 impl StatusScanner {
@@ -98,6 +115,34 @@ impl StatusScanner {
                     State::Escape | State::OscEscape | State::StrEscape,
                     b'P' | b'_' | b'^' | b'X',
                 ) => State::Str,
+                (State::Escape | State::OscEscape, b'[') => {
+                    self.buf.clear();
+                    self.too_long = false;
+                    State::Csi
+                }
+                // Controls act inside a CSI too.
+                (State::Csi, 0x07) => {
+                    found = Some(Found::Signal(Signal::Bell));
+                    State::Csi
+                }
+                (State::Csi, 0x1b) => State::Escape,
+                (State::Csi, 0x18 | 0x1a) => State::Text,
+                (State::Csi, 0x20..=0x3f) => {
+                    if self.buf.len() < MAX_CSI {
+                        self.buf.push(b);
+                    } else {
+                        self.too_long = true;
+                    }
+                    State::Csi
+                }
+                (State::Csi, 0x40..=0x7e) => {
+                    if !self.too_long {
+                        found = self.run_mode(b);
+                    }
+                    State::Text
+                }
+                (State::Csi, 0x80..) => State::Text,
+                (State::Csi, _) => State::Csi,
                 // RIS removes every record.
                 (State::Escape, b'c') => {
                     self.records.clear();
@@ -106,6 +151,9 @@ impl StatusScanner {
                 }
                 (State::Osc, 0x07) | (State::OscEscape, b'\\') => {
                     if !self.too_long {
+                        if let Some(f) = self.marker() {
+                            out.push((i + 1, f));
+                        }
                         found = self.osc();
                     }
                     State::Text
@@ -131,6 +179,32 @@ impl StatusScanner {
             }
         }
         out
+    }
+
+    /// `CSI ? ... h` or `l` holding the run mode. Intermediate bytes fail the digit match.
+    fn run_mode(&self, last: u8) -> Option<Found> {
+        let modes = self.buf.strip_prefix(b"?")?;
+        if !modes.split(|b| *b == b';').any(|m| m == RUN_MODE) {
+            return None;
+        }
+        match last {
+            b'h' => Some(Found::RunStart),
+            b'l' => Some(Found::RunEnd),
+            _ => None,
+        }
+    }
+
+    /// What an OSC says besides its signal.
+    fn marker(&self) -> Option<Found> {
+        let text = std::str::from_utf8(&self.buf).ok()?;
+        let (code, rest) = text.split_once(';').unwrap_or((text, ""));
+        match code {
+            "7501" if rest != "?" => Some(Found::Report),
+            "7" => Some(Found::Prompt),
+            "9" if rest.starts_with("9;") => Some(Found::Prompt),
+            "133" if rest == "A" || rest.starts_with("A;") => Some(Found::Prompt),
+            _ => None,
+        }
     }
 
     fn osc(&mut self) -> Option<Found> {
@@ -230,7 +304,7 @@ mod tests {
             .into_iter()
             .filter_map(|(_, f)| match f {
                 Found::Signal(s) => Some(s),
-                Found::Query => None,
+                _ => None,
             })
             .collect()
     }

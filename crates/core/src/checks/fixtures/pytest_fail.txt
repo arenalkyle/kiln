@@ -1,0 +1,19 @@
+============================= test session starts =============================
+collected 3 items
+
+test_x.py .Fs                                                            [100%]
+
+================================== FAILURES ===================================
+___________________________________ test_b ____________________________________
+
+>   def test_b(): assert not os.environ.get("FAIL")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert not '1'
+E    +  where '1' = get('FAIL')
+E    +    where get = environ({...}).get
+E    +      where environ({...}) = os.environ
+
+test_x.py:3: AssertionError
+=========================== short test summary info ===========================
+FAILED test_x.py::test_b - AssertionError: assert not '1'
+=================== 1 failed, 1 passed, 1 skipped in 0.10s ====================

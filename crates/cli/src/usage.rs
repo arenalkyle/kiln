@@ -1,12 +1,16 @@
 //! `kiln usage`: the limits and cost Claude Code reports, and token usage from the agents'
 //! transcripts (schema: docs/CLI.md).
 
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use clap::Args;
 use kiln_core::Dirs;
 use kiln_core::attention::AttentionCache;
 use kiln_core::time::OffsetDateTime;
-use kiln_core::usage::{Limit, Periods, Tokens, UsageStore, format_cost, format_tokens};
+use kiln_core::usage::{
+    Limit, ModelCost, Periods, Tokens, UsageReport, UsageStore, format_cost, format_tokens,
+};
 use serde_json::{Value, json};
 
 use crate::tickets::{Session, print_json, stamp};
@@ -22,6 +26,7 @@ fn tokens_json(t: &Tokens) -> Value {
         "input": t.input, "output": t.output,
         "cache_creation": t.cache_creation, "cache_read": t.cache_read,
         "total": t.total(),
+        "efficiency": t.efficiency(),
     })
 }
 
@@ -36,6 +41,30 @@ fn periods_json(p: &Periods) -> Value {
         "window": tokens_json(&p.window),
         "week": tokens_json(&p.week),
     })
+}
+
+fn models_json(models: &BTreeMap<String, Periods>) -> Value {
+    models
+        .iter()
+        .map(|(model, p)| (model.clone(), periods_json(p)))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Every model with tokens or cost, each with its (approximate) cost.
+fn total_models_json(report: &UsageReport) -> Value {
+    let mut models = report.models.clone();
+    for model in report.model_costs.keys() {
+        models.entry(model.clone()).or_default();
+    }
+    let mut out = models_json(&models);
+    for model in models.keys() {
+        let c: ModelCost = report.model_costs.get(model).copied().unwrap_or_default();
+        out[model.as_str()]["estimated_cost_usd"] = json!({
+            "today": dollars(c.today), "window": dollars(c.window), "week": dollars(c.week),
+        });
+    }
+    out
 }
 
 fn limit_json(limit: Option<Limit>) -> Result<Value> {
@@ -77,6 +106,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
             .map(|u| {
                 let mut v = periods_json(&u.periods);
                 v["session"] = json!(u.session);
+                v["models"] = models_json(&u.models);
                 v
             })
             .collect::<Vec<_>>();
@@ -84,6 +114,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
             "now": stamp(report.now)?,
             "window": window,
             "total": periods_json(&report.total),
+            "models": total_models_json(&report),
             "sessions": sessions,
             "summary": report.has_content().then(|| report.compact()),
             "limits": {

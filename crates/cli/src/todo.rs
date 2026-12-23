@@ -19,7 +19,7 @@ pub struct TodoArgs {
 
 #[derive(Subcommand)]
 enum TodoCmd {
-    /// Add an item at the end of a priority (Normal unless --high or --low).
+    /// Add an item at the end of a priority (Medium unless --high or --low).
     Add {
         text: String,
         #[arg(long, conflicts_with = "low")]
@@ -36,7 +36,7 @@ enum TodoCmd {
         json: bool,
     },
     /// Reorder an open item: to another number, or to the end of a priority.
-    #[command(group(clap::ArgGroup::new("where").required(true).args(["to", "high", "normal", "low"])))]
+    #[command(group(clap::ArgGroup::new("where").required(true).args(["to", "high", "medium", "normal", "low"])))]
     Move {
         n: usize,
         /// The number it gets; it takes the priority of the item that has that number now.
@@ -45,6 +45,9 @@ enum TodoCmd {
         #[arg(long)]
         high: bool,
         #[arg(long)]
+        medium: bool,
+        /// Legacy name of `--medium`, kept for scripts.
+        #[arg(long, hide = true)]
         normal: bool,
         #[arg(long)]
         low: bool,
@@ -96,7 +99,7 @@ pub fn run(ws: &Workspace, args: TodoArgs) -> Result<()> {
             let band = match (high, low) {
                 (true, _) => Band::High,
                 (_, true) => Band::Low,
-                _ => Band::Normal,
+                _ => Band::Medium,
             };
             (todo::change(ws, &Op::Add { text, band })?.0, json)
         }
@@ -111,6 +114,7 @@ pub fn run(ws: &Workspace, args: TodoArgs) -> Result<()> {
             n,
             to,
             high,
+            medium: _,
             normal: _,
             low,
             json,
@@ -125,7 +129,7 @@ pub fn run(ws: &Workspace, args: TodoArgs) -> Result<()> {
                 } else if low {
                     Band::Low
                 } else {
-                    Band::Normal
+                    Band::Medium
                 };
                 Ok(Op::Move {
                     item,

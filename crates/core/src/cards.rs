@@ -42,16 +42,118 @@ impl CardKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// `meta.type` of a card an agent raised with `kiln decide` (ADR-0014).
+pub const DECISION_META: &str = "agent_decision";
+
+/// Answer keys every agent Decision card takes besides its own options.
+pub const OTHER: &str = "other";
+pub const DECLINE: &str = "decline";
+
+/// Longest note or own answer of a resolution, in characters.
+pub const ANSWER_TEXT_CHARS: usize = 1000;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CardOption {
     pub key: String,
     pub label: String,
+    /// What choosing it gives up.
+    pub gives: Option<String>,
+    pub gets: Option<String>,
+    /// What choosing it does.
+    pub effect: Option<String>,
+    pub recommended: bool,
+}
+
+impl CardOption {
+    /// As stored: the optional keys only when set.
+    pub fn to_json(&self) -> Value {
+        let mut v = json!({"key": self.key, "label": self.label});
+        for (k, text) in [
+            ("gives", &self.gives),
+            ("gets", &self.gets),
+            ("effect", &self.effect),
+        ] {
+            if let Some(text) = text {
+                v[k] = json!(text);
+            }
+        }
+        if self.recommended {
+            v["recommended"] = json!(true);
+        }
+        v
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            key: text("key")?,
+            label: text("label")?,
+            gives: text("gives"),
+            gets: text("gets"),
+            effect: text("effect"),
+            recommended: v.get("recommended").and_then(Value::as_bool) == Some(true),
+        })
+    }
+}
+
+/// A file that backs a card up: its path, never its contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub path: String,
+    pub line: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Evidence {
+    pub files: Vec<FileRef>,
+    /// The Session's diff belongs to the card.
+    pub diff: bool,
+    pub image: Option<String>,
+}
+
+impl Evidence {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && !self.diff && self.image.is_none()
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "files": self.files.iter()
+                .map(|f| json!({"path": f.path, "line": f.line}))
+                .collect::<Vec<_>>(),
+            "diff": self.diff,
+            "image": self.image,
+        })
+    }
+
+    fn from_json(v: &Value) -> Self {
+        let text = |v: &Value| v.as_str().map(str::to_owned);
+        Self {
+            files: v["files"]
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|f| {
+                            Some(FileRef {
+                                path: text(&f["path"])?,
+                                line: f["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            diff: v["diff"].as_bool() == Some(true),
+            image: text(&v["image"]),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolution {
     pub option_key: String,
     pub at: OffsetDateTime,
+    /// The user's note, or their own answer with [`OTHER`].
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -62,6 +164,10 @@ pub struct Card {
     pub title: String,
     pub body_md: String,
     pub options: Vec<CardOption>,
+    /// The one-sentence answer the agent proposes.
+    pub answer: Option<String>,
+    pub urgent: bool,
+    pub evidence: Evidence,
     pub session: Option<SessionId>,
     pub ticket: Option<String>,
     /// Canonical Workspace root the card belongs to.
@@ -70,6 +176,8 @@ pub struct Card {
     pub meta: Value,
     pub created: OffsetDateTime,
     pub resolved: Option<Resolution>,
+    /// The user said "later": still open. Kept by its own record, not by `card_created`.
+    pub put_aside: bool,
 }
 
 impl Card {
@@ -81,12 +189,16 @@ impl Card {
             title: title.into(),
             body_md: String::new(),
             options: Vec::new(),
+            answer: None,
+            urgent: false,
+            evidence: Evidence::default(),
             session: None,
             ticket: None,
             workspace: workspace.into(),
             meta: Value::Null,
             created: OffsetDateTime::now_utc(),
             resolved: None,
+            put_aside: false,
         }
     }
 
@@ -101,7 +213,11 @@ impl Card {
         self.ticket.is_some()
             && !matches!(
                 kind,
-                Some(crate::review::cards::FINDING_META | crate::review::cards::INFO_META)
+                Some(
+                    crate::review::cards::FINDING_META
+                        | crate::review::cards::INFO_META
+                        | DECISION_META
+                )
             )
     }
 
@@ -110,20 +226,28 @@ impl Card {
     }
 
     fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "id": self.id,
             "kind": self.kind.as_str(),
             "title": self.title,
             "body_md": self.body_md,
-            "options": self.options.iter()
-                .map(|o| json!({"key": o.key, "label": o.label}))
-                .collect::<Vec<_>>(),
+            "options": self.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
             "session": self.session.as_ref().map(SessionId::as_str),
             "ticket": self.ticket,
             "workspace": self.workspace,
             "meta": self.meta,
             "created": format_ts(self.created),
-        })
+        });
+        if let Some(answer) = &self.answer {
+            v["answer"] = json!(answer);
+        }
+        if self.urgent {
+            v["urgent"] = json!(true);
+        }
+        if !self.evidence.is_empty() {
+            v["evidence"] = self.evidence.to_json();
+        }
+        v
     }
 
     fn from_json(v: &Value) -> Option<Self> {
@@ -131,16 +255,7 @@ impl Card {
         let options = v
             .get("options")
             .and_then(Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .filter_map(|o| {
-                        Some(CardOption {
-                            key: o.get("key")?.as_str()?.to_owned(),
-                            label: o.get("label")?.as_str()?.to_owned(),
-                        })
-                    })
-                    .collect()
-            })
+            .map(|list| list.iter().filter_map(CardOption::from_json).collect())
             .unwrap_or_default();
         Some(Self {
             id: text("id").filter(|id| !id.is_empty())?,
@@ -148,12 +263,19 @@ impl Card {
             title: text("title")?,
             body_md: text("body_md").unwrap_or_default(),
             options,
+            answer: text("answer"),
+            urgent: v.get("urgent").and_then(Value::as_bool) == Some(true),
+            evidence: v
+                .get("evidence")
+                .map(Evidence::from_json)
+                .unwrap_or_default(),
             session: text("session").and_then(|s| SessionId::parse(&s).ok()),
             ticket: text("ticket"),
             workspace: text("workspace").unwrap_or_default(),
             meta: v.get("meta").cloned().unwrap_or(Value::Null),
             created: parse_ts(v.get("created")?.as_str()?)?,
             resolved: None,
+            put_aside: false,
         })
     }
 }
@@ -231,8 +353,38 @@ impl CardStore {
     }
 
     pub fn append_resolved(&self, id: &str, option_key: &str, at: OffsetDateTime) -> Result<()> {
-        let line = Self::line("card_resolved", at, json!({"id": id, "option": option_key}));
-        append_line(&self.path, &line)
+        self.append_answered(id, option_key, None, at)
+    }
+
+    /// [`Self::append_resolved`] with the user's text.
+    pub fn append_answered(
+        &self,
+        id: &str,
+        option_key: &str,
+        text: Option<&str>,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let mut fields = json!({"id": id, "option": option_key});
+        if let Some(text) = text {
+            fields["text"] = json!(text);
+        }
+        append_line(&self.path, &Self::line("card_resolved", at, fields))
+    }
+
+    /// Puts the open card `id` (or unique prefix) aside, or takes it back with `on` false.
+    /// Returns the card as it is now.
+    pub fn put_aside(&self, id: &str, on: bool) -> Result<Card> {
+        let mut card = self.load()?.find(id)?.clone();
+        if !card.is_open() {
+            return Err(Error::Card(format!("card {} is already resolved", card.id)));
+        }
+        if card.put_aside != on {
+            let fields = json!({"id": card.id, "on": on});
+            let line = Self::line("card_put_aside", OffsetDateTime::now_utc(), fields);
+            append_line(&self.path, &line)?;
+            card.put_aside = on;
+        }
+        Ok(card)
     }
 
     /// Replays the file. A missing file is empty. The first resolution of a card wins.
@@ -304,7 +456,19 @@ impl CardLog {
                     card.resolved = Some(Resolution {
                         option_key: option.to_owned(),
                         at,
+                        text: v.get("text").and_then(Value::as_str).map(str::to_owned),
                     });
+                }
+                true
+            }
+            Some("card_put_aside") => {
+                let id = v.get("id").and_then(Value::as_str);
+                let on = v.get("on").and_then(Value::as_bool);
+                let (Some(id), Some(on)) = (id, on) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {
+                    card.put_aside = on;
                 }
                 true
             }
@@ -343,10 +507,12 @@ mod tests {
             CardOption {
                 key: "a".into(),
                 label: "Option A".into(),
+                ..Default::default()
             },
             CardOption {
                 key: "b".into(),
                 label: "Option B".into(),
+                ..Default::default()
             },
         ];
         c.session = Some(SessionId::parse("s-1").unwrap());
@@ -376,7 +542,8 @@ mod tests {
             log.cards[0].resolved,
             Some(Resolution {
                 option_key: "b".into(),
-                at
+                at,
+                text: None,
             })
         );
         assert!(store.open_for("/w").unwrap().is_empty());
@@ -452,5 +619,43 @@ mod tests {
             .map(|c| (c.title.as_str(), c.ticket.as_deref()))
             .collect();
         assert_eq!(shown, [("plain", None), ("finding", None)]);
+    }
+
+    #[test]
+    fn decision_fields_round_trip_and_an_old_line_reads_without_them() {
+        let mut card = sample();
+        card.answer = Some("Yes.".into());
+        card.urgent = true;
+        card.evidence = Evidence {
+            files: vec![FileRef {
+                path: "/r/a.rs".into(),
+                line: None,
+            }],
+            diff: true,
+            image: Some("/r/p.png".into()),
+        };
+        card.options[0].gives = Some("g".into());
+        card.options[0].recommended = true;
+        let back = Card::from_json(&card.to_json()).unwrap();
+        assert_eq!(back.options, card.options);
+        assert_eq!(
+            (back.answer, back.urgent, back.evidence),
+            (card.answer, true, card.evidence)
+        );
+
+        let old = r#"{"v":1,"ts":"2026-12-21T10:00:00.000Z","type":"card_created","card":{"id":"a","kind":"decision","title":"t","options":[{"key":"keep","label":"Keep"}],"created":"2026-12-21T10:00:00.000Z"}}"#;
+        let mut log = CardLog::default();
+        assert!(log.apply_line(old));
+        let c = &log.cards[0];
+        assert_eq!((&c.answer, c.urgent), (&None, false));
+        assert!(c.evidence.is_empty());
+        assert_eq!(
+            c.options,
+            [CardOption {
+                key: "keep".into(),
+                label: "Keep".into(),
+                ..Default::default()
+            }]
+        );
     }
 }

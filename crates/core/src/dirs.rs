@@ -68,6 +68,16 @@ impl Dirs {
         self.data.join("primers")
     }
 
+    /// What is open now, for "Restore last Sessions": see `docs/FORMATS.md`, "Restore file".
+    pub fn restore_file(&self) -> PathBuf {
+        self.data.join("restore.json")
+    }
+
+    /// The previous run's [`Self::restore_file`], which is what is offered.
+    pub fn restore_last_file(&self) -> PathBuf {
+        self.data.join("restore-last.json")
+    }
+
     /// Cards store (append-only): see `docs/FORMATS.md`, "Cards".
     pub fn cards_file(&self) -> PathBuf {
         self.data.join("cards.jsonl")

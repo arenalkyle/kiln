@@ -1,0 +1,4 @@
+PASS (1) FAIL (1) skipped (1)
+
+1. b
+   AssertionError: expected '1' to be undefined

@@ -5,6 +5,9 @@ use std::collections::HashSet;
 use crate::settings::{ExternalPrefix, Settings};
 use crate::workspace::validate_prefix;
 
+/// Most folders the no-code-comments rule can name (see `no_comment_repos`).
+pub const MAX_NO_COMMENT_REPOS: usize = 10;
+
 /// A validation failure tied to a named field (so a UI can show it inline).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldError {
@@ -100,6 +103,18 @@ pub fn validate_settings(settings: &Settings) -> Vec<FieldError> {
             .into_iter()
             .map(|(_, e)| e),
     );
+    if settings.no_comment_repos.len() > MAX_NO_COMMENT_REPOS {
+        errors.push(FieldError::new(
+            "no_comment_repos",
+            format!("at most {MAX_NO_COMMENT_REPOS} folders"),
+        ));
+    }
+    if settings.no_comment_repos.iter().any(|p| !p.is_absolute()) {
+        errors.push(FieldError::new(
+            "no_comment_repos",
+            "use absolute folder paths",
+        ));
+    }
     errors
 }
 
@@ -169,6 +184,22 @@ mod tests {
         let idx: Vec<usize> = errs.iter().map(|(i, _)| *i).collect();
         assert_eq!(idx, vec![1, 2, 3]);
         assert!(check_external_prefixes(&rows[..1]).is_empty());
+    }
+
+    #[test]
+    fn no_comment_repos_limit_and_absolute_paths() {
+        let mut s = Settings {
+            no_comment_repos: (0..MAX_NO_COMMENT_REPOS)
+                .map(|i| std::env::temp_dir().join(format!("r{i}")))
+                .collect(),
+            ..Settings::default()
+        };
+        assert!(validate_settings(&s).is_empty());
+        s.no_comment_repos
+            .push(std::env::temp_dir().join("one-more"));
+        assert_eq!(validate_settings(&s)[0].field, "no_comment_repos");
+        s.no_comment_repos = vec![std::path::PathBuf::from("relative/repo")];
+        assert_eq!(validate_settings(&s)[0].field, "no_comment_repos");
     }
 
     #[test]

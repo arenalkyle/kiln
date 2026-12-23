@@ -97,9 +97,16 @@ pub(super) async fn result_cards(
     if first_info.zip(last_decision).is_none_or(|(i, d)| d > i) {
         fail(&format!("Decisions must come before Info cards: {kinds:?}"));
     }
+    // By ID: the title names the Session by its terminal's number while that is open.
+    let result_id = area.read_with(cx, |a, _| {
+        a.cards()
+            .iter()
+            .find(|c| is_result(c) && c.session.as_ref().is_some_and(|s| s.as_str() == id))
+            .map(|c| c.id.clone())
+    });
     let info = listed
         .iter()
-        .find(|v| v.kind == CardKind::Info && v.title.contains(&id[..12]))
+        .find(|v| Some(&v.id) == result_id.as_ref())
         .cloned()
         .unwrap_or_else(|| fail("the panel does not list the result card"));
     let decision = listed
@@ -270,6 +277,7 @@ async fn script_card(
         agent: "claude".into(),
         branch: None,
         pid: None,
+        resumed_from: None,
     };
     let ran = serde_json::json!({"v": 1, "ts": format_ts(now), "session": id.as_str(),
         "payload": {"hook_event_name": "PostToolUse", "tool_name": "Bash",

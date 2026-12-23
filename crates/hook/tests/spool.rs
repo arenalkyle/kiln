@@ -143,6 +143,29 @@ fn unwritable_data_dir_still_exits_zero() {
     assert_quiet(&hook(&[("KILN_DATA_DIR", &blocker)], Some("s1"), STOP));
 }
 
+/// Printing anything for these two would answer Claude Code's own prompt or add to the turn.
+#[test]
+fn failed_calls_and_permission_requests_are_recorded_quietly() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["PostToolUseFailure", "PermissionRequest"] {
+        let payload = format!(
+            r#"{{"hook_event_name":"{name}","tool_name":"Bash","tool_input":{{"command":"ls"}},"error":"Exit code 1","is_interrupt":false}}"#
+        );
+        let env = [("KILN_DATA_DIR", tmp.path())];
+        assert_quiet(&hook(&env, Some("s1"), payload.as_bytes()));
+    }
+    let tail = read_log(&spool(tmp.path(), "s1")).unwrap();
+    let kinds: Vec<&str> = tail
+        .records
+        .iter()
+        .filter_map(|r| match &r.entry {
+            Entry::Hook(h) => Some(h.kind.name()),
+            Entry::Kiln(_) => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["tool_failed", "permission_ask"]);
+}
+
 #[test]
 fn a_valid_payload_appends_exactly_one_line() {
     let tmp = tempfile::tempdir().unwrap();

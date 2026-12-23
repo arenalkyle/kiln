@@ -6,6 +6,8 @@ _Written 2026-12-22. Planned work, not started. Nothing here is built. Add to it
 
 **Goal, in one line:** run several Claude Code Sessions and know what actually happened: what changed, what was checked, and what needs you.
 
+**Specified on 2026-12-23** as Phases 21 to 26 in [PHASES.md](PHASES.md#phases-21-to-26-the-next-round), which has the numbers used from now on. The items below keep their old numbers.
+
 ## Decided by the user (2026-12-22)
 
 | Item | Decision |
@@ -101,7 +103,7 @@ The items are decided. The details under them are proposals that nobody has chec
 - Show the tokens used by each Ticket on its cards, the Ticket detail and the live Session card (22.1). A Ticket's total is the sum of its Sessions. Scratch Sessions show their own.
 - No extra tokens: the counts come from the transcripts Kiln already reads (`crates/core/src/usage.rs`).
 - Show token counts, with input, output, cache write and cache read apart. Do not show a share of the 5h or 7d limit per Ticket unless it can be measured; do not estimate it.
-- Gap: the usage samples are kept for 7 days only (see [FORMATS.md](FORMATS.md)). A Ticket's total needs a lasting record, which must not live only in the index ([ADR-0002](adr/0002-files-as-truth-sqlite-index.md)).
+- Gap: the usage samples are kept for 7 days only (see [FORMATS.md](FORMATS.md)). A Ticket's total needs a lasting record, which must not live only in the index ([ADR-0002](adr/0002-markdown-tickets-with-derived-index.md)).
 - To verify: how a resumed conversation, subagent transcripts and a Session rebound to another Ticket are counted, with nothing counted twice. Where the data is missing, say so rather than showing zero.
 
 ### P2.2 Search past Sessions
@@ -124,8 +126,7 @@ The items are decided. The details under them are proposals that nobody has chec
 ### P2.5 Keep agents running
 
 - Closing Kiln no longer ends running work; opening it again reattaches to the live terminals.
-- Needs an ADR first: it moves terminals out of the app process.
-- Settle it before building 22.2: restore then covers only what did not survive, such as after a reboot.
+- Decided in [ADR-0016](adr/0016-closing-the-window-keeps-sessions.md): the Kiln process stays without a window, and terminals do not move to another process. Restore ([ADR-0017](adr/0017-restore-last-sessions.md)) covers what did not survive, such as after a reboot.
 
 ## Part 3: Fixes and more features (asked by the user, 2026-12-22)
 
@@ -159,6 +160,57 @@ Decided by the user; notes marked "To verify" are not checked against the code. 
 - **P3.22 Confirm before closing.** Ask first when closing a Session that is still working.
 - **P3.23 Side-by-side diff.** A switch between one column and two.
 - **Maybe, not decided: unpushed marker.** Flag repositories with uncommitted or unpushed work. Do not build yet.
+
+## Part 4: Terminal, status bar, todo and card fixes (asked by the user, 2026-12-23)
+
+The items are the user's, and the choices proposed under them were accepted by the user on 2026-12-23. "To verify" is not checked.
+
+**Build order:** P4.1 (it makes Claude Sessions hard to use), then P4.2 to P4.4, then P4.5. Split into sub-phases, with the open points decided: [PHASES.md](PHASES.md), Part 4.
+
+### P4.1 Scrollback of a Claude run (bug)
+
+- Asked: the scrollbar of a Claude Session covers only that Session. Scrolling up must not show the shell line Kiln typed (`claude --settings ...claude-settings.json`). After Claude exits, the terminal and its scrollbar show only what the shell had: no leftover Claude screen.
+- Cause: `claude_scrollback` is on by default and sets `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (`crates/core/src/settings.rs`), so Claude Code draws on the main screen. Its output and the typed command share one scrollback with the shell, and it stays there after exit. Plain shells never do this.
+- Fix: the terminal service gives each Claude run its own screen and scrollback, and puts the shell's back when Claude exits. It must also cover `claude` typed by hand.
+- Cheaper fallback: turn `claude_scrollback` off by default. Claude then uses the alternate screen, which fixes both, but Kiln has no real scrollbar over the conversation.
+- To verify: how the start and exit of a run are detected (hook events are asynchronous and may arrive after the first output), resize, and `claude --resume`. Test with a real Claude Code.
+
+### P4.2 Session bar
+
+- Make the Claude and shell buttons smaller (keep the 28 px hit target).
+- Sessions have no names, only their numbers. Drop the folder or title text on terminal entries; the folder stays in the tooltip. File, diff and document tabs keep their titles.
+
+### P4.3 Status bar
+
+- The percentages are hard to tell apart (which belongs to 5h, which to 7d). Box each limit with its label, meter, percentage and reset time.
+- Order, in groups separated by `|`: `| usage limits | spend | input / output / efficiency |`, then whatever else the bar shows.
+- Show input and output tokens, and an efficiency figure. Efficiency = cache-read tokens as a share of all input tokens (input + cache write + cache read), with that definition in the tooltip.
+- Track usage per model, shown as separate fields. Today `crates/core/src/usage.rs` does not read the model from the transcripts. Per model, show tokens and cost; a per-model share of the 5h or 7d limit only if Claude Code reports it. The bar stays short: it names the models used today, and a click opens a popover with the full table per model and per Session.
+- The working directory shows in one place only. Keep it in the terminal header (right for each pane of a split) and remove folder and branch from the status bar.
+- This overlaps P2.1 (usage per Ticket) and P3.14 (context meter): build them on the same data.
+
+### P4.4 Todo priorities
+
+- The quick-add box gets a High / Medium / Low selector at its right side, so priority no longer needs `!high` typed.
+- Rename Normal to Medium. Colours: High red, Medium orange, Low yellow (design tokens, checked in both themes, the label kept beside the colour).
+- `## Normal` is a heading in `todo.md`, so this changes a Workspace file format: it needs an ADR, and `## Normal` must still be read ([FORMATS.md](FORMATS.md), "Todo list").
+- Yellow and orange are close in a light theme: check the contrast.
+
+### P4.5 Decision cards redesign
+
+- Asked: how the cards are made and what they say must be improved. They must match [getinfinitary](https://getinfinitary.com/): its anatomy, wording rules and actions, drawn with Kiln's design tokens. Read its pages and look at its screenshots before building.
+- Today: a card is a title, a Markdown body and options with a label each. Kiln writes them itself (drift, review findings, results); an agent cannot raise one, as `kiln cards` has no command for it (`crates/cli/src/cards.rs`).
+- What Infinitary does ([docs](https://docs.getinfinitary.com/cards-and-decisions), [their repository](https://github.com/infinitary-labs/infinitary-apps)): the card leads with a one-sentence answer; a sentence holds one fact in at most 25 words; 2 or 3 actions with one recommended; options compared in rows by what each gives and gets; detail folded away; a line saying what a click does; free text, decline and "put aside" always there; "Chat" revises the card in place; urgent first, then oldest, and the card being read never moves. Only the user's part is asked: what the agent decided or already does is never a button. No undo was found.
+
+How to get there:
+
+- A `kiln decide` command with typed fields, so an agent can raise a card: question, one-sentence answer, 2 or 3 options (gives, gets), recommended option, optional evidence (files, diff, image), what happens on each answer. The command rejects text over the limits.
+- The Primer says when to raise one (only when the user's choice changes what happens next) and how to write it.
+- Card layout, top to bottom: Session number and Ticket; question as title; one sentence; option rows with the recommended one tagged; folded evidence; a text box; buttons with number keys.
+- Answers: an option, "something else" in text, later, or decline. The answer is pasted into the Session through the existing delivery queue (`cards deliveries`), with its safety rules.
+- Rewrite the drift and review finding cards to the same rules. Resolved cards stay readable with the answer given.
+- Plain typed fields, not agent-written HTML.
+- To verify: how this sits beside Claude Code's own question prompt, so one question is not asked twice. Put screenshots of the built cards in `docs/screenshots/` and ask the user to look at them (Kiln todo list).
 
 ## Research behind this (2026-12-22)
 

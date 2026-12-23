@@ -1,4 +1,5 @@
-//! Accepted findings reach the working agent (9.2). Accepting a finding card queues a delivery
+//! Accepted findings (9.2) and answers to agent Decision cards (ADR-0014) reach the working
+//! agent. Accepting a finding card, or answering a question, queues a delivery
 //! (`deliveries.jsonl`, `docs/FORMATS.md`, "Deliveries"); [`Pump::run`] sends the pending ones to
 //! the terminal of the Session that did the work, but only when that is safe:
 //!
@@ -28,7 +29,7 @@ use time::{Duration, OffsetDateTime};
 
 use super::cards::is_finding;
 use crate::attention::{SessionAttention, WaitKind};
-use crate::cards::Card;
+use crate::cards::{ANSWER_TEXT_CHARS, Card, DECISION_META, DECLINE, OTHER};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
@@ -140,6 +141,21 @@ fn meta_text(meta: &Value, key: &str, max: usize) -> String {
         .unwrap_or_default()
 }
 
+/// What a delivery is listed as: a finding by its own title (the card's asks a question about
+/// the file), an answer by the question.
+fn delivery_title(card: &Card) -> String {
+    let title = if is_finding(card) {
+        format!(
+            "[{}] {}",
+            meta_text(&card.meta, "severity", 12),
+            meta_text(&card.meta, "title", 160)
+        )
+    } else {
+        clean(&card.title, 200)
+    };
+    cap(&title.replace('\n', " "), 160)
+}
+
 /// The text one finding contributes to a paste, from a finding card's `meta`.
 pub fn finding_text(meta: &Value) -> String {
     let severity = meta_text(meta, "severity", 12);
@@ -165,17 +181,63 @@ pub fn finding_text(meta: &Value) -> String {
     cap(&text, FINDING_CHARS)
 }
 
-/// One paste for `texts` (numbered). Always clean when the texts are.
-pub fn compose(texts: &[&str]) -> String {
-    let head = if texts.len() == 1 {
+/// The message an answered agent Decision card sends; the card must carry its resolution.
+pub fn answer_text(card: &Card) -> Option<String> {
+    let r = card.resolved.as_ref()?;
+    let line = |t: &str, max| clean(t, max).replace('\n', " ");
+    let note = r
+        .text
+        .as_deref()
+        .map(|t| clean(t, ANSWER_TEXT_CHARS))
+        .unwrap_or_default();
+    let question = line(&card.title, 200);
+    let mut out = format!("Answer to your question \"{question}\": ");
+    match r.option_key.as_str() {
+        OTHER => {
+            out.push_str("none of the options: ");
+            out.push_str(&note);
+            return Some(out);
+        }
+        DECLINE => out.push_str("declined; do not do any of the options"),
+        key => {
+            let o = card.options.iter().find(|o| o.key == key)?;
+            out.push_str(&line(&o.label, 100));
+            out.push('.');
+            if let Some(effect) = &o.effect {
+                out.push(' ');
+                out.push_str(&line(effect, 300));
+            }
+        }
+    }
+    if !note.is_empty() {
+        if !out.ends_with(['.', '!', '?']) {
+            out.push('.');
+        }
+        out.push_str(" Note: ");
+        out.push_str(&note);
+    }
+    Some(out)
+}
+
+/// One paste: the `answers` first, then the `findings` (numbered) under their own heading.
+/// Always clean when the texts are.
+pub fn compose(answers: &[&str], findings: &[&str]) -> String {
+    let mut out = answers.join("\n\n");
+    if findings.is_empty() {
+        return out;
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    let head = if findings.len() == 1 {
         "Code review finding for your changes. Check it against the code, fix it if it is valid, and tell me if you disagree."
     } else {
         "Code review findings for your changes. Check each against the code, fix the ones that are valid, and tell me about any you disagree with."
     };
-    let mut out = String::from(head);
-    for (n, t) in texts.iter().enumerate() {
+    out.push_str(head);
+    for (n, t) in findings.iter().enumerate() {
         out.push_str("\n\n");
-        if texts.len() > 1 {
+        if findings.len() > 1 {
             out.push_str(&format!("{}. ", n + 1));
         }
         out.push_str(t);
@@ -221,7 +283,8 @@ pub enum DeliveryStatus {
     },
 }
 
-/// An accepted finding on its way to the agent. `id` is the finding card's ID.
+/// An accepted finding, or the answer to an agent's question, on its way to the agent. `id` is
+/// the card's ID.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
     pub id: String,
@@ -233,8 +296,10 @@ pub struct Delivery {
     pub ticket: Option<String>,
     /// The card's title, for display.
     pub title: String,
-    /// Clean text of the finding (see [`finding_text`]).
+    /// Clean text of the finding (see [`finding_text`]) or the answer (see [`answer_text`]).
     pub text: String,
+    /// The answer to a Decision card, not a finding.
+    pub answer: bool,
     pub status: DeliveryStatus,
 }
 
@@ -312,6 +377,7 @@ impl DeliveryStore {
                         ticket: text("ticket"),
                         title: text("title").unwrap_or_default(),
                         text: text("text").unwrap_or_default(),
+                        answer: text("kind").as_deref() == Some("answer"),
                         status: DeliveryStatus::Pending,
                     });
                 }
@@ -333,16 +399,29 @@ impl DeliveryStore {
         Ok(out)
     }
 
-    /// Queues the delivery of an accepted finding card. Queuing the same card again returns the
-    /// first delivery, so a double click or a retry sends once.
+    /// Queues the delivery of an accepted finding card, or of an answered agent Decision card
+    /// (which carries its resolution). Queuing the same card again returns the first delivery,
+    /// so a double click or a retry sends once; a different answer to it is refused.
     pub fn queue(&self, card: &Card) -> Result<Delivery> {
-        if !is_finding(card) {
+        let answer = card.meta["type"] == DECISION_META;
+        let text = if answer {
+            answer_text(card)
+        } else {
+            is_finding(card).then(|| finding_text(&card.meta))
+        };
+        let Some(text) = text else {
             return Err(Error::Card(format!(
-                "card {} is not a review finding",
+                "card {} is neither a review finding nor an answered question",
                 card.id
             )));
-        }
+        };
         if let Some(d) = self.load()?.into_iter().find(|d| d.id == card.id) {
+            if answer && d.text != text {
+                return Err(Error::Card(format!(
+                    "another answer to card {} is already queued: {}",
+                    card.id, d.text
+                )));
+            }
             return Ok(d);
         }
         let now = OffsetDateTime::now_utc();
@@ -352,21 +431,19 @@ impl DeliveryStore {
             workspace: card.workspace.clone(),
             session: card.session.as_ref().map(|s| s.as_str().to_owned()),
             ticket: card.ticket.clone(),
-            title: cap(&clean(&card.title, 200).replace('\n', " "), 160),
-            text: finding_text(&card.meta),
+            title: delivery_title(card),
+            text,
+            answer,
             status: DeliveryStatus::Pending,
         };
-        append_line(
-            &self.path,
-            &Self::line(
-                "queued",
-                now,
-                json!({
-                    "id": d.id, "workspace": d.workspace, "session": d.session,
-                    "ticket": d.ticket, "title": d.title, "text": d.text,
-                }),
-            ),
-        )?;
+        let mut fields = json!({
+            "id": d.id, "workspace": d.workspace, "session": d.session,
+            "ticket": d.ticket, "title": d.title, "text": d.text,
+        });
+        if answer {
+            fields["kind"] = json!("answer");
+        }
+        append_line(&self.path, &Self::line("queued", now, fields))?;
         Ok(d)
     }
 
@@ -431,16 +508,24 @@ impl Terminals for TerminalService {
     fn facts(&self, terminal: u64, session: &str) -> Option<TermFacts> {
         let h = self.get(TerminalId(terminal))?;
         let spec = h.spec();
+        let (bracketed, claude_left) = h.with_model(|m| {
+            (
+                m.mode().contains(TermMode::BRACKETED_PASTE),
+                m.claude_left(),
+            )
+        });
         Some(TermFacts {
             alive: h.is_alive(),
-            // A shell the agent was typed into counts only while the agent is seen in it.
-            agent: matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
+            // A shell the agent was typed into counts only while the agent is seen in it, and
+            // not once its screen is gone: the process ends a moment later.
+            agent: !claude_left
+                && matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
                 && spec.program.is_some()
                 && spec
                     .env
                     .iter()
                     .any(|(k, v)| k == "KILN_SESSION" && v == session),
-            bracketed: h.with_model(|m| m.mode().contains(TermMode::BRACKETED_PASTE)),
+            bracketed,
         })
     }
 
@@ -464,6 +549,8 @@ impl Terminals for TerminalService {
 /// Not now, but it may become possible by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wait {
+    /// See [`SessionAttention::resumed_unprompted`].
+    Resumed,
     /// No hook event yet: the agent may still show a start-up dialog.
     Starting,
     MidTurn,
@@ -507,6 +594,9 @@ impl Verdict {
         match self {
             Self::Send => "ready to send",
             Self::Wait(Wait::Starting) => "waiting for the agent to start",
+            Self::Wait(Wait::Resumed) => {
+                "the conversation was resumed; sent after your first message in it"
+            }
             Self::Wait(Wait::MidTurn) => "the agent is working; sent when it is idle",
             Self::Wait(Wait::Settling) => "the agent just reported in; sent in a moment",
             Self::Wait(Wait::JustSent) => {
@@ -588,6 +678,10 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
     };
     if s.state == SessionState::Starting {
         return Verdict::Wait(Wait::Starting);
+    }
+    // Not forceable: a paste with Enter would answer Claude Code's resume dialog.
+    if a.resumed_unprompted {
+        return Verdict::Wait(Wait::Resumed);
     }
     match a.waiting.as_ref().map(|w| w.kind) {
         Some(WaitKind::Permission) => return Verdict::Wait(Wait::Permission),
@@ -725,7 +819,9 @@ impl Pump {
                 None => groups.push((s, vec![d])),
             }
         }
-        for (s, list) in groups {
+        for (s, mut list) in groups {
+            // Answers go first: the agent asked for them.
+            list.sort_by_key(|d| !d.answer);
             let term = s.terminal.and_then(|t| terms.facts(t, &s.id));
             let inputs = s.terminal.map(|t| terms.text_inputs(t)).unwrap_or_default();
             let forced = force.is_some_and(|f| list.iter().any(|d| d.id == f));
@@ -745,20 +841,25 @@ impl Pump {
                 }
                 continue;
             };
-            // As many findings as fit in one paste, oldest first; at least one.
-            let mut texts: Vec<&str> = Vec::new();
+            // As many as fit in one paste, answers then findings, oldest first; at least one.
+            let mut answers: Vec<&str> = Vec::new();
+            let mut findings: Vec<&str> = Vec::new();
             let mut ids: Vec<String> = Vec::new();
             let mut used = 0;
             for d in &list {
                 let len = d.text.chars().count() + 4;
-                if !texts.is_empty() && used + len > BATCH_CHARS {
+                if !ids.is_empty() && used + len > BATCH_CHARS {
                     break;
                 }
                 used += len;
-                texts.push(&d.text);
+                if d.answer {
+                    answers.push(&d.text);
+                } else {
+                    findings.push(&d.text);
+                }
                 ids.push(d.id.clone());
             }
-            let bytes = encode(&compose(&texts), t.bracketed);
+            let bytes = encode(&compose(&answers, &findings), t.bracketed);
             if !terms.send(terminal, &bytes) {
                 for d in list {
                     report

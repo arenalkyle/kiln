@@ -8,12 +8,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable,
+    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, FocusHandle, Focusable, Hsla,
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
     SharedString, Subscription, Window, canvas, deferred, div, img, point, prelude::*, px,
     relative,
 };
 use gpui_component::ActiveTheme;
+use gpui_component::tooltip::Tooltip;
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
@@ -35,6 +36,7 @@ use crate::terminal_area::{
     ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab,
     NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
+use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
 use crate::tokens::{radius, space, split_line, term, text};
@@ -181,6 +183,11 @@ impl TerminalWindow {
             quick_open: None,
             _subs: subs,
         }
+    }
+
+    #[cfg(test)]
+    pub fn feed(&self) -> &Entity<ActivityFeed> {
+        &self.feed
     }
 
     /// The Ticker strip of this window.
@@ -617,6 +624,19 @@ impl TerminalWindow {
         // A pane being dropped onto shows its preview undimmed.
         let dim = preview.is_none()
             && is_dimmed(snap.layout.panes().len(), snap.layout.focus() == pane_id);
+        // A terminal in front has its folder above it, whatever else the pane shows does not.
+        let place = active
+            .filter(|t| {
+                snap.views.contains_key(t)
+                    && !snap.docs.contains_key(t)
+                    && !snap.files.contains_key(t)
+                    && !snap.diffs.contains_key(t)
+            })
+            .map(|t| {
+                let home = std::env::home_dir();
+                let line = place_line(self.area.read(cx).header(t), home.as_deref());
+                render_place_line(t, line, theme.muted_foreground)
+            });
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -649,12 +669,40 @@ impl TerminalWindow {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .children(place)
                     .child(div().flex_1().min_h_0().child(body))
                     .children(preview),
             )
             .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
             .into_any_element()
     }
+}
+
+/// The folder, then the branch. It wraps into its own clipped second line, so a branch with no
+/// room beside the folder is gone before the folder is cut.
+fn render_place_line(terminal: TerminalId, line: PlaceLine, color: Hsla) -> impl IntoElement {
+    let height = px(PLACE_LINE);
+    let part = move |text: String| div().h(height).line_height(height).child(text);
+    let tooltip = line.tooltip;
+    div()
+        .id(SharedString::from(format!("place-{}", terminal.0)))
+        .flex_none()
+        .h(height)
+        .flex()
+        .flex_wrap()
+        .overflow_hidden()
+        .gap_x(space::SM)
+        .px(space::MD)
+        .text_size(text::CAPTION)
+        .text_color(color)
+        .children(
+            line.folder
+                .map(|f| part(f).max_w_full().min_w_0().truncate()),
+        )
+        .children(line.branch.map(|b| part(b).flex_none().whitespace_nowrap()))
+        .when_some(tooltip, |d, tip| {
+            d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        })
 }
 
 /// How much a pane without the focus is darkened.

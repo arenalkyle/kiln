@@ -95,6 +95,9 @@ pub struct Settings {
     pub sound_idle: bool,
     /// When Claude finishes a turn (off by default).
     pub sound_finished: bool,
+    /// Main checkouts of repositories where Claude writes no code comments (see the Primer).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_comment_repos: Vec<PathBuf>,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -124,6 +127,7 @@ impl Default for Settings {
             sound_permission: true,
             sound_idle: true,
             sound_finished: false,
+            no_comment_repos: Vec::new(),
             extra: toml::Table::new(),
         }
     }

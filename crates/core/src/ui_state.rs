@@ -272,7 +272,8 @@ pub fn restorable_tabs(tabs: Vec<TabSpec>, tickets: bool) -> (Vec<TabSpec>, Vec<
         .partition(|t| tickets || t.doc.is_none())
 }
 
-/// Only a document, diff or File tab is remembered: terminals are never restored.
+/// Only a document, diff or File tab is remembered here: terminals are kept in `restore.json` and
+/// come back on request only (ADR-0017).
 fn is_remembered(spec: &TabSpec) -> bool {
     spec.doc.is_some() || spec.diff.is_some() || spec.file.is_some()
 }

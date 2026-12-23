@@ -116,6 +116,7 @@ fn started(binding: Binding, branch: Option<&str>) -> SessionRecord {
             agent: "claude".into(),
             branch: branch.map(str::to_owned),
             pid: None,
+            resumed_from: None,
         },
         0,
     ))

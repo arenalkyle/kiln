@@ -16,10 +16,10 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ContentMask, Element, ElementId,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce,
-    Transformation, Window, div, prelude::*, size,
+    SharedString, Transformation, Window, div, prelude::*, size,
 };
 use gpui_base::{MotionReveal, Spring, Transition, spring, transition};
-use gpui_component::{Icon, IconName, IconNamed};
+use gpui_component::{Icon, IconNamed};
 
 use crate::tokens::motion::{BUSY_AFTER, FAST, NORMAL, PULSE, SLOW, STAGGER};
 
@@ -123,15 +123,15 @@ pub fn expand(
 #[derive(IntoElement)]
 pub struct IconSwap {
     id: ElementId,
-    icon: IconName,
+    icon: SharedString,
     color: Option<Hsla>,
 }
 
 impl IconSwap {
-    pub fn new(id: impl Into<ElementId>, icon: IconName) -> Self {
+    pub fn new(id: impl Into<ElementId>, icon: impl IconNamed) -> Self {
         Self {
             id: id.into(),
-            icon,
+            icon: icon.path(),
             color: None,
         }
     }
@@ -144,8 +144,8 @@ impl IconSwap {
 
 #[derive(Default)]
 struct Swap {
-    current: Option<IconName>,
-    previous: Option<IconName>,
+    current: Option<SharedString>,
+    previous: Option<SharedString>,
     changes: u64,
 }
 
@@ -158,7 +158,7 @@ impl RenderOnce for IconSwap {
             let changed = swap
                 .current
                 .as_ref()
-                .is_some_and(|current| current.clone().path() != icon.clone().path());
+                .is_some_and(|current| *current != icon);
             if changed {
                 swap.previous = swap.current.take();
                 swap.changes += 1;
@@ -167,8 +167,8 @@ impl RenderOnce for IconSwap {
             (swap.previous.clone(), swap.changes)
         });
         let color = self.color;
-        let layer = move |icon: IconName| {
-            let icon = Icon::new(icon);
+        let layer = move |path: SharedString| {
+            let icon = Icon::default().path(path);
             match color {
                 Some(c) => icon.text_color(c),
                 None => icon,
@@ -353,6 +353,7 @@ where
 mod tests {
     use super::*;
     use gpui::{Context, Render, TestAppContext, canvas, px};
+    use gpui_component::IconName;
     use std::cell::Cell;
     use std::rc::Rc;
 

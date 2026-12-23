@@ -1,24 +1,30 @@
 //! The card panel (19.1): the one panel that grows out of a status bar chip (or the Catch up
 //! button). Its views are the chips' contents (Sessions that need you, cards, Tickets awaiting
-//! you) and "Since you last looked". [`render_card`] is the reusable card component: kind marker,
-//! title, source, body from the core markdown block model (condensed, "Show full" expands in
-//! place), one button per option, the Session's number and "Open". Keyboard: a card takes focus
-//! (Tab), Enter picks its primary option, Esc closes an expansion and then the panel. A Script
+//! you) and "Since you last looked". [`render_card`] is the reusable card component: Session and
+//! Ticket with the age, the title, the answer (or the body from the core markdown block model,
+//! condensed), a row per option of a Decision, the folded evidence, one button per option and
+//! "Open". A Decision is answered in place: choose a row, add a note, send; or something else,
+//! later, decline. Put-aside cards wait under a fold. Keyboard: a card takes focus (Tab), 1 to 3
+//! choose, Enter sends (an Info card: picks its primary option), L puts aside, Esc closes an
+//! expansion and then the panel; in the text box Ctrl+Enter (Cmd+Enter) sends. A Script
 //! card (11.2) draws the whole command, uncondensed and as plain text, and offers "Save Script"
 //! only once it does.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding, Render,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
+    Render, SharedString, StyledImage, Subscription, Window, actions, div, img, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
-use kiln_core::cards::{Card, CardKind};
+use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, Theme};
+use kiln_core::cards::{Card, CardKind, DECISION_META, DECLINE, OTHER};
+use kiln_core::decide::REPLACED;
 use kiln_core::md::Doc;
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
@@ -27,24 +33,42 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, ScriptView, card_view, open_counts, visible,
-    with_script, with_session,
+    CardFilter, CardView, EvidenceView, OptionRow, PanelState, PanelTarget, ScriptView, card_view,
+    hold_order, is_put_aside, open_counts, outgoing, visible, with_script, with_session,
 };
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{busy_after, pulse, staged, wipe_in};
 use crate::terminal_area::TerminalArea;
-use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
+use crate::terminal_view::OpenPath;
+use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
 
-actions!(kiln_cards, [CardPrimary, CardEscape, ClosePanel]);
+actions!(kiln_cards, [CardPrimary, CardLater, CardEscape, ClosePanel]);
+
+/// A number key on a card: the row to choose, from 0.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = kiln_cards, no_json)]
+struct CardChoose(usize);
 
 /// Width of the panel; the status bar keeps it inside the window.
 pub const PANEL_WIDTH: f32 = 460.0;
 
-/// Key bindings that apply while the panel or a card in it has focus.
+/// The inside of a card: the panel less its padding and border and the card's. An image needs
+/// this as a definite width, or GPUI leaves its height at its pixels.
+fn image_width() -> gpui::Pixels {
+    px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
+}
+
+/// Key bindings that apply while the panel or a card in it has focus. `KilnCardKeys` is on a
+/// card only while it has the focus itself, so these never take a key from its text box or from
+/// a button in it.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("enter", CardPrimary, Some("KilnCard")),
+        KeyBinding::new("enter", CardPrimary, Some("KilnCardKeys")),
+        KeyBinding::new("1", CardChoose(0), Some("KilnCardKeys")),
+        KeyBinding::new("2", CardChoose(1), Some("KilnCardKeys")),
+        KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
+        KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
     ]);
@@ -54,9 +78,35 @@ pub fn bind_keys(cx: &mut App) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CardCmd {
     /// Pick option `key` of card `id`.
-    Option { id: String, key: String },
+    Option {
+        id: String,
+        key: String,
+    },
+    /// Choose a row of a Decision card; nothing is sent.
+    Choose {
+        id: String,
+        key: String,
+    },
+    /// Send the chosen option, with the text as a note.
+    Send(String),
+    /// Ctrl+Enter in the text box: as [`Self::Send`], or something else when none is chosen.
+    SendText(String),
+    /// Send the text as the user's own answer.
+    Other(String),
+    Decline(String),
+    /// Put the card aside, or bring it back.
+    Later(String),
     /// Show the card's whole body, or condense it again.
     ToggleExpand(String),
+    /// Fold the card's evidence out, or away.
+    ToggleEvidence(String),
+    /// Show a file of the evidence in a File tab, at its line.
+    OpenFile {
+        path: PathBuf,
+        line: Option<u32>,
+    },
+    /// Show the diff sidebar on the Session of card `id`.
+    OpenDiff(String),
     /// Esc: close the expansion, else the panel.
     Escape(String),
     /// The card's Session number: focus that terminal.
@@ -79,9 +129,18 @@ fn kind_color(kind: CardKind, theme: &Theme) -> gpui::Hsla {
     }
 }
 
+/// What a card draws besides its view.
+pub struct CardUi<'a> {
+    /// The text box of an agent's card.
+    pub note: Option<&'a Entity<InputState>>,
+    /// See [`Pulses::count`].
+    pub pulse: u64,
+}
+
 /// The card component: compact, focusable, with its options as buttons.
 pub fn render_card<V: 'static>(
     v: &CardView,
+    ui: CardUi<'_>,
     focus: &FocusHandle,
     window: &Window,
     theme: &Theme,
@@ -90,19 +149,23 @@ pub fn render_card<V: 'static>(
 ) -> AnyElement {
     let focused = focus.is_focused(window);
     let accent = kind_color(v.kind, theme);
-    let marker = match v.kind {
-        CardKind::Decision => "Decision",
-        CardKind::Info => "Info",
-    };
     let id = v.id.clone();
     let mut card = div()
         .id(SharedString::from(format!("card-{}", v.id)))
-        .key_context("KilnCard")
+        .key_context(if focused {
+            "KilnCard KilnCardKeys"
+        } else {
+            "KilnCard"
+        })
         .track_focus(focus)
+        .relative()
         .on_action(cx.listener({
             let (id, primary) = (id.clone(), v.primary.clone());
+            let compared = !v.rows.is_empty();
             move |this, _: &CardPrimary, w, cx| {
-                if let Some(key) = &primary {
+                if compared {
+                    on(this, CardCmd::Send(id.clone()), w, cx);
+                } else if let Some(key) = &primary {
                     on(
                         this,
                         CardCmd::Option {
@@ -112,6 +175,25 @@ pub fn render_card<V: 'static>(
                         w,
                         cx,
                     );
+                }
+            }
+        }))
+        .on_action(cx.listener({
+            let id = id.clone();
+            let keys: Vec<String> = v.rows.iter().map(|r| r.key.clone()).collect();
+            move |this, n: &CardChoose, w, cx| {
+                if let Some(key) = keys.get(n.0) {
+                    let (id, key) = (id.clone(), key.clone());
+                    on(this, CardCmd::Choose { id, key }, w, cx);
+                }
+            }
+        }))
+        .on_action(cx.listener({
+            let id = id.clone();
+            let compared = !v.rows.is_empty();
+            move |this, _: &CardLater, w, cx| {
+                if compared {
+                    on(this, CardCmd::Later(id.clone()), w, cx);
                 }
             }
         }))
@@ -134,44 +216,64 @@ pub fn render_card<V: 'static>(
                 theme.border
             },
         )
-        .bg(theme.popover)
-        .when(v.resolved.is_some(), |d| d.opacity(QUIET_OPACITY));
+        .bg(theme.popover);
 
-    // Marker, title, source.
-    card = card
-        .child(
+    // Session and Ticket, age; then the title and the answer.
+    let muted = theme.muted_foreground;
+    let mut head = div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .text_size(text::CAPTION)
+        .text_color(muted);
+    if v.kind == CardKind::Info {
+        head = head.child(
             div()
-                .text_size(text::SMALL)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(accent)
-                .child(marker),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .text_size(text::TITLE)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(v.title.clone()),
+                .child("Info"),
         );
-    card = card.child(
+    }
+    head = match v.terminal {
+        Some((_, terminal)) => head.child(
+            Button::new(SharedString::from(format!("card-session-{}", v.id)))
+                .xsmall()
+                .h(HIT_TARGET)
+                .ghost()
+                .label(v.who.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::Focus(terminal), w, cx);
+                })),
+        ),
+        None => head.child(div().min_w_0().child(v.who.clone())),
+    };
+    if v.urgent {
+        head = head.child(
+            div()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child("Urgent"),
+        );
+    }
+    head = head
+        .child(div().flex_1())
+        .child(div().flex_none().child(v.age.clone()));
+    card = card.child(head).child(
         div()
-            .text_size(text::CAPTION)
-            .text_color(theme.muted_foreground)
-            .child(v.source.clone()),
+            .min_w_0()
+            .text_size(text::TITLE)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            // A resolved card steps back by colour: fading it whole would cost its contrast.
+            .when(v.resolved.is_some(), |d| d.text_color(muted))
+            .child(v.title.clone()),
     );
+    if let Some(answer) = &v.answer {
+        card = card.child(div().text_size(text::BODY).child(answer.clone()));
+    }
 
     // Body: the core markdown block model, condensed unless expanded.
     if !v.body.text.is_empty() {
-        let doc = Doc::parse(&v.body.text);
-        let mut r = DocRender {
-            theme,
-            id: &format!("card-body-{}", v.id),
-            link_clicked: Rc::default(),
-            on_action: None,
-            on_link: None,
-            editing: None,
-        };
-        let mut body = div().text_size(text::SMALL).child(render_doc(&doc, &mut r));
+        let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
         if v.body.truncated {
             body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
         }
@@ -197,6 +299,61 @@ pub fn render_card<V: 'static>(
         );
     }
 
+    if !v.rows.is_empty() {
+        let mut rows = div().flex().flex_col().gap(space::XS);
+        for row in &v.rows {
+            let chosen = v.chosen.as_deref() == Some(row.key.as_str());
+            let (id, key) = (id.clone(), row.key.clone());
+            let card_focus = focus.clone();
+            rows = rows.child(render_row(&v.id, row, chosen, theme).on_click(cx.listener(
+                move |this, event: &ClickEvent, w, cx| {
+                    // After a click Enter sends; a keyboard user stays on the row.
+                    if matches!(event, ClickEvent::Mouse(_)) {
+                        w.focus(&card_focus, cx);
+                    }
+                    let (id, key) = (id.clone(), key.clone());
+                    on(this, CardCmd::Choose { id, key }, w, cx);
+                },
+            )));
+        }
+        card = card.child(rows);
+    }
+    if let Some(e) = &v.evidence {
+        let toggle = Button::new(SharedString::from(format!("card-evidence-{}", v.id)))
+            .xsmall()
+            .h(HIT_TARGET)
+            .ghost()
+            .label(e.summary())
+            .selected(v.unfolded)
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::ToggleEvidence(id.clone()), w, cx);
+                }
+            }));
+        card = card.child(div().flex().child(toggle));
+        if v.unfolded {
+            card = card.child(wipe_in(
+                SharedString::from(format!("card-evidence-open-{}", v.id)),
+                render_evidence(&v.id, e, v.terminal.is_some(), theme, cx, on),
+            ));
+        }
+    }
+
+    if let Some(done) = &v.resolved {
+        let said = if v.kind == CardKind::Decision {
+            "Answered"
+        } else {
+            "Resolved"
+        };
+        card = card.child(
+            div()
+                .min_w_0()
+                .text_size(text::SMALL)
+                .text_color(theme.muted_foreground)
+                .child(format!("{said}: {done}")),
+        );
+    }
     if let Some(d) = &v.delivery {
         card = card.child(
             div()
@@ -205,6 +362,44 @@ pub fn render_card<V: 'static>(
                 .text_color(if d.sent { theme.success } else { theme.warning })
                 .child(d.label.clone()),
         );
+    }
+
+    let compared = !v.rows.is_empty();
+    // A small button that asks for `cmd`.
+    let act = |name: &str, label: SharedString, cmd: CardCmd, cx: &mut Context<V>| {
+        Button::new(SharedString::from(format!("card-{name}-{}", v.id)))
+            .small()
+            .h(HIT_TARGET)
+            .label(label)
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                on(this, cmd.clone(), w, cx);
+            }))
+    };
+    if compared {
+        if let Some(input) = ui.note {
+            let back = focus.clone();
+            card = card.child(
+                div()
+                    .on_action(cx.listener(move |_, _: &InputEscape, w, cx| w.focus(&back, cx)))
+                    .child(Input::new(input).small()),
+            );
+        }
+        let chosen = v
+            .rows
+            .iter()
+            .find(|r| v.chosen.as_deref() == Some(r.key.as_str()));
+        let effect = match chosen {
+            Some(r) => r.effect.clone(),
+            None => Some("Nothing is chosen yet.".to_owned()),
+        };
+        if let Some(effect) = effect {
+            card = card.child(
+                div()
+                    .text_size(text::CAPTION)
+                    .text_color(muted)
+                    .child(effect),
+            );
+        }
     }
 
     // Buttons.
@@ -217,7 +412,7 @@ pub fn render_card<V: 'static>(
     if v.expandable {
         row = row.child(
             Button::new(SharedString::from(format!("card-expand-{}", v.id)))
-                .xsmall()
+                .small()
                 .h(HIT_TARGET)
                 .ghost()
                 .label(if v.expanded { "Show less" } else { "Show full" })
@@ -229,14 +424,44 @@ pub fn render_card<V: 'static>(
                 })),
         );
     }
-    for (n, o) in v.options.iter().enumerate() {
+    if compared {
+        let label = v
+            .rows
+            .iter()
+            .find(|r| v.chosen.as_deref() == Some(r.key.as_str()))
+            .map(|r| r.label.clone());
+        let none = label.is_none();
+        let label = label.map_or_else(|| "Choose an option".into(), SharedString::from);
+        row = row.child(
+            act("primary", label, CardCmd::Send(id.clone()), cx)
+                .primary()
+                .disabled(none),
+        );
+        if v.agent {
+            let cmd = CardCmd::Other(id.clone());
+            row = row.child(
+                act("other", "Something else".into(), cmd, cx)
+                    .ghost()
+                    .disabled(!v.noted),
+            );
+        }
+        let later = if v.put_aside { "Bring back" } else { "Later" };
+        row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
+    }
+    let buttons = if compared { &[][..] } else { &v.options[..] };
+    for (n, o) in buttons.iter().enumerate() {
         let (id, key) = (id.clone(), o.key.clone());
         let mut b = Button::new(SharedString::from(format!("card-{}-{}", v.id, o.key)))
             .small()
             .h(HIT_TARGET)
             .label(o.label.clone());
-        // One primary action per card.
-        if v.kind == CardKind::Decision && n == 0 && o.key != script::DISMISS {
+        // One primary action per card: the recommended one, which Enter also picks. A Script
+        // card has no Enter, so its first button leads.
+        let leads = match &v.primary {
+            Some(key) => *key == o.key,
+            None => n == 0 && o.key != script::DISMISS,
+        };
+        if v.kind == CardKind::Decision && leads {
             b = b.primary();
         } else {
             b = b.ghost();
@@ -256,22 +481,10 @@ pub fn render_card<V: 'static>(
             );
         })));
     }
-    if let Some((number, terminal)) = v.terminal {
-        row = row.child(
-            Button::new(SharedString::from(format!("card-session-{}", v.id)))
-                .small()
-                .h(HIT_TARGET)
-                .ghost()
-                .label(format!("Session {number}"))
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::Focus(terminal), w, cx);
-                })),
-        );
-    }
     if v.can_open {
         row = row.child(
             Button::new(SharedString::from(format!("card-open-{}", v.id)))
-                .xsmall()
+                .small()
                 .h(HIT_TARGET)
                 .ghost()
                 .label("Open")
@@ -285,7 +498,7 @@ pub fn render_card<V: 'static>(
         if d.can_send_now {
             row = row.child(
                 Button::new(SharedString::from(format!("card-send-{}", v.id)))
-                    .xsmall()
+                    .small()
                     .h(HIT_TARGET)
                     .label(d.send_label)
                     .on_click(cx.listener({
@@ -299,7 +512,7 @@ pub fn render_card<V: 'static>(
         if d.can_cancel {
             row = row.child(
                 Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
-                    .xsmall()
+                    .small()
                     .h(HIT_TARGET)
                     .ghost()
                     .ml(space::DESTRUCTIVE)
@@ -313,15 +526,178 @@ pub fn render_card<V: 'static>(
             );
         }
     }
-    if let Some(done) = &v.resolved {
+    if compared && v.agent {
+        let cmd = CardCmd::Decline(id.clone());
         row = row.child(
+            act("decline", "Decline".into(), cmd, cx)
+                .ghost()
+                .ml(space::DESTRUCTIVE),
+        );
+    }
+    card.child(row)
+        .children(pulse("card-pulse", ui.pulse, theme.success))
+        .into_any_element()
+}
+
+fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
+    let doc = Doc::parse(text_md);
+    let mut r = DocRender {
+        theme,
+        id,
+        link_clicked: Rc::default(),
+        on_action: None,
+        on_link: None,
+        editing: None,
+    };
+    div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
+}
+
+/// An option as a row: a radio mark, the label and the "Recommended" tag, then what it gives up
+/// and gets. What it does shows below the rows once chosen. Agent text is drawn as plain text.
+fn render_row(
+    card: &str,
+    row: &OptionRow,
+    chosen: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    let muted = theme.muted_foreground;
+    let mut top = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::SM)
+        .child(
+            div()
+                .min_w_0()
+                .text_size(text::BODY)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(row.label.clone()),
+        );
+    if row.recommended {
+        top = top.child(
+            div()
+                .flex_none()
+                .px(space::XS)
+                .rounded(radius::SM)
+                .border_1()
+                .border_color(theme.primary)
+                .text_size(text::CAPTION)
+                .text_color(theme.primary)
+                .child("Recommended"),
+        );
+    }
+    let mut lines = div().flex_1().min_w_0().flex().flex_col().child(top);
+    if row.gives.is_some() || row.gets.is_some() {
+        let mut trade = div()
+            .flex()
+            .flex_wrap()
+            .gap_x(space::LG)
+            .text_size(text::SMALL);
+        if let Some(gives) = &row.gives {
+            trade = trade.child(div().min_w_0().child(format!("Gives up {gives}")));
+        }
+        if let Some(gets) = &row.gets {
+            trade = trade.child(div().min_w_0().child(format!("Gets {gets}")));
+        }
+        lines = lines.child(trade);
+    }
+    div()
+        .id(SharedString::from(format!("card-row-{card}-{}", row.key)))
+        .flex()
+        .gap(space::SM)
+        .p(space::SM)
+        .rounded(radius::SM)
+        .border_1()
+        .border_color(if chosen { theme.primary } else { theme.border })
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(|d| d.border_color(theme.ring))
+        .child(
+            div()
+                .flex_none()
+                .mt(px(3.0))
+                .size(px(12.0))
+                .rounded_full()
+                .border_1()
+                .border_color(if chosen { theme.primary } else { muted })
+                .when(chosen, |d| d.bg(theme.primary)),
+        )
+        .child(lines)
+}
+
+/// The last two parts of `path`, with its line.
+fn short_file(path: &str, line: Option<u32>) -> String {
+    let mut parts: Vec<&str> = path.rsplit(['/', '\\']).take(2).collect();
+    parts.reverse();
+    let name = parts.join("/");
+    line.map_or(name.clone(), |l| format!("{name}:{l}"))
+}
+
+/// The folded part, in place: the detail, a button per file, the diff and the image.
+fn render_evidence<V: 'static>(
+    card: &str,
+    e: &EvidenceView,
+    session_open: bool,
+    theme: &Theme,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> gpui::Div {
+    let mut out = div().flex().flex_col().gap(space::SM).w_full().min_w_0();
+    if !e.detail.is_empty() {
+        out = out.child(markdown(&e.detail, &format!("card-detail-{card}"), theme));
+    }
+    let mut links = div().flex().flex_wrap().items_center().gap(space::XS);
+    for (n, file) in e.files.iter().enumerate() {
+        let (path, line) = (PathBuf::from(&file.path), file.line);
+        links = links.child(
+            Button::new(SharedString::from(format!("card-file-{card}-{n}")))
+                .xsmall()
+                .h(HIT_TARGET)
+                .label(short_file(&file.path, file.line))
+                .tooltip(file.path.clone())
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    let path = path.clone();
+                    on(this, CardCmd::OpenFile { path, line }, w, cx);
+                })),
+        );
+    }
+    // The sidebar would show other work than this card's once its Session is gone.
+    if e.diff && !session_open {
+        links = links.child(
             div()
                 .text_size(text::CAPTION)
                 .text_color(theme.muted_foreground)
-                .child(format!("Resolved: {done}")),
+                .child("Diff: the Session is not open"),
+        );
+    } else if e.diff {
+        let id = card.to_owned();
+        links = links.child(
+            Button::new(SharedString::from(format!("card-diff-{card}")))
+                .xsmall()
+                .h(HIT_TARGET)
+                .label("Show diff")
+                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                    on(this, CardCmd::OpenDiff(id.clone()), w, cx);
+                })),
         );
     }
-    card.child(row).into_any_element()
+    out = out.child(links);
+    if let Some(image) = &e.image {
+        let muted = theme.muted_foreground;
+        out = out.child(
+            img(PathBuf::from(image))
+                .w(image_width())
+                .max_w_full()
+                .with_fallback(move || {
+                    div()
+                        .text_size(text::CAPTION)
+                        .text_color(muted)
+                        .child("Image not available")
+                        .into_any_element()
+                }),
+        );
+    }
+    out
 }
 
 /// Every line of the command, as plain text that wraps: no markdown, no line limit, no
@@ -371,6 +747,8 @@ pub struct CardsPanel {
     /// The chip the panel grew from; `None` when the Catch up button opened it.
     origin: Option<&'static str>,
     state: PanelState,
+    /// The card order on screen, kept while a card has the focus.
+    shown: Vec<String>,
     card_focus: HashMap<String, FocusHandle>,
     focus: FocusHandle,
     /// What had focus before the panel opened; Esc gives it back.
@@ -379,6 +757,10 @@ pub struct CardsPanel {
     focus_first: bool,
     was_open: bool,
     pulses: Pulses,
+    /// The text box of each open agent card, kept while the panel is closed; never saved.
+    notes: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// Typed text whose card was answered or replaced elsewhere, until dismissed.
+    lost: Vec<String>,
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
@@ -393,6 +775,9 @@ impl CardsPanel {
                 this.focus_first = true;
             }
             this.was_open = open;
+            if !open {
+                this.state.answered.clear();
+            }
             cx.notify();
         });
         let brief = cx.new(|_| BriefPanel::new(area.clone()));
@@ -403,12 +788,15 @@ impl CardsPanel {
             view: PanelTarget::Cards(CardFilter::All),
             origin: None,
             state: PanelState::default(),
+            shown: Vec::new(),
             card_focus: HashMap::new(),
             focus: cx.focus_handle(),
             prior: None,
             focus_first: false,
             was_open: false,
             pulses: Pulses::default(),
+            notes: HashMap::new(),
+            lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
             _sub: sub,
@@ -465,6 +853,7 @@ impl CardsPanel {
         }
         if let PanelTarget::Cards(filter) = target {
             self.state.filter = filter;
+            self.shown.clear();
         }
         self.view = target;
         cx.notify();
@@ -490,18 +879,25 @@ impl CardsPanel {
         let now = OffsetDateTime::now_utc();
         visible(a.cards(), &self.state, a.detail_ticket())
             .iter()
-            .map(|c| self.view_of(c, a, now))
+            .map(|c| self.view_of(c, now, cx))
             .collect()
     }
 
-    fn view_of(&self, c: &Card, a: &TerminalArea, now: OffsetDateTime) -> CardView {
+    fn view_of(&self, c: &Card, now: OffsetDateTime, cx: &App) -> CardView {
+        let a = self.area.read(cx);
         let mut v = card_view(c, self.state.expanded.contains(&c.id), now);
         v.delivery = a.delivery_view(&c.id);
         let open = c
             .session
             .as_ref()
             .and_then(|s| a.session_terminal(s.as_str()));
-        with_script(with_session(v, c, open, now), c, self.scripts.get(&c.id))
+        v.unfolded = self.state.unfolded.contains(&c.id);
+        v.chosen = self.state.chosen.get(&c.id).cloned();
+        v.noted = self
+            .notes
+            .get(&c.id)
+            .is_some_and(|(input, _)| !input.read(cx).value().trim().is_empty());
+        with_script(with_session(v, c, open), c, self.scripts.get(&c.id))
     }
 
     pub fn set_filter(&mut self, filter: CardFilter, cx: &mut Context<Self>) {
@@ -543,11 +939,43 @@ impl CardsPanel {
                 })
                 .detach();
             }
+            CardCmd::Choose { id, key } => {
+                self.state.chosen.insert(id, key);
+            }
+            CardCmd::Send(_) | CardCmd::SendText(_) | CardCmd::Other(_) | CardCmd::Decline(_) => {
+                if let Some((id, key, text)) = self.answer_of(&cmd, cx) {
+                    self.send(id, &key, text, cx);
+                }
+            }
+            CardCmd::Later(id) => self.area.update(cx, |a, acx| {
+                if let Some(c) = a.cards().iter().find(|c| c.id == id) {
+                    let on = !c.put_aside;
+                    a.put_card_aside(&id, on, acx);
+                }
+            }),
             CardCmd::SendNow(id) => self.area.update(cx, |a, acx| a.send_delivery_now(&id, acx)),
             CardCmd::CancelDelivery(id) => {
                 self.area.update(cx, |a, acx| a.cancel_delivery(&id, acx));
             }
             CardCmd::ToggleExpand(id) => self.state.toggle_expanded(&id),
+            CardCmd::ToggleEvidence(id) => self.state.toggle_evidence(&id),
+            CardCmd::OpenFile { path, line } => {
+                self.area.update(cx, |a, acx| {
+                    let target = OpenPath {
+                        path,
+                        line,
+                        column: None,
+                    };
+                    a.open_at(&target, acx);
+                    a.set_cards_open(false, acx);
+                });
+            }
+            CardCmd::OpenDiff(id) => {
+                self.area.update(cx, |a, acx| {
+                    a.show_card_diff(&id, acx);
+                    a.set_cards_open(false, acx);
+                });
+            }
             CardCmd::Escape(id) => {
                 if !self.state.collapse(&id) {
                     self.close(cx);
@@ -567,6 +995,116 @@ impl CardsPanel {
             }
         }
         cx.notify();
+    }
+
+    /// What `cmd` would send: the card, the option key and the text. `None` when nothing.
+    fn answer_of(&self, cmd: &CardCmd, cx: &App) -> Option<(String, String, Option<String>)> {
+        let id = match cmd {
+            CardCmd::Send(id)
+            | CardCmd::SendText(id)
+            | CardCmd::Other(id)
+            | CardCmd::Decline(id) => id,
+            _ => return None,
+        };
+        let card = self.area.read(cx).cards().iter().find(|c| c.id == *id)?;
+        if !card.is_open() || script::is_script(card) {
+            return None;
+        }
+        let agent = card.meta["type"] == DECISION_META;
+        let text = self
+            .notes
+            .get(id)
+            .map(|(input, _)| input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let chosen = self.state.chosen.get(id).map(String::as_str);
+        let (key, text) = match cmd {
+            CardCmd::Other(_) => outgoing(agent, None, &text, true)?,
+            CardCmd::Decline(_) if agent => (
+                DECLINE.to_owned(),
+                outgoing(agent, Some(OTHER), &text, false)?.1,
+            ),
+            CardCmd::Decline(_) => return None,
+            _ => outgoing(agent, chosen, &text, matches!(cmd, CardCmd::SendText(_)))?,
+        };
+        Some((id.clone(), key, text))
+    }
+
+    /// Answers a Decision card; what was typed and chosen is kept if that fails.
+    fn send(&mut self, id: String, key: &str, text: Option<String>, cx: &mut Context<Self>) {
+        self.state.answered.insert(id.clone());
+        let resolved = self
+            .area
+            .update(cx, |a, acx| a.answer_card_option(&id, key, text, acx));
+        cx.spawn(async move |this, cx| {
+            let sent = resolved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                if sent {
+                    this.notes.remove(&id);
+                    this.state.chosen.remove(&id);
+                    this.pulses.fire(format!("card-{id}"));
+                    this.pulses.fire("counts");
+                } else {
+                    this.state.answered.remove(&id);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Drops the text boxes of cards that closed without this panel, keeping what was typed.
+    fn drop_stale_notes(&mut self, cards: &[Card], cx: &App) {
+        for card in cards.iter().filter(|c| !c.is_open()) {
+            if self.state.answered.contains(&card.id) {
+                continue;
+            }
+            let Some((input, _)) = self.notes.remove(&card.id) else {
+                continue;
+            };
+            let text = input.read(cx).value().trim().to_owned();
+            if text.is_empty() {
+                continue;
+            }
+            let how = match &card.resolved {
+                Some(r) if r.option_key == REPLACED => "replaced",
+                _ => "answered",
+            };
+            self.lost.push(format!(
+                "\"{}\" was {how} before your text was sent: {text}",
+                card.title
+            ));
+        }
+    }
+
+    /// The text box of an agent's open card, made when the card is first drawn.
+    fn note_for(
+        &mut self,
+        card: &Card,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<InputState>> {
+        if !card.is_open() || card.meta["type"] != DECISION_META {
+            return None;
+        }
+        if let Some((input, _)) = self.notes.get(&card.id) {
+            return Some(input.clone());
+        }
+        let input = cx
+            .new(|cx| InputState::new(window, cx).placeholder("Add a note, or say something else"));
+        let id = card.id.clone();
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this, _, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.on_card(CardCmd::SendText(id.clone()), window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
+        self.notes.insert(card.id.clone(), (input.clone(), sub));
+        Some(input)
     }
 
     /// Starts reading the text of an open Script card that is not here yet.
@@ -597,7 +1135,17 @@ impl CardsPanel {
 
     fn on_card(&mut self, cmd: CardCmd, window: &mut Window, cx: &mut Context<Self>) {
         let escape = matches!(cmd, CardCmd::Escape(_));
+        // What answers a card leaves the keyboard on it; a card put away takes it with it.
+        let focus = match &cmd {
+            CardCmd::Later(_) => Some(self.focus.clone()),
+            _ => self
+                .answer_of(&cmd, cx)
+                .and_then(|(id, ..)| self.card_focus.get(&id).cloned()),
+        };
         self.handle(cmd, cx);
+        if let Some(focus) = focus {
+            window.focus(&focus, cx);
+        }
         if escape
             && !self.is_open(cx)
             && let Some(prior) = self.prior.take()
@@ -755,14 +1303,34 @@ impl CardsPanel {
             (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
-        let shown = visible(&cards, &self.state, open_ticket.as_deref());
+        self.drop_stale_notes(&cards, cx);
+        let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
+        // The card being read never moves: new ones wait at the end.
+        let reading = !self.focus_first
+            && self
+                .card_focus
+                .values()
+                .any(|f| f.contains_focused(window, cx));
+        if reading {
+            shown = hold_order(shown, &self.shown);
+        }
+        self.shown = shown.iter().map(|c| c.id.clone()).collect();
+        // Put-aside cards wait under their fold, after the open ones.
+        let (aside, mut drawn): (Vec<&Card>, Vec<&Card>) =
+            shown.iter().copied().partition(|c| is_put_aside(c));
+        let after_open = drawn.iter().rposition(|c| c.is_open()).map_or(0, |i| i + 1);
+        let fold_at = (!aside.is_empty()).then_some(after_open);
+        let aside_count = aside.len();
+        if self.state.show_put_aside {
+            drawn.splice(after_open..after_open, aside);
+        }
         for c in &shown {
             self.card_focus
                 .entry(c.id.clone())
                 .or_insert_with(|| cx.focus_handle().tab_stop(true));
         }
         if self.focus_first
-            && let Some(first) = shown.first().and_then(|c| self.card_focus.get(&c.id))
+            && let Some(first) = drawn.first().and_then(|c| self.card_focus.get(&c.id))
         {
             self.focus_first = false;
             self.prior = window.focused(cx);
@@ -816,6 +1384,32 @@ impl CardsPanel {
         }
 
         let mut list = Vec::new();
+        for (n, message) in self.lost.iter().enumerate() {
+            list.push(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_size(text::SMALL)
+                    .text_color(theme.warning)
+                    .child(div().flex_1().min_w_0().child(message.clone()))
+                    .child(
+                        Button::new(("cards-lost", n))
+                            .xsmall()
+                            .h(HIT_TARGET)
+                            .ghost()
+                            .label("Dismiss")
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if n < this.lost.len() {
+                                    this.lost.remove(n);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
         if shown.is_empty() {
             list.push(
                 div()
@@ -830,15 +1424,20 @@ impl CardsPanel {
             );
         }
         // Decisions come first in `shown`, so the leading card is also staged first.
-        for (rank, c) in (0_u32..).zip(&shown) {
+        for (rank, c) in (0_u32..).zip(&drawn) {
             self.read_script(c, cx);
-            let view = self.view_of(c, self.area.read(cx), now);
+            let note = self.note_for(c, window, cx);
+            let view = self.view_of(c, now, cx);
             let focus = self
                 .card_focus
                 .get(&c.id)
                 .cloned()
                 .unwrap_or_else(|| cx.focus_handle());
-            let card = render_card(&view, &focus, window, &theme, cx, Self::on_card);
+            let ui = CardUi {
+                note: note.as_ref(),
+                pulse: self.pulses.count(&format!("card-{}", c.id)),
+            };
+            let card = render_card(&view, ui, &focus, window, &theme, cx, Self::on_card);
             list.push(
                 staged(
                     div().flex_none().child(card),
@@ -846,6 +1445,24 @@ impl CardsPanel {
                     rank.min(4),
                 )
                 .into_any_element(),
+            );
+        }
+        if let Some(at) = fold_at {
+            let open = self.state.show_put_aside;
+            let mark = if open { "\u{25be}" } else { "\u{25b8}" };
+            let toggle = Button::new("cards-put-aside")
+                .small()
+                .h(HIT_TARGET)
+                .ghost()
+                .label(format!("{mark} Put aside ({aside_count})"))
+                .selected(open)
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.state.show_put_aside = !this.state.show_put_aside;
+                    cx.notify();
+                }));
+            list.insert(
+                self.lost.len() + at,
+                div().flex().flex_none().child(toggle).into_any_element(),
             );
         }
 

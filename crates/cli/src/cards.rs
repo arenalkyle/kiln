@@ -5,8 +5,8 @@ use std::io::{BufRead, IsTerminal, Write};
 use anyhow::{Result, bail};
 use clap::Subcommand;
 use kiln_core::Dirs;
-use kiln_core::cards::{Card, CardStore};
-use kiln_core::drift::resolve_card;
+use kiln_core::cards::{Card, CardOption, CardStore, DECISION_META};
+use kiln_core::drift::answer_card;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, DeliveryStore};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::session::workspace_key_of;
@@ -39,7 +39,7 @@ pub enum CardsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Accepted review findings and whether they reached the agent.
+    /// Accepted review findings and answers, and whether they reached the agent.
     Deliveries {
         /// Include delivered and cancelled ones (default: pending only).
         #[arg(long)]
@@ -47,7 +47,7 @@ pub enum CardsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Give up on a pending delivery of an accepted finding (the card stays resolved).
+    /// Give up on a pending delivery (the card stays resolved).
     CancelDelivery {
         /// The finding card's ID or unique prefix.
         id: String,
@@ -57,8 +57,21 @@ pub enum CardsCmd {
     /// Pick one of an open card's options; this carries the decision out.
     Resolve {
         id: String,
-        /// The option key, as listed by `cards show`.
+        /// The option key, as listed by `cards show`; a question also takes `other` and
+        /// `decline`.
         option: String,
+        /// A note on the answer, or with `other` the answer itself (questions only).
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Leave an open card for later; it stays open.
+    PutAside {
+        id: String,
+        /// Take it back.
+        #[arg(long)]
+        undo: bool,
         #[arg(long)]
         json: bool,
     },
@@ -106,14 +119,18 @@ pub fn card_json(c: &Card) -> Result<Value> {
         "kind": c.kind.as_str(),
         "title": c.title,
         "body_md": c.body_md,
-        "options": c.options.iter().map(|o| json!({"key": o.key, "label": o.label})).collect::<Vec<_>>(),
+        "options": c.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
+        "answer": c.answer,
+        "urgent": c.urgent,
+        "evidence": if c.evidence.is_empty() { Value::Null } else { c.evidence.to_json() },
         "session": c.session.as_ref().map(|s| s.as_str()),
         "ticket": c.ticket,
         "workspace": c.workspace,
         "meta": c.meta,
         "created": stamp(c.created)?,
+        "put_aside": c.put_aside,
         "resolved": match &c.resolved {
-            Some(r) => json!({"option": r.option_key, "at": stamp(r.at)?}),
+            Some(r) => json!({"option": r.option_key, "at": stamp(r.at)?, "text": r.text}),
             None => Value::Null,
         },
     }))
@@ -243,6 +260,12 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 println!("ticket:   {t}");
             }
             println!("created:  {}", stamp(c.created)?);
+            if c.urgent {
+                println!("urgent:   yes");
+            }
+            if let Some(answer) = &c.answer {
+                println!("answer:   {answer}");
+            }
             match &c.resolved {
                 Some(r) => println!("resolved: {} ({})", r.option_key, stamp(r.at)?),
                 None => println!("resolved: no"),
@@ -260,18 +283,50 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 }
             }
             for o in &c.options {
-                println!("  {:<12} {}", o.key, o.label);
+                let tag = if o.recommended { " (recommended)" } else { "" };
+                println!("  {:<12} {}{tag}", o.key, o.label);
+                for (name, text) in [("gives", &o.gives), ("gets", &o.gets), ("does", &o.effect)] {
+                    if let Some(text) = text {
+                        println!("      {name:<6} {text}");
+                    }
+                }
+            }
+            for f in &c.evidence.files {
+                match f.line {
+                    Some(line) => println!("file:     {}:{line}", f.path),
+                    None => println!("file:     {}", f.path),
+                }
+            }
+            if c.evidence.diff {
+                println!("diff:     of this Session");
+            }
+            if let Some(image) = &c.evidence.image {
+                println!("image:    {image}");
             }
             Ok(())
         }
-        CardsCmd::Resolve { id, option, json } => {
+        CardsCmd::Resolve {
+            id,
+            option,
+            text,
+            json,
+        } => {
             let log = store.load()?;
             let card = log.find(&id)?;
+            if card.meta["type"] == DECISION_META
+                && let Some(own) = &card.session
+                && std::env::var("KILN_SESSION").is_ok_and(|v| v == own.as_str())
+            {
+                bail!(
+                    "card {} is your own question: only the user answers it",
+                    card.id
+                );
+            }
             if script::is_script(card) && card.is_open() && option == script::SAVE {
                 confirm_script(dirs, card)?;
             }
             // The full ID: what was confirmed is what is resolved.
-            let c = resolve_card(&s.ws, dirs, &card.id, &option)?;
+            let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref())?;
             let ds = deliveries.load()?;
             if json {
                 return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
@@ -280,6 +335,16 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if let Some(d) = ds.iter().find(|d| d.id == c.id) {
                 println!("delivery: {}", delivery_label(d));
             }
+            Ok(())
+        }
+        CardsCmd::PutAside { id, undo, json } => {
+            let c = store.put_aside(&id, !undo)?;
+            if json {
+                let ds = deliveries.load()?;
+                return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
+            }
+            let what = if undo { "took back" } else { "put aside" };
+            println!("{what} {}", c.id);
             Ok(())
         }
         CardsCmd::Deliveries { all, json } => {

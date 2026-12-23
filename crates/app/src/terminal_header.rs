@@ -1,4 +1,5 @@
-//! What the small header above a terminal shows (15.2): the shell's folder, its git branch and,
+//! What is read about each terminal (15.2): the shell's folder and git branch, shown on the line
+//! above it, and,
 //! for a Ticket or External ticket Session, whether it has a Working Doc. [`HeaderJob`] reads
 //! processes, files and git, so it runs off the UI thread.
 
@@ -15,6 +16,8 @@ use kiln_core::workdoc::{self, DocKind, WorkingDoc};
 
 use crate::terminal_area::DocTarget;
 
+/// The height of the line above a terminal.
+pub const PLACE_LINE: f32 = 20.0;
 /// How often the headers are read.
 pub const HEADER_EVERY: Duration = Duration::from_millis(1500);
 /// How long a folder's branch is kept before git is asked again.
@@ -107,7 +110,28 @@ fn found_doc(ws: &Workspace, target: &DocTarget) -> Option<WorkingDoc> {
     })
 }
 
-/// `folder` as the header writes it: the home folder is `~`, and a deep path keeps its first and
+/// The quiet line above a terminal (P4.2.2): its folder, then its branch.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlaceLine {
+    pub folder: Option<String>,
+    pub branch: Option<String>,
+    /// The folder's full path.
+    pub tooltip: Option<String>,
+}
+
+/// Empty until the folder is known: the line is there all the same.
+pub fn place_line(header: Option<&Header>, home: Option<&Path>) -> PlaceLine {
+    let Some((header, folder)) = header.and_then(|h| Some((h, h.folder.as_deref()?))) else {
+        return PlaceLine::default();
+    };
+    PlaceLine {
+        folder: Some(short_folder(folder, home)),
+        branch: header.branch.as_ref().map(|b| format!("\u{2387} {b}")),
+        tooltip: Some(folder.display().to_string()),
+    }
+}
+
+/// `folder` as the line writes it: the home folder is `~`, and a deep path keeps its first and
 /// last two names.
 pub fn short_folder(folder: &Path, home: Option<&Path>) -> String {
     let under_home = home
@@ -146,6 +170,25 @@ mod tests {
 
     fn short(folder: &str, home: &str) -> String {
         short_folder(&path(folder), Some(&path(home))).replace(MAIN_SEPARATOR_STR, "/")
+    }
+
+    #[test]
+    fn the_line_has_folder_and_branch_once_known() {
+        assert_eq!(place_line(None, None), PlaceLine::default());
+        assert_eq!(
+            place_line(Some(&Header::default()), None),
+            PlaceLine::default()
+        );
+        let folder = path("/srv/a/b/c/d");
+        let header = Header {
+            folder: Some(folder.clone()),
+            branch: Some("main".to_owned()),
+            ..Header::default()
+        };
+        let line = place_line(Some(&header), None);
+        assert_eq!(line.folder, Some(short_folder(&folder, None)));
+        assert_eq!(line.branch.as_deref(), Some("\u{2387} main"));
+        assert_eq!(line.tooltip, Some(folder.display().to_string()));
     }
 
     #[test]

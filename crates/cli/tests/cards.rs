@@ -64,6 +64,7 @@ fn seed(e: &Env) {
         agent: "claude".into(),
         branch: None,
         pid: None,
+        resumed_from: None,
     };
     append_line(&log, &kiln_line(S, ts, &started)).unwrap();
     let prompt = r#"{"hook_event_name":"UserPromptSubmit","prompt":"now do kiln-2"}"#;
@@ -258,6 +259,7 @@ fn finding_card(e: &Env, title: &str) -> String {
         .map(|k| CardOption {
             key: (*k).into(),
             label: (*k).into(),
+            ..Default::default()
         })
         .collect();
     c.meta = serde_json::json!({"type":"review_finding","severity":"high","file":"a.rs",
