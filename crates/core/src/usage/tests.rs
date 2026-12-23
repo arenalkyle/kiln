@@ -332,7 +332,9 @@ fn reported_percentages_come_first_and_stop_at_their_reset() {
     store.refresh_reported(dir.path(), now);
     let file = dir.path().join("usage.json");
     store.save(&file).unwrap();
-    let loaded = UsageStore::load(&file);
+    let mut loaded = UsageStore::load(&file);
+    // Session statuses are not saved: the snapshots are read again.
+    loaded.refresh_reported(dir.path(), now);
     assert_eq!(loaded.report(now), store.report(now));
     let later = t("2026-12-21T11:00:00Z");
     assert_eq!(loaded.report(later).compact(), "7d 41%");
@@ -393,4 +395,52 @@ fn without_limits_tokens_and_the_reported_cost_are_shown_as_an_estimate() {
     store.prune(month);
     assert_eq!(store.report(month).cost, Cost::default());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let ts = now.format(&Rfc3339).unwrap();
+    let write = |name: &str, payload: &str| {
+        let line = format!(r#"{{"v":1,"ts":"{ts}","session":"{name}","payload":{payload}}}"#);
+        std::fs::write(dir.path().join(format!("{name}.json")), line).unwrap();
+    };
+    write(
+        "full",
+        r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":41.6},
+            "prompt_cache":{"warm":true,"ttl":"1h","expires_at":1800003600},
+            "cost":{"total_cost_usd":1.25,"total_lines_added":7,"total_lines_removed":2},
+            "rate_limits":{"spend_limit":{"used_percentage":50,"used_usd":5,"limit_usd":10,
+                "period":"daily"}}}"#
+            .replace('\n', " ")
+            .as_str(),
+    );
+    write("bare", r#"{"context_window":{"used_percentage":null}}"#);
+    let mut store = UsageStore::default();
+    store.refresh_reported(dir.path(), now);
+    let report = store.report(now);
+    assert_eq!(
+        report.statuses["full"],
+        SessionStatus {
+            model: Some("Opus".into()),
+            context_percentage: Some(42),
+            cost_micros: Some(1_250_000),
+            lines_added: Some(7),
+            lines_removed: Some(2),
+            cache: Some(PromptCache {
+                expires_at: Some(1_800_003_600),
+                hour: true,
+            }),
+        }
+    );
+    assert_eq!(report.statuses["bare"], SessionStatus::default());
+    assert_eq!(
+        report.spend_amount,
+        Some(SpendAmount {
+            used_micros: 5_000_000,
+            limit_micros: 10_000_000,
+            period: Some("daily".into()),
+        })
+    );
 }

@@ -20,6 +20,14 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `scratch_result_cards` | boolean | `false` | Raise a session result Info card when a Scratch Session ends (see Cards). Ticket and External ticket Sessions follow their own toggle in `ticket_prefs.json`. |
 | `notifications` | boolean | `true` | Desktop notifications when a Claude Session needs the user (permission, question, bell, error, new Decision card) while its terminal is not the focused pane of an active Kiln window. |
 | `notify_when_finished` | boolean | `true` | Also when it finishes a turn. No effect while `notifications` is `false`. |
+| `claude_scrollback` | boolean | `true` | Terminals Kiln opens get `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1` (Claude Code's classic renderer, so Kiln has the scrollback), unless that variable or `CLAUDE_CODE_NO_FLICKER` is already set. |
+| `idle_alert_minutes` | integer | `50` | A Claude Session with no message for this long blinks in the Session bar, with a desktop notification (while `notifications` is on) and a sound. `0` turns it off. |
+| `sounds` | boolean | `true` | Kiln's own sounds. The three keys below count only while it is on. A desktop notification for an event Kiln plays a sound for is silent. |
+| `sound_permission` | boolean | `true` | When Claude needs permission or an answer, also while its terminal is in front. Once per prompt. |
+| `sound_idle` | boolean | `true` | With the idle alert. |
+| `sound_finished` | boolean | `false` | When Claude finishes a turn. |
+
+On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
 
 ## Workspace layout
 
@@ -31,6 +39,7 @@ external/       External ticket stubs
 scripts/
 conventions/
 brain/
+todo.md         Your todo list (Todo list, below); made on the first add
 .kiln/
   config.toml   Workspace config (below)
   counter       Next Ticket number, plain decimal text (starts at 1; written by ticket creation)
@@ -456,6 +465,36 @@ Pending items show on their card ("Not sent yet: <reason>", with Send now (or Se
 
 Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/0010-sessions-are-numbered-terminals.md)). Kiln neither reads nor writes them; old files may be deleted. Open document and diff tabs are in `ui.json`.
 
+## Todo list
+
+`<workspace>/todo.md` ([ADR-0012](adr/0012-todo-list.md)): the user's own quick list, separate from Tickets. A markdown task list; the order of the lines is the priority.
+
+```markdown
+# Todo
+
+## High
+
+- [ ] Renew the certificate
+  Indented lines belong to the item above and move with it.
+
+## Normal
+
+- [ ] Back off between attempts
+
+## Low
+
+## Done
+
+- [x] Write the release notes
+```
+
+- An item is a line `- [ ] text` or `- [x] text` (also `*` or `+`) with no indent and some text, under `## High`, `## Normal`, `## Low` or `## Done` (any case), or above the first `## ` heading (read as Normal). Indented lines right below it belong to it.
+- Ticking moves the item to the top of `## Done` as `- [x]`; unticking it there moves it to the end of `## Normal`. An item ticked by hand inside a priority section counts as done and stays there; a `[ ]` line under `## Done` counts as open, Normal.
+- Every other line (frontmatter, notes, other headings and everything under them, code fences) is kept as it is. A missing section is added in its place when first needed; an empty file or none gets all four.
+- Items have no ID. An edit names one by its text, whether it is ticked and which of several equal ones it is, and is applied to the file as it is at that moment, so lines another program added or moved stay. When the item is gone, nothing is written.
+- Writes hold the Workspace lock, keep the BOM and line endings, replace the file atomically (temp file and rename) and are retried when another program wrote meanwhile. Files over 2 MiB, binary or not UTF-8 are not read.
+- The app looks for outside changes every second while the Todo panel is open (every 3 s while closed).
+
 ## Ticket prefs file
 
 `<local app data>/ticket_prefs.json` (`KILN_DATA_DIR` overrides the data folder): per-Ticket viewing preferences of this machine. They are not part of the Ticket and never touch its file. Written atomically (temp file and rename), keeping keys this build does not know.
@@ -550,7 +589,7 @@ Settings key `summary_command` (`settings.toml`, optional): the command that wri
 
 ## Statusline snapshots
 
-`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}` and `cost.total_cost_usd`. Files older than 7 days are deleted.
+`<local app data>/statusline/<session>.json` is the latest statusline input of a Session, written by `kiln-hook statusline` (temp file, then rename). One line: `{"v":1,"ts":"<RFC 3339 UTC>","session":"<session id>","payload":{...}}`, `payload` being the JSON Claude Code sent. Kiln reads `session_id`, `rate_limits.{five_hour,seven_day,spend_limit}.{used_percentage,resets_at}`, `rate_limits.spend_limit.{used_usd,limit_usd,period}`, `cost.{total_cost_usd,total_lines_added,total_lines_removed}`, `model.display_name`, `context_window.used_percentage` and `prompt_cache.{expires_at,ttl,warm,caching_observed}`; any of them may be missing. The per-Session ones are keyed by the line's `session` and are not copied to `usage.json`. The idle notification's text also uses `prompt_cache.{warm,expires_at}` (`expires_at` in unix seconds; ignored when past or more than 65 minutes ahead). Files older than 7 days are deleted.
 
 Hook handlers on Windows use exec form (`command` is the bare path, `args` is `[]`; Claude Code 2.1.139 or newer), so no shell reads the path; on macOS and Linux `command` is the quoted path, run by `sh`. `statusLine` has no `args` field, so it is a shell string: unquoted when the path needs none, else `'<path>' statusline` for Git Bash and `sh`, or `& '<path>' statusline` when Windows has no Git Bash (PowerShell).
 

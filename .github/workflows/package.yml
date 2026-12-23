@@ -22,7 +22,13 @@ env:
 jobs:
   package:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ matrix.os != 'macos-latest' && (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && (matrix.os == 'windows-latest' && 'kiln-windows' || 'kiln-linux') || matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -32,10 +38,20 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
 
       - name: Linux system dependencies (gpui and wry)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -50,12 +66,29 @@ jobs:
 
       - name: Toolchain from rust-toolchain.toml
         run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           rustup toolchain install
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment == 'github-hosted'
         with:
           key: package
+
+      # One release build folder per machine, shared by its runners, so a package run is warm
+      # whichever runner takes it (cargo locks it). A run that publishes builds from nothing.
+      - name: build folder
+        env:
+          PUBLISH: ${{ inputs.publish }}
+          HOSTED: ${{ runner.environment == 'github-hosted' }}
+        run: |
+          dir="$GITHUB_WORKSPACE/target"
+          if [ "$HOSTED" != true ]; then
+            dir="$RUNNER_WORKSPACE/../../../package-target"
+            [ "$PUBLISH" != true ] || dir="$RUNNER_TEMP/release-target"
+          fi
+          echo "CARGO_TARGET_DIR=$dir" >> "$GITHUB_ENV"
 
       - name: release build
         run: |
@@ -80,33 +113,41 @@ jobs:
           if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "bad hash $hash" }
           $dir = "$env:RUNNER_TEMP\inno"
           Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir"
-          & "$dir\ISCC.exe" "/DAppVersion=$env:VERSION" "/DBinDir=$PWD\target\release" "/DOutDir=$PWD\dist" packaging\windows\kiln.iss
+          & "$dir\ISCC.exe" "/DAppVersion=$env:VERSION" "/DBinDir=$([IO.Path]::GetFullPath($env:CARGO_TARGET_DIR))\release" "/DOutDir=$PWD\dist" packaging\windows\kiln.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: installer (macos)
         if: runner.os == 'macOS'
-        run: bash packaging/macos/package.sh "$VERSION" target/release dist
+        run: bash packaging/macos/package.sh "$VERSION" "$CARGO_TARGET_DIR/release" dist
 
       - name: installer (linux)
         if: runner.os == 'Linux'
-        run: bash packaging/linux/package.sh "$VERSION" target/release dist
+        run: bash packaging/linux/package.sh "$VERSION" "$CARGO_TARGET_DIR/release" dist
 
-      # Install on the throwaway runner and run what can run without a window.
+      # Install and run what can run without a window.
+      # Installed into the job's temp folder and removed again: a self-hosted runner is not thrown away.
       - name: check the installed files (windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
         run: |
           $setup = (Get-Item dist\*-setup.exe).FullName
-          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
+          $dir = "$env:RUNNER_TEMP\kiln-check"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=$dir"
           if ($p.ExitCode) { throw "installer exit $($p.ExitCode)" }
-          $dir = "$env:LOCALAPPDATA\Programs\Kiln"
-          foreach ($exe in 'kiln-desktop.exe', 'kiln.exe', 'kiln-hook.exe', 'kiln-launcher.exe', 'conpty.dll', 'OpenConsole.exe') {
-            if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
+          try {
+            foreach ($exe in 'kiln-desktop.exe', 'kiln.exe', 'kiln-hook.exe', 'kiln-launcher.exe', 'conpty.dll', 'OpenConsole.exe') {
+              if (-not (Test-Path "$dir\$exe")) { throw "$exe not installed" }
+            }
+            & "$dir\kiln.exe" --version
+            if ($LASTEXITCODE) { throw "kiln failed" }
+            '{}' | & "$dir\kiln-hook.exe"
+            if ($LASTEXITCODE) { throw "kiln-hook failed" }
+          } finally {
+            Start-Process "$dir\unins000.exe" -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES'
           }
-          & "$dir\kiln.exe" --version
-          if ($LASTEXITCODE) { throw "kiln failed" }
-          '{}' | & "$dir\kiln-hook.exe"
-          if ($LASTEXITCODE) { throw "kiln-hook failed" }
 
       - name: check the installed files (macos)
         if: runner.os == 'macOS'
@@ -121,17 +162,30 @@ jobs:
           "$dir/kiln" --version
           echo '{}' | "$dir/kiln-hook"
 
+      # A hosted runner installs the package. A self-hosted one only unpacks it: nothing is left
+      # installed on the machine, and the job needs no sudo.
       - name: check the installed files (linux)
         if: runner.os == 'Linux'
+        env:
+          HOSTED: ${{ runner.environment == 'github-hosted' }}
+          KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
+          KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
         run: |
-          sudo apt-get install -y ./dist/*.deb
-          test -x /usr/lib/kiln/kiln-desktop
-          test -f /usr/share/icons/hicolor/256x256/apps/kiln.png
-          if ldd /usr/lib/kiln/kiln-desktop | grep 'not found'; then exit 1; fi
-          kiln --version
-          echo '{}' | /usr/lib/kiln/kiln-hook
+          if [ "$HOSTED" = true ]; then
+            sudo apt-get install -y ./dist/*.deb
+            root=
+          else
+            root="$RUNNER_TEMP/deb"
+            rm -rf "$root"
+            dpkg-deb -x dist/*.deb "$root"
+          fi
+          test -x "$root/usr/lib/kiln/kiln-desktop"
+          test -f "$root/usr/share/icons/hicolor/256x256/apps/kiln.png"
+          if ldd "$root/usr/lib/kiln/kiln-desktop" | grep 'not found'; then exit 1; fi
+          "$root/usr/bin/kiln" --version
+          echo '{}' | "$root/usr/lib/kiln/kiln-hook"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: installer-${{ runner.os }}
           path: dist/*
@@ -140,12 +194,28 @@ jobs:
   draft-release:
     needs: package
     if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: >-
+      ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && 'kiln-linux' || 'ubuntu-24.04' }}
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e /target/
+          rm -rf dist
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           pattern: installer-*

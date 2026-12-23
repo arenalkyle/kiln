@@ -55,13 +55,13 @@ use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
+use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
-use crate::tokens::TAB_BAR;
 use crate::writes::{QUIT_LIMIT, Writes};
 
 /// Where a dragged tab would land: a zone of one pane of one window.
@@ -324,6 +324,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
+        KeyBinding::new(
+            "shift-tab",
+            crate::terminal_view::SendBackTab,
+            Some("Terminal"),
+        ),
     ]);
 }
 
@@ -403,6 +409,7 @@ pub struct TerminalArea {
     polled: bool,
     notice: Option<String>,
     pub(crate) notifications: Notifications,
+    pub(crate) idle: IdleAlerts,
     /// Where a clicked notification reports its terminal.
     clicked: flume::Sender<TerminalId>,
     /// OS windows of detached windows (the main one is owned by the app root).
@@ -659,6 +666,7 @@ impl TerminalArea {
             delivery_pump: deliver::Pump::default(),
             notice: None,
             notifications: Notifications::default(),
+            idle: IdleAlerts::default(),
             clicked,
             handles: HashMap::new(),
             opening: HashSet::new(),
@@ -699,6 +707,11 @@ impl TerminalArea {
                     branches = used;
                     let applied = this.update(cx, |a, acx| {
                         if a.headers != headers {
+                            for (id, header) in &headers {
+                                if let Some(t) = a.service.get(*id) {
+                                    t.set_claude_seen(header.claude);
+                                }
+                            }
                             a.headers = headers;
                             acx.notify();
                         }
@@ -804,6 +817,7 @@ impl TerminalArea {
         self.session_signals(&attention_before, cx);
         let cards = self.cards.clone();
         self.decision_signals(&cards, cx);
+        self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
         changed |= result.titles != self.titles;
         self.titles = result.titles;
@@ -888,6 +902,45 @@ impl TerminalArea {
         }
     }
 
+    /// Types `text` into the focused terminal of `window` without submitting it, when that
+    /// terminal is a Claude Session's agent and the text cannot answer a prompt (see
+    /// [`deliver::decide`]). Returns the terminal, or why nothing was typed.
+    pub fn type_into_claude(
+        &mut self,
+        window: WindowId,
+        text: &str,
+    ) -> Result<TerminalId, &'static str> {
+        let id = self
+            .active_terminal(window)
+            .ok_or("no terminal is focused")?;
+        let own_pid = std::process::id();
+        let session = self
+            .sessions
+            .iter()
+            .filter(|s| s.terminal == Some(id.0) && s.pid.is_none_or(|p| p == own_pid))
+            .filter(|s| s.state != SessionState::Ended)
+            .max_by_key(|s| s.started_at)
+            .ok_or("the focused terminal is not a Claude Session")?;
+        let verdict = deliver::decide(&deliver::Facts {
+            session: Some(session),
+            attention: self.attention.get(&session.id),
+            term: deliver::Terminals::facts(&self.service, id.0, &session.id),
+            inputs: &[],
+            own_pid,
+            now: OffsetDateTime::now_utc(),
+            last_sent: None,
+            // Nothing is submitted, so a busy agent or a draft is no reason to hold back.
+            force: true,
+        });
+        if verdict != Verdict::Send {
+            return Err(verdict.label());
+        }
+        let terminal = self.service.get(id).ok_or("the terminal is closed")?;
+        // A paste by the user: it counts as their draft, so no finding is sent on top of it.
+        terminal.paste(&deliver::clean(text, deliver::FINDING_CHARS).replace('\n', " "));
+        Ok(id)
+    }
+
     /// What the card of an accepted finding shows about its delivery.
     pub fn delivery_view(&self, card: &str) -> Option<crate::cards_model::DeliveryView> {
         let d = self.deliveries.iter().find(|d| d.id == card)?;
@@ -965,6 +1018,11 @@ impl TerminalArea {
             .is_some_and(|(_, s)| s.tickets_enabled)
     }
 
+    /// Usage totals, limits and each Session's statusline reading, as of the last poll.
+    pub fn usage(&self) -> &UsageReport {
+        &self.usage
+    }
+
     /// The status bar's chips now (see [`ticker_model::build`]).
     pub fn ticker_items(&self) -> Vec<TickerItem> {
         self.with_ticker_input(ticker_model::build)
@@ -992,7 +1050,6 @@ impl TerminalArea {
             chips: &chips,
             attention: &self.attention,
             cards: &self.cards,
-            usage: &self.usage,
             tickets: self.tickets_enabled(),
         })
     }
@@ -1611,6 +1668,11 @@ impl TerminalArea {
         }
     }
 
+    /// What Kiln named a Session it started (its Ticket), over the terminal's own title.
+    pub fn session_label(&self, id: TerminalId) -> Option<&str> {
+        self.session_labels.get(&id).map(String::as_str)
+    }
+
     pub fn tab_label(&self, tab: &Tab) -> String {
         let handle = self.service.get(tab.terminal);
         let title = match self.session_labels.get(&tab.terminal) {
@@ -1713,7 +1775,15 @@ impl TerminalArea {
         }
     }
 
-    fn spawn_spec(&mut self, sp: SpawnSpec, cx: &mut Context<Self>) -> Result<TerminalId, String> {
+    fn spawn_spec(
+        &mut self,
+        mut sp: SpawnSpec,
+        cx: &mut Context<Self>,
+    ) -> Result<TerminalId, String> {
+        if let Some((_, settings)) = &self.context {
+            sp.env
+                .extend(settings.terminal_env(|k| std::env::var_os(k).is_some()));
+        }
         let id = self.service.spawn(sp).map_err(|e| e.to_string())?;
         let handle = self.service.get(id).ok_or("terminal vanished")?;
         let view = cx.new(|cx| TerminalView::new(handle, cx));
@@ -1733,6 +1803,7 @@ impl TerminalArea {
     fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
         self.notifications.forget(id);
+        self.idle.forget(id);
         self.numbers.remove(id);
         self.headers.remove(&id);
         self.docs.remove(&id);
@@ -1864,7 +1935,7 @@ impl TerminalArea {
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
             let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
-            // An empty pane has no tab bar and nothing to split off.
+            // An empty pane has nothing to split off.
             let zone = if p.tabs.is_empty() {
                 DropZone::Center
             } else {
@@ -1873,7 +1944,8 @@ impl TerminalArea {
                     (at.y - b.origin.y).as_f32(),
                     b.size.width.as_f32(),
                     b.size.height.as_f32(),
-                    TAB_BAR.as_f32(),
+                    // No tab bar: every edge of a pane splits it.
+                    0.0,
                 )
             };
             Some((window, p.id, zone))

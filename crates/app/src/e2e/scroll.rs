@@ -145,6 +145,9 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
     down(&mut h, below);
     up(&mut h, below);
     assert_eq!(offset(), history - rows);
+    wheel(&mut h, over_text, 40.0, false);
+    h.screenshot_pending("scrollbar");
+    h.finish();
 }
 
 /// The full path for a full-screen program: its modes come through the pty, the wheel over its

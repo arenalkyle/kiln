@@ -9,7 +9,9 @@ param(
     [int]$Count = 3,
     [int]$BuildJobs = 4,
     [string]$Root = 'C:\kiln-ci',
-    [string]$User = 'kiln-ci'
+    [string]$User = 'kiln-ci',
+    # Folders of yours the account must not touch (folders made at a drive root are writable by any user).
+    [string[]]$Deny = @('C:\Development')
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -40,6 +42,18 @@ icacls $Root /inheritance:r /grant '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)
 Assert-Exit 'icacls'
 try { Add-MpPreference -ExclusionPath $Root } catch { Write-Warning "Defender exclusion skipped: $_" }
 
+foreach ($folder in $Deny) {
+    if (-not (Test-Path $folder)) { continue }
+    icacls $folder /deny "${User}:(OI)(CI)F" | Out-Null
+    Assert-Exit "icacls (deny $folder)"
+}
+
+# The account reads these files and cannot change them.
+function Protect-File([string]$Path) {
+    icacls $Path /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' "${User}:RX" | Out-Null
+    Assert-Exit "icacls ($Path)"
+}
+
 # Rust and nextest, separate from yours. CARGO_HOME is shared; each runner gets its own RUSTUP_HOME,
 # because toolchain installs at the same moment into one folder break it.
 $env:RUSTUP_HOME = "$Root\rustup"
@@ -62,19 +76,35 @@ $zip = "$Root\$($asset.name)"
 if (-not (Test-Path $zip)) { Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing }
 if ("sha256:$((Get-FileHash $zip -Algorithm SHA256).Hash)" -ne $asset.digest) { throw "Checksum mismatch: $zip" }
 
-# The repo is public: take only pushes, manual and scheduled runs, and the owner's own pull requests.
+# The repo is public. A job runs here only if the owner started it (and started this attempt), and,
+# for a pull request, wrote it on a branch of this repo. Failing the hook is not enough: steps with
+# `if: always()` and actions' pre-steps would still run. So a refused job's runner process is killed.
 $gate = @'
 $ErrorActionPreference = 'Stop'
 $owner = '__OWNER__'
-if ($env:GITHUB_EVENT_NAME -in 'push', 'workflow_dispatch', 'schedule') { exit 0 }
-if ($env:GITHUB_EVENT_NAME -in 'pull_request', 'pull_request_target') {
-    $pr = (Get-Content -Raw -Encoding UTF8 $env:GITHUB_EVENT_PATH | ConvertFrom-Json).pull_request
-    if ($pr.user.login -eq $owner -and $pr.head.repo.full_name -eq $env:GITHUB_REPOSITORY) { exit 0 }
+try {
+    $ok = $env:GITHUB_ACTOR -ceq $owner -and $env:GITHUB_TRIGGERING_ACTOR -ceq $owner
+    if ($ok -and $env:GITHUB_EVENT_NAME -in 'pull_request', 'pull_request_target') {
+        $pr = (Get-Content -Raw -Encoding UTF8 $env:GITHUB_EVENT_PATH | ConvertFrom-Json).pull_request
+        $ok = $pr.user.login -ceq $owner -and $pr.head.repo.full_name -ceq $env:GITHUB_REPOSITORY
+    } elseif ($env:GITHUB_EVENT_NAME -notin 'push', 'workflow_dispatch', 'schedule') {
+        $ok = $false
+    }
+    if ($ok) { exit 0 }
+} catch {
+    Write-Host "job gate failed: $_"
 }
-Write-Host "::error::this self-hosted runner refuses $env:GITHUB_EVENT_NAME jobs not opened by $owner"
+Write-Host "::error::this self-hosted runner takes only $owner's own jobs"
+try {
+    $parent = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+    Stop-Process -Id $parent -Force
+} catch {
+    Get-Process Runner.Worker -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 exit 1
 '@
 [IO.File]::WriteAllText("$Root\job-gate.ps1", $gate.Replace('__OWNER__', $Repo.Split('/')[0]))
+Protect-File "$Root\job-gate.ps1"
 
 # Git's bash must come first: System32\bash.exe is WSL.
 $path = "$git\bin;$env:CARGO_HOME\bin;" + [Environment]::GetEnvironmentVariable('Path', 'Machine')
@@ -82,10 +112,11 @@ $path = "$git\bin;$env:CARGO_HOME\bin;" + [Environment]::GetEnvironmentVariable(
 foreach ($i in 1..$Count) {
     $name = "kiln-win-$i"
     $dir = "$Root\$name"
-    if (Test-Path "$dir\.runner") { Write-Host "$name is already configured"; continue }
+    if (Test-Path "$dir\.runner") { Protect-File "$dir\.env"; Write-Host "$name is already configured"; continue }
     Expand-Archive $zip $dir -Force
     $envLines = "PATH=$path", "RUSTUP_HOME=$dir\rustup", "RUSTUP_SELF_UPDATE=disable", "PSExecutionPolicyPreference=RemoteSigned", "CARGO_HOME=$env:CARGO_HOME", "CARGO_BUILD_JOBS=$BuildJobs", "ACTIONS_RUNNER_HOOK_JOB_STARTED=$Root\job-gate.ps1"
     [IO.File]::WriteAllLines("$dir\.env", [string[]]$envLines)
+    Protect-File "$dir\.env"
     $token = gh api -X POST "repos/$Repo/actions/runners/registration-token" -q .token
     Assert-Exit 'gh api (registration token)'
     & "$dir\config.cmd" --unattended --replace --url "https://github.com/$Repo" --token $token --name $name `

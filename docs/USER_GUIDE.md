@@ -10,14 +10,32 @@ Tickets are **off** by default. Switch on **Show Tickets** in Settings to get th
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
+## Title bar
+
+**Catch up**, **Diff**, **Tickets** (when on), **Todo** and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+
+## Todo
+
+**Todo** opens your own quick list; the button shows how many items are open. It is kept in `todo.md` in the Workspace (`docs/FORMATS.md`), so you can edit it anywhere, and it is separate from Tickets.
+
+- Type in the line at the top and press Enter; it stays ready for the next one. End with `!high` or `!low` to set the priority.
+- The order is the priority, in three groups: High, Normal, Low. Drag an item onto another to take its place (and its priority), onto a group's name for the top of that group, or onto the gap below a group for its end.
+- From the list (click an item, or press Esc in the input): Up and Down select, Alt+Up and Alt+Down move, Space ticks, Enter or a double click edits, Delete removes, Ctrl+Z (macOS Cmd+Z) undoes a removal, Esc closes.
+- Ticked items collect under **Done**, with **Clear done**. Deleting and clearing offer **Undo**.
+- On an item: **Send to Claude** types it into the focused Claude terminal without sending it (not at a permission prompt or question); **Make Ticket** (Tickets on) creates a Ticket from it and leaves the item.
+
 ## Sessions and terminals
 
-- The bar at the far left has **Claude** and **Shell**. Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
+- The bar at the far left has two icon buttons side by side: **Claude** (spark) and **Shell** (prompt). Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
 - Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
-- A small header above each terminal shows its number, the folder the shell is in and the git branch. With Tickets on, a Ticket Session's header also has the Ticket and **Working Doc** (or **Create Working Doc**).
-- Every terminal has a number, listed under the buttons. Click it to focus that terminal, or to bring it into the current pane when it is hidden. Numbers are not reused until Kiln restarts.
+- **Shift+Enter** puts a new line in Claude Code's prompt. In a plain shell it is an ordinary Enter.
+- **Copy and paste** work as usual (see Keys). A selection can reach into the scrollback: drag past the top or bottom, turn the wheel while dragging, or `Shift`+click. A paste of several lines arrives as one paste and does not submit to Claude. In a full-screen program the selection covers only its screen. A program that uses `Ctrl+V` itself on Windows or Linux (Vim's visual block) needs its other key (`Ctrl+Q`).
+- Kiln starts Claude Code with its classic renderer (`CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1`), so the conversation is in the terminal's scrollback and has a real scrollbar. Turn this off under **Claude scrollback** in Settings; it applies to terminals opened afterwards. A `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` or `CLAUDE_CODE_NO_FLICKER` variable you set yourself is left alone; while the Setting is on it wins over Claude Code's saved `/tui` choice.
+- A full-screen program that reads the mouse keeps its own history. Its scrollbar is relative: the thumb rests in the middle, dragging it turns the wheel, and it springs back. A press above or below it moves a few notches.
+- The status bar shows the focused terminal's folder and git branch. With Tickets on, a Ticket Session also has the Ticket and **Working Doc** (or **Create Working Doc**) there.
+- Under the buttons is the only list of tabs, for every window: terminals by number, then File, diff and document tabs. A terminal shows its folder (or Ticket). The focused tab has the accent border, a tab in front of another pane is outlined, and a hidden one is bare. Click an entry to focus it, or to bring it into the current pane when it is hidden. Close it with the `x` under the pointer or a middle click; a file with unsaved changes asks first. A Session whose agent has a browser page open has a globe button. Numbers are not reused until Kiln restarts.
 - With Tickets on, **Start Session** on a Ticket runs the agent in a new terminal.
-- Drag a tab (or a Session number) to arrange terminals and files. Drop it on the edge of a pane to split (again for a grid), in the middle or on the tab bar to add it as a tab, on another tab to put it before that one. Drag the dividers to resize. Drag a tab outside the window for a new window, and back onto a Kiln window to re-dock it; closing that window also re-docks its tabs. A tab alone in its window, dropped on the desktop, takes the window there. On Linux with Wayland a tab cannot be dragged back into another window, and a lone window is not moved by its tab (move it by its title bar): close the window or use the re-dock key to bring its tabs back.
+- Drag an entry of the bar to arrange terminals and files. Drop it on the edge of a pane to split (again for a grid), or in the middle to show it in that pane. Drag the dividers to resize. Drag an entry outside the window for a new window, and back onto a Kiln window to re-dock it; closing that window also re-docks its tabs. A tab alone in its window, dropped on the desktop, takes the window there. On Linux with Wayland a tab cannot be dragged back into another window, and a lone window is not moved by its tab (move it by its title bar): close the window or use the re-dock key to bring its tabs back.
 - Closing the main window quits Kiln and ends every terminal. Kiln starts in the last Workspace with no terminals: start one with **Claude** or **Shell**. The window's size and place, which sidebars were open and their widths, and your open document, diff and File tabs return (Working Doc tabs only with Tickets on; tabs whose file is gone are skipped). Terminals and splits do not.
 
 Kiln passes Claude Code its hooks with `--settings` for each Session; your own Claude configuration is not edited. Its statusline setting goes through Kiln too, to read the usage Claude Code reports; your own statusline command still runs and looks as before. When a Session seems to work on a different Ticket, a Decision card asks you.
@@ -28,12 +46,15 @@ Kiln shows a desktop notification when a Claude Session you are not looking at (
 
 - This works for `claude` you type into a shell too, from Claude Code 2.1.295: it asks the terminal whether it reads status reports (OSC 7501) and Kiln answers. An older Claude Code notifies from a Session started with Kiln (through its hooks). Typed by hand, it notifies only if it rings the bell: set `"preferredNotifChannel": "terminal_bell"` in `~/.claude/settings.json`.
 - Claude Code inside tmux or over SSH may not get its status to Kiln.
+- **Sounds.** Kiln chimes when Claude needs permission or an answer, also when you are looking at that terminal, and once per prompt. An optional softer one marks a finished turn (off by default). Settings has a main switch, one per sound and a **Play** button for each. Linux plays them with `pw-play`, `paplay` or `aplay`, whichever is installed. Before Claude Code 2.1.295 the permission sound can be several seconds late, as it waits for Claude Code's own notification.
+- **Idle alert.** A Claude Session with no message for 50 minutes (Settings; 0 turns it off) blinks red in the Session bar (steady with reduced motion), and you get a notification and a sound, once. A working Session and a plain shell never alert. It stops at the next message or when Claude exits. The notification says when Claude's prompt cache expires, if the Session reported it. A `claude` typed into a shell counts what you type as a message.
 - Clicking the notification shows that Session on Windows and Linux. On macOS it brings Kiln forward only.
 - Windows shows them only for the installed app (the installer registers Kiln as their sender); a build run from the source tree shows none unless an installed Kiln is present. Check Windows notification settings and Focus assist if none appear. Linux needs a notification service (every common desktop has one).
 
 ## Cards, diffs, review
 
-- The strip along the bottom of the window has a chip for what needs you, open decisions and info cards, Tickets awaiting you, and usage; it is absent while there is nothing to show. Click a chip and its panel unfolds above it; **Session N** on a card goes to that terminal. A chip pulses when something new arrives; nothing opens by itself.
+- The status bar along the bottom of the window has a chip for what needs you, open decisions and info cards, and Tickets awaiting you. Click a chip and its panel unfolds from it.
+- On the right it shows usage: the 5-hour, 7-day and spend limits with a meter and the time until reset (amber from 75%, red from 90%), today's estimated cost and tokens, and for the focused Claude Session its model, context used, cost, lines added and removed, and the time left on its prompt cache. Only what Claude Code reports is shown. In a narrow window the least important parts drop.
 - **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
@@ -76,7 +97,7 @@ The browser's debug port is on your machine only but has no password: another pr
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, external ticket prefixes.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Scratch result cards, notifications, idle alert, sounds, external ticket prefixes.
 
 `playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
 
@@ -98,7 +119,15 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 | Split right / down | `Ctrl+Shift+D` / `E` | `Cmd+D` / `Cmd+Shift+D` |
 | Focus pane | `Alt+Shift+arrows` | `Cmd+Alt+arrows` |
 | Next / previous tab | `Ctrl+PageDown` / `PageUp` | `Cmd+Shift+]` / `[` |
-| Paste in terminal | `Ctrl+Shift+V` | `Cmd+V` |
+| Copy in a terminal (with a selection) | `Ctrl+C`, `Ctrl+Shift+C`, `Ctrl+Insert` | `Cmd+C` |
+| Interrupt the program | `Ctrl+C` (nothing selected) | `Ctrl+C` |
+| Paste text, or an image into Claude | `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert` | `Cmd+V` |
+| Select | drag; `Shift`+drag while a program reads the mouse | the same |
+| Select a word / line | double / triple click | the same |
+| Extend the selection | `Shift`+click | the same |
+| Copy / Paste menu | right-click (`Shift`+right-click while a program reads the mouse) | the same |
+| New line in Claude's prompt | `Shift+Enter` | `Shift+Enter` |
+| Move / delete by word | `Ctrl+Left`, `Ctrl+Right`, `Ctrl+Backspace`, `Ctrl+Delete` | the same |
 | Tab to new window / re-dock | `Ctrl+Shift+O` / `R` | `Cmd+Shift+O` / `R` |
 | Ticket sidebar (Tickets on) | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |

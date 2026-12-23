@@ -12,6 +12,10 @@ _Avoid_: Vault
 One unit of work, stored as a markdown file, in one of three states: Not Started, In Progress, Done.
 _Avoid_: Issue, task
 
+**Todo**:
+One line of the user's own quick list, `todo.md` in the Workspace, ordered by priority (High, Normal, Low). Not a Ticket: no ID, no state machine, no Session.
+_Avoid_: Task, to-do ticket
+
 **Ticket ID**:
 A Workspace prefix plus an incrementing number, e.g. `kiln-12`. Child tickets add a suffix, e.g. `kiln-12.1`.
 
@@ -36,7 +40,7 @@ The short context a Session's agent receives at start: its Ticket, Working Doc a
 An agent Session with no Ticket, for ad-hoc questions.
 
 **Working Doc**:
-The document a Ticket's agent works from, shown from the header above its terminal; a local file by default, optionally an external link.
+The document a Ticket's agent works from, shown from the status bar; a local file by default, optionally an external link.
 _Avoid_: Artifact, spec
 
 **Script**:

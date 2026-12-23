@@ -115,6 +115,79 @@ impl Thumb {
     }
 }
 
+/// Pixels of thumb travel per wheel notch in a [`RelativeDrag`].
+pub const NOTCH_PX: f32 = 8.0;
+
+/// The thumb of a full-screen program that reads the mouse: it keeps its own history, so where
+/// it stands is unknown. The thumb rests in the middle of the track, follows a drag and springs
+/// back; the drag only turns into wheel notches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelativeThumb {
+    pub top: f32,
+    pub height: f32,
+}
+
+impl RelativeThumb {
+    /// `drag` is how far the pointer moved since taking hold (down is positive).
+    pub fn new(track: f32, height: f32, drag: f32) -> Option<Self> {
+        if track <= 0.0 {
+            return None;
+        }
+        let height = height.min(track);
+        let rest = (track - height) / 2.0;
+        Some(Self {
+            top: (rest + drag).clamp(0.0, track - height),
+            height,
+        })
+    }
+}
+
+/// A drag of a [`RelativeThumb`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RelativeDrag {
+    start: f32,
+    sent: i32,
+    /// How far the pointer is from where it took hold (down is positive).
+    pub offset: f32,
+}
+
+impl RelativeDrag {
+    pub fn new(y: f32) -> Self {
+        Self {
+            start: y,
+            sent: 0,
+            offset: 0.0,
+        }
+    }
+
+    /// Moves the pointer to `y`; returns the notches to send now (positive = up).
+    pub fn drag_to(&mut self, y: f32) -> i32 {
+        self.offset = y - self.start;
+        // Display-sized numbers: the cast cannot overflow in practice and saturates.
+        #[allow(clippy::cast_possible_truncation)]
+        let wanted = (-self.offset / NOTCH_PX).trunc() as i32;
+        let steps = wanted - self.sent;
+        self.sent = wanted;
+        steps
+    }
+}
+
+/// Mouse reports for `steps` wheel notches at `cell` (positive = up).
+pub fn wheel_reports(sgr: bool, steps: i32, mods: MouseMods, cell: Cell) -> Vec<u8> {
+    let button = if steps > 0 {
+        MouseButtonKind::WheelUp
+    } else {
+        MouseButtonKind::WheelDown
+    };
+    let mut out = Vec::new();
+    for _ in 0..steps.unsigned_abs() {
+        if let Some(b) = mouse::encode(sgr, button, MouseAction::Press, mods, cell) {
+            out.extend(b);
+        }
+    }
+    out
+}
+
 /// What a wheel event turned into for a terminal (see [`WheelRouter::route`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WheelOutcome {
@@ -151,18 +224,8 @@ impl WheelRouter {
         let mode = model.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !mods.shift {
             let steps = self.steps.push(dy, line_height);
-            let button = if steps > 0 {
-                MouseButtonKind::WheelUp
-            } else {
-                MouseButtonKind::WheelDown
-            };
             let sgr = mode.contains(TermMode::SGR_MOUSE);
-            let mut out = Vec::new();
-            for _ in 0..steps.unsigned_abs() {
-                if let Some(b) = mouse::encode(sgr, button, MouseAction::Press, mods, cell) {
-                    out.extend(b);
-                }
-            }
+            let out = wheel_reports(sgr, steps, mods, cell);
             if out.is_empty() {
                 WheelOutcome::None
             } else {
@@ -280,6 +343,37 @@ mod tests {
         // A track shorter than the minimum: the thumb fills it and dragging does nothing.
         let t = Thumb::new(10, 1, 0, 20.0, 28.0).expect("thumb");
         assert_eq!((t.height, t.offset_at(5.0)), (20.0, 0));
+    }
+
+    #[test]
+    fn a_relative_thumb_rests_in_the_middle_and_stays_on_the_track() {
+        let at = |drag| RelativeThumb::new(400.0, 60.0, drag).expect("thumb").top;
+        assert_eq!(at(0.0), 170.0);
+        assert_eq!(at(-20.0), 150.0);
+        assert_eq!((at(-900.0), at(900.0)), (0.0, 340.0));
+        assert_eq!(RelativeThumb::new(0.0, 60.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_relative_drag_sends_each_notch_once() {
+        let mut d = RelativeDrag::new(100.0);
+        assert_eq!(d.drag_to(100.0 - NOTCH_PX * 2.5), 2);
+        assert_eq!(d.drag_to(100.0 - NOTCH_PX * 2.9), 0);
+        assert_eq!(d.drag_to(100.0 - NOTCH_PX * 3.0), 1);
+        assert_eq!(d.drag_to(100.0 + NOTCH_PX), -4);
+        assert_eq!(d.offset, NOTCH_PX);
+    }
+
+    #[test]
+    fn wheel_reports_repeat_one_per_notch() {
+        let cell = Cell { col: 0, row: 0 };
+        let none = MouseMods::default();
+        assert_eq!(
+            wheel_reports(true, 2, none, cell),
+            b"\x1b[<64;1;1M\x1b[<64;1;1M"
+        );
+        assert_eq!(wheel_reports(true, -1, none, cell), b"\x1b[<65;1;1M");
+        assert!(wheel_reports(true, 0, none, cell).is_empty());
     }
 
     #[test]

@@ -10,7 +10,7 @@ count=${3:-3}
 # The same packages as .github/workflows/ci.yml installs on hosted runners, plus git and curl.
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  git curl ca-certificates python3 fontconfig fonts-dejavu-core fonts-dejavu-extra \
+  git curl ca-certificates gh python3 fontconfig fonts-dejavu-core fonts-dejavu-extra \
   build-essential pkg-config clang cmake \
   libasound2-dev libfontconfig-dev libfreetype-dev \
   libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
@@ -43,26 +43,34 @@ cat >"$HOME/ci-fonts/fonts.conf" <<EOF
 <fontconfig><dir>/usr/share/fonts/truetype/dejavu</dir><cachedir>$HOME/ci-fonts/cache</cachedir></fontconfig>
 EOF
 
-# The repo is public: take only pushes, manual and scheduled runs, and the owner's own pull requests.
-cat >"$HOME/kiln-job-gate.sh" <<EOF
+# The repo is public. A job runs here only if the owner started it (and started this attempt), and,
+# for a pull request, wrote it on a branch of this repo. Failing the hook is not enough: steps with
+# `if: always()` and actions' pre-steps would still run. So a refused job's runner process is killed.
+cat >"$HOME/kiln-job-gate.sh" <<'EOF'
 #!/bin/bash
-exec /usr/bin/python3 -I - <<'PY'
+/usr/bin/python3 -I - <<'PY' && exit 0
 import json, os, sys
-OWNER = "${repo%/*}"
-event = os.environ.get("GITHUB_EVENT_NAME", "")
-if event in ("push", "workflow_dispatch", "schedule"):
-    sys.exit(0)
-if event in ("pull_request", "pull_request_target"):
-    with open(os.environ["GITHUB_EVENT_PATH"]) as f:
+OWNER = "__OWNER__"
+env = os.environ
+event = env.get("GITHUB_EVENT_NAME", "")
+ok = env.get("GITHUB_ACTOR") == OWNER and env.get("GITHUB_TRIGGERING_ACTOR") == OWNER
+if ok and event in ("pull_request", "pull_request_target"):
+    with open(env["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
         pr = json.load(f)["pull_request"]
     head = (pr["head"].get("repo") or {}).get("full_name")
-    if pr["user"]["login"] == OWNER and head == os.environ.get("GITHUB_REPOSITORY"):
-        sys.exit(0)
-print(f"::error::this self-hosted runner refuses {event} jobs not opened by {OWNER}")
+    ok = pr["user"]["login"] == OWNER and head == env.get("GITHUB_REPOSITORY")
+elif event not in ("push", "workflow_dispatch", "schedule"):
+    ok = False
+if ok:
+    sys.exit(0)
+print(f"::error::this self-hosted runner takes only {OWNER}'s own jobs", flush=True)
 sys.exit(1)
 PY
+kill -9 "$PPID"
+exit 1
 EOF
-chmod +x "$HOME/kiln-job-gate.sh"
+sed -i "s/__OWNER__/${repo%/*}/" "$HOME/kiln-job-gate.sh"
+chmod 755 "$HOME/kiln-job-gate.sh"
 
 for i in $(seq 1 "$count"); do
   name="$(hostname)-$i"
