@@ -24,7 +24,7 @@ use serde_json::json;
 use super::Harness;
 use crate::terminal_area::TerminalArea;
 
-/// A folder for a shell to sit in. Its absolute path is drawn (terminal header), so off Windows
+/// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
 /// it is the same on every machine rather than under the checkout.
 fn fixture(name: &str) -> PathBuf {
     let dir = if cfg!(windows) {
