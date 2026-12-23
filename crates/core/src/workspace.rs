@@ -130,6 +130,11 @@ impl Workspace {
         self.root.join("external")
     }
 
+    /// Where the Sessions' usage records are (made with the first one).
+    pub fn usage_dir(&self) -> PathBuf {
+        self.root.join(KILN_DIR).join("usage")
+    }
+
     pub fn counter_path(&self) -> PathBuf {
         self.root.join(KILN_DIR).join("counter")
     }

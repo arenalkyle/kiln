@@ -41,6 +41,7 @@ pub mod terminal;
 pub mod textfile;
 pub mod ticket;
 pub mod ticket_prefs;
+pub mod ticket_usage;
 pub mod todo;
 pub mod ui_state;
 pub mod usage;
