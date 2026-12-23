@@ -103,6 +103,8 @@ pub struct Ticker {
     arrivals: Arrivals,
     pulses: Pulses,
     usage: Entity<UsagePanel>,
+    /// The part of the bar that last opened the usage table: it hangs from there.
+    opener: &'static str,
 }
 
 /// The parts of the bar that open the usage table.
@@ -168,6 +170,7 @@ impl Ticker {
         cx.observe(&usage, |_, _, cx| cx.notify()).detach();
         Self {
             usage,
+            opener: TOKENS,
             area,
             window,
             cards_panel,
@@ -549,7 +552,7 @@ fn segment_width(s: &Segment) -> f32 {
     let frame = match s.key {
         k if k.boxed() => 2.0 * inner + 2.0,
         // The button round the group.
-        SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner,
+        SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner + 2.0,
         _ => 0.0,
     };
     parts + meter + frame + space::SM.as_f32() - inner
@@ -579,7 +582,7 @@ impl Ticker {
             let items = group
                 .iter()
                 .map(|(s, reset)| render_segment(s, *reset, theme));
-            let (key, name) = match group[0].0.key.group() {
+            let (key, name): (&'static str, _) = match group[0].0.key.group() {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
                 Group::Models => (MODELS, "Models used today: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
@@ -608,7 +611,13 @@ impl Ticker {
                     })
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    // A tab stop: Enter and Space click it.
+                    .tab_index(0)
+                    .focus_visible(|d| d.border_color(theme.ring))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if !this.usage.read(cx).is_open() {
+                            this.opener = key;
+                        }
                         this.usage.update(cx, |p, pcx| p.toggle(window, pcx));
                     }))
                     .children(items)
@@ -694,6 +703,8 @@ impl Render for Ticker {
         for item in &items {
             row = row.child(self.render_item(item, cx));
         }
+        #[cfg(test)]
+        let row = row.child(measure(&self.bounds, "chips".into()));
 
         // What fits beside the chips, from the width the bar had when last painted.
         let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
@@ -757,9 +768,7 @@ impl Render for Ticker {
             .map(|(s, (_, reset))| (s, *reset))
             .collect();
         // Where the table hangs, from the last paint.
-        let left_of = [TOKENS, MODELS]
-            .iter()
-            .find_map(|key| self.anchor_of(key, USAGE_WIDTH));
+        let left_of = self.anchor_of(self.opener, USAGE_WIDTH);
         // A group that is not painted any more must not be found where it was.
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
@@ -805,7 +814,12 @@ impl Render for Ticker {
             .text_color(theme.foreground)
             .child(paint_probe("ticker"))
             .child(measure_strip)
-            .children((!left.is_empty()).then(|| cluster().children(left)))
+            .children((!left.is_empty()).then(|| {
+                let places = cluster().relative().children(left);
+                #[cfg(test)]
+                let places = places.child(measure(&self.bounds, "places".into()));
+                places
+            }))
             .child(row)
             .children((!right.is_empty()).then(|| {
                 cluster()

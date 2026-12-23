@@ -29,6 +29,8 @@ const NONE: &str = "\u{2013}";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub label: String,
+    /// A Session's cost, on a line under its name: beside it there is no room.
+    pub note: Option<String>,
     /// A model of the Session above it.
     pub indent: bool,
     pub cells: [String; 5],
@@ -46,6 +48,7 @@ type PickCost = fn(&ModelCost) -> u64;
 fn row(label: String, indent: bool, tokens: &Tokens, cost: Option<u64>) -> Row {
     Row {
         label,
+        note: None,
         indent,
         cells: [
             format_tokens(tokens.input_all()),
@@ -113,12 +116,12 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                 pick_cost,
                 false,
             );
-            let mut sessions: Vec<(String, &_)> = report
+            let mut sessions: Vec<(String, Option<String>, &_)> = report
                 .sessions
                 .iter()
                 .filter(|s| pick(&s.periods).total() > 0)
                 .map(|s| {
-                    let mut label = match name(&s.session) {
+                    let label = match name(&s.session) {
                         Some(n) => format!("Session {n}"),
                         None => {
                             format!("Session {}", s.session.chars().take(8).collect::<String>())
@@ -126,15 +129,17 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                     };
                     // Claude Code reports a Session's cost as one total, not by period.
                     let status = report.statuses.get(&s.session);
-                    if let Some(cost) = status.and_then(|s| s.cost_micros) {
-                        label = format!("{label} ({} in all)", format_cost(cost));
-                    }
-                    (label, s)
+                    let cost = status.and_then(|s| s.cost_micros);
+                    let note = cost.map(|c| format!("{} in all", format_cost(c)));
+                    (label, note, s)
                 })
                 .collect();
             sessions.sort_by(|a, b| a.0.cmp(&b.0));
-            for (label, s) in sessions {
-                rows.push(row(label, false, &pick(&s.periods), None));
+            for (label, note, s) in sessions {
+                rows.push(Row {
+                    note,
+                    ..row(label, false, &pick(&s.periods), None)
+                });
                 rows.extend(model_rows(&s.models, None, pick, pick_cost, true));
             }
             (!rows.is_empty()).then_some(Section { title, rows })
@@ -218,7 +223,8 @@ impl UsagePanel {
     }
 }
 
-fn line(label: String, indent: bool, cells: [String; 5], theme: &Theme, head: bool) -> AnyElement {
+fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
+    let muted = theme.muted_foreground;
     div()
         .flex()
         .items_center()
@@ -227,16 +233,19 @@ fn line(label: String, indent: bool, cells: [String; 5], theme: &Theme, head: bo
             div()
                 .flex_1()
                 .min_w_0()
-                .truncate()
-                .when(indent, |d| d.pl(space::MD))
-                .child(label),
+                .when(row.indent, |d| d.pl(space::MD))
+                .child(div().truncate().child(row.label))
+                .children(
+                    row.note
+                        .map(|n| div().truncate().text_color(muted).child(n)),
+                ),
         )
         .children(
-            cells
+            row.cells
                 .into_iter()
                 .map(|c| div().flex_none().w(px(CELL)).text_right().child(c)),
         )
-        .when(head || indent, |d| d.text_color(theme.muted_foreground))
+        .when(head || row.indent, |d| d.text_color(muted))
         .into_any_element()
 }
 
@@ -251,17 +260,14 @@ impl Render for UsagePanel {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(s.title))
                 .into_any_element();
-            let head = line(
-                String::new(),
-                false,
-                COLUMNS.map(str::to_owned),
-                &theme,
-                true,
-            );
-            let rows = s
-                .rows
-                .into_iter()
-                .map(|r| line(r.label, r.indent, r.cells, &theme, false));
+            let head = Row {
+                label: String::new(),
+                note: None,
+                indent: false,
+                cells: COLUMNS.map(str::to_owned),
+            };
+            let head = line(head, &theme, true);
+            let rows = s.rows.into_iter().map(|r| line(r, &theme, false));
             [title, head].into_iter().chain(rows).collect::<Vec<_>>()
         });
         let body: Vec<AnyElement> = body.collect();
@@ -271,12 +277,10 @@ impl Render for UsagePanel {
             .key_context("KilnPanel")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ClosePanel, window, cx| this.dismiss(window, cx)))
-            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                // The press moves the keyboard by itself.
+            .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                // The keyboard goes back first: what is pressed may then take it.
                 if this.open && !(this.on_opener)(ev.position) {
-                    this.open = false;
-                    this.prior = None;
-                    cx.notify();
+                    this.dismiss(window, cx);
                 }
             }))
             .occlude()
@@ -376,12 +380,13 @@ mod tests {
             today,
             [
                 ("Opus 5.6", false),
-                ("Session 3 (~$1.25 in all)", false),
+                ("Session 3", false),
                 ("Opus 5.6", true),
             ]
         );
         assert_eq!(got[0].rows[0].cells, ["2k", "100", "1k", "50%", "~$2.00"]);
         assert_eq!(got[0].rows[1].cells[4], NONE);
+        assert_eq!(got[0].rows[1].note.as_deref(), Some("~$1.25 in all"));
         let week: Vec<&str> = got[1].rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(
             week,
@@ -390,7 +395,7 @@ mod tests {
                 "Haiku 5.5",
                 "Session 01234567",
                 "Unknown model",
-                "Session 3 (~$1.25 in all)",
+                "Session 3",
                 "Opus 5.6",
                 "Haiku 5.5",
             ]
