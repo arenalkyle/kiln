@@ -77,6 +77,9 @@ pub struct SessionAttention {
     /// The agent's transcript file, as the hook payloads name it.
     pub transcript: Option<String>,
     pub last_event: Option<OffsetDateTime>,
+    /// When the agent or the user last did something: every event except the reminder that the
+    /// agent has been waiting (`idle_prompt`).
+    pub last_activity: Option<OffsetDateTime>,
 }
 
 impl Default for SessionAttention {
@@ -91,6 +94,7 @@ impl Default for SessionAttention {
             answer_windows: Vec::new(),
             transcript: None,
             last_event: None,
+            last_activity: None,
         }
     }
 }
@@ -229,6 +233,9 @@ impl AttentionTracker {
             return;
         }
         self.state.last_event = Some(rec.ts);
+        if h.raw.get("notification_type").and_then(Value::as_str) != Some("idle_prompt") {
+            self.state.last_activity = Some(rec.ts);
+        }
         if let Some(t) = h.raw.get("transcript_path").and_then(Value::as_str)
             && !t.is_empty()
         {
