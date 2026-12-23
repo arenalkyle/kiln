@@ -37,15 +37,10 @@ pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
 /// The ports each of `pids` listens on.
 #[cfg(target_os = "macos")]
 pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
-    let out = std::process::Command::new("lsof")
-        .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"])
-        .stdin(std::process::Stdio::null())
-        .output();
+    let mut cmd = std::process::Command::new("lsof");
+    cmd.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"]);
     // `lsof` exits 1 when some files could not be read; what it printed still holds.
-    let mut ports = out.map_or_else(
-        |_| Ports::new(),
-        |o| lsof(&String::from_utf8_lossy(&o.stdout)),
-    );
+    let mut ports = output(cmd).map_or_else(Ports::new, |text| lsof(&text));
     ports.retain(|pid, _| pids.contains(pid));
     ports
 }
@@ -56,19 +51,44 @@ pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
     use std::os::windows::process::CommandExt;
     let mut ports = Ports::new();
     for protocol in ["TCP", "TCPv6"] {
-        let out = std::process::Command::new("netstat")
-            .args(["-ano", "-p", protocol])
-            .stdin(std::process::Stdio::null())
-            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .output();
-        if let Ok(out) = out {
-            for (pid, found) in netstat(&String::from_utf8_lossy(&out.stdout)) {
+        let mut cmd = std::process::Command::new("netstat");
+        cmd.args(["-ano", "-p", protocol])
+            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        if let Some(text) = output(cmd) {
+            for (pid, found) in netstat(&text) {
                 ports.entry(pid).or_default().extend(found);
             }
         }
     }
     ports.retain(|pid, _| pids.contains(pid));
     ports
+}
+
+/// What `cmd` prints, or `None` when it cannot run or takes too long (and is then ended).
+#[cfg(any(windows, target_os = "macos"))]
+fn output(mut cmd: std::process::Command) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    // Read beside the wait: a full pipe would block the program.
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let bytes = receive.recv_timeout(std::time::Duration::from_secs(5));
+    if bytes.is_err() {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    Some(String::from_utf8_lossy(&bytes.ok()?).into_owned())
 }
 
 /// The port after the last `:` of an address.

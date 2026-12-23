@@ -98,7 +98,7 @@ fn a_grandchild_with_a_listener_is_listed_and_stopped_with_its_parent() {
     assert_eq!(entry.members.len(), 2);
 
     stop(entry).unwrap();
-    assert!(living(&entry.members).is_empty());
+    assert!(living(&entry.members, None).is_empty());
     assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
     assert!(stop(entry).is_err());
 }
@@ -125,7 +125,7 @@ fn a_listener_that_outlives_its_shell_stays_listed_as_closed() {
     let mut other = entry.clone();
     other.members[0].1 -= 1;
     assert!(stop(&other).is_err());
-    assert_eq!(living(&entry.members).len(), 1);
+    assert_eq!(living(&entry.members, None).len(), 1);
 
     stop(entry).unwrap();
     assert!(watch.read(&[]).is_empty());
@@ -157,6 +157,7 @@ fn a_process_that_ignores_sigterm_is_ended_hard() {
         started: UNIX_EPOCH,
         ports: Vec::new(),
         members: vec![(child.0.id(), start)],
+        agent: None,
     };
     let began = Instant::now();
     stop(&entry).unwrap();

@@ -55,6 +55,8 @@ pub struct Left {
     pub ports: Vec<u16>,
     /// The tree, the topmost process first.
     members: Vec<Key>,
+    /// The [`stem`] of the agent's program, which [`stop`] never ends.
+    agent: Option<String>,
 }
 
 /// How a process stands to the agent.
@@ -276,6 +278,7 @@ impl ProcessWatch {
                 started,
                 ports: ports.into_iter().collect(),
                 members,
+                agent: self.agent.clone(),
             });
         }
         left.sort_by_key(|l| (l.terminal, l.started, l.pid));
@@ -284,8 +287,8 @@ impl ProcessWatch {
 }
 
 /// The processes of `wanted` still running, with everything now under them. A reused ID is
-/// not among them, and neither is Kiln, Claude Code or what would take one of them along.
-fn living(wanted: &[Key]) -> Vec<Key> {
+/// not among them, and neither is Kiln, the agent or what would take one of them along.
+fn living(wanted: &[Key], agent: Option<&str>) -> Vec<Key> {
     let roots: Vec<u32> = wanted.iter().map(|(pid, _)| *pid).collect();
     let table = ProcessTable::read(&roots);
     let mut out: Vec<Key> = Vec::new();
@@ -294,7 +297,7 @@ fn living(wanted: &[Key]) -> Vec<Key> {
         if tree.first().is_none_or(|p| p.start != start) {
             continue;
         }
-        for (p, role) in tree.iter().zip(roles(tree, Role::Left, None)) {
+        for (p, role) in tree.iter().zip(roles(tree, Role::Left, agent)) {
             let key = (p.pid, p.start);
             if role == Role::Left && p.pid != std::process::id() && !out.contains(&key) {
                 out.push(key);
@@ -326,12 +329,12 @@ fn ask_to_end(keys: &[Key]) {
 }
 
 /// `taskkill` without `/F`: windows are asked to close. Console programs cannot be asked and
-/// are ended hard after the grace time.
+/// are ended hard after the grace time. No `/T`: it follows parent IDs itself, and a reused one
+/// leads it to strangers. `keys` already names every process of the tree.
 #[cfg(windows)]
 fn ask_to_end(keys: &[Key]) {
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new("taskkill");
-    cmd.arg("/T");
     for (pid, _) in keys {
         cmd.args(["/PID", &pid.to_string()]);
     }
@@ -341,10 +344,10 @@ fn ask_to_end(keys: &[Key]) {
 }
 
 /// Waits up to `limit` for `keys` to end; returns what is left.
-fn wait_for_end(keys: &[Key], limit: Duration) -> Vec<Key> {
+fn wait_for_end(keys: &[Key], agent: Option<&str>, limit: Duration) -> Vec<Key> {
     let until = Instant::now() + limit;
     loop {
-        let rest = living(keys);
+        let rest = living(keys, agent);
         if rest.is_empty() || Instant::now() >= until {
             return rest;
         }
@@ -357,7 +360,8 @@ fn wait_for_end(keys: &[Key], limit: Duration) -> Vec<Key> {
 /// no longer match, nothing is stopped.
 pub fn stop(entry: &Left) -> Result<()> {
     let fail = |why: &str| Error::Terminal(format!("cannot stop process {}: {why}", entry.pid));
-    let targets = living(&entry.members);
+    let agent = entry.agent.as_deref();
+    let targets = living(&entry.members, agent);
     if entry
         .members
         .first()
@@ -366,12 +370,12 @@ pub fn stop(entry: &Left) -> Result<()> {
         return Err(fail("it has already ended"));
     }
     ask_to_end(&targets);
-    let rest = wait_for_end(&targets, GRACE);
+    let rest = wait_for_end(&targets, agent, GRACE);
     if rest.is_empty() {
         return Ok(());
     }
     signal(&rest, None);
-    if wait_for_end(&rest, GRACE).is_empty() {
+    if wait_for_end(&rest, agent, GRACE).is_empty() {
         Ok(())
     } else {
         Err(fail("it did not end"))
