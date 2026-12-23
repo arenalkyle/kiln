@@ -14,8 +14,8 @@ use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
 /// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs,
-/// 5 renamed `diff_panel` to `diff_sidebar` and added the window).
-pub const UI_STATE_VERSION: u64 = 5;
+/// 5 renamed `diff_panel` to `diff_sidebar` and added the window, 6 the diff tabs' columns).
+pub const UI_STATE_VERSION: u64 = 6;
 /// Oldest `ui.json` version this build still reads.
 pub const MIN_UI_STATE_VERSION: u64 = 1;
 pub const DIFF_SIDEBAR_DEFAULT_WIDTH: f32 = 360.0;
@@ -299,6 +299,17 @@ pub fn save_open_tabs<'a>(dirs: &Dirs, tabs: impl IntoIterator<Item = &'a TabSpe
     write_key(dirs, "tabs", value)
 }
 
+/// Whether diff tabs show two columns. One unless the user chose otherwise.
+pub fn load_split_diff(dirs: &Dirs) -> bool {
+    read_doc(dirs)
+        .and_then(|v| v.get("split_diff").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+pub fn save_split_diff(dirs: &Dirs, split: bool) -> Result<()> {
+    write_key(dirs, "split_diff", json!(split))
+}
+
 impl SidebarState {
     /// Reads the saved state. A missing, unreadable or unknown-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
@@ -458,6 +469,21 @@ mod tests {
     }
 
     #[test]
+    fn the_diff_columns_are_remembered_and_an_older_file_has_one() {
+        let (_t, d) = dirs();
+        fs::create_dir_all(d.data_dir()).unwrap();
+        fs::write(
+            d.ui_state_file(),
+            r#"{"version":5,"sidebar":{"width":250}}"#,
+        )
+        .unwrap();
+        assert!(!load_split_diff(&d));
+        save_split_diff(&d, true).unwrap();
+        assert!(load_split_diff(&d));
+        assert_eq!(SidebarState::load(&d).width, 250.0);
+    }
+
+    #[test]
     fn version_4_diff_panel_becomes_the_diff_sidebar() {
         let (_t, d) = dirs();
         fs::create_dir_all(d.data_dir()).unwrap();
@@ -472,7 +498,7 @@ mod tests {
         SidebarState::default().save(&d).unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
-        assert_eq!(v["version"], 5);
+        assert_eq!(v["version"], UI_STATE_VERSION);
         assert!(v.get("diff_panel").is_none());
         assert_eq!(v["diff_sidebar"]["width"], 480.0);
         assert_eq!(DiffSidebarState::load(&d), s);

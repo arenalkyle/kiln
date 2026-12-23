@@ -130,7 +130,7 @@ A small storefront. Run it with `cargo run`.
 ";
 
 /// A repository on a branch with two commits and three uncommitted files.
-fn sample_repo(dir: &Path) {
+pub(super) fn sample_repo(dir: &Path) {
     write(&dir.join("src/main.rs"), MAIN_RS);
     write(&dir.join("README.md"), README);
     git(dir, &["init", "-q", "-b", "main"]);
@@ -162,7 +162,7 @@ fn sample_repo(dir: &Path) {
 }
 
 impl Harness {
-    fn area(&mut self) -> gpui::Entity<TerminalArea> {
+    pub(super) fn area(&mut self) -> gpui::Entity<TerminalArea> {
         self.view
             .read_with(&self.cx, |v, _| v.terminals().cloned())
             .expect("terminal area")

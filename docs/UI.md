@@ -34,6 +34,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 - A Claude Session that waits on the user (permission, a question, an open Decision card not put aside; not a finished turn) has a steady blue hand on its Session bar entry, with "needs permission", "has a question" or "has a decision for you" in the tooltip and accessible name. Its pane has a blue border and a tag with the same words at the top right, which takes no input, is not dimmed and does not resize the terminal. Both go once answered. With the idle alert up too, both show.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
 
+## Diff tabs
+
+**One column** and **Two columns** in the header, 28 px, one choice for all diff tabs; the diff sidebar stays in one column. Two columns are one list, so the sides cannot drift apart: removed lines left, added right, paired by position, a side without a line hatched; headers and gaps go across. Both sides scroll sideways together. Under 700 px the tab shows one column and the header says so.
+
 ## Title bar
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together; after a rule at the far end, the mute bell and Settings (both icon only, tooltip). The bell is one click, no menu; its icon crossfades to a struck-through bell while muted. Below 820 px of window width every button is icon only, with a tooltip.
