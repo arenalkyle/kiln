@@ -923,6 +923,13 @@ impl CardsPanel {
         self.show(PanelTarget::Sessions, Some(origin), cx);
     }
 
+    /// The Sessions view on the card of `session`, with the keyboard on it.
+    pub fn show_asked(&mut self, session: String, cx: &mut Context<Self>) {
+        self.pressed_at = None;
+        self.live.update(cx, |l, lcx| l.ask(session, lcx));
+        self.show(PanelTarget::Sessions, None, cx);
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
     }

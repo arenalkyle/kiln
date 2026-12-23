@@ -247,13 +247,11 @@ impl Ticker {
     }
 
     /// The usage table of this window.
-    #[cfg(test)]
     pub fn usage_panel(&self) -> &Entity<UsagePanel> {
         &self.usage
     }
 
     /// The check log of this window.
-    #[cfg(test)]
     pub fn checks_panel(&self) -> &Entity<ChecksPanel> {
         &self.checks
     }

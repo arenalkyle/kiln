@@ -12,7 +12,7 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 ## Title bar
 
-**Catch up**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+**Search**, **Catch up**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
 
 The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 
@@ -85,6 +85,10 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 ## Session cards
 
 A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. An open card shows at the right of its header how long the Session has been working, waiting or done, and how full its context is, with a meter; a closed card shows the time. Hovering a Claude entry of the Session bar shows both too. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
+
+## Search past Sessions
+
+**Search** in the title bar, or `Ctrl+Shift+S` (`Cmd+Shift+S`), opens a box over the terminals. Type words from a prompt, a reply, a command or a file name; results come as you type, one per Session, with its Ticket, date and the matching words in bold. Up and Down choose, Esc closes. Enter goes to the terminal of a running Session, and opens the Session card of an ended one, however old, with its changed files and their diffs (Tab, then Enter). "Still reading older Sessions" shows while the index catches up. For filters use `kiln search`.
 
 ## Activity log
 
@@ -178,6 +182,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 | Ticket sidebar (Tickets on) | `Ctrl+Shift+B` | `Cmd+B` |
 | New Ticket / filter | `Ctrl+Shift+N` / `F` | `Cmd+N` / `Cmd+Shift+F` |
 | Diff sidebar | `Ctrl+Shift+G` | `Cmd+Shift+G` |
+| Search past Sessions | `Ctrl+Shift+S` | `Cmd+Shift+S` |
 | Quick-open a file | `Ctrl+P` / `Ctrl+Shift+P` | `Cmd+P` |
 | Open the path under the pointer | `Ctrl`+click | `Cmd`+click |
 

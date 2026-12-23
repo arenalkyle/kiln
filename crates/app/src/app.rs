@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
+    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::ui_state::{
@@ -654,6 +655,20 @@ impl Render for AppView {
                         // Keeps clicks here from moving the window.
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            button("toggle-search", "icons/search.svg", "Search")
+                                .active(
+                                    self.main_terminals
+                                        .as_ref()
+                                        .is_some_and(|t| t.read(cx).search().is_some()),
+                                )
+                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
+                                    if let Some(t) = &this.main_terminals {
+                                        let at = ev.position();
+                                        t.update(cx, |t, cx| t.press_search(at, window, cx));
+                                    }
+                                })),
+                        )
                         .child(
                             button("toggle-brief", "icons/history.svg", "Catch up")
                                 .active(self.main_terminals.as_ref().is_some_and(|t| {

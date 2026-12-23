@@ -200,6 +200,10 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
         });
         h.settle();
         tabs += 1;
+        // What another stop opened is closed again, so the walk goes on past it.
+        if !is_open(&h) {
+            h.press("escape");
+        }
     }
     h.press("escape");
     assert!(!is_open(&h));
