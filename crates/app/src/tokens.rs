@@ -73,9 +73,6 @@ pub fn split_line(dark: bool) -> Hsla {
     gpui::rgb(if dark { 0x004a_433d } else { 0x003a_332d }).into()
 }
 
-/// Height of a pane's tab bar.
-pub const TAB_BAR: Pixels = px(32.0);
-
 /// Least size of a clickable area (Fitts's law); may be larger than the visible control.
 pub const HIT_TARGET: Pixels = px(28.0);
 

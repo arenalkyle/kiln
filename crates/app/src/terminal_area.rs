@@ -61,7 +61,6 @@ use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
-use crate::tokens::TAB_BAR;
 use crate::writes::{QUIT_LIMIT, Writes};
 
 /// Where a dragged tab would land: a zone of one pane of one window.
@@ -1253,6 +1252,7 @@ impl TerminalArea {
 
     /// Opens the stub of an External ticket in the default editor, creating it first when it
     /// is missing.
+    #[allow(dead_code)] // For the status bar's Ticket button.
     pub fn open_external_stub(&mut self, id: &str, url: &str) -> Result<(), String> {
         let (ws, _) = self.context.as_ref().ok_or("no Workspace is open")?;
         ensure_external_stub(ws, id, url).map_err(|e| e.to_string())?;
@@ -1611,6 +1611,11 @@ impl TerminalArea {
         }
     }
 
+    /// What Kiln named a Session it started (its Ticket), over the terminal's own title.
+    pub fn session_label(&self, id: TerminalId) -> Option<&str> {
+        self.session_labels.get(&id).map(String::as_str)
+    }
+
     pub fn tab_label(&self, tab: &Tab) -> String {
         let handle = self.service.get(tab.terminal);
         let title = match self.session_labels.get(&tab.terminal) {
@@ -1864,7 +1869,7 @@ impl TerminalArea {
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
             let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
-            // An empty pane has no tab bar and nothing to split off.
+            // An empty pane has nothing to split off.
             let zone = if p.tabs.is_empty() {
                 DropZone::Center
             } else {
@@ -1873,7 +1878,8 @@ impl TerminalArea {
                     (at.y - b.origin.y).as_f32(),
                     b.size.width.as_f32(),
                     b.size.height.as_f32(),
-                    TAB_BAR.as_f32(),
+                    // No tab bar: every edge of a pane splits it.
+                    0.0,
                 )
             };
             Some((window, p.id, zone))
