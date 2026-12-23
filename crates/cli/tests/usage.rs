@@ -98,6 +98,76 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
 }
 
 #[test]
+fn a_cleared_conversation_shows_no_clock_or_context_until_a_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    let now = OffsetDateTime::now_utc();
+
+    let id = "0000aaaaaaaa00000001";
+    let log = dirs.events_dir().join(format!("{id}.jsonl"));
+    let started = KilnEvent::SessionStarted {
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(&ws),
+        cwd: "/w".into(),
+        agent: "claude".into(),
+        branch: None,
+        pid: None,
+        resumed_from: None,
+    };
+    append_line(&log, &kiln_line(id, now - Duration::minutes(20), &started)).unwrap();
+    let hook = |minutes: i64, payload: &str| {
+        let ts = format_ts(now - Duration::minutes(minutes));
+        let line = format!(r#"{{"v":1,"ts":"{ts}","session":"{id}","payload":{payload}}}"#);
+        append_line(&log, &format!("{line}\n")).unwrap();
+    };
+    std::fs::create_dir_all(dirs.statusline_dir()).unwrap();
+    let snapshot = format!(
+        r#"{{"v":1,"ts":"{}","session":"{id}","payload":{{"context_window":{{"used_percentage":60}}}}}}"#,
+        format_ts(now)
+    );
+    std::fs::write(dirs.statusline_dir().join(format!("{id}.json")), snapshot).unwrap();
+    let show = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["session", "card", id, "--json", "--workspace"])
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    hook(
+        15,
+        r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
+    );
+    hook(14, r#"{"hook_event_name":"Stop"}"#);
+    let v = show();
+    assert_eq!(v["context_percentage"], 60, "{v}");
+    assert!(!v["clock"].is_null(), "{v}");
+
+    hook(10, r#"{"hook_event_name":"SessionStart","source":"clear"}"#);
+    let v = show();
+    assert!(v["context_percentage"].is_null(), "{v}");
+    assert!(v["clock"].is_null(), "{v}");
+
+    hook(
+        5,
+        r#"{"hook_event_name":"UserPromptSubmit","prompt":"again"}"#,
+    );
+    let v = show();
+    assert_eq!(v["context_percentage"], 60, "{v}");
+    assert!(!v["clock"].is_null(), "{v}");
+}
+
+#[test]
 fn usage_of_a_ticket_and_of_a_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

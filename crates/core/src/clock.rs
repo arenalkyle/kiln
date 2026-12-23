@@ -33,11 +33,12 @@ pub struct Clock {
     pub since: OffsetDateTime,
 }
 
-/// The clock of a Session, or `None` when it has no prompt yet or its phase has no start time.
+/// The clock of a Session, or `None` when its conversation has no prompt yet (also after
+/// `/clear`) or its phase has no start time.
 ///
 /// Working counts from the last prompt, or from the end of the last wait when that is later.
 pub fn of(state: &SessionAttention) -> Option<Clock> {
-    let prompt = state.last_prompt?;
+    let prompt = state.last_prompt.filter(|_| !state.cleared)?;
     // Claude Code's reminder that it waits for input follows a finished turn: that is done.
     let waiting = state
         .waiting
@@ -111,6 +112,17 @@ mod tests {
             idle: false,
             ..SessionAttention::default()
         }
+    }
+
+    #[test]
+    fn a_cleared_conversation_has_no_clock() {
+        let s = SessionAttention {
+            cleared: true,
+            idle: true,
+            idle_since: Some(at(5)),
+            ..prompted()
+        };
+        assert_eq!(of(&s), None);
     }
 
     #[test]

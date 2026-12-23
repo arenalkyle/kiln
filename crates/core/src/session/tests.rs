@@ -169,6 +169,24 @@ fn lifecycle_starting_running_ended() {
 }
 
 #[test]
+fn the_agent_session_is_the_current_conversation() {
+    let d = Detector::new(&prefixes());
+    let mut s = started(Binding::Scratch, None);
+    for (secs, payload) in [
+        r#"{"hook_event_name":"SessionStart","session_id":"one"}"#,
+        r#"{"hook_event_name":"SessionEnd","session_id":"one","reason":"clear"}"#,
+        r#"{"hook_event_name":"SessionStart","session_id":"two","source":"clear"}"#,
+        r#"{"hook_event_name":"Stop"}"#,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        s.apply(&hook_rec(payload, secs as i64 + 1), &d);
+    }
+    assert_eq!(s.agent_session.as_deref(), Some("two"));
+}
+
+#[test]
 fn clear_and_resume_do_not_end_the_session() {
     let d = Detector::default();
     let mut s = started(Binding::Scratch, None);

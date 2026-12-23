@@ -182,7 +182,7 @@ pub struct SessionRecord {
     pub ended_at: Option<OffsetDateTime>,
     pub end_reason: Option<String>,
     pub exit_code: Option<u32>,
-    /// The agent's own session ID (`session_id` in hook payloads).
+    /// The agent's current session ID (`session_id` in main-agent hook payloads).
     pub agent_session: Option<String>,
     /// Hook events, sub-agent ones included.
     pub events: u64,
@@ -345,16 +345,13 @@ impl SessionRecord {
                 }
                 self.events += 1;
                 self.last_event_at = Some(rec.ts);
-                if self.agent_session.is_none() {
-                    self.agent_session = hook
-                        .raw
-                        .get("session_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                }
                 if hook.subagent {
                     self.subagent_events += 1;
                     return;
+                }
+                // The current conversation: `/clear` and `/resume` change it.
+                if let Some(id) = hook.raw.get("session_id").and_then(Value::as_str) {
+                    self.agent_session = Some(id.to_owned());
                 }
                 match &hook.kind {
                     HookKind::UserPrompt { text } => {

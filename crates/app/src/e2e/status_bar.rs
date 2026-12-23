@@ -14,6 +14,7 @@ use super::scroll::{down, up};
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
+use crate::live_card::vitals_of;
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
 use crate::ticker::Ticker;
@@ -203,6 +204,34 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     h.press("escape");
     assert!(!is_open(&h));
 
+    h.finish();
+}
+
+#[test]
+fn a_cleared_conversation_shows_no_context_in_the_bar_or_on_the_card() {
+    let (mut h, ticker) = claude_with_usage("status-bar-clear", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let session = area.read_with(&h.cx, |a, _| a.sessions()[0].id.clone());
+    let at = OffsetDateTime::now_utc();
+    let ts = at
+        .format(&kiln_core::time::format_description::well_known::Rfc3339)
+        .expect("a time");
+    let line = format!(
+        r#"{{"v":1,"ts":"{ts}","session":"{session}","payload":{{"hook_event_name":"SessionStart","source":"clear"}}}}"#
+    );
+    let log = h.dirs.events_dir().join(format!("{session}.jsonl"));
+    kiln_core::events::append_line(&log, &format!("{line}\n")).expect("event log");
+    h.wait_for("the hook event", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.attention().get(&session).is_some_and(|a| a.cleared)
+        })
+    });
+    let shown: Vec<String> = ticker.read_with(&h.cx, |t, cx| {
+        t.segments(cx).iter().map(|s| s.text()).collect()
+    });
+    assert!(!shown.iter().any(|t| t.starts_with("context")), "{shown:?}");
+    let vitals = area.read_with(&h.cx, |a, _| vitals_of(a, &a.sessions()[0]));
+    assert_eq!(vitals, (None, None));
     h.finish();
 }
 

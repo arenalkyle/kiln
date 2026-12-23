@@ -300,12 +300,22 @@ impl Ticker {
     pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
         let focused = self.focused(cx);
         let report = self.area.read(cx).usage();
-        let status = focused
+        let session = focused
             .as_ref()
             .filter(|f| f.claude)
             .and_then(|f| f.session.as_ref())
-            .and_then(|(session, ..)| report.statuses.get(session));
-        status_bar_model::segments(report, status, OffsetDateTime::now_utc())
+            .map(|(session, ..)| session);
+        let mut status = session.and_then(|s| report.statuses.get(s)).cloned();
+        // A cleared conversation's last reading is the old one's.
+        let attention = self.area.read(cx).attention();
+        if session
+            .and_then(|s| attention.get(s))
+            .is_some_and(|a| a.cleared)
+            && let Some(status) = &mut status
+        {
+            status.context_percentage = None;
+        }
+        status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc())
     }
 
     /// The check button's parts now, for the focused Claude Session of this window.

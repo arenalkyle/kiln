@@ -588,15 +588,15 @@ fn clock_and_context(
 ) -> (Option<Clock>, Option<u32>) {
     let mut attention = AttentionCache::default();
     attention.refresh(dirs, std::slice::from_ref(record), now);
-    let clock = attention
-        .get(&record.id)
-        .and_then(|a| clock::of_record(record, a));
+    let attention = attention.get(&record.id);
+    let clock = attention.and_then(|a| clock::of_record(record, a));
     let mut usage = UsageStore::load(&dirs.usage_file());
     usage.refresh_reported(&dirs.statusline_dir(), now);
     let context = usage
         .report(now)
         .statuses
         .get(&record.id)
+        .filter(|_| !attention.is_some_and(|a| a.cleared))
         .and_then(|s| s.context_percentage);
     (clock, context)
 }

@@ -129,14 +129,14 @@ pub fn one_line(card: &LiveCard) -> Option<String> {
 
 /// How long `record` has been in its phase and how full its context is, as of the last poll.
 pub fn vitals_of(area: &TerminalArea, record: &SessionRecord) -> (Option<Clock>, Option<u32>) {
-    let clock = area
-        .attention()
-        .get(&record.id)
-        .and_then(|a| clock::of_record(record, a));
+    let attention = area.attention().get(&record.id);
+    let clock = attention.and_then(|a| clock::of_record(record, a));
+    // A cleared conversation's last reading is the old one's.
     let context = area
         .usage()
         .statuses
         .get(&record.id)
+        .filter(|_| !attention.is_some_and(|a| a.cleared))
         .and_then(|s| s.context_percentage);
     (clock, context)
 }

@@ -173,7 +173,7 @@ Times are RFC 3339 UTC strings. Fields are never omitted; unset values are `null
   "branch": "ux-12-fix | null", "terminal": 3,
   "started_at": "2026-12-21T10:00:00Z", "last_event_at": "... | null",
   "ended_at": "... | null", "end_reason": "other | terminal exited | stale | start failed: ... | null",
-  "exit_code": 0, "agent_session": "id the agent gave itself | null",
+  "exit_code": 0, "agent_session": "id of the agent's current conversation | null",
   "events": 6, "subagent_events": 0, "prompts": 1, "tools": 1, "skipped_lines": 0,
   "summary": {
     "by_type": {"user_prompt": 1, "pre_tool": 1},

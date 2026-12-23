@@ -409,8 +409,8 @@ What the live card of a Session says. Derived from the event log (the same read 
 - `changed`: files with added and removed lines from the Session's git snapshots, and the other live Sessions that edited them. Read only for a card on screen: at most every 5 s while running, once after the end.
 - `checks` (the latest of each kind) and `warnings`, as above.
 - `state`: `starting`, `working`, `waiting` (a permission is shown), `idle` (the turn is over) or `ended`; start, end, Ticket, and `resumed_from`.
-- `clock`: `phase` (`working` since the last prompt or the end of the last wait when later, `waiting` since the permission or question, `done` since the turn ended: `Stop`, an interrupt, or the `idle_prompt` reminder; an ended Session is always `done`) and `since`, from the event log. Left out without a prompt of the user's. The text, such as "working 12 min" or "done 2 h ago", is what `kiln session card` prints; it is never stored.
-- `context_percentage`: how full the context window is, as the statusline input of Claude Code reports it (`context_window.used_percentage`). Left out when not reported; never estimated from tokens.
+- `clock`: `phase` (`working` since the last prompt or the end of the last wait when later, `waiting` since the permission or question, `done` since the turn ended: `Stop`, an interrupt, or the `idle_prompt` reminder; an ended Session is always `done`) and `since`, from the event log. Left out without a prompt of the user's, and after `/clear` until the next one. The text, such as "working 12 min" or "done 2 h ago", is what `kiln session card` prints; it is never stored.
+- `context_percentage`: how full the context window is, as the statusline input of Claude Code reports it (`context_window.used_percentage`). Left out when not reported, and after `/clear` until the next prompt; never estimated from tokens.
 - Without a prompt of the user's there is no `why`. A main-agent call that was interrupted ends the turn. `/clear` and `/resume` drop `asked`, `why`, `plan` and `finished`.
 
 ## Script candidates
