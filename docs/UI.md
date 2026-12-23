@@ -31,6 +31,14 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 - A Claude Session left without a message (the idle alert) has a red ring and left edge on its Session bar entry, blinking about once a second; with reduced motion it is steady.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
 
+## Title bar
+
+One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
+
+## Todo panel
+
+Docked right of the terminals, 320 px, revealed with a mask. Edits show at once and are written through the write queue; a row pulses once its write lands. Dragging highlights where the item goes. Delete and Clear done are undone from a bar at the bottom instead of asking first.
+
 ## Status
 
 Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.

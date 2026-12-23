@@ -10,6 +10,20 @@ Tickets are **off** by default. Switch on **Show Tickets** in Settings to get th
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
+## Title bar
+
+**Catch up**, **Diff**, **Tickets** (when on), **Todo** and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+
+## Todo
+
+**Todo** opens your own quick list; the button shows how many items are open. It is kept in `todo.md` in the Workspace (`docs/FORMATS.md`), so you can edit it anywhere, and it is separate from Tickets.
+
+- Type in the line at the top and press Enter; it stays ready for the next one. End with `!high` or `!low` to set the priority.
+- The order is the priority, in three groups: High, Normal, Low. Drag an item onto another to take its place (and its priority), onto a group's name for the top of that group, or onto the gap below a group for its end.
+- From the list (click an item, or press Esc in the input): Up and Down select, Alt+Up and Alt+Down move, Space ticks, Enter or a double click edits, Delete removes, Ctrl+Z (macOS Cmd+Z) undoes a removal, Esc closes.
+- Ticked items collect under **Done**, with **Clear done**. Deleting and clearing offer **Undo**.
+- On an item: **Send to Claude** types it into the focused Claude terminal without sending it (not at a permission prompt or question); **Make Ticket** (Tickets on) creates a Ticket from it and leaves the item.
+
 ## Sessions and terminals
 
 - The bar at the far left has two icon buttons side by side: **Claude** (spark) and **Shell** (prompt). Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.

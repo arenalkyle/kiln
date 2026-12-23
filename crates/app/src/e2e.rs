@@ -36,6 +36,7 @@ mod scroll;
 mod sessions;
 mod shots;
 mod status_bar;
+mod todo;
 
 /// Real time a condition may take (watcher threads and shells are real).
 const TIMEOUT: Duration = Duration::from_secs(30);

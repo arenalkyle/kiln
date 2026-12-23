@@ -39,7 +39,9 @@ mod terminal_window;
 mod ticker;
 mod ticker_model;
 mod tickets_model;
+mod todo_panel;
 mod tokens;
+mod toolbar;
 mod ui;
 mod webview;
 mod window_state;
@@ -65,6 +67,7 @@ fn init_app(cx: &mut App) {
     terminal_area::bind_keys(cx);
     sidebar::bind_keys(cx);
     cards_panel::bind_keys(cx);
+    todo_panel::bind_keys(cx);
     quick_open::bind_keys(cx);
 }
 

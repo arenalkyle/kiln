@@ -1,0 +1,136 @@
+//! The title bar's buttons: an icon and a label on a bordered surface, lit in the accent colour
+//! while what it opens is showing. In a narrow window the label goes and the icon stays.
+
+use gpui::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, prelude::*, px};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_component::{ActiveTheme, Icon, Sizable};
+
+use crate::tokens::{HIT_TARGET, radius, space, text};
+
+/// Below this window width the labels go.
+pub const COMPACT_BELOW: f32 = 820.0;
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+pub struct ToolbarButton {
+    id: &'static str,
+    icon: &'static str,
+    label: SharedString,
+    active: bool,
+    compact: bool,
+    count: usize,
+    on_click: Option<OnClick>,
+}
+
+impl ToolbarButton {
+    pub fn new(id: &'static str, icon: &'static str, label: impl Into<SharedString>) -> Self {
+        Self {
+            id,
+            icon,
+            label: label.into(),
+            active: false,
+            compact: false,
+            count: 0,
+            on_click: None,
+        }
+    }
+
+    /// What the button opens is showing.
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    /// The icon alone, with the label as a tooltip.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    /// A number after the label; 0 shows none.
+    pub fn count(mut self, count: usize) -> Self {
+        self.count = count;
+        self
+    }
+
+    pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(f));
+        self
+    }
+}
+
+impl RenderOnce for ToolbarButton {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (surface, border, hover, pressed, ink) = if self.active {
+            (
+                theme.primary.opacity(0.18),
+                theme.primary,
+                theme.primary.opacity(0.28),
+                theme.primary.opacity(0.38),
+                theme.primary,
+            )
+        } else {
+            (
+                theme.secondary,
+                theme.input,
+                theme.secondary_hover,
+                theme.secondary_active,
+                theme.muted_foreground,
+            )
+        };
+        // The variant's own colour is its border under the pointer.
+        let variant = ButtonCustomVariant::new(cx)
+            .color(border)
+            .foreground(theme.foreground)
+            .hover(hover)
+            .active(pressed);
+        let mut button = Button::new(self.id)
+            .custom(variant)
+            .small()
+            .h(HIT_TARGET)
+            .min_w(HIT_TARGET)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(border)
+            .bg(surface)
+            .accessibility_label(self.label.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(Icon::empty().path(self.icon).text_color(ink).size(px(14.0)))
+                    .when(!self.compact, |d| d.child(self.label.clone()))
+                    .when(self.count > 0, |d| {
+                        d.child(
+                            div()
+                                .px(space::XS)
+                                .rounded(radius::SM)
+                                .bg(cx.theme().primary)
+                                .text_color(cx.theme().primary_foreground)
+                                .text_size(text::CAPTION)
+                                .child(self.count.to_string()),
+                        )
+                    }),
+            );
+        if self.compact {
+            button = button.tooltip(self.label);
+        }
+        if let Some(f) = self.on_click {
+            button = button.on_click(f);
+        }
+        button
+    }
+}
+
+/// The thin rule between groups of buttons.
+pub fn separator(cx: &App) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(px(1.0))
+        .h(space::LG)
+        .mx(space::XS)
+        .bg(cx.theme().border)
+}
