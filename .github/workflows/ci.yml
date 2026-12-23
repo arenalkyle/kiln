@@ -23,6 +23,8 @@ env:
 jobs:
   lint:
     name: lint (${{ matrix.os }})
+    # A pull request from a ci/ branch of this repository already ran on the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -104,6 +106,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
+    # A pull request from a ci/ branch of this repository already ran on the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -217,6 +221,8 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
+    # A pull request from a ci/ branch of this repository already ran on the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -314,6 +320,8 @@ jobs:
   # owner's machine compiles; a hosted runner, which has a desktop, only runs the binaries.
   smoke-windows-build:
     name: smoke build (windows)
+    # A pull request from a ci/ branch of this repository already ran on the push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-

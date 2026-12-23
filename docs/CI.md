@@ -12,6 +12,8 @@
 
 Windows smoke cannot run on a self-hosted runner: a Windows service has no desktop, so GPUI starts headless and opens no window.
 
+One run per push: a pull request from a `ci/` branch of this repository skips its jobs, because the push already ran them on the branch itself (not on its merge with the base). Forks and other branches run on `pull_request`.
+
 ## Keeping other people off the machines
 
 The repository is public, and a pull request can rewrite the workflows, so `runs-on` is only routing. What protects the machines:
