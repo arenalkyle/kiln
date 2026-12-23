@@ -100,6 +100,11 @@ fn browser_args(profile: &Path, headed: bool, no_sandbox: bool) -> Vec<String> {
     args
 }
 
+/// Chrome's `Local State` for a new profile, saying the blank-password check is already done.
+/// Without it Chrome on Windows tries an empty-password logon on each new profile, and enough
+/// of those lock the user's account.
+const LOCAL_STATE: &str = r#"{"password_manager":{"os_password_blank":false,"os_password_last_changed":"9223372036854775807"}}"#;
+
 /// The port and the browser WebSocket path from the `DevToolsActivePort` file.
 fn parse_active_port(text: &str) -> Option<(u16, String)> {
     let mut lines = text.lines();
@@ -228,6 +233,10 @@ impl Browser {
         let fail = |what: String| Error::Session(format!("browser: {what}"));
         let profile = dir.join("profile");
         std::fs::create_dir_all(&profile).map_err(|e| Error::io("create", &profile, e))?;
+        if cfg!(windows) {
+            let state = profile.join("Local State");
+            std::fs::write(&state, LOCAL_STATE).map_err(|e| Error::io("write", &state, e))?;
+        }
         let no_sandbox = std::env::var_os(ENV_NO_SANDBOX).is_some_and(|v| !v.is_empty());
         let mut browser = command(exe)
             .args(browser_args(&profile, headed, no_sandbox))
@@ -423,6 +432,14 @@ mod tests {
                 .iter()
                 .any(|a| a == "--remote-debugging-address=127.0.0.1")
         );
+    }
+
+    #[test]
+    fn a_new_profile_says_the_password_check_is_done() {
+        let state: serde_json::Value = serde_json::from_str(LOCAL_STATE).unwrap();
+        let prefs = &state["password_manager"];
+        assert_eq!(prefs["os_password_blank"], false);
+        assert_eq!(prefs["os_password_last_changed"], i64::MAX.to_string());
     }
 
     #[test]
