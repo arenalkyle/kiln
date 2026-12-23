@@ -102,13 +102,15 @@ jobs:
           test -n "$version"
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      # Inno Setup 6.7.4, checked by hash.
+      # Inno Setup 6.7.4, checked by hash. Windows PowerShell: the self-hosted runners have no pwsh.
       - name: installer (windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
         run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
           $setup = "$env:RUNNER_TEMP\innosetup.exe"
-          Invoke-WebRequest https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $setup
+          Invoke-WebRequest -UseBasicParsing https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $setup
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "bad hash $hash" }
           $dir = "$env:RUNNER_TEMP\inno"
@@ -128,7 +130,7 @@ jobs:
       # Installed into the job's temp folder and removed again: a self-hosted runner is not thrown away.
       - name: check the installed files (windows)
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
         env:
           KILN_CONFIG_DIR: ${{ runner.temp }}/kiln-config
           KILN_DATA_DIR: ${{ runner.temp }}/kiln-data
