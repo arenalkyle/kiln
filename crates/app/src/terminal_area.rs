@@ -438,7 +438,7 @@ pub struct TerminalArea {
     pub(crate) notifications: Notifications,
     pub(crate) idle: IdleAlerts,
     /// Where a clicked notification reports its terminal.
-    clicked: flume::Sender<TerminalId>,
+    clicked: flume::Sender<Option<TerminalId>>,
     /// OS windows of detached windows (the main one is owned by the app root).
     handles: HashMap<WindowId, AnyWindowHandle>,
     /// Detached windows whose OS window is being opened.
@@ -887,6 +887,7 @@ impl TerminalArea {
         self.decision_signals(&cards, cx);
         self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
+        self.check_limit(cx);
         changed |= result.titles != self.titles;
         self.titles = result.titles;
         for (terminal, label) in result.labels {
@@ -1295,8 +1296,13 @@ impl TerminalArea {
         }
     }
 
-    /// A clicked notification: its terminal, in front. Nothing when it was closed meanwhile.
-    fn open_clicked(&mut self, id: TerminalId, cx: &mut Context<Self>) {
+    /// A clicked notification: its terminal, in front, or the main window for one without a
+    /// terminal. Nothing when the terminal was closed meanwhile.
+    fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
+        let Some(id) = id else {
+            self.raise_window(Some(MAIN_WINDOW), cx);
+            return;
+        };
         if let Some(window) = self.windows.window_of(id) {
             self.show_numbered(window, id, cx);
         }
@@ -1306,13 +1312,17 @@ impl TerminalArea {
         &self.attention
     }
 
-    pub(crate) fn clicked(&self) -> &flume::Sender<TerminalId> {
+    pub(crate) fn clicked(&self) -> &flume::Sender<Option<TerminalId>> {
         &self.clicked
     }
 
     /// Brings the window holding `id` to the front.
     fn raise_window_of(&self, id: TerminalId, cx: &mut Context<Self>) {
-        let shown_in = self.windows.window_of(id);
+        self.raise_window(self.windows.window_of(id), cx);
+    }
+
+    /// Brings the window `shown_in` to the front.
+    fn raise_window(&self, shown_in: Option<WindowId>, cx: &mut Context<Self>) {
         let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
         let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
         cx.defer(move |cx| {

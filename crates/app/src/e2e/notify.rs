@@ -8,6 +8,8 @@ use kiln_core::Settings;
 use kiln_core::cards::{Card, CardKind, CardStore};
 use kiln_core::events::append_line;
 use kiln_core::terminal::{TerminalHandle, TerminalId};
+use kiln_core::time::OffsetDateTime;
+use kiln_core::time::format_description::well_known::Rfc3339;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use super::Harness;
@@ -20,11 +22,11 @@ use crate::terminal_area::{DragSource, TerminalArea};
 #[derive(Default)]
 struct Fake {
     shown: Mutex<Vec<Notice>>,
-    clicked: Mutex<Option<flume::Sender<TerminalId>>>,
+    clicked: Mutex<Option<flume::Sender<Option<TerminalId>>>>,
 }
 
 impl Notifier for Fake {
-    fn show(&self, notice: Notice, clicked: flume::Sender<TerminalId>) {
+    fn show(&self, notice: Notice, clicked: flume::Sender<Option<TerminalId>>) {
         self.shown.lock().expect("notices").push(notice);
         *self.clicked.lock().expect("sender") = Some(clicked);
     }
@@ -180,7 +182,10 @@ fn status_reports_notify_once_per_transition_and_only_when_not_looking() {
 
     // A click on it brings its terminal in front.
     let clicked = s.fake.clicked.lock().expect("sender").clone();
-    clicked.expect("sender").send(first).expect("area listens");
+    clicked
+        .expect("sender")
+        .send(Some(first))
+        .expect("area listens");
     let area = s.area.clone();
     s.h.wait_for("the clicked terminal", |h| {
         area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW)) == Some(first)
@@ -514,9 +519,66 @@ fn a_session_notifies_from_its_hook_events_and_decision_cards() {
     s.h.wait_for("the decision notice", |_| s.fake.bodies().len() > 2);
     assert_eq!(s.fake.bodies()[2], "Claude has a decision for you.");
     let shown = s.fake.shown.lock().expect("notices").clone();
-    assert!(
-        shown
-            .iter()
-            .all(|n| n.terminal == id && !n.title.contains("secret") && !n.body.contains("secret"))
+    assert!(shown.iter().all(|n| n.terminal == Some(id)
+        && !n.title.contains("secret")
+        && !n.body.contains("secret")));
+}
+
+/// Writes a statusline snapshot with the 5-hour limit at `used`, then waits until it is read.
+fn five_hour_at(s: &mut Setup, used: u32, resets_at: i64) {
+    let ts = OffsetDateTime::now_utc().format(&Rfc3339).expect("a time");
+    let line = format!(
+        r#"{{"v":1,"ts":"{ts}","session":"s1","payload":{{"session_id":"c1","rate_limits":{{"five_hour":{{"used_percentage":{used},"resets_at":{resets_at}}}}}}}}}"#
     );
+    let dir = s.h.dirs.statusline_dir();
+    std::fs::create_dir_all(&dir).expect("statusline dir");
+    std::fs::write(dir.join("s1.json"), line).expect("a snapshot");
+    let area = s.area.clone();
+    s.h.wait_for("the reading", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.usage()
+                .limits
+                .five_hour
+                .is_some_and(|l| l.used_percentage == used && l.resets_at == Some(resets_at))
+        })
+    });
+}
+
+#[test]
+fn the_5_hour_limit_warns_once_per_window() {
+    let mut s = setup("notify-limit");
+    s.new_tab();
+    s.set_active(false);
+    let area = s.area.clone();
+    let notice = |s: &Setup| area.read_with(&s.h.cx, |a, _| a.notice().map(str::to_owned));
+    let reset = OffsetDateTime::now_utc().unix_timestamp() + 80 * 60;
+
+    five_hour_at(&mut s, 81, reset);
+    five_hour_at(&mut s, 85, reset);
+    {
+        let shown = s.fake.shown.lock().expect("notices");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].terminal, None);
+        assert_eq!(shown[0].title, "81% of the 5-hour limit used");
+        assert!(shown[0].body.starts_with("Resets in 1 h "));
+    }
+    assert_eq!(notice(&s), None);
+    assert_eq!(s.chimes.played(), [] as [Sound; 0]);
+    let clicked = s.fake.clicked.lock().expect("sender").clone();
+    clicked.expect("sender").send(None).expect("area listens");
+    s.h.settle();
+
+    s.set_active(true);
+    five_hour_at(&mut s, 82, reset + 3600);
+    assert!(notice(&s).is_some_and(|n| n.starts_with("82% of the 5-hour limit used. Resets in")));
+    assert_eq!(s.fake.bodies().len(), 1);
+
+    s.set_active(false);
+    let view = s.h.view.clone();
+    s.h.cx
+        .update(|cx| view.update(cx, |v, cx| v.toggle_mute(cx)));
+    s.h.settle();
+    five_hour_at(&mut s, 90, reset + 7200);
+    assert!(notice(&s).is_some_and(|n| n.starts_with("90% ")));
+    assert_eq!(s.fake.bodies().len(), 1);
 }
