@@ -104,18 +104,25 @@ pub fn usage_line(
                 .child(div().text_color(cx.theme().foreground).child(model))
                 .child(div().child(line))
         }));
-    root.child(
-        div().flex().child(
-            Button::new(SharedString::from(id.to_owned()))
-                .ghost()
-                .xsmall()
-                .h(HIT_TARGET)
-                .text_color(muted)
-                .label(words)
-                .on_click(toggle),
-        ),
-    )
-    .child(expand(
+    // A label never wraps, and the narrowest sidebar is narrower than the longest line: the
+    // words are a child that does, and the button grows with them.
+    let line = Button::new(SharedString::from(id.to_owned()))
+        .ghost()
+        .xsmall()
+        .w_full()
+        .h_auto()
+        .min_h(HIT_TARGET)
+        .text_color(muted)
+        .accessibility_label(words.clone())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .child(SharedString::from(words)),
+        )
+        .on_click(toggle);
+    root.child(line).child(expand(
         SharedString::from(format!("{id}-grown")),
         open,
         body,
