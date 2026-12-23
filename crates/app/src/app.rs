@@ -6,8 +6,7 @@ use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div, prelude::*, px,
 };
-use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Selectable, Sizable, TitleBar};
+use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
     clamp_sidebar_width,
@@ -23,7 +22,8 @@ use crate::settings_view::{SettingsEvent, SettingsView};
 use crate::sidebar::{FocusFilter, FocusQuickCreate, FocusTarget, TicketsSidebar, ToggleSidebar};
 use crate::terminal_area::{AreaEvent, TerminalArea};
 use crate::terminal_window::TerminalWindow;
-use crate::tokens::{HIT_TARGET, space, text};
+use crate::tokens::{space, text};
+use crate::toolbar::{COMPACT_BELOW, ToolbarButton, separator};
 use crate::ui::{paint_probe, screen};
 use crate::window_state;
 use kiln_core::windows::MAIN_WINDOW;
@@ -485,13 +485,11 @@ impl Render for AppView {
                     .workspace
                     .as_ref()
                     .map_or(String::new(), |w| w.root().display().to_string());
+                let compact = window.viewport_size().width.as_f32() < COMPACT_BELOW;
+                let button = |id, icon, label| ToolbarButton::new(id, icon, label).compact(compact);
                 let tickets_button = self.settings.tickets_enabled.then(|| {
-                    Button::new("toggle-sidebar")
-                        .ghost()
-                        .small()
-                        .h(HIT_TARGET)
-                        .label("Tickets")
-                        .selected(!self.sidebar_state.collapsed)
+                    button("toggle-sidebar", "icons/ticket.svg", "Tickets")
+                        .active(!self.sidebar_state.collapsed)
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
                 });
                 heading = heading.child(
@@ -513,12 +511,8 @@ impl Render for AppView {
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
-                            Button::new("toggle-brief")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Catch up")
-                                .selected(self.main_terminals.as_ref().is_some_and(|t| {
+                            button("toggle-brief", "icons/history.svg", "Catch up")
+                                .active(self.main_terminals.as_ref().is_some_and(|t| {
                                     let panel = t.read(cx).cards_panel().read(cx);
                                     panel.showing(PanelTarget::CatchUp, cx)
                                 }))
@@ -529,21 +523,15 @@ impl Render for AppView {
                                 })),
                         )
                         .child(
-                            Button::new("toggle-diff-panel")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Diff")
-                                .selected(!self.diff_state.collapsed)
+                            button("toggle-diff-panel", "icons/file-diff.svg", "Diff")
+                                .active(!self.diff_state.collapsed)
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
                         )
                         .children(tickets_button)
+                        .child(separator(cx))
                         .child(
-                            Button::new("open-settings")
-                                .ghost()
-                                .small()
-                                .h(HIT_TARGET)
-                                .label("Settings")
+                            ToolbarButton::new("open-settings", "icons/settings.svg", "Settings")
+                                .compact(true)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_settings(window, cx)
                                 })),

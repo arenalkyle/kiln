@@ -28,6 +28,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 - A terminal is marked as **Claude** (spark, accent colour, round number) or **shell** (prompt, grey, square number) in the Session bar, its tab and its header, by what runs in it now. The marks crossfade.
 - In a split, the panes without the focus are darkened; a single pane never is. The shade takes no input.
 
+## Title bar
+
+One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together, Settings (icon only, tooltip) after a rule at the far end. Below 820 px of window width every button is icon only, with a tooltip.
+
 ## Status
 
 Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.

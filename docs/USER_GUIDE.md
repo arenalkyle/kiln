@@ -10,6 +10,10 @@ Tickets are **off** by default. Switch on **Show Tickets** in Settings to get th
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
+## Title bar
+
+**Catch up**, **Diff**, **Tickets** (when on) and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+
 ## Sessions and terminals
 
 - The bar at the far left has **Claude** and **Shell**. Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.

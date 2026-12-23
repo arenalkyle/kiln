@@ -37,6 +37,7 @@ mod ticker;
 mod ticker_model;
 mod tickets_model;
 mod tokens;
+mod toolbar;
 mod ui;
 mod webview;
 mod window_state;
