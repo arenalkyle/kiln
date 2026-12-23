@@ -252,14 +252,17 @@ pub fn drift_card(session: &SessionRecord, drift: &Drift) -> Card {
         CardOption {
             key: "rebind".into(),
             label: format!("Switch this Session to {b}"),
+            ..Default::default()
         },
         CardOption {
             key: "keep".into(),
             label: format!("Keep {a} (do not ask about {b} again)"),
+            ..Default::default()
         },
         CardOption {
             key: "discovered".into(),
             label: format!("New Ticket discovered from {a}, and switch to it"),
+            ..Default::default()
         },
     ];
     card.session = crate::session::SessionId::parse(&session.id).ok();

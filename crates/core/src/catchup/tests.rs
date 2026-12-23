@@ -79,6 +79,7 @@ fn resolved(mut c: Card, when: i64) -> Card {
     c.options = vec![CardOption {
         key: "keep".into(),
         label: "Keep it".into(),
+        ..Default::default()
     }];
     c.resolved = Some(Resolution {
         option_key: "keep".into(),

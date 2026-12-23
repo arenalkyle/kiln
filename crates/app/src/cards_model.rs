@@ -427,6 +427,7 @@ mod tests {
             .map(|k| CardOption {
                 key: k.into(),
                 label: k.into(),
+                ..Default::default()
             })
             .to_vec();
         let keys = |v: &CardView| v.options.iter().map(|o| o.key.clone()).collect::<Vec<_>>();
@@ -514,6 +515,7 @@ mod tests {
         old_decision.options = vec![CardOption {
             key: "a".into(),
             label: "A".into(),
+            ..Default::default()
         }];
         let new_decision = card(CardKind::Decision, "d2", 30, None);
         let old_info = card(CardKind::Info, "i1", 20, None);
@@ -590,6 +592,7 @@ mod tests {
         let opt = |k: &str| CardOption {
             key: k.into(),
             label: k.into(),
+            ..Default::default()
         };
         let mut d = card(CardKind::Decision, "d", 0, None);
         d.options = vec![opt("rebind"), opt("keep")];
@@ -609,6 +612,7 @@ mod tests {
         c.options = vec![CardOption {
             key: "keep".into(),
             label: "Keep".into(),
+            ..Default::default()
         }];
         let v = card_view(&c, false, at(0));
         assert_eq!(v.options.len(), 1);

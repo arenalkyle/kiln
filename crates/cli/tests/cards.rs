@@ -258,6 +258,7 @@ fn finding_card(e: &Env, title: &str) -> String {
         .map(|k| CardOption {
             key: (*k).into(),
             label: (*k).into(),
+            ..Default::default()
         })
         .collect();
     c.meta = serde_json::json!({"type":"review_finding","severity":"high","file":"a.rs",

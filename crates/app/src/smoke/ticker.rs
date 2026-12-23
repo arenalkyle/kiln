@@ -25,6 +25,7 @@ pub(super) async fn ticker_step(
     decision.options = vec![kiln_core::cards::CardOption {
         key: "ok".into(),
         label: "Ok".into(),
+        ..Default::default()
     }];
     store
         .append_created(&decision)
