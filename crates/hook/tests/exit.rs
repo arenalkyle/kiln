@@ -4,8 +4,22 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The hook, cut off from the Kiln the tests may run inside.
+fn hook() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln-hook"));
+    for var in [
+        "KILN_SESSION",
+        "KILN_WORKSPACE",
+        "KILN_DATA_DIR",
+        "KILN_CONFIG_DIR",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 fn run_with(input: &[u8]) -> (i32, Vec<u8>, Vec<u8>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kiln-hook"))
+    let mut child = hook()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -42,7 +56,7 @@ fn valid_json_exits_zero() {
 
 #[test]
 fn stdin_that_never_closes_is_bounded() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kiln-hook"))
+    let mut child = hook()
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

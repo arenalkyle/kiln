@@ -7,6 +7,8 @@ fn kiln(cfg: &std::path::Path, args: &[&str]) -> Output {
         .args(args)
         .env("KILN_CONFIG_DIR", cfg.join("config"))
         .env("KILN_DATA_DIR", cfg.join("data"))
+        .env_remove("KILN_WORKSPACE")
+        .env_remove("KILN_SESSION")
         .output()
         .unwrap()
 }
