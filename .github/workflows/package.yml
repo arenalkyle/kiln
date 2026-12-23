@@ -109,12 +109,22 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          $setup = "$env:RUNNER_TEMP\innosetup.exe"
-          Invoke-WebRequest -UseBasicParsing https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $setup
-          $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
-          if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "bad hash $hash" }
-          $dir = "$env:RUNNER_TEMP\inno"
-          Start-Process $setup -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir"
+          # A self-hosted runner keeps the installed compiler beside its release builds.
+          $keep = if ($env:RUNNER_ENVIRONMENT -eq 'self-hosted') { "$env:RUNNER_WORKSPACE\..\..\..\package-target" } else { $env:RUNNER_TEMP }
+          $dir = [IO.Path]::GetFullPath("$keep\inno-6.7.4")
+          if (-not (Test-Path "$dir\ISCC.exe")) {
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $setup = "$env:RUNNER_TEMP\innosetup.exe"
+            Invoke-WebRequest -UseBasicParsing https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe -OutFile $setup
+            $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
+            if ($hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') { throw "bad hash $hash" }
+            Write-Host "downloaded after $([int]$clock.Elapsed.TotalSeconds) s"
+            $p = Start-Process $setup -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir"
+            $null = $p.Handle   # without this, ExitCode stays empty
+            $p.WaitForExit()
+            if ($p.ExitCode) { throw "Inno Setup installer exit $($p.ExitCode)" }
+            Write-Host "installed after $([int]$clock.Elapsed.TotalSeconds) s"
+          }
           & "$dir\ISCC.exe" "/DAppVersion=$env:VERSION" "/DBinDir=$([IO.Path]::GetFullPath($env:CARGO_TARGET_DIR))\release" "/DOutDir=$PWD\dist" packaging\windows\kiln.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
