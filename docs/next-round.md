@@ -8,6 +8,8 @@ _Written 2026-12-22. Planned work, not started. Nothing here is built. Add to it
 
 **Specified on 2026-12-23** as Phases 21 to 26 in [PHASES.md](PHASES.md#phases-21-to-26-the-next-round), which has the numbers used from now on. The items below keep their old numbers.
 
+Parts 2 and 3 were specified the same day as [Phases 27 to 43](PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round); where a note below differs, that text wins.
+
 ## Decided by the user (2026-12-22)
 
 | Item | Decision |
