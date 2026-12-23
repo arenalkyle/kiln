@@ -15,7 +15,7 @@ use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_kin
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
 use crate::sound::{Player, Sound, Speaker};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{DragSource, TerminalArea};
 
 #[derive(Default)]
 struct Fake {
@@ -244,6 +244,52 @@ fn a_permission_prompt_sounds_even_in_front_of_the_user() {
     s.print(&t, &[&working, &blocked]);
     assert_eq!(s.chimes.played(), [Sound::Permission, Sound::Permission]);
     assert!(s.fake.shown.lock().expect("notices")[0].silent);
+}
+
+/// A window torn down reports no loss of the keyboard: it must not go on holding back.
+#[test]
+fn a_removed_window_no_longer_has_the_keyboard() {
+    let mut s = setup("notify-removed-window");
+    let (id, t) = s.new_tab();
+    let area = s.area.clone();
+    let window =
+        s.h.cx
+            .update(|cx| area.update(cx, |a, cx| a.detach(id, cx)))
+            .expect("detached");
+    s.h.wait_for("its window", |h| {
+        area.read_with(&h.cx, |a, _| a.window_handle(window).is_some())
+    });
+    let before = area.read_with(&s.h.cx, |a, _| a.window_handle(window));
+
+    // Moved on the desktop: closed and opened again.
+    s.set_window(window, true);
+    let source = DragSource {
+        window,
+        screen: Some(gpui::point(5000.0, 4000.0)),
+    };
+    s.h.cx
+        .update(|cx| area.update(cx, |a, cx| a.drag_out(id, source, cx)));
+    s.h.wait_for("the window at the new place", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.window_handle(window).is_some_and(|w| Some(w) != before)
+        })
+    });
+    s.print(
+        &t,
+        &[
+            &report("state=working"),
+            &report("state=blocked:kind=permission"),
+        ],
+    );
+    assert_eq!(s.fake.bodies(), [PERMISSION]);
+
+    // Emptied by a re-dock.
+    s.set_window(window, true);
+    s.h.cx
+        .update(|cx| area.update(cx, |a, cx| a.redock(id, cx)));
+    s.h.settle();
+    s.print(&t, &[&report("state=working"), &report("state=done")]);
+    assert_eq!(s.fake.bodies(), [PERMISSION, FINISHED]);
 }
 
 #[test]

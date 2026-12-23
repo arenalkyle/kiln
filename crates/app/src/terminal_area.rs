@@ -2046,6 +2046,8 @@ impl TerminalArea {
             .collect();
         for id in gone {
             if let Some(handle) = self.handles.remove(&id) {
+                // A window torn down reports no loss of the keyboard.
+                self.set_window_active(id, false);
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 });
@@ -2231,6 +2233,7 @@ impl TerminalArea {
         let handle = self.handles.remove(&id)?;
         let dims = handle.update(cx, |_, w, _| w.viewport_size()).ok();
         self.open_at.insert(id, (to, dims));
+        self.set_window_active(id, false);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         });
