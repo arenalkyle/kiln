@@ -29,3 +29,6 @@ Asked: the bar was not narrowed to its two buttons, the Claude button lacks Clau
 - "Sessions" in the grouping are all terminals, shells too. One with no known folder comes first, without a heading.
 - The badge sits on the icon's top right corner. An exit code and "has a browser page" are no marks: they are in the tooltip and accessible name.
 - Menu items show only when they apply: Session card for a Claude Session, Browser while a page is open, Close always.
+- Unsaved edits of a File or document tab are a dot badge; an exited terminal's number is struck through.
+- A popover closes when the focus leaves it, and the focus stays where it went.
+- A "focus the Session bar" shortcut is added in 46.2, so every action is reachable from a focused terminal.

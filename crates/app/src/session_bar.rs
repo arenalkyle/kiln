@@ -225,35 +225,55 @@ fn is_menu_key(stroke: &Keystroke) -> bool {
     }
 }
 
+/// In the tooltip and accessible name of a File or document tab with unsaved edits.
+const UNSAVED_WORDS: &str = "unsaved changes";
+
 /// The one mark on an entry's icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Badge {
     Waiting,
     Warning,
     Idle,
+    /// A dot.
+    Unsaved,
 }
 
-/// The most urgent mark: waiting, then warnings, then idle.
-fn badge(waiting: bool, warnings: usize, idle: bool) -> Option<Badge> {
+/// The most urgent mark: waiting, then warnings, then idle, then unsaved edits.
+fn badge(waiting: bool, warnings: usize, idle: bool, unsaved: bool) -> Option<Badge> {
     if waiting {
         Some(Badge::Waiting)
     } else if warnings > 0 {
         Some(Badge::Warning)
     } else if idle {
         Some(Badge::Idle)
+    } else if unsaved {
+        Some(Badge::Unsaved)
     } else {
         None
     }
 }
 
+/// Whether a terminal's number is struck through: it has exited, whether shown or hidden.
+fn struck(exit: Option<u32>) -> bool {
+    exit.is_some()
+}
+
 /// Every mark in words, the most urgent first.
-fn mark_words(waiting: Option<WaitingFor>, warnings: usize, idle: bool) -> Vec<String> {
+fn mark_words(
+    waiting: Option<WaitingFor>,
+    warnings: usize,
+    idle: bool,
+    unsaved: bool,
+) -> Vec<String> {
     let mut words: Vec<String> = waiting.map(|w| w.words().to_owned()).into_iter().collect();
     if warnings > 0 {
         words.push(warnings_model::count_tip(warnings));
     }
     if idle {
         words.push(IDLE_WORDS.to_owned());
+    }
+    if unsaved {
+        words.push(UNSAVED_WORDS.to_owned());
     }
     words
 }
@@ -360,6 +380,8 @@ struct Entry {
     waiting: Option<WaitingFor>,
     /// The idle alert is up.
     idle: bool,
+    /// File and document tabs only.
+    unsaved: bool,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -381,6 +403,8 @@ pub struct SessionBar {
     item_focus: [FocusHandle; 3],
     /// Where the keyboard was before a menu took it.
     return_to: Option<FocusHandle>,
+    /// Around the open popover: the focus leaving it closes it.
+    popover_focus: FocusHandle,
     path: Entity<InputState>,
     error: Option<String>,
     pulses: Pulses,
@@ -396,8 +420,18 @@ impl SessionBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
+        let popover_focus = cx.focus_handle();
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
+            // Tab, a shortcut or a click took the keyboard elsewhere: it stays there. A window that
+            // only loses the front keeps its focused element, so the popover stays.
+            cx.on_focus_out(&popover_focus, window, |this, _, window, cx| {
+                if !this.popover_has_focus(window, cx) {
+                    this.popover = None;
+                    this.return_to = None;
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&path, window, |this, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.use_typed(cx);
@@ -412,6 +446,7 @@ impl SessionBar {
             focus: HashMap::new(),
             item_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             return_to: None,
+            popover_focus,
             path,
             error: None,
             pulses: Pulses::default(),
@@ -437,7 +472,6 @@ impl SessionBar {
             multiple: false,
             prompt: Some("Start here".into()),
         });
-        let path = self.path.clone();
         cx.spawn_in(window, async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
@@ -445,18 +479,31 @@ impl SessionBar {
                 }
             }
             Ok(Err(e)) => {
-                let _ = this.update(cx, |this, cx| {
-                    this.popover = Some(Popover::Typed(launch));
-                    this.error = Some(format!("No folder picker, type the path instead. ({e:#})"));
-                    cx.notify();
-                });
-                let _ = cx.update(|window, cx| {
-                    path.update(cx, |input, cx| input.focus(window, cx));
+                let error = format!("No folder picker, type the path instead. ({e:#})");
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.open_typed(launch, error, window, cx);
                 });
             }
             Ok(Ok(None)) | Err(_) => {}
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Opens the typed-path popover and gives its input the keyboard.
+    pub(crate) fn open_typed(
+        &mut self,
+        launch: Launch,
+        error: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.popover_has_focus(window, cx) {
+            self.return_to = window.focused(cx);
+        }
+        self.popover = Some(Popover::Typed(launch));
+        self.error = Some(error);
+        self.path.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
 
@@ -479,6 +526,7 @@ impl SessionBar {
     fn popover_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.item_focus.iter().any(|f| f.is_focused(window))
             || self.path.read(cx).focus_handle(cx).is_focused(window)
+            || self.popover_focus.contains_focused(window, cx)
     }
 
     /// Opens a popover and gives its first item the keyboard.
@@ -589,6 +637,7 @@ impl SessionBar {
         let theme = cx.theme().clone();
         let popover = div()
             .id("bar-popover")
+            .track_focus(&self.popover_focus)
             .occlude()
             .p(space::XS)
             .rounded(radius::MD)
@@ -756,6 +805,12 @@ impl SessionBar {
                         .is_some_and(|t| t.terminal == terminal);
                 let tab = windows.tab(terminal)?;
                 let title = area.tab_label(tab);
+                let unsaved = area
+                    .file_view(terminal)
+                    .is_some_and(|v| v.read(cx).is_dirty())
+                    || area
+                        .doc_view(terminal)
+                        .is_some_and(|v| v.read(cx).unsaved_text(cx).is_some());
                 let number = numbers.get(terminal);
                 let mark = if tab.spec.diff.is_some() {
                     Mark::Diff
@@ -779,14 +834,19 @@ impl SessionBar {
                         let tip = terminal_tip(kind, &title, ticket, short.as_deref());
                         (String::new(), folder, tip)
                     }
-                    _ => (title.clone(), None, title),
+                    _ => {
+                        // The dot of the tab's title is the badge here, and words.
+                        let name = title.strip_prefix("\u{25cf} ").filter(|_| unsaved);
+                        let name = name.map_or_else(|| title.clone(), str::to_owned);
+                        (name.clone(), None, name)
+                    }
                 };
                 let warnings = area
                     .session_in(terminal)
                     .map_or(0, |s| area.unseen_warnings(&s.id).len());
                 let waiting = area.waiting_for(terminal);
                 let idle = area.idle_alerting(terminal);
-                for words in mark_words(waiting, warnings, idle) {
+                for words in mark_words(waiting, warnings, idle, unsaved) {
                     tip = format!("{tip} \u{b7} {words}");
                 }
                 let browser = area
@@ -812,6 +872,7 @@ impl SessionBar {
                     warnings,
                     waiting,
                     idle,
+                    unsaved,
                     vitals: match mark {
                         Mark::Terminal(Launch::Claude) => area
                             .session_in(terminal)
@@ -848,6 +909,29 @@ impl SessionBar {
             .filter(|e| e.waiting.is_some())
             .map(|e| e.terminal)
             .collect()
+    }
+
+    /// An entry's tooltip and accessible name, and whether it shows the unsaved dot (tests).
+    #[cfg(test)]
+    pub fn entry_words(
+        &self,
+        terminal: TerminalId,
+        cx: &Context<Self>,
+    ) -> Option<(String, String, bool)> {
+        let e = self
+            .entries(cx)
+            .into_iter()
+            .find(|e| e.terminal == terminal)?;
+        let marks = mark_words(e.waiting, e.warnings, e.idle, e.unsaved);
+        let name = accessible_name(&e.label, e.exit, e.browser.is_some(), &marks);
+        let dot = badge(e.waiting.is_some(), e.warnings, e.idle, e.unsaved) == Some(Badge::Unsaved);
+        Some((e.tip.to_string(), name, dot))
+    }
+
+    /// Whether a popover is open (tests).
+    #[cfg(test)]
+    pub fn popover_open(&self) -> bool {
+        self.popover.is_some()
     }
 
     /// Where an entry's menu gets the keyboard from (tests).
@@ -900,6 +984,7 @@ impl SessionBar {
             card,
             waiting,
             idle,
+            unsaved,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -939,14 +1024,26 @@ impl SessionBar {
             &base,
             exit,
             browser.is_some(),
-            &mark_words(waiting, warnings, idle),
+            &mark_words(waiting, warnings, idle, unsaved),
         )
         .into();
-        let badge = badge(waiting.is_some(), warnings, idle).map(|badge| {
-            let (path, color) = match badge {
-                Badge::Waiting => ("icons/hand.svg", crate::tokens::waiting(theme.is_dark())),
-                Badge::Warning => ("icons/triangle-alert.svg", theme.warning),
-                Badge::Idle => ("icons/clock.svg", theme.muted_foreground),
+        let badge = badge(waiting.is_some(), warnings, idle, unsaved).map(|badge| {
+            let icon = |path: &'static str, color| {
+                Icon::empty()
+                    .path(path)
+                    .xsmall()
+                    .text_color(color)
+                    .into_any_element()
+            };
+            let mark = match badge {
+                Badge::Waiting => icon("icons/hand.svg", crate::tokens::waiting(theme.is_dark())),
+                Badge::Warning => icon("icons/triangle-alert.svg", theme.warning),
+                Badge::Idle => icon("icons/clock.svg", theme.muted_foreground),
+                Badge::Unsaved => div()
+                    .size(px(8.0))
+                    .rounded_full()
+                    .bg(theme.foreground)
+                    .into_any_element(),
             };
             div()
                 .absolute()
@@ -954,7 +1051,7 @@ impl SessionBar {
                 .right(px(-8.0))
                 .rounded_full()
                 .bg(theme.sidebar)
-                .child(Icon::empty().path(path).xsmall().text_color(color))
+                .child(mark)
         });
         let row = div()
             .id(group.clone())
@@ -1045,6 +1142,7 @@ impl SessionBar {
                     .flex_none()
                     .font_family(theme.mono_font_family.clone())
                     .font_weight(gpui::FontWeight::BOLD)
+                    .when(struck(exit), |d| d.line_through())
                     .child(n.to_string())
             }))
             .children(pulse("bar-pulse-tab", count, theme.foreground));
@@ -1238,12 +1336,14 @@ mod tests {
 
     #[test]
     fn the_most_urgent_mark_is_the_badge_and_the_words_keep_that_order() {
-        assert_eq!(badge(true, 2, true), Some(Badge::Waiting));
-        assert_eq!(badge(false, 2, true), Some(Badge::Warning));
-        assert_eq!(badge(false, 0, true), Some(Badge::Idle));
-        assert_eq!(badge(false, 0, false), None);
+        assert_eq!(badge(true, 2, true, true), Some(Badge::Waiting));
+        assert_eq!(badge(false, 2, true, false), Some(Badge::Warning));
+        assert_eq!(badge(false, 0, true, false), Some(Badge::Idle));
+        assert_eq!(badge(false, 0, false, true), Some(Badge::Unsaved));
+        assert_eq!(badge(false, 0, false, false), None);
+        assert_eq!(mark_words(None, 0, false, true), [UNSAVED_WORDS]);
         assert_eq!(
-            mark_words(Some(WaitingFor::Answer), 2, true),
+            mark_words(Some(WaitingFor::Answer), 2, true, false),
             [
                 WaitingFor::Answer.words().to_owned(),
                 warnings_model::count_tip(2),
@@ -1260,9 +1360,16 @@ mod tests {
             "nothing to add"
         );
         assert_eq!(
-            accessible_name("Shell 2", Some(1), true, &mark_words(None, 0, true)),
+            accessible_name("Shell 2", Some(1), true, &mark_words(None, 0, true, false)),
             "Shell 2, exited 1, no message for a while, has a browser page"
         );
+    }
+
+    #[test]
+    fn an_exited_terminal_has_its_number_struck_through() {
+        assert!(struck(Some(0)), "a clean exit too");
+        assert!(struck(Some(1)));
+        assert!(!struck(None), "a running one, hidden or shown");
     }
 
     #[test]
