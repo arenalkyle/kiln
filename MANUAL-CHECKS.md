@@ -787,6 +787,18 @@ Needs a second real Claude login.
 6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
 7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.
 
+## 47.2 Ctrl+click moves the cursor
+
+Use `Cmd+click` on macOS.
+
+1. In a Claude Session, type a prompt of three lines (`Shift+Enter`), one long enough to wrap. `Ctrl+click` characters on every row, above and below the cursor. Pass: the cursor lands on the character clicked, and nothing is typed.
+2. Do the same with Japanese or Chinese text, an emoji in the line, and in shell mode (`!`). Pass: it lands on the character, or nothing happens.
+3. Paste more than a few lines, so the prompt shows a pasted-text placeholder. A click on the placeholder's row does nothing; a click on another row lands.
+4. With `/vim` on, try both insert and normal mode. Pass: as in check 1, and the mode does not change.
+5. `Ctrl+click` a path of an existing file typed into the prompt. Pass: the file opens and the cursor stays.
+6. Scroll up and `Ctrl+click` in the pinned prompt. Pass: the cursor moves and the view does not.
+7. If no click in the prompt does anything, check whether the terminal cursor shows in Claude's prompt or only a highlighted cell. Kiln needs the terminal cursor (`CLAUDE_CODE_ACCESSIBILITY=1` keeps it); report which you see.
+
 ## 57.2 Ghost run
 
 - [ ] With the Ticket detail of an allowed Ticket open, change its repository folder in Settings and save: the agent-ready switch follows without reopening.
