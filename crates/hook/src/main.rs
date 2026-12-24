@@ -16,6 +16,8 @@
 mod json;
 mod statusline;
 mod trim;
+#[path = "../../core/src/trim_rules.rs"]
+mod trim_rules;
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
