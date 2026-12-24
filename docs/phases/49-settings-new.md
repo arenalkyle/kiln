@@ -18,3 +18,12 @@
 - It applies on Save, without a restart. Tooltips and menus show the current keys.
 - Check first: that GPUI 0.3.0 can replace bindings at run time. If not: say "after a restart" in the footer.
 - Tests: parse and print of keys on the three systems; clash and swap; unknown action kept; a saved key wins over the default in a terminal, a file tab and a card.
+
+### Decisions (49.2)
+
+- Check first passed: GPUI 0.3.0 rebinds at run time (`clear_key_bindings`, then every other binding is put back), so no restart note.
+- Kiln's keys that are not in `KEYMAP` (Settings, Quit, Ctrl+1 to 9, quick-open, save, copy) are refused, not swapped.
+- A saved key wins: an action whose default another one has taken shows "None".
+- Reset of one action asks to swap when its default is in use.
+- The keys of the list are taken only while its row has the focus.
+- No tooltip or menu showed a changeable key, so none needed changing.

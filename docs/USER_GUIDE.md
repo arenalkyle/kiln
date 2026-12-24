@@ -204,6 +204,8 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 
 ## Keys
 
+**Settings, Shortcuts** lists the keys you can change. Press **Change**, then the new keys (`Esc` cancels); **Reset** puts one action back, **Reset to default** all of them. They apply on Save. Refused: a key that types text, `Ctrl+C`, `Ctrl+D`, `Ctrl+Z`, keys the system keeps, and the keys Kiln does not let you change (Settings, Quit, Session numbers, quick-open, save, copy). If another action has the key, Kiln offers to swap the two. A key that terminal programs use is allowed with a note. The table shows the defaults.
+
 | Action | Windows, Linux | macOS |
 | --- | --- | --- |
 | New shell | `Ctrl+Shift+T` | `Cmd+T` |

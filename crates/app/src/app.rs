@@ -146,6 +146,7 @@ impl AppView {
             }
         }
         cx.set_global(TerminalFontSize(settings.terminal_font_size));
+        crate::terminal_area::apply_shortcuts(cx, &settings.shortcuts);
         if workspace.is_none()
             && let Some(path) = &settings.workspace_path
         {
@@ -885,6 +886,7 @@ impl AppView {
             self.save_muted(cx);
         }
         cx.set_global(TerminalFontSize(self.settings.terminal_font_size));
+        crate::terminal_area::apply_shortcuts(cx, &self.settings.shortcuts);
         cx.refresh_windows();
         self.ensure_sidebar(window, cx);
         if let Some(s) = &self.sidebar {
