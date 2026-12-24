@@ -418,6 +418,12 @@ pub fn answer_card(
         let gh = crate::github::GhCli::default();
         return crate::pr_card::answer(&store, &card, option, &gh);
     }
+    if by_agent && option == crate::ghost::YES && crate::ghost::is_permission_request(&card) {
+        return Err(Error::Card(format!(
+            "card {}: only the user can allow a Ghost what was refused",
+            card.id
+        )));
+    }
     if crate::result::is_result(&card) && option == "attach" {
         crate::attach::attach_card(ws, dirs, &card)?;
     }

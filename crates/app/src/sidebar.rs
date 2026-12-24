@@ -200,7 +200,11 @@ impl TicketsSidebar {
         subs.push(cx.subscribe(
             &area,
             |this: &mut Self, area, ev: &AreaEvent, cx| match ev {
-                AreaEvent::TicketsChanged => this.refresh(cx),
+                AreaEvent::TicketsChanged => {
+                    // An approval of agent-ready changes no Ticket, so the snapshot misses it.
+                    this.refresh_ghost(cx);
+                    this.refresh(cx);
+                }
                 AreaEvent::SessionsChanged => {
                     let all = area.read(cx).sessions().to_vec();
                     this.set_sessions(&all, cx);
@@ -914,7 +918,7 @@ impl TicketsSidebar {
 
     /// Reads again what the open Ticket's switch and repository picker show, off the UI thread.
     /// Only the latest read is shown.
-    fn refresh_ghost(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_ghost(&mut self, cx: &mut Context<Self>) {
         let Some(d) = &self.detail else { return };
         let (dirs, ws, ticket) = (self.dirs.clone(), self.ws.clone(), d.ticket.clone());
         self.ghost_reads += 1;

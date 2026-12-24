@@ -753,3 +753,10 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 57.2 Ghost run
+
+- [ ] With the Ticket detail of an allowed Ticket open, change its repository folder in Settings and save: the agent-ready switch follows without reopening.
+- [ ] Raise the agent-ready card for the open Ticket and answer yes: the switch turns on.
+
+No way to start a Ghost from the app or `kiln` yet; its trial comes with 58.1.

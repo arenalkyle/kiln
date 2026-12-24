@@ -301,10 +301,16 @@ impl TerminalArea {
                         let accepted =
                             option == "accept" && kiln_core::review::cards::is_finding(&done);
                         if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
-                            c.resolved = done.resolved;
+                            c.resolved = done.resolved.clone();
                         }
                         let answered = done.meta["type"] == DECISION_META;
                         a.deliveries = deliveries;
+                        // A yes is kept in local app data, which no file watcher sees.
+                        if option == kiln_core::ticket::AGENT_READY_YES
+                            && kiln_core::ticket::is_agent_ready_request(&done)
+                        {
+                            cx.emit(AreaEvent::TicketsChanged);
+                        }
                         a.notice = if answered || accepted {
                             a.pump_deliveries(None);
                             let said = if answered { "Answered" } else { "Accepted" };

@@ -29,6 +29,9 @@ pub struct Worktree {
     /// The commit `base` named when the worktree was made.
     pub base: String,
     pub ticket: String,
+    /// `git worktree add` has not finished: the folder may be partial.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -233,10 +236,22 @@ impl Worktrees {
         if let Some(i) = list.worktrees.iter().position(|w| same(&w.path, &path)) {
             let known = list.worktrees[i].clone();
             if path.exists() {
+                if known.unfinished {
+                    return Err(refused(&path, "was not made completely: delete the folder"));
+                }
                 if known.branch == branch && same(&known.repo, &main) {
                     return Ok(known);
                 }
                 return Err(refused(&path, "is in use by another branch or repository"));
+            }
+            if known.unfinished {
+                // A killed add leaves git's entry locked; failing here only means it is not.
+                let args = [
+                    OsStr::new("worktree"),
+                    OsStr::new("unlock"),
+                    path.as_os_str(),
+                ];
+                let _ = git(&known.repo, args, &[], SHORT);
             }
             drop_missing(&known)?;
             list.worktrees.remove(i);
@@ -266,18 +281,31 @@ impl Worktrees {
             branch: branch.to_owned(),
             base: base_id.clone(),
             ticket: ticket.to_owned(),
+            unfinished: true,
             extra: serde_json::Map::new(),
         };
-        // Listed first: git can fail and still leave the folder (a post-checkout hook).
+        // Listed first and as unfinished: a killed or failing add can leave a partial folder.
         list.worktrees.push(made.clone());
         self.save(&list)?;
         if let Err(e) = git(&main, args, &[], LONG) {
             if !path.exists() {
                 list.worktrees.pop();
                 self.save(&list)?;
+            } else if !e.to_string().contains("timed out")
+                && let Some(last) = list.worktrees.last_mut()
+            {
+                // git ended by itself and kept the folder (a failing hook): it is complete.
+                last.unfinished = false;
+                self.save(&list)?;
             }
             return Err(e);
         }
+        let mut made = made;
+        made.unfinished = false;
+        if let Some(last) = list.worktrees.last_mut() {
+            last.unfinished = false;
+        }
+        self.save(&list)?;
         Ok(made)
     }
 

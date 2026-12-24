@@ -32,3 +32,21 @@ Left for 57.2:
 - Check first, with a real Claude and one small Ticket: that hooks and skills load in `-p`; what auto mode does there when it refuses, and how to tell; that `--resume` works in the same worktree; the size of the first request, which should be under 15,000 tokens. If auto mode falls back to asking, the run ends with a card saying auto mode is not available, and never runs with permissions skipped.
 - Tests: a fake `claude` that plays recorded streams: done, blocked, refused, killed, garbage output, no final object.
 - Done when: a real Ghost fixes a one-line Ticket in a test repository and leaves one commit, with under 2,000 output tokens apart from code.
+
+Checked (57.2, Claude Code 2.1.358, sonnet, 5 runs in a throwaway repository, 1,447 output tokens in all). `claude` was started by hand with the step's flags, not through `run_step`:
+- Hooks and the plugin's skill load in `-p`; the init line says `permissionMode` `auto`. The one-line Ticket left one commit and the JSON object, 305 output tokens.
+- A refusal is a `system` line with `subtype` `permission_denied` (`decision_reason_type` `classifier`), and the final `result` line lists it in `permission_denials`. The run goes on; it does not ask.
+- `--resume` continues the conversation in the same worktree.
+- First request: 22,461 tokens with the user's settings source, 14,449 with `--setting-sources project,local` (measured without the skill text, which adds about 400).
+- Not checked live: that `--allowedTools` lifts a refusal on resume, and auto mode on haiku.
+
+Decisions (57.2):
+- A step loads `--setting-sources project,local`, or the first request is over 15,000 tokens; the user's CLAUDE.md, plugins and hooks do not apply, and their `deny`, `ask`, `autoMode`, `env` and `apiKeyHelper` are copied into the step's settings.
+- Each step is its own Session; the conversation id is Claude's. "Its record says ghost" is the `session_ghost` log line.
+- Of the agent command only the program counts, so a Ghost never gets the user's extra flags.
+- The skill is a plugin Kiln writes to local app data; the prompt is `/kiln:ghost <task>` on stdin.
+- `--permission-prompts none`: what auto mode would ask about is refused.
+- A refused command is allowed only as its exact rule, for one step; a command with `*`, quotes or line breaks gets no rule.
+- Every end but done and stopped leaves an urgent card.
+- A `git worktree add` that ends by itself with the folder there (a failing hook) is complete; only one killed or timed out stays unfinished.
+- Windows has no gentle end for a console process: `taskkill /T`, then a forced kill after 10 s.
