@@ -63,7 +63,7 @@ An agent asks the user to decide something ([ADR-0014](adr/0014-agents-raise-dec
 kiln decide --question "Keep the old parser?" --answer "Keep it until the tests pass." \
   --option "Keep|A smaller diff|No new bugs|I leave the parser as it is" \
   --option "Replace|More review time|Clearer errors|I rewrite the parser now" \
-  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--replaces <card>]
+  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--replaces <card>] [--label <label>]
 kiln decide --json-input <file|->
 ```
 
@@ -74,7 +74,8 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
  "options": [
    {"label": "Keep", "gives": "A smaller diff", "gets": "No new bugs", "effect": "I leave it", "recommended": true},
    {"label": "Replace", "gives": "More review time", "gets": "Clearer errors", "effect": "I rewrite it"}],
- "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null}, "replaces": null}
+ "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null}, "replaces": null,
+ "label": "decision"}
 ```
 
 | Field | Rule |
@@ -82,7 +83,8 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 | question | at most 80 characters, ends in `?` |
 | answer | one sentence, at most 25 words |
 | options | 2 or 3, exactly one recommended |
-| label / gives, gets / effect | at most 40 characters / 12 words each / 25 words |
+| label (of the card) | `decision` (also when left out), `skill`, `hook` or `script`; the other labels are Kiln's own |
+| label / gives, gets / effect (of an option) | at most 40 characters / 12 words each / 25 words |
 | files, image | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB |
 
 - All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
@@ -324,6 +326,7 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 ```json
 {
   "id": "01a297f1437c943970f2", "kind": "decision | info",
+  "label": "decision | pr | finding | script | skill | hook | result",
   "title": "Is Session 01a297f1437c now working on kiln-2?",
   "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch to kiln-2"}],
   "session": "01a297f1437c943970f2 | null", "ticket": "kiln-1 | null",
@@ -338,6 +341,8 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 `resolved` is `{"option": "...", "at": "...", "text": "note or null"}`.
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
+
+A pull request card (docs/FORMATS.md, "Cards") takes `merge`, `discard` and `chat`, and `cards show` also prints its repository, branch, head commit, changes and checks. `merge` uses the merge method of the repository's settings and only the head commit the card shows. When the card stays open (GitHub's error, a commit pushed since, checks that run or fail) `resolve` prints why and exits 1, with `--json` too; `chat` changes nothing and does not fail. With `KILN_SESSION` set, `merge` and `discard` are refused on every pull request card: only the user presses them. These need `gh`, signed in; Kiln stores no token.
 
 For an open Script card, `cards show` prints every step in full (each line prefixed `  | `), and `cards show --json` adds `"script": {"steps": [{"tool": "Bash", "text": "..."}]}` (or `{"error": "..."}`; `null` for other cards).
 

@@ -717,3 +717,11 @@ sequenceDiagram
 ## 57.1 Repository and agent-ready
 
 - [ ] In a Ticket detail, the agent-ready switch and the repository picker look and move like the rest of the detail view, also with a narrow sidebar and long folder paths.
+
+## 53.1 Pull request cards
+
+In a throwaway repository on GitHub, with `gh` signed in and a card made for one of its pull requests (from Phase 58.2 on, Kiln makes them):
+
+- `kiln cards resolve <card> merge` merges with the repository's merge method, and the branch is still there.
+- Push a commit to another open pull request, then `merge` its card: nothing is merged and the card shows the new head.
+- `discard` closes the pull request and keeps the branch.

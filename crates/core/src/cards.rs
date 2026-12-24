@@ -42,6 +42,54 @@ impl CardKind {
     }
 }
 
+/// What a card is, shown as a tag before its title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Label {
+    Decision,
+    Pr,
+    Finding,
+    Script,
+    Skill,
+    Hook,
+    Result,
+}
+
+impl Label {
+    pub const ALL: [Self; 7] = [
+        Self::Decision,
+        Self::Pr,
+        Self::Finding,
+        Self::Script,
+        Self::Skill,
+        Self::Hook,
+        Self::Result,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Decision => "decision",
+            Self::Pr => "pr",
+            Self::Finding => "finding",
+            Self::Script => "script",
+            Self::Skill => "skill",
+            Self::Hook => "hook",
+            Self::Result => "result",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.as_str() == text)
+    }
+
+    /// The labels `kiln decide --label` takes; the others are Kiln's own.
+    pub fn for_agents(self) -> bool {
+        matches!(
+            self,
+            Self::Decision | Self::Skill | Self::Hook | Self::Script
+        )
+    }
+}
+
 /// `meta.type` of a card an agent raised with `kiln decide` (ADR-0014).
 pub const DECISION_META: &str = "agent_decision";
 
@@ -161,6 +209,8 @@ pub struct Card {
     /// Time-sortable unique ID (same shape as a Session ID).
     pub id: String,
     pub kind: CardKind,
+    /// The stored label; [`Card::label`] also answers for cards without one.
+    pub label: Option<Label>,
     pub title: String,
     pub body_md: String,
     pub options: Vec<CardOption>,
@@ -186,6 +236,7 @@ impl Card {
         Self {
             id: SessionId::generate().to_string(),
             kind,
+            label: None,
             title: title.into(),
             body_md: String::new(),
             options: Vec::new(),
@@ -200,6 +251,18 @@ impl Card {
             resolved: None,
             put_aside: false,
         }
+    }
+
+    /// The stored label, else the one that follows from what the card is.
+    pub fn label(&self) -> Label {
+        self.label
+            .unwrap_or_else(|| match self.meta.get("type").and_then(Value::as_str) {
+                Some(crate::review::cards::FINDING_META) => Label::Finding,
+                Some(crate::scripts::card::META_TYPE) => Label::Script,
+                Some(crate::pr_card::PR_META) => Label::Pr,
+                _ if self.kind == CardKind::Info => Label::Result,
+                _ => Label::Decision,
+            })
     }
 
     pub fn is_open(&self) -> bool {
@@ -217,6 +280,7 @@ impl Card {
                     crate::review::cards::FINDING_META
                         | crate::review::cards::INFO_META
                         | DECISION_META
+                        | crate::pr_card::PR_META
                 )
             )
     }
@@ -238,6 +302,9 @@ impl Card {
             "meta": self.meta,
             "created": format_ts(self.created),
         });
+        if let Some(label) = self.label {
+            v["label"] = json!(label.as_str());
+        }
         if let Some(answer) = &self.answer {
             v["answer"] = json!(answer);
         }
@@ -260,6 +327,7 @@ impl Card {
         Some(Self {
             id: text("id").filter(|id| !id.is_empty())?,
             kind: CardKind::parse(v.get("kind")?.as_str()?)?,
+            label: text("label").map(|l| Label::parse(&l).unwrap_or(Label::Decision)),
             title: text("title")?,
             body_md: text("body_md").unwrap_or_default(),
             options,
@@ -371,6 +439,13 @@ impl CardStore {
         append_line(&self.path, &Self::line("card_resolved", at, fields))
     }
 
+    /// Replaces the title and `meta` of the open card `id`: the thing it is about has changed.
+    pub fn append_updated(&self, id: &str, title: &str, meta: &Value) -> Result<()> {
+        let fields = json!({"id": id, "title": title, "meta": meta});
+        let line = Self::line("card_updated", OffsetDateTime::now_utc(), fields);
+        append_line(&self.path, &line)
+    }
+
     /// Puts the open card `id` (or unique prefix) aside, or takes it back with `on` false.
     /// Returns the card as it is now.
     pub fn put_aside(&self, id: &str, on: bool) -> Result<Card> {
@@ -463,6 +538,20 @@ impl CardLog {
                 }
                 true
             }
+            Some("card_updated") => {
+                let id = v.get("id").and_then(Value::as_str);
+                let title = v.get("title").and_then(Value::as_str);
+                let (Some(id), Some(title), Some(meta)) = (id, title, v.get("meta")) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id)
+                    && card.resolved.is_none()
+                {
+                    card.title = title.to_owned();
+                    card.meta = meta.clone();
+                }
+                true
+            }
             Some("card_put_aside") => {
                 let id = v.get("id").and_then(Value::as_str);
                 let on = v.get("on").and_then(Value::as_bool);
@@ -550,6 +639,92 @@ mod tests {
             })
         );
         assert!(store.open_for("/w").unwrap().is_empty());
+    }
+
+    #[test]
+    fn old_cards_get_their_label_from_what_they_are() {
+        let (_t, store) = store();
+        let kinds = [
+            (CardKind::Decision, Value::Null, Label::Decision),
+            (
+                CardKind::Decision,
+                json!({"type": "drift"}),
+                Label::Decision,
+            ),
+            (
+                CardKind::Decision,
+                json!({"type": DECISION_META}),
+                Label::Decision,
+            ),
+            (CardKind::Decision, json!({"type": "script"}), Label::Script),
+            (
+                CardKind::Decision,
+                json!({"type": "review_finding"}),
+                Label::Finding,
+            ),
+            (
+                CardKind::Info,
+                json!({"type": "review_info"}),
+                Label::Result,
+            ),
+            (
+                CardKind::Info,
+                json!({"type": "session_result"}),
+                Label::Result,
+            ),
+        ];
+        for (kind, meta, _) in &kinds {
+            let mut card = Card::new(*kind, "t", "/w");
+            card.meta = meta.clone();
+            store.append_created(&card).unwrap();
+        }
+        assert!(
+            !fs::read_to_string(store.path())
+                .unwrap()
+                .contains("\"label\"")
+        );
+        let cards = store.load().unwrap().cards;
+        let labels: Vec<Label> = cards.iter().map(Card::label).collect();
+        assert_eq!(labels, kinds.map(|k| k.2));
+    }
+
+    #[test]
+    fn a_stored_label_round_trips_and_an_unknown_one_is_a_decision() {
+        let (_t, store) = store();
+        for label in Label::ALL {
+            let mut card = sample();
+            card.id = format!("card-{}", label.as_str());
+            card.label = Some(label);
+            store.append_created(&card).unwrap();
+        }
+        let mut card = sample();
+        card.label = Some(Label::Hook);
+        store.append_created(&card).unwrap();
+        let text = fs::read_to_string(store.path()).unwrap();
+        let last = text.lines().last().unwrap();
+        fs::write(store.path(), last.replace("\"hook\"", "\"mystery\"") + "\n").unwrap();
+        assert_eq!(store.load().unwrap().cards[0].label(), Label::Decision);
+        fs::write(store.path(), text).unwrap();
+        let cards = store.load().unwrap().cards;
+        assert!(cards.iter().zip(Label::ALL).all(|(c, l)| c.label() == l));
+    }
+
+    #[test]
+    fn an_update_changes_only_an_open_card() {
+        let (_t, store) = store();
+        let card = sample();
+        store.append_created(&card).unwrap();
+        store
+            .append_updated(&card.id, "new", &json!({"n": 2}))
+            .unwrap();
+        let now = store.load().unwrap().cards.remove(0);
+        assert_eq!((now.title.as_str(), &now.meta), ("new", &json!({"n": 2})));
+        store.append_resolved(&card.id, "a", card.created).unwrap();
+        store
+            .append_updated(&card.id, "late", &Value::Null)
+            .unwrap();
+        let log = store.load().unwrap();
+        assert_eq!((log.cards[0].title.as_str(), log.skipped), ("new", 0));
     }
 
     #[test]

@@ -348,14 +348,16 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// call and keeps the finding from coming back (see [`crate::review::cards::cards_for`]). Script
 /// cards (11.2): `save` writes the command shown to the Workspace `scripts/`, `dismiss` only
 /// records the call (see [`crate::scripts::card`]); the caller must have shown the user the text
-/// from [`crate::scripts::card::steps_of`].
+/// from [`crate::scripts::card::steps_of`]. Pull request cards (ADR-0014) run `gh` and may stay
+/// open (see [`crate::pr_card::answer`]), so call this off the UI thread.
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
     answer_card(ws, dirs, id, option, None, false)
 }
 
-/// [`resolve_card`] with the user's text. `by_agent` is whether the caller runs inside a Session,
-/// which may not allow a Ghost (ADR-0020). Only agent Decision cards (ADR-0014) take text; they
-/// also take [`OTHER`] (text needed) and [`DECLINE`], and their answer is queued for the Session.
+/// [`resolve_card`] with the user's text. `by_agent` is whether the caller runs inside a Session:
+/// it may not allow a Ghost (ADR-0020), and on a pull request card it may only chat. Only agent
+/// Decision cards (ADR-0014) take text; they also take [`OTHER`] (text needed) and [`DECLINE`],
+/// and their answer is queued for the Session.
 ///
 /// At `crate::scripts::card::save(ws, dirs, &card)?;`: Saved before the card is resolved: a refusal
 /// (the command changed) leaves it open.
@@ -405,6 +407,16 @@ pub fn answer_card(
             card.id,
             keys.join(", ")
         )));
+    }
+    if crate::pr_card::is_pr(&card) {
+        if by_agent && option != crate::pr_card::CHAT {
+            return Err(Error::Card(format!(
+                "card {} is a pull request: only the user merges or discards it",
+                card.id
+            )));
+        }
+        let gh = crate::github::GhCli::default();
+        return crate::pr_card::answer(&store, &card, option, &gh);
     }
     if crate::result::is_result(&card) && option == "attach" {
         crate::attach::attach_card(ws, dirs, &card)?;

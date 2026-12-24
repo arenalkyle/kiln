@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, Evidence, FileRef};
+use crate::cards::{
+    Card, CardKind, CardOption, CardStore, DECISION_META, Evidence, FileRef, Label,
+};
 use crate::error::{Error, Result};
 use crate::git::repo_info;
 use crate::review::deliver::clean;
@@ -38,6 +40,8 @@ pub struct Draft {
     pub evidence: DraftEvidence,
     /// ID (or unique prefix) of the open card this one takes the place of.
     pub replaces: Option<String>,
+    /// `decision` (also when left out), `skill`, `hook` or `script`.
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -67,6 +71,7 @@ pub struct Checked {
     pub options: Vec<CardOption>,
     pub urgent: bool,
     pub evidence: Evidence,
+    pub label: Option<Label>,
 }
 
 /// One line of safe text; records a broken rule when it is empty or spans lines.
@@ -256,6 +261,17 @@ pub fn validate(
         }
     });
 
+    let label = draft.label.as_deref().and_then(|text| {
+        let label = Label::parse(text).filter(|l| l.for_agents());
+        if label.is_none() {
+            broken.push(format!(
+                "label {:?} is not decision, skill, hook or script",
+                clean(text, 40)
+            ));
+        }
+        label
+    });
+
     if !broken.is_empty() {
         return Err(broken);
     }
@@ -264,6 +280,7 @@ pub fn validate(
         answer,
         options,
         urgent: draft.urgent,
+        label,
         evidence: Evidence {
             files,
             diff: e.diff,
@@ -412,6 +429,7 @@ fn decide(
         checked.question,
         session.workspace.clone(),
     );
+    card.label = checked.label;
     card.answer = Some(checked.answer);
     card.options = checked.options;
     card.urgent = checked.urgent;
@@ -456,6 +474,26 @@ mod tests {
             answer: "Take the first.".into(),
             options: vec![option("A", true), option("B", false)],
             ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn only_the_agents_labels_are_taken() {
+        for (text, label) in [
+            (None, None),
+            (Some("decision"), Some(Label::Decision)),
+            (Some("skill"), Some(Label::Skill)),
+            (Some("hook"), Some(Label::Hook)),
+            (Some("script"), Some(Label::Script)),
+        ] {
+            let mut d = draft();
+            d.label = text.map(str::to_owned);
+            assert_eq!(validate(&d, Path::new("."), &[]).unwrap().label, label);
+        }
+        for wrong in ["pr", "finding", "result", "Skill", ""] {
+            let mut d = draft();
+            d.label = Some(wrong.into());
+            assert_eq!(broken(&d).len(), 1, "{wrong}");
         }
     }
 
