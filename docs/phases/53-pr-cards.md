@@ -35,3 +35,12 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - Keys: `M` merges after a second `M` or Enter, `C` chats, `L` later.
 - A panel with no cards says so, and keeps its close button.
 - Tests: states of the Merge button; a card replaced while text is typed keeps the text; no pictures; a narrow panel puts Before above After. Screenshots in both themes, and a manual check that asks the user to look at them.
+
+### Decisions (53.2)
+- The tag replaces the "Info" word; its words are Decision, Pull request, Finding, Script, Skill, Hook, Result.
+- A click on Merge or Discard acts at once; the two presses are for the keys only. Enter alone never merges. The armed state ends with Esc, with the keyboard leaving the card, and with a new head commit.
+- The line under the facts says what the button pointed at does, else Merge. A PR card also has Later.
+- "On screen" is drawn in the open panel. A failed check is said on the card; the card keeps what it had.
+- Chat shows a living Session's terminal as the Session bar does. An ended one is resumed in a pane beside the focused one, once per app run.
+- A replaced card is followed to the open card of the same Session with the same creation time.
+- The panel got a close button at the right of its tabs; it had none.

@@ -26,6 +26,9 @@ pub(super) fn render_answer<V: 'static>(
     cx: &mut Context<V>,
     on: CardHandler<V>,
 ) -> Stateful<Div> {
+    if let Some(pr) = &v.pr {
+        return super::pr::render_pr(card, v, pr, theme, cx, on);
+    }
     let id = v.id.clone();
     let muted = theme.muted_foreground;
     let compared = !v.rows.is_empty();

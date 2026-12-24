@@ -91,6 +91,8 @@ mod restoring;
 mod windows;
 
 use browser::BrowserLink;
+#[cfg(test)]
+pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
 pub use keymap::bind_keys;

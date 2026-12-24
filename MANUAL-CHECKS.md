@@ -726,6 +726,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 - Push a commit to another open pull request, then `merge` its card: nothing is merged and the card shows the new head.
 - `discard` closes the pull request and keeps the branch.
 
+## 53.2 Pull request card look
+
+1. Look at the CI screenshots `card-pr`, `card-pr-light` and the other `card-*` ones (both themes): the tag, the facts line, the buttons.
+2. On a real pull request card with before and after pictures: a click grows them in place; pointing at Chat or Discard says what it does.
+3. `C` on a card of an ended Session: it resumes in a pane beside the focused one, the panel stays, the card says "In conversation". `M`, `M` merges.
+
 ## Dictation and IME in a terminal
 
 1. In PowerShell and in Claude, press `Win+H` (macOS: the dictation key) and say a sentence. Pass: it appears once, and nothing runs or submits until you press Enter.

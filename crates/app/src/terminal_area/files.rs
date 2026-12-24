@@ -83,7 +83,7 @@ impl TerminalArea {
 
     /// At `let share = l.maximised().and_then(|m|`: A maximised pane splits at the size it goes
     /// back to.
-    fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
+    pub(super) fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
         let width = self.windows.layout(window).and_then(|l| {
             let bounds = self.pane_bounds.borrow();
             let width = bounds.get(&(window, l.focus()))?.size.width.as_f32();
