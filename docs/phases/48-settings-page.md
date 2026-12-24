@@ -38,3 +38,8 @@ Decisions (48.2):
 - The pointer's row stays previewed until the pointer leaves the rows and the preview, so that its Play button can be reached.
 - The `sounds` switch plays the permission sound.
 - Before anything is pointed at, focused or changed, the preview says to point at a setting.
+
+Left for 49.1:
+
+- Under 1,100 px, clicking a field in a row below the focused one closes the preview above on mouse-down, so the field moves under the pointer (`settings_view.rs`, `settings-preview-under`).
+- No test for the under-row preview, focus after Remove, or the side list scroll.
