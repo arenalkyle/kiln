@@ -40,6 +40,7 @@ mod closing;
 mod drop;
 mod files;
 mod find;
+mod ghosts;
 mod keys;
 mod live_card;
 mod maximise;

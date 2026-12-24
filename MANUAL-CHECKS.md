@@ -871,3 +871,10 @@ None of this has been tried against GitHub. Needs a throwaway repository with at
 - [ ] A failing check reaches the Ghost with the job's name and log.
 - [ ] The merged branch is deleted, also with "Automatically delete head branches" on.
 - [ ] With `method = "squash"`, the second is rebased and merges.
+
+## 59.1 Ghosts panel
+
+Needs what 58.1 needs, in the app.
+
+- [ ] With Ghosts on and a Ticket labelled `agent-ready`, the button and the panel show it working; no console window flashes during a check (Windows).
+- [ ] Close the window while it works: Kiln stays, the computer stays awake; quitting asks, and ends the step.

@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::events::{Entry, KilnEvent, format_ts, read_log};
 use crate::github::GitHub;
 use crate::index::Index;
-use crate::review::exec::{Job as Process, run_job_quiet};
+use crate::review::exec::{Job as Process, run_job_hidden, run_job_quiet};
 use crate::review::schema::{Findings, SCHEMA_JSON};
 use crate::session::SessionId;
 use crate::settings::{Repo, Settings, write_atomic};
@@ -220,6 +220,25 @@ pub struct Programs {
     pub hook: PathBuf,
 }
 
+/// [`Programs`] for a director in a process without a console: no window opens for a check
+/// command.
+pub struct Windowless(pub Programs);
+
+impl Runner for Windowless {
+    fn step(&self, settings: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult> {
+        self.0.step(settings, step, stop)
+    }
+
+    fn checks(
+        &self,
+        worktree: &Path,
+        commands: &[String],
+        stop: &AtomicBool,
+    ) -> Result<Option<String>> {
+        self.0.run_checks(worktree, commands, stop, true)
+    }
+}
+
 impl Runner for Programs {
     fn step(&self, settings: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult> {
         run_step(
@@ -239,19 +258,30 @@ impl Runner for Programs {
         commands: &[String],
         stop: &AtomicBool,
     ) -> Result<Option<String>> {
+        self.run_checks(worktree, commands, stop, false)
+    }
+}
+
+impl Programs {
+    fn run_checks(
+        &self,
+        worktree: &Path,
+        commands: &[String],
+        stop: &AtomicBool,
+        hidden: bool,
+    ) -> Result<Option<String>> {
         let folder = self
             .dirs
             .agent_dir()
             .join(format!("ghost-check-{}", SessionId::generate()));
         std::fs::create_dir_all(&folder).map_err(|e| Error::io("create", &folder, e))?;
-        let result =
-            commands
-                .iter()
-                .try_for_each(|line| match check(&folder, worktree, line, stop) {
-                    Ok(None) => Ok(()),
-                    Ok(Some(failed)) => Err(Ok(failed)),
-                    Err(e) => Err(Err(e)),
-                });
+        let result = commands.iter().try_for_each(|line| {
+            match check(&folder, worktree, line, stop, hidden) {
+                Ok(None) => Ok(()),
+                Ok(Some(failed)) => Err(Ok(failed)),
+                Err(e) => Err(Err(e)),
+            }
+        });
         let _ = std::fs::remove_dir_all(&folder);
         match result {
             Ok(()) => Ok(None),
@@ -286,7 +316,13 @@ fn words(line: &str) -> Vec<String> {
     words
 }
 
-fn check(folder: &Path, worktree: &Path, line: &str, stop: &AtomicBool) -> Result<Option<String>> {
+fn check(
+    folder: &Path,
+    worktree: &Path,
+    line: &str,
+    stop: &AtomicBool,
+    hidden: bool,
+) -> Result<Option<String>> {
     let mut args = words(line);
     if args.is_empty() || stop.load(Ordering::SeqCst) {
         return Ok(None);
@@ -306,8 +342,13 @@ fn check(folder: &Path, worktree: &Path, line: &str, stop: &AtomicBool) -> Resul
         pid_file: Some(pid.clone()),
         timeout_secs: CHECK_LIMIT.as_secs(),
     };
+    let run = if hidden {
+        run_job_hidden
+    } else {
+        run_job_quiet
+    };
     let ran = std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_job_quiet(&job));
+        let running = scope.spawn(|| run(&job));
         while !running.is_finished() {
             if stop.load(Ordering::SeqCst) {
                 crate::review::exec::kill_orphan(&pid);
@@ -404,7 +445,8 @@ fn save_state(dirs: &Dirs, state: &State) -> Result<()> {
     write_atomic(&state_file(dirs), format!("{doc:#}\n").as_bytes())
 }
 
-fn stop_requests(dirs: &Dirs) -> BTreeSet<String> {
+/// The Tickets, or [`EVERY`], the user asked to stop.
+pub fn stop_requests(dirs: &Dirs) -> BTreeSet<String> {
     std::fs::read_to_string(stop_file(dirs))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())

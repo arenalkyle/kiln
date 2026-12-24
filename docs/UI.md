@@ -74,6 +74,14 @@ Docked right of the terminals, 320 px, revealed with a mask. Edits show at once 
 
 The quick-add line has one control of three segments beside it, H, M and L, each 28 px with a tooltip and an accessible name (`High priority`). Medium at first; the choice lasts until the panel closes; Up and Down in the line change it, and a typed `!low` wins for that line only. The priority colours (`tokens::priority_high`, `priority_medium`, `priority_low`) go on the group headings and fill the chosen segment, never without the letter or word; rows keep their text colour.
 
+## Ghosts panel
+
+320 px on the side Settings gives it (right at first), revealed with a mask. Its title bar button is there while Ghosts are on or one is running (and while the panel is open), with the number running and "3 Ghosts working" as its tooltip.
+
+A row per Ticket: a stage icon, ID and title; then stage in words, repository, pull request number, time in the stage and tokens ("about"); a queued one says why. Order: waiting for you, failed, working, pull requests open, queued, finished today. A press grows the row, and again shrinks it: the stages passed with time and tokens, a thin bar of their token shares, branch, base and stack, what it does now, **Stop** and **Pull request**. Growing does not move the scroll position. The bottom line gives running of allowed and the tokens Ghosts used today. With Ghosts off, one sentence says so beside a **Settings** button.
+
+A running Ghost is work: it keeps Kiln running without a window, keeps the computer awake, and quitting asks about it.
+
 ## Status
 
 Hit targets are at least 28 px (`HIT_TARGET`): `small` and `xsmall` buttons take `.h(HIT_TARGET)`. In fixed-height rows the target reaches over plain neighbouring lines (diff expand row, markdown task box). Exception: split, sidebar and diff dividers keep a narrow grab area so they do not take text selection or clicks from the panes beside them.

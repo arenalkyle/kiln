@@ -87,6 +87,7 @@ mod browser;
 mod cards;
 mod closing;
 mod files;
+mod ghosts;
 mod keymap;
 mod launch;
 mod poll;
@@ -334,6 +335,8 @@ pub struct TerminalArea {
     drop_preview: Option<DropTarget>,
     /// What is saved for the next run, and the last run's offer.
     restore: Restoring,
+    /// The Ghosts' director and what it last said.
+    ghosts: ghosts::Ghosts,
     _quit: Subscription,
 }
 
@@ -368,6 +371,7 @@ impl TerminalArea {
             this.save_tabs();
             this.save_usage();
             this.restore_quit();
+            this.ghosts.shutdown();
             this.awake.release();
             this.service.close_all();
             std::future::ready(())
@@ -446,6 +450,7 @@ impl TerminalArea {
             pane_bounds: Rc::default(),
             drop_preview: None,
             restore: Restoring::new(RestoreStore::new(dirs)),
+            ghosts: ghosts::Ghosts::default(),
             _quit: quit,
         };
         let tickets = this.tickets_enabled();
@@ -460,6 +465,7 @@ impl TerminalArea {
         this.start_polling(cx);
         this.start_headers(cx);
         this.start_retro(cx);
+        this.start_ghosts(cx);
         this
     }
 

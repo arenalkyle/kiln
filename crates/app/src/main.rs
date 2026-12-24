@@ -26,6 +26,8 @@ mod file_view;
 mod find_bar;
 mod first_run;
 mod frame;
+mod ghosts_model;
+mod ghosts_panel;
 mod idle_alert;
 mod image_view;
 mod live_card;
