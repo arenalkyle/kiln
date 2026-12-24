@@ -43,6 +43,9 @@ struct File {
     version: u32,
     #[serde(default)]
     phones: Vec<Device>,
+    /// Entries of `phones` this build cannot read, written back as they were.
+    #[serde(skip)]
+    unread: Vec<serde_json::Value>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -74,8 +77,8 @@ pub enum Refused {
 pub struct Pairing {
     path: PathBuf,
     file: File,
-    /// A file of a newer Kiln is never overwritten.
-    frozen: bool,
+    /// Why the file is never overwritten: a newer Kiln wrote it, or it could not be read.
+    frozen: Option<String>,
     code: Option<Code>,
 }
 
@@ -126,27 +129,58 @@ fn new_code() -> io::Result<String> {
     Ok(code)
 }
 
+fn read(path: &Path) -> Result<File, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(File::default()),
+        Err(e) => return Err(format!("phones.json could not be read: {e}")),
+    };
+    let damaged = || "phones.json is damaged and is left as it is.".to_string();
+    let mut value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
+    let version = value.get("version").and_then(|v| v.as_u64());
+    if version.is_some_and(|v| v > u64::from(VERSION)) {
+        return Err("phones.json is from a newer Kiln and is left as it is.".into());
+    }
+    let entries = match value.get_mut("phones").map(serde_json::Value::take) {
+        None => Vec::new(),
+        Some(serde_json::Value::Array(entries)) => entries,
+        Some(_) => return Err(damaged()),
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.remove("phones");
+    }
+    let mut file: File = serde_json::from_value(value).map_err(|_| damaged())?;
+    for entry in entries {
+        match Device::deserialize(&entry) {
+            Ok(phone) => file.phones.push(phone),
+            Err(_) => file.unread.push(entry),
+        }
+    }
+    Ok(file)
+}
+
 impl Pairing {
-    /// A missing or unreadable file means no phones.
+    /// A missing file means no phones. A file that cannot be read is left as it is, and so is
+    /// an entry of it that cannot be.
     pub fn load(path: &Path) -> Self {
-        let value = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-        let frozen = value
-            .as_ref()
-            .and_then(|v| v.get("version")?.as_u64())
-            .is_some_and(|v| v > u64::from(VERSION));
-        let mut file: File = value
-            .filter(|_| !frozen)
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-        file.version = VERSION;
+        let (file, frozen) = match read(path) {
+            Ok(file) => (file, None),
+            Err(why) => (File::default(), Some(why)),
+        };
         Self {
             path: path.to_path_buf(),
-            file,
+            file: File {
+                version: VERSION,
+                ..file
+            },
             frozen,
             code: None,
         }
+    }
+
+    /// Why phones cannot be saved.
+    pub fn problem(&self) -> Option<&str> {
+        self.frozen.as_deref()
     }
 
     pub fn phones(&self) -> &[Device] {
@@ -243,8 +277,8 @@ impl Pairing {
     }
 
     fn save(&self) -> io::Result<()> {
-        if self.frozen {
-            return Err(io::Error::other("phones.json is from a newer Kiln"));
+        if let Some(why) = &self.frozen {
+            return Err(io::Error::other(why.clone()));
         }
         let dir = self
             .path
@@ -252,7 +286,11 @@ impl Pairing {
             .ok_or_else(|| io::Error::other("no folder"))?;
         std::fs::create_dir_all(dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&serde_json::to_vec_pretty(&self.file)?)?;
+        let mut value = serde_json::to_value(&self.file)?;
+        if let Some(phones) = value.get_mut("phones").and_then(|p| p.as_array_mut()) {
+            phones.extend(self.file.unread.iter().cloned());
+        }
+        tmp.write_all(&serde_json::to_vec_pretty(&value)?)?;
         tmp.persist(&self.path).map_err(|e| e.error)?;
         Ok(())
     }
@@ -338,5 +376,34 @@ mod tests {
             Err(Refused::Store)
         );
         assert!(std::fs::read_to_string(path).unwrap().contains("\"?\""));
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phones.json");
+        for text in ["not json", r#"{"version":1,"phones":7}"#] {
+            std::fs::write(&path, text).unwrap();
+            let mut pairing = store(&dir);
+            assert!(pairing.problem().is_some());
+            let (code, now, clock) = begin(&mut pairing);
+            assert_eq!(
+                pairing.redeem(&code, "p", None, now, clock),
+                Err(Refused::Store)
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(store(&dir).problem().is_some());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, r#"{"version":1,"phones":[{"id":"odd"}]}"#).unwrap();
+        let mut pairing = store(&dir);
+        assert!(pairing.problem().is_none() && pairing.phones().is_empty());
+        let (code, now, clock) = begin(&mut pairing);
+        let token = pairing.redeem(&code, "p", None, now, clock).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"odd\""));
+        assert_eq!(store(&dir).phones().len(), 1);
+        assert!(store(&dir).authorise(&token, clock).is_some());
     }
 }

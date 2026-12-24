@@ -19,6 +19,8 @@ pub struct Limits {
     pub connections: usize,
     /// For the whole of a request to arrive, and for the answer to be taken.
     pub time: Duration,
+    /// For its head alone, so that an idle connection does not hold a slot for long.
+    pub head: Duration,
 }
 
 impl Default for Limits {
@@ -27,6 +29,7 @@ impl Default for Limits {
             request: 64 * 1024,
             connections: 8,
             time: Duration::from_secs(10),
+            head: Duration::from_secs(3),
         }
     }
 }
@@ -177,7 +180,19 @@ fn from_address(request: &Request, address: &str) -> bool {
 }
 
 fn answer(request: &Request, hub: &Hub) -> Response {
-    let address = hub.link().route.as_ref().map(|r| r.address.clone());
+    // Set by Tailscale on what comes in over Funnel, from the public internet.
+    if request.all("tailscale-funnel-request").next().is_some() {
+        hub.pairing().cancel();
+        hub.changed();
+        return Response::new("403 Forbidden", "Not over Funnel.");
+    }
+    // Nothing is served unless `tailscale serve` leads here and Funnel does not.
+    let address = hub
+        .link()
+        .route
+        .as_ref()
+        .filter(|r| r.served && r.funnel.is_none())
+        .map(|r| r.address.clone());
     if !address.is_some_and(|a| from_address(request, &a)) {
         return Response::new("403 Forbidden", "Not from Kiln's address.");
     }
@@ -285,10 +300,12 @@ fn too_large() -> Response {
 
 /// The request, or the answer that turns it down.
 fn read_request(stream: &mut TcpStream, limits: Limits) -> io::Result<Result<Request, Response>> {
-    let deadline = Instant::now() + limits.time;
+    let start = Instant::now();
+    let deadline = start + limits.time;
+    let head_deadline = start + limits.head.min(limits.time);
     let mut buffer = Vec::new();
     let (mut request, head) = loop {
-        read_more(stream, &mut buffer, deadline)?;
+        read_more(stream, &mut buffer, head_deadline)?;
         let mut headers = [httparse::EMPTY_HEADER; HEADERS];
         let mut parsed = httparse::Request::new(&mut headers);
         match parsed.parse(&buffer) {
@@ -454,7 +471,7 @@ mod tests {
             address: ORIGIN.into(),
             https_port: 443,
             served: true,
-            funnel: false,
+            funnel: None,
         });
         Phone {
             server: Server::start(0, hub.clone(), limits).unwrap(),
@@ -659,6 +676,60 @@ mod tests {
             assert!(again.elapsed() < Duration::from_secs(5), "no slot freed");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_head_that_does_not_arrive_is_dropped_early() {
+        let phone = start(Limits {
+            head: Duration::from_millis(200),
+            time: Duration::from_secs(30),
+            ..Limits::default()
+        });
+        let start = Instant::now();
+        assert_eq!(phone.send("GET /pair HTTP/1.1\r\n"), "");
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn nothing_is_served_over_funnel_or_without_the_serve_entry() {
+        let phone = start(Limits::default());
+        let token = phone.pair();
+        let route = phone.hub.link().route.clone().unwrap();
+        let all = |headers: &str| {
+            for (method, path) in ROUTES
+                .into_iter()
+                .chain([("GET", "/pair"), ("POST", "/pair")])
+            {
+                let answer = phone.request(method, path, headers, "");
+                assert_eq!(status(&answer), "403", "{method} {path}: {answer}");
+            }
+        };
+        let headers = format!("Host: {HOST}\r\nOrigin: {ORIGIN}\r\nCookie: {COOKIE}={token}\r\n");
+        phone.code();
+        all(&format!("{headers}Tailscale-Funnel-Request: ?1\r\n"));
+        let live = |phone: &Phone| {
+            let pairing = phone.hub.pairing();
+            pairing.code(Instant::now(), SystemTime::now()).is_some()
+        };
+        assert!(!live(&phone));
+        phone.code();
+        phone.hub.found(
+            Ok(Route {
+                funnel: Some("tailscale funnel --https=443 off".into()),
+                ..route.clone()
+            }),
+            None,
+        );
+        assert!(!live(&phone));
+        all(&headers);
+        phone.hub.found(
+            Ok(Route {
+                served: false,
+                ..route
+            }),
+            None,
+        );
+        all(&headers);
     }
 
     #[test]

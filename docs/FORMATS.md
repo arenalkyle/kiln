@@ -745,7 +745,7 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 
 ## Phones file
 
-`<local app data>/phones.json`: the phones paired with this Kiln ([ADR-0023](adr/0023-phone-access.md)). Written atomically (temp file, then rename), readable by its user only as the instance file is. No token is stored, only its hash. Times are Unix seconds; `last_seen` is written at most once a minute. `user` is the `Tailscale-User-Login` of the pairing request: shown in Settings, never used to allow anything. Unknown keys are kept. A missing or unreadable file means no phones; a file of a newer `version` reads as none and is not overwritten.
+`<local app data>/phones.json`: the phones paired with this Kiln ([ADR-0023](adr/0023-phone-access.md)). Written atomically (temp file, then rename), readable by its user only as the instance file is. No token is stored, only its hash. Times are Unix seconds; `last_seen` is written at most once a minute. `user` is the `Tailscale-User-Login` of the pairing request: shown in Settings, never used to allow anything. Unknown keys are kept. A missing file means no phones. A file that cannot be read, is damaged or has a newer `version` reads as none and is not overwritten. An entry of `phones` that cannot be read is skipped and written back as it was.
 
 ```json
 { "version": 1, "phones": [
@@ -755,9 +755,9 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 
 ## Phone server
 
-While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailscale serve` adds HTTPS on the user's network. One request per connection; at most 8 connections, 64 KiB per request (head and body) and 10 s for it to arrive. No `Transfer-Encoding`. No part of a request's path is used as a file name.
+While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailscale serve` adds HTTPS on the user's network. One request per connection; at most 8 connections, 64 KiB per request (head and body) 10 s for it to arrive and 3 s for its head. No `Transfer-Encoding`. No part of a request's path is used as a file name.
 
-A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`, and so is everything while the address is unknown. Open without a token: `GET /pair`, `GET /pair.js` and `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`). Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
+A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`. So is everything while the address is unknown or `tailscale serve` does not lead to Kiln, while Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward), and any request with a `Tailscale-Funnel-Request` header. Open without a token: `GET /pair`, `GET /pair.js` and `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`). Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A cookie is per host, not per port, so the browser sends it to every HTTPS port of the computer's name. A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
 
 ## UI state file
 

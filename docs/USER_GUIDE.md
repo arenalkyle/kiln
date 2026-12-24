@@ -172,11 +172,15 @@ The browser's debug port is on your machine only but has no password: another pr
 
 Off until you switch it on under **Settings > Phone** and save. It needs [Tailscale](https://tailscale.com) on the PC and on the phone, signed in to your own network, with MagicDNS and HTTPS certificates on.
 
-1. Kiln then listens on `127.0.0.1` only and shows the command that makes it reachable on your network: `tailscale serve --bg --https=443 http://127.0.0.1:<port>`. **Run it** runs exactly that; you can also copy it and run it yourself, then press **Check again**. A `tailscale serve` setting you already have is never overwritten: Kiln takes port 8443 or 10000 instead. Kiln never uses Funnel, and offers no pairing while Funnel is on for its port.
+1. Kiln then listens on `127.0.0.1` only and shows the command that makes it reachable on your network: `tailscale serve --bg --https=443 http://127.0.0.1:<port>`. **Run it** runs exactly that; you can also copy it and run it yourself, then press **Check again**. A `tailscale serve` setting you already have is never overwritten: Kiln takes port 8443 or 10000 instead. Kiln never uses Funnel. While Funnel is on for anything that leads to Kiln's port (any serve port, a TCP forward included), Kiln refuses every request, ends a code that is showing and says how to turn it off. It asks Tailscale about this once a minute and on **Check again**.
 2. **Pair a phone** shows a QR code. It works once, for 5 minutes, and 10 wrong codes end it. Scan it, give the phone a name and press **Pair**. You can also open the address shown and type the code.
 3. **Unpair** ends a phone's access at once. Unpair a lost phone.
 
-Switching Phone off stops the server but leaves the `tailscale serve` setting; remove it with the command Settings shows, `tailscale serve --https=443 off`, so that no other program can be reached through it. All the phone can do so far is pair.
+Switching Phone off stops the server and, when Kiln's entry is all there is on its `tailscale serve` port, removes it (`tailscale serve --https=443 off`). Otherwise Settings shows the command to remove it, so that no other program can be reached through it. Paired phones stay listed and can be unpaired while Phone is off. If Kiln's port is taken by another program, free it and press **Try again**.
+
+The phone's cookie belongs to the computer's Tailscale name, not to one port: the phone's browser also sends it to anything else you serve under that name (8443, 10000). Serve only programs you trust there, or unpair.
+
+All the phone can do so far is pair.
 
 ## Settings
 

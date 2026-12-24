@@ -20,17 +20,20 @@
 
 ### Decisions (63.1)
 - Kiln takes HTTPS port 443, else 8443, else 10000; a port with any other entry or with Funnel on is left alone, and if Tailscale's answer cannot be read nothing is run.
-- The server's port is a free one picked when first switched on. Switching off leaves the `serve` setting; Settings shows the command that removes it.
+- The server's port is a free one picked when first switched on. Switching off runs `serve --https=N off` when Kiln's proxy is all there is on that port; otherwise Settings shows the command.
 - Pairing needs no token by nature: `GET /pair`, `GET /pair.js`, `POST /pair` are the only such routes. The code travels in the URL's fragment, not in a request line, and can be typed (8 characters), as an installed web app may not share the browser's cookies.
 - Without a known address (Tailscale off, or not serving Kiln) every request is refused. Tailscale is asked again every minute and on **Check again**.
 - "The Tailscale name is shown, not trusted": the `Tailscale-User-Login` header is listed beside the phone and allows nothing.
-- While Funnel is on for Kiln's port, Settings says so and offers no pairing.
+- While Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward, a terminal's `serve` included), every request is refused, a live code ends and no pairing is offered. A request with `Tailscale-Funnel-Request` is refused in any case (the header's name is that of Tailscale's `ipn/ipnlocal/serve.go`).
+- Requests are also refused while `tailscale serve` does not lead to Kiln.
+- A `phones.json` that cannot be read is never overwritten; a single bad entry is kept as it was.
+- A taken port is tried again with **Try again**; paired phones can be unpaired with Phone off.
 - Paired phones are in `<local app data>/phones.json`.
 - Under the Phone switch, **Run it**, pairing and **Unpair** act at once; the switch itself takes effect on Save.
 
 ## 63.2 What the phone can do (builder)
 - Files: new `crates/app/src/phone/api.rs`, `phone/events.rs`, `crates/app/src/terminal_area/cards.rs`, `docs/FORMATS.md`.
-- Reading: Ghosts with stage and tokens, cards with their evidence as text and pictures, waiting Sessions with what they ask, todos, limits per account. Changes come as server-sent events.
+- Reading: Ghosts with stage and tokens, cards with their evidence as text and pictures, waiting Sessions with what they ask, todos, limits per account. Changes come as server-sent events. An open event stream checks its token, and Funnel, again before each event, and ends when either fails.
 - Doing: answer, note, put aside or decline a card; answer a permission or a question of a Session; allow, stop or start a Ghost; add and tick a todo; Merge and Discard. The same functions the app calls, through the write queue, with the same safety rules for deliveries.
 - **Not there, on purpose:** a terminal, a free prompt to any Session, files, settings, saving a Skill or hook. Those need the PC.
 - Merge, Discard and allowing a refused command need a second request with a value from the first, within 30 s.

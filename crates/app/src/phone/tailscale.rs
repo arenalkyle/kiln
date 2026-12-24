@@ -98,8 +98,9 @@ pub struct Route {
     pub https_port: u16,
     /// `tailscale serve` already leads to Kiln.
     pub served: bool,
-    /// Funnel is on for the port, which puts it on the public internet.
-    pub funnel: bool,
+    /// Funnel is on for an entry that leads to Kiln, which puts it on the public internet:
+    /// the command that turns it off.
+    pub funnel: Option<String>,
 }
 
 /// The arguments that add Kiln to `tailscale serve`.
@@ -160,6 +161,72 @@ fn funnel(serve: &Value, port: u16) -> bool {
     })
 }
 
+/// Whether a proxy or forward target reaches Kiln's server.
+fn leads(target: &str, port: u16) -> bool {
+    let rest = target.split_once("://").map_or(target, |(_, rest)| rest);
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, at) = authority.rsplit_once(':').unwrap_or(("", authority));
+    let host = host.to_ascii_lowercase();
+    at.parse() == Ok(port)
+        && (matches!(
+            host.as_str(),
+            "" | "localhost" | "0.0.0.0" | "[::1]" | "[::]"
+        ) || host.starts_with("127."))
+}
+
+/// The serve ports with a proxy or a TCP forward to Kiln; `true` marks a forward.
+fn leading(serve: &Value, port: u16) -> Vec<(u16, bool)> {
+    let is_ours = |v: Option<&Value>| v.and_then(Value::as_str).is_some_and(|t| leads(t, port));
+    let mut found = Vec::new();
+    for config in configs(serve) {
+        for (key, web) in entries(config, "Web") {
+            if entries(web, "Handlers").any(|(_, h)| is_ours(h.get("Proxy"))) {
+                found.extend(port_of(key).map(|p| (p, false)));
+            }
+        }
+        for (key, tcp) in entries(config, "TCP") {
+            if is_ours(tcp.get("TCPForward")) {
+                found.extend(port_of(key).map(|p| (p, true)));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
+/// The flag of `tailscale serve` for such a port.
+fn flag(forward: bool) -> &'static str {
+    if forward { "tcp" } else { "https" }
+}
+
+/// The command that turns off a Funnel that leads to Kiln, if there is one.
+fn funnel_off(serve: &Value, port: u16) -> Option<String> {
+    let (https, forward) = leading(serve, port)
+        .into_iter()
+        .find(|&(p, _)| funnel(serve, p))?;
+    Some(format!("tailscale funnel --{}={https} off", flag(forward)))
+}
+
+/// Whether Kiln's proxy is all there is on the HTTPS port, so that `off` takes nothing else.
+fn only_ours(serve: &Value, https: u16, port: u16) -> bool {
+    let target = format!("http://127.0.0.1:{port}");
+    let on_port = |(key, _): &(&String, &Value)| port_of(key) == Some(https);
+    let configs = configs(serve);
+    let webs = configs.iter().flat_map(|c| entries(c, "Web"));
+    let in_terminal = configs.iter().skip(1).any(|c| taken(c, https));
+    let plain = entries(serve, "TCP").filter(on_port).all(|(_, tcp)| {
+        tcp.get("TCPForward").is_none() && tcp.get("HTTP").and_then(Value::as_bool) != Some(true)
+    });
+    let kilns = entries(serve, "Web").filter(on_port).any(|(_, web)| {
+        let mut handlers = entries(web, "Handlers");
+        handlers.next().is_some_and(|(path, h)| {
+            path == "/" && h.get("Proxy").and_then(Value::as_str) == Some(target.as_str())
+        }) && handlers.next().is_none()
+    });
+    !in_terminal && plain && kilns && webs.filter(on_port).count() == 1
+}
+
 /// The HTTPS port whose only handler is Kiln's.
 fn ours(serve: &Value, name: &str, port: u16) -> Option<u16> {
     let target = format!("http://127.0.0.1:{port}");
@@ -174,7 +241,7 @@ fn ours(serve: &Value, name: &str, port: u16) -> Option<u16> {
 
 /// Reads `status --json` and `serve status --json` for the server on `port`.
 pub fn route(tailscale: &dyn Tailscale, port: u16) -> Result<Route, String> {
-    let status = json(&tailscale.run(&["status", "--json"])?)?;
+    let status = json(&tailscale.run(&["status", "--json", "--peers=false"])?)?;
     if status.get("BackendState").and_then(Value::as_str) != Some("Running") {
         return Err("Tailscale is not connected.".into());
     }
@@ -201,13 +268,16 @@ pub fn route(tailscale: &dyn Tailscale, port: u16) -> Result<Route, String> {
         address,
         https_port,
         served: found.is_some(),
-        funnel: funnel(&serve, https_port),
+        funnel: funnel_off(&serve, port),
     })
 }
 
 /// Runs the command shown for `https_port`, after looking again: the port may be taken by now.
 pub fn share(tailscale: &dyn Tailscale, https_port: u16, port: u16) -> Result<(), String> {
     let now = route(tailscale, port)?;
+    if now.funnel.is_some() {
+        return Err("Funnel leads to Kiln; turn it off first.".into());
+    }
     if now.served {
         return Ok(());
     }
@@ -217,6 +287,39 @@ pub fn share(tailscale: &dyn Tailscale, https_port: u16, port: u16) -> Result<()
     let args = serve_args(https_port, port);
     tailscale.run(&args.each_ref().map(String::as_str))?;
     Ok(())
+}
+
+/// Takes Kiln's entries out of `tailscale serve` where nothing else is on their port. The error
+/// says what is left and how to remove it.
+pub fn unshare(tailscale: &dyn Tailscale, port: u16) -> Result<(), String> {
+    let serve = tailscale
+        .run(&["serve", "status", "--json"])
+        .and_then(|said| json(&said))
+        .map_err(|why| {
+            format!(
+                "Kiln could not look at `tailscale serve`: {why} If `tailscale serve status` \
+                 still shows port {port}, remove that entry."
+            )
+        })?;
+    let mut left = Vec::new();
+    for (https, forward) in leading(&serve, port) {
+        let flag = format!("--{}={https}", flag(forward));
+        if !forward && only_ours(&serve, https, port) {
+            if let Err(why) = tailscale.run(&["serve", &flag, "off"]) {
+                left.push(format!("tailscale serve {flag} off ({why})"));
+            }
+        } else {
+            left.push(format!("tailscale serve {flag} off"));
+        }
+    }
+    if left.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "`tailscale serve` still leads to Kiln's port and Kiln left it. Remove it with: {}. \
+         That removes everything on that port; stop any `tailscale serve` running in a terminal.",
+        left.join("; ")
+    ))
 }
 
 #[cfg(test)]
@@ -244,7 +347,7 @@ pub mod fake {
         fn run(&self, args: &[&str]) -> Result<String, String> {
             self.ran.lock().unwrap().push(args.join(" "));
             Ok(match args {
-                ["status", "--json"] => {
+                ["status", "--json", "--peers=false"] => {
                     r#"{"BackendState":"Running","Self":{"DNSName":"Pc.tail.ts.net."}}"#.into()
                 }
                 ["serve", "status", "--json"] => self.serve.clone(),
@@ -267,7 +370,7 @@ mod tests {
         let fake = Fake::new("{}");
         let found = route(&fake, 5000).unwrap();
         assert_eq!(found.address, "https://pc.tail.ts.net");
-        assert!(!found.served && !found.funnel);
+        assert!(!found.served && found.funnel.is_none());
         share(&fake, 443, 5000).unwrap();
         assert_eq!(
             fake.ran.lock().unwrap().last().unwrap(),
@@ -291,11 +394,66 @@ mod tests {
         let serve = OTHER.replace("3000", "5000");
         let fake = Fake::new(&serve);
         let found = route(&fake, 5000).unwrap();
-        assert!(found.served && !found.funnel && found.https_port == 443);
+        assert!(found.served && found.funnel.is_none() && found.https_port == 443);
         share(&fake, 443, 5000).unwrap();
         assert!(!fake.ran.lock().unwrap().iter().any(|c| c.contains("--bg")));
         let public = serve.replacen('{', r#"{"AllowFunnel":{"pc.tail.ts.net:443":true},"#, 1);
-        assert!(route(&Fake::new(&public), 5000).unwrap().funnel);
+        assert!(route(&Fake::new(&public), 5000).unwrap().funnel.is_some());
+    }
+
+    #[test]
+    fn funnel_on_any_port_that_leads_to_kiln_is_said() {
+        let own = OTHER.replace("3000", "5000");
+        let own = own.strip_suffix('}').unwrap();
+        for (more, off) in [
+            (
+                r#""Foreground":{"x":{"AllowFunnel":{"pc.tail.ts.net:8443":true},"Web":
+                    {"pc.tail.ts.net:8443":{"Handlers":{"/a":{"Proxy":"http://localhost:5000/b"}}}}}}"#,
+                "tailscale funnel --https=8443 off",
+            ),
+            (
+                r#""Foreground":{"x":{"AllowFunnel":{"pc.tail.ts.net:10000":true},
+                    "TCP":{"10000":{"TCPForward":"127.0.0.1:5000"}}}}"#,
+                "tailscale funnel --tcp=10000 off",
+            ),
+        ] {
+            let fake = Fake::new(&format!("{own},{more}}}"));
+            let found = route(&fake, 5000).unwrap();
+            assert!(found.served);
+            assert_eq!(found.funnel.as_deref(), Some(off));
+            assert!(share(&fake, 443, 5000).is_err());
+        }
+        let elsewhere = format!(r#"{own},"AllowFunnel":{{"pc.tail.ts.net:8443":true}}}}"#);
+        assert!(
+            route(&Fake::new(&elsewhere), 5000)
+                .unwrap()
+                .funnel
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn only_an_entry_that_is_all_kilns_is_removed() {
+        let own = OTHER.replace("3000", "5000");
+        let fake = Fake::new(&own);
+        unshare(&fake, 5000).unwrap();
+        assert_eq!(
+            fake.ran.lock().unwrap().last().unwrap(),
+            "serve --https=443 off"
+        );
+        for shared in [
+            own.replace(r#""/":"#, r#""/x":{"Text":"hi"},"/":"#),
+            r#"{"TCP":{"443":{"TCPForward":"localhost:5000"}}}"#.into(),
+            own.replacen('{', r#"{"Foreground":{"x":{"TCP":{"443":{}}}},"#, 1),
+        ] {
+            let fake = Fake::new(&shared);
+            let said = unshare(&fake, 5000).unwrap_err();
+            assert!(said.contains("=443 off"), "{said}");
+            assert_eq!(fake.ran.lock().unwrap().len(), 1, "{shared}");
+        }
+        let fake = Fake::new(OTHER);
+        unshare(&fake, 5000).unwrap();
+        assert_eq!(fake.ran.lock().unwrap().len(), 1);
     }
 
     #[test]

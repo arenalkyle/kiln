@@ -78,21 +78,32 @@ fn draw(view: &SettingsView, row: &Setting, cx: &mut Context<SettingsView>) -> D
         this.phone_on = on;
         cx.notify();
     });
-    let col = div().flex().flex_col().gap(space::SM).child(toggle);
-    if !view.phone_on {
-        return col;
+    let mut col = div().flex().flex_col().gap(space::SM).child(toggle);
+    let status = phone::status(cx);
+    if view.phone_on {
+        if let Some(e) = phone::error(cx) {
+            col = col.child(error_text(&e, cx)).child(div().flex().child(
+                button("phone-retry", "Try again").on_click(cx.listener(|_, _, _, cx| {
+                    phone::retry(cx);
+                    cx.notify();
+                })),
+            ));
+        } else if let Some((status, port)) = status.as_ref().and_then(|s| Some((s, s.port?))) {
+            col = col.child(server(status, port, cx));
+        } else {
+            col = col.child(div().text_size(text::SMALL).child("Save to switch it on."));
+        }
     }
-    if let Some(e) = phone::error(cx) {
-        return col.child(error_text(&e, cx));
-    }
-    match phone::status(cx) {
-        Some(status) => col.child(server(&status, cx)),
-        None => col.child(div().text_size(text::SMALL).child("Save to switch it on.")),
+    // Shown with Phone off too: what switching off left behind, and the phones to unpair.
+    match status {
+        Some(status) => col
+            .children(status.note.as_ref().map(|n| error_text(n, cx)))
+            .child(phones(&status, cx)),
+        None => col,
     }
 }
 
-fn server(status: &Status, cx: &mut Context<SettingsView>) -> Div {
-    let port = status.port;
+fn server(status: &Status, port: u16, cx: &mut Context<SettingsView>) -> Div {
     let mut col = div()
         .flex()
         .flex_col()
@@ -112,11 +123,11 @@ fn server(status: &Status, cx: &mut Context<SettingsView>) -> Div {
     }
     if let Some(route) = &status.route {
         let https = route.https_port;
-        if route.funnel {
+        if let Some(off) = &route.funnel {
             col = col.child(error_text(
                 &format!(
-                    "Funnel is on for port {https}, which puts it on the public internet. \
-                     Turn it off with: tailscale funnel --https={https} off"
+                    "Funnel puts Kiln on the public internet, so Kiln refuses every request. \
+                     Turn it off with: {off}"
                 ),
                 cx,
             ));
@@ -133,7 +144,7 @@ fn server(status: &Status, cx: &mut Context<SettingsView>) -> Div {
                         )),
                 )
                 .child(div().flex().child(check));
-            if !route.funnel {
+            if route.funnel.is_none() {
                 col = col.child(pairing(status, &route.address, cx));
             }
         } else {
@@ -169,7 +180,7 @@ fn server(status: &Status, cx: &mut Context<SettingsView>) -> Div {
     } else {
         col = col.child(div().flex().child(check));
     }
-    col.child(phones(status, cx))
+    col
 }
 
 fn pairing(status: &Status, address: &str, cx: &mut Context<SettingsView>) -> Div {

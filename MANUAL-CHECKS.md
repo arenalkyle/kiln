@@ -761,6 +761,7 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] Windows, signed in as a user who is not an administrator: **Run it** under Settings > Phone succeeds. If it does not, note the message shown and whether the copied command works in a terminal.
 - [ ] With HTTPS certificates off for the tailnet, **Run it** ends within 20 s and shows what Tailscale said, with the link to switch them on.
 - [ ] `tailscale serve status` afterwards shows one new entry. With another `serve` entry on 443 made first, that entry is unchanged and Kiln takes 8443.
-- [ ] `tailscale funnel` on for the port: Settings says so and offers no pairing.
+- [ ] `tailscale funnel` on for the port: Settings says so (after **Check again**), offers no pairing, and the phone gets "Not over Funnel" or "Not from Kiln's address".
+- [ ] Phone switched off and saved: `tailscale serve status` no longer shows Kiln's entry, and another entry is unchanged.
 - [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
 - [ ] With the phone on mobile data and Tailscale off, the address does not load.
