@@ -871,3 +871,10 @@ None of this has been tried against GitHub. Needs a throwaway repository with at
 - [ ] A failing check reaches the Ghost with the job's name and log.
 - [ ] The merged branch is deleted, also with "Automatically delete head branches" on.
 - [ ] With `method = "squash"`, the second is rebased and merges.
+
+## 55.2 Continue fresh
+
+Needs a real Claude Session with a long conversation (or a low limit under Settings > Tokens).
+
+- [ ] Press **Continue fresh**: the message stands unsent in the new Session's prompt, on several lines.
+- [ ] Send it and ask for the next step: Claude names it without reading the old transcript.

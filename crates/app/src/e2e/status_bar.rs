@@ -27,7 +27,11 @@ use crate::tokens::space;
 /// Scratch.
 ///
 /// At `let now = …`: Times that round to the same words for the next minute.
-fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Entity<Ticker>) {
+pub(super) fn claude_with_usage(
+    name: &str,
+    width: f32,
+    binding: Binding,
+) -> (Harness, Entity<Ticker>) {
     hook_beside_this_test();
     let mut h = Harness::sized(name, width);
     h.open_workspace();

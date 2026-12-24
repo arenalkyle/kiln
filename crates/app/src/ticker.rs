@@ -30,6 +30,7 @@ use crate::activity_feed::ActivityFeed;
 use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
+use crate::live_card::{FRESH_LABEL, fresh_suggestion};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::start_box::account_label;
@@ -160,7 +161,7 @@ const CARDS: &str = "cards";
 const STRIP: &str = "strip";
 
 /// Records where the parent, which must be `relative()`, was painted.
-fn measure(
+pub(crate) fn measure(
     bounds: &Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     key: SharedString,
 ) -> impl IntoElement {
@@ -758,6 +759,7 @@ impl Ticker {
     fn render_usage(
         &self,
         shown: &[(&Segment, bool)],
+        mut fresh: Option<AnyElement>,
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -781,7 +783,12 @@ impl Ticker {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
                 Group::Models => (MODELS, "The focused Session's model: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
-                    out.extend(items);
+                    for (item, (s, _)) in items.zip(group) {
+                        out.push(item);
+                        if s.key == SegmentKey::Context {
+                            out.extend(fresh.take());
+                        }
+                    }
                     continue;
                 }
             };
@@ -1059,6 +1066,11 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
+        let fresh = focused
+            .as_ref()
+            .and_then(|f| Some(f.session.as_ref()?.0.clone()))
+            .and_then(|s| Some((self.area.read(cx).fresh_offer(&s)?, s)))
+            .filter(|_| segments.iter().any(|s| s.key == SegmentKey::Context));
         let activity = self.shows("activity", cx)
             && focused.as_ref().is_some_and(|f| f.claude)
             && self.feed.read(cx).has_steps(cx);
@@ -1157,6 +1169,10 @@ impl Render for Ticker {
                     (CHANGED_PRIORITY, (part(&label.changed) - stale).max(0.0)),
                 ]
             }))
+            .chain(fresh.iter().map(|_| {
+                let width = text_width(FRESH_LABEL) + HIT_TARGET.as_f32() + 4.0 * gap;
+                (SegmentKey::Context.priority(), width)
+            }))
             .collect();
         let mut groups: Vec<Group> = segments.iter().map(|s| s.key.group()).collect();
         groups.dedup();
@@ -1176,7 +1192,13 @@ impl Render for Ticker {
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
         let (reset_shown, shown) = shown.split_at(segments.len());
-        let (activity_shown, check_shown) = shown.split_at(usize::from(activity));
+        let (activity_shown, shown) = shown.split_at(usize::from(activity));
+        let (check_shown, fresh_shown) = shown.split_at(if check.is_some() { 3 } else { 0 });
+        let fresh = fresh
+            .filter(|_| fresh_shown == [true])
+            .map(|(offer, session)| {
+                fresh_suggestion("bar", &session, offer, &self.area, self.window).into_any_element()
+            });
 
         let cluster = || {
             div()
@@ -1220,7 +1242,7 @@ impl Render for Ticker {
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
         }
-        let right = self.render_usage(&right, &theme, cx);
+        let right = self.render_usage(&right, fresh, &theme, cx);
         let table = grow("usage-grow", open, true, self.usage.clone(), window, cx).map(|wipe| {
             let place = div().absolute().bottom_full();
             let place = match left_of {

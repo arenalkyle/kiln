@@ -452,7 +452,9 @@ fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
     };
     write(
         "full",
-        r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":41.6},
+        r#"{"model":{"display_name":"Opus"},"context_window":{"used_percentage":41.6,
+            "current_usage":{"input_tokens":2,"cache_creation_input_tokens":3,
+                "cache_read_input_tokens":5,"output_tokens":99}},
             "prompt_cache":{"warm":true,"ttl":"1h","expires_at":1800003600},
             "cost":{"total_cost_usd":1.25,"total_lines_added":7,"total_lines_removed":2},
             "rate_limits":{"spend_limit":{"used_percentage":50,"used_usd":5,"limit_usd":10,
@@ -470,6 +472,8 @@ fn a_session_status_and_the_spend_money_are_read_and_may_be_missing() {
             model: Some("Opus".into()),
             model_id: None,
             context_percentage: Some(42),
+            context_tokens: Some(10),
+            model_arg: None,
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
             lines_removed: Some(2),

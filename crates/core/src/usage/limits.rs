@@ -53,6 +53,10 @@ pub struct SessionStatus {
     pub model_id: Option<String>,
     /// How full the context window is.
     pub context_percentage: Option<u32>,
+    /// The tokens in the context: what the last response read, cached or not.
+    pub context_tokens: Option<u64>,
+    /// The model's ID with its context suffix, as `--model` takes it.
+    pub model_arg: Option<String>,
     /// Claude Code's estimate for this session, in micro-dollars.
     pub cost_micros: Option<u64>,
     pub lines_added: Option<u64>,
@@ -96,6 +100,22 @@ fn status_of(payload: &Value) -> SessionStatus {
             .map(str::to_owned),
         model_id: super::model_id(get("model", "id").and_then(Value::as_str)),
         context_percentage: number(get("context_window", "used_percentage")).map(percent),
+        context_tokens: get("context_window", "current_usage")
+            .and_then(Value::as_object)
+            .map(|usage| {
+                [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                ]
+                .iter()
+                .filter_map(|k| usage.get(*k).and_then(Value::as_u64))
+                .fold(0, u64::saturating_add)
+            }),
+        model_arg: get("model", "id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         cost_micros: number(get("cost", "total_cost_usd")).map(micros),
         lines_added: count("cost", "total_lines_added"),
         lines_removed: count("cost", "total_lines_removed"),

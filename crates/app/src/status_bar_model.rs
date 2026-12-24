@@ -575,6 +575,8 @@ mod tests {
             model: Some("Opus".into()),
             model_id: Some("claude-opus-5-6".into()),
             context_percentage: Some(42),
+            context_tokens: None,
+            model_arg: None,
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
             lines_removed: None,
