@@ -95,6 +95,9 @@ pub fn line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<
 /// type it twice, and keeping it from the platform would break a dead key.
 ///
 /// `prefer_character_input` is GPUI's mark, on Windows, for a dead key or an AltGr character.
+///
+/// Without Ctrl or Alt, any printable `key_char` is text whatever the key is named: on Linux a
+/// composed key is named after its keysym (`eacute`).
 pub fn types_text(
     key: &str,
     key_char: Option<&str>,
@@ -102,7 +105,11 @@ pub fn types_text(
     prefer_character_input: bool,
 ) -> bool {
     match (mods.ctrl, mods.alt) {
-        (false, false) => key == "space" || key.chars().count() == 1,
+        (false, false) => {
+            key == "space"
+                || key.chars().count() == 1
+                || key_char.is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        }
         (true, true) => prefer_character_input && key_char.is_some_and(|s| !s.is_empty()),
         _ => false,
     }
@@ -465,6 +472,13 @@ mod tests {
         assert!(types_text("ß", Some("ß"), NONE, false));
         assert!(types_text("a", Some("A"), SHIFT, false));
         assert!(types_text("space", Some(" "), NONE, false));
+        assert!(
+            types_text("eacute", Some("é"), NONE, false),
+            "composed on Linux"
+        );
+        for (key, text) in [("enter", "\n"), ("enter", "\r"), ("tab", "\t")] {
+            assert!(!types_text(key, Some(text), NONE, false), "{key}");
+        }
         assert!(types_text("^", Some("^"), NONE, true), "a dead key");
         assert!(types_text("^", None, NONE, false), "a dead key on macOS");
         assert!(types_text("q", Some("@"), ALTGR, true));

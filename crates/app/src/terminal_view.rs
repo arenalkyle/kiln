@@ -505,6 +505,8 @@ impl TerminalView {
 
     /// What the user typed: the view goes to the live screen and the selection goes.
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
+        // A key that was sent ends any composition: its underlined text must not stay.
+        self.composing.clear();
         self.go_live();
         self.handle.write_user(bytes);
         cx.notify();

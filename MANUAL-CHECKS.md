@@ -711,6 +711,7 @@ sequenceDiagram
 2. Type fast, for a few lines. Pass: no letter is doubled or lost. Then Enter, Backspace, Ctrl+C, `ß` or another letter of your layout, a dead key followed by a letter (`^` then `e`) and then more letters, and an AltGr character: each arrives once, and only the letter after the dead key has the accent.
 3. With a Japanese IME, in Claude and in PowerShell, compose a word, commit it, then compose another and press `Esc` until it is gone. Pass: the unfinished text is underlined at the cursor, the candidate window is beside it, the committed word arrives once and the cancelled one not at all.
 4. macOS: hold a letter key at a shell prompt. Pass: it repeats. Linux: repeat 2 with a compose key.
+5. Linux, on X11 and on Wayland, with a dead-key layout: at a shell prompt, press a dead key and a letter (dead acute then `e`), then a dead key and `Enter`. Pass: `é` arrives once, `Enter` runs the line once, and no underlined text stays at the cursor.
 
 ## Line keys
 
