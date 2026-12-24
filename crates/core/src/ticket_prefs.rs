@@ -58,31 +58,54 @@ impl TicketPrefs {
             .unwrap_or(false)
     }
 
+    /// The `created` time of the Ticket the user let a Ghost work on (ADR-0020); see
+    /// [`crate::ticket::is_agent_ready`].
+    pub(crate) fn agent_ready(&self, ws: &Workspace, id: &str) -> Option<&str> {
+        self.doc
+            .get("workspaces")?
+            .get(workspace_hash(ws))?
+            .get(key(id))?
+            .get("agent_ready")?
+            .as_str()
+    }
+
+    /// Records or clears the user's yes in memory.
+    pub(crate) fn set_agent_ready(&mut self, ws: &Workspace, id: &str, created: Option<&str>) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref["agent_ready"] = json!(created);
+        }
+    }
+
     /// Sets the toggle in memory.
     pub fn set_result_cards(&mut self, ws: &Workspace, id: &str, on: bool) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref["result_cards"] = json!(on);
+        }
+    }
+
+    /// The object of the Ticket `id`, made when missing.
+    fn entry(&mut self, ws: &Workspace, id: &str) -> Option<&mut Value> {
         if !self.doc.get("workspaces").is_some_and(Value::is_object) {
             *self = Self::default();
         }
-        let Some(workspaces) = self
+        let workspaces = self
             .doc
             .get_mut("workspaces")
-            .and_then(Value::as_object_mut)
-        else {
-            return;
-        };
+            .and_then(Value::as_object_mut)?;
         let tickets = workspaces
             .entry(workspace_hash(ws))
             .or_insert_with(|| json!({}));
         if !tickets.is_object() {
             *tickets = json!({});
         }
-        if let Some(tickets) = tickets.as_object_mut() {
-            let pref = tickets.entry(key(id)).or_insert_with(|| json!({}));
-            if !pref.is_object() {
-                *pref = json!({});
-            }
-            pref["result_cards"] = json!(on);
+        let pref = tickets
+            .as_object_mut()?
+            .entry(key(id))
+            .or_insert_with(|| json!({}));
+        if !pref.is_object() {
+            *pref = json!({});
         }
+        Some(pref)
     }
 
     pub fn save(&self, dirs: &Dirs) -> Result<()> {

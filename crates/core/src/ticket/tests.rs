@@ -470,3 +470,33 @@ fn working_doc_key_round_trips_and_is_written_through_the_field_path() {
         )
     );
 }
+
+#[test]
+fn repo_round_trips_and_leaves_the_rest_of_the_file_alone() {
+    let text = "---\r\nid: kiln-1\r\ntitle: 'T'  # kept\r\nstate: Not Started\r\nfuture: {a: 1}\r\n\
+                repo:   \"app\"   # why\r\ncreated: 2026-01-01T00:00:00Z\r\n\
+                updated: 2026-01-01T00:00:00Z\r\n---\r\nbody  \r\n";
+    let path = Path::new("kiln-1.md");
+    let mut t = Ticket::parse(text, path).unwrap();
+    assert_eq!(t.repo.as_deref(), Some("app"));
+    assert_eq!(t.render().unwrap(), text);
+    t.title = "U".into();
+    assert!(t.render().unwrap().contains("repo:   \"app\"   # why\r\n"));
+
+    let windows = r"C:\some folder\repo: #1";
+    t.repo = Some(windows.into());
+    let out = t.render().unwrap();
+    assert!(out.contains("future: {a: 1}\r\n") && out.ends_with("body  \r\n"));
+    assert_eq!(
+        Ticket::parse(&out, path).unwrap().repo.as_deref(),
+        Some(windows)
+    );
+    t.repo = None;
+    assert!(!t.render().unwrap().contains("repo:"));
+
+    let odd = text.replace("\"app\"   # why", "[a, b]");
+    let mut t = Ticket::parse(&odd, path).unwrap();
+    assert_eq!(t.repo, None);
+    t.title = "U".into();
+    assert!(t.render().unwrap().contains("repo:   [a, b]\r\n"));
+}

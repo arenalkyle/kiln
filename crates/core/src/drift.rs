@@ -413,6 +413,10 @@ pub fn answer_card(
     if crate::review::cards::is_finding(&card) && option == "accept" {
         crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&card)?;
     }
+    if crate::ticket::is_agent_ready_request(&card) {
+        let by_agent = std::env::var_os("KILN_SESSION").is_some_and(|v| !v.is_empty());
+        crate::ticket::answer_agent_ready(ws, dirs, &card, option, by_agent)?;
+    }
     if is_drift(&card) {
         let session = card.session.as_ref().map(|s| s.as_str().to_owned());
         let other =

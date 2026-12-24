@@ -10,6 +10,12 @@
 - **Worktrees:** `add(repo, branch, base)`, `remove(path)`, `list()`. They are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. Removing refuses with uncommitted or unpushed work. Only worktrees Kiln made, by its own list, are ever removed.
 - Tests: inheriting `repo` over several parents; an unknown name; round trip of the file; label from a Session, the app and the file; worktrees with spaces, a branch that exists, a deleted folder, a repository with no commits.
 
+Decisions (57.1):
+- The approval is kept in `ticket_prefs.json` with the Ticket's `created` timestamp, and forgotten when the label is seen gone.
+- A card's `yes` is refused where `KILN_SESSION` is set; its options are `yes` and `no`. The label is compared ignoring case.
+- No `kiln` flag sets `repo`; a parent's `repo` is read from the parent files, so the index schema does not change.
+- Unpushed means on no remote and not part of the base. Ignored files do not block removing a worktree. The branch is never deleted.
+
 ## 57.2 The run (builder)
 - Files: new `crates/core/src/ghost/mod.rs` and `ghost/run.rs`, `crates/core/src/session/mod.rs`, new `crates/core/kit/skills/ghost/SKILL.md`, `GLOSSARY.md`, `docs/FORMATS.md`.
 - One step of a Ghost is one `claude -p` process in its worktree: `--output-format stream-json`, `--session-id`, `--settings` (Kiln's hooks), `--permission-mode auto`, the job's `--model`, only the tools the job needs, `--strict-mcp-config` with the servers the repository's settings name, the account of the folder.
