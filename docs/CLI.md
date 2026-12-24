@@ -298,11 +298,12 @@ Results are one entry per Session, best match first and the newer first among eq
   "entries": [
     {"ts": "2026-12-21T10:00:11Z", "session": "01a297f1437c943970f2", "terminal": 3,
      "kind": "edits", "files": ["src/a.rs"]}
-  ]
+  ],
+  "unreadable": []
 }
 ```
 
-Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kind`: `session_started` nothing; `session_ended` `reason`; `prompt` `text`; `edits` `files`; `check` `command`, `check` (`test`, `lint`, ...), `scope`, `outcome`; `commit` `hash`, `subject` (each may be `null`); `decision_asked` `card`, `title`; `decision_answered` `card`, `title`, `answer`. `ticket` is `null` with only `--session`.
+Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kind`: `session_started` nothing; `session_ended` `reason`; `prompt` `text`; `edits` `files`; `check` `command`, `check` (`test`, `lint`, ...), `scope`, `outcome`; `commit` `hash`, `subject` (each may be `null`); `decision_asked` `card`, `title`; `decision_answered` `card`, `title`, `answer`. `ticket` is `null` with only `--session`. `unreadable` lists the Sessions whose event log could not be read; each is also named in a warning on stderr.
 
 `git prune --json` prints `{"older_than_days": 60, "sessions": 2, "refs": 4}`.
 

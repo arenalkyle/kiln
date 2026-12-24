@@ -254,6 +254,17 @@ impl AppView {
             if matches!(ev, AreaEvent::ShowDiff) {
                 this.set_diff_panel_collapsed(false, cx);
             }
+            let panel = this.main_terminals.as_ref();
+            let panel = panel.map(|main| main.read(cx).cards_panel().clone());
+            match (ev, panel) {
+                (AreaEvent::ShowCard(id), Some(panel)) => {
+                    panel.update(cx, |p, cx| p.show_card(id.clone(), cx));
+                }
+                (AreaEvent::ShowSessionCard(session), Some(panel)) => {
+                    panel.update(cx, |p, cx| p.show_asked(session.clone(), cx));
+                }
+                _ => {}
+            }
         }));
         // The Catch up button shows whether its view is open.
         let panel = main.read(cx).cards_panel().clone();

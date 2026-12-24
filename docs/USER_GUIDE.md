@@ -91,6 +91,12 @@ A Session card says what a Claude Session is doing without opening its terminal:
 
 A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on an open Session card (the Session's own, then its Ticket's) and above the cards while "Only TIX-1" is on. Click it for input, output, cache write and cache read, then the same per model. `not recorded` means Kiln does not know, not that nothing was used. `kiln usage --ticket TIX-1` prints the same numbers.
 
+## Ticket timeline
+
+**Timeline** in the Ticket detail unfolds what happened on the Ticket over all its Sessions, newest first, by day (UTC): Sessions started and ended, your prompts, edits, test, build and lint runs, commits, and decisions asked and answered. It needs Tickets to be on; `kiln timeline <ticket>` shows the same without them.
+
+Press a line to go there: a decision opens its card, edits unfold into their files (the name opens the file, **Diff** that Session's diff of it), and every other line opens the Session's terminal, or its Session card once the terminal is gone. It is read again every 5 seconds while open. While your pointer is over it or you have scrolled past its heading, new lines wait behind **Show n new**, so that what you read does not move. It starts with 50 lines; **Show older** adds more.
+
 ## Search past Sessions
 
 **Search** in the title bar, or `Ctrl+Shift+S` (`Cmd+Shift+S`), opens a box over the terminals. Type words from a prompt, a reply, a command or a file name; results come as you type, one per Session, with its Ticket, date and the matching words in bold. Up and Down choose, Esc closes. Enter goes to the terminal of a running Session, and opens the Session card of an ended one, however old, with its changed files and their diffs (Tab, then Enter). "Still reading older Sessions" shows while the index catches up. For filters use `kiln search`.

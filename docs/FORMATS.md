@@ -397,7 +397,7 @@ Paths use `/`. They are relative to the repository root of the Session's start s
 
 Derived and not stored: built from the event logs, the digest (check runs) and the card log each time it is asked for. No git call and no model. It covers every Session bound to the Ticket now, so a rebound Session brings its whole history. Entries are oldest first, at most the newest 2,000.
 
-- Session started, and ended when it has. A missing log leaves only these and the decisions.
+- Session started, and ended when it has. A missing log leaves only these and the decisions, and so does one that cannot be read, whose Session is then named as unreadable.
 - A prompt of the user, cut after 400 characters.
 - Edits: the files of the edits of one Session between two of its other entries, at the time of the first. Failed edits, reads, searches and other commands are left out.
 - A check run, at the time it started.
