@@ -4,7 +4,7 @@ use gpui::Hsla;
 use kiln_core::session::{account_of, split_command};
 
 use crate::accounts_model::colour;
-use crate::start_box::{FIRST_NAME, account_name};
+use crate::start_box::account_label;
 
 use super::*;
 
@@ -409,12 +409,18 @@ impl TerminalArea {
         if settings.accounts.is_empty() || !self.restore.agents.contains_key(&terminal) {
             return None;
         }
-        Some(match self.terminal_accounts.get(&terminal) {
-            None => (None, FIRST_NAME.to_owned()),
-            Some(id) => settings.accounts.iter().find(|a| a.id == *id).map_or_else(
-                || (None, "A removed account".to_owned()),
-                |a| (colour(&a.colour, dark), account_name(a)),
-            ),
+        let id = self.terminal_accounts.get(&terminal);
+        let (name, edge) = account_label(&settings.accounts, id.map(String::as_str));
+        Some((edge.and_then(|c| colour(&c, dark)), name))
+    }
+
+    /// The account of the Session in `terminal`, by what it was started on here, else by its
+    /// record; `None` is the first account.
+    pub(crate) fn session_account(&self, terminal: TerminalId, session: &str) -> Option<String> {
+        let started = self.terminal_accounts.get(&terminal).cloned();
+        started.or_else(|| {
+            let record = self.sessions.iter().find(|s| s.id == session)?;
+            record.account.clone()
         })
     }
 

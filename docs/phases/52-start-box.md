@@ -31,3 +31,10 @@ Decisions (52.1):
 - A shell in a further account gets that account's `CLAUDE_CONFIG_DIR`, as 51.1 sets for Sessions.
 - The first account has no colour, so its Sessions have no edge; the tooltip calls it "Your own login".
 - The account dropdown opens inside the box, so that it keeps the keyboard.
+
+Decisions (52.2):
+
+- `--json`'s top-level `limits` are the first account's, as they cannot be added; `accounts` has each account's.
+- `kiln usage --account first` names the first account.
+- An account no longer in Settings is "A removed account" while it has figures.
+- `kiln retro`, the Retro view's wait and the Ghost director keep going by the first account's limit.

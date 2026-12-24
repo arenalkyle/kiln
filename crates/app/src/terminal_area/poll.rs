@@ -58,9 +58,7 @@ impl TickerState {
     ) -> (HashMap<String, SessionAttention>, UsageReport) {
         self.attention.refresh(dirs, sessions, now);
         let states = self.attention.states();
-        let store = self
-            .usage
-            .get_or_insert_with(|| UsageStore::load(&dirs.usage_file()));
+        let store = self.usage.get_or_insert_with(|| UsageStore::open(dirs));
         self.unsaved |= store.refresh_all(&states);
         self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
         store.prune(now);

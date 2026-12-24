@@ -590,7 +590,7 @@ fn clock_and_context(
     attention.refresh(dirs, std::slice::from_ref(record), now);
     let attention = attention.get(&record.id);
     let clock = attention.and_then(|a| clock::of_record(record, a));
-    let mut usage = UsageStore::load(&dirs.usage_file());
+    let mut usage = UsageStore::open(dirs);
     usage.refresh_reported(&dirs.statusline_dir(), now);
     let context = usage
         .report(now)

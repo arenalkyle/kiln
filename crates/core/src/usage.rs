@@ -9,8 +9,9 @@
 //! Totals are for today (UTC), the current 5-hour window (it starts at the first message after
 //! the previous window ended) and the last 7 days. Kiln does not ask for the user's plan.
 
+use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -20,14 +21,16 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use crate::attention::SessionAttention;
+use crate::dirs::Dirs;
 use crate::error::{Error, Result};
+use crate::session::{SessionId, account_of};
 use crate::settings::write_atomic;
 
 mod limits;
 pub use limits::{Cost, Limit, Limits, ModelCost, PromptCache, SessionStatus, SpendAmount};
 
-/// Current `usage.json` format version.
-pub const USAGE_VERSION: u64 = 1;
+/// Current `usage.json` format version. 2 keeps usage by account; 1 is all the first's.
+pub const USAGE_VERSION: u64 = 2;
 /// Length of the rolling usage window.
 pub const WINDOW_HOURS: i64 = 5;
 /// How far back samples are kept.
@@ -282,6 +285,9 @@ pub struct UsageReport {
     pub spend_amount: Option<SpendAmount>,
     /// The latest statusline reading of each Session, by Session ID.
     pub statuses: BTreeMap<String, SessionStatus>,
+    /// The same report for each account on its own (`None` is the first). Empty inside them.
+    /// The limits above are the first account's; everything else there is the total.
+    pub accounts: BTreeMap<Option<String>, UsageReport>,
 }
 
 /// "~$3.10": micro-dollars, to the cent.
@@ -291,6 +297,22 @@ pub fn format_cost(micros: u64) -> String {
 }
 
 impl UsageReport {
+    /// One account's report: empty when nothing is known of it, and this one when the report
+    /// is not split by account.
+    pub fn of(&self, account: Option<&str>) -> Cow<'_, Self> {
+        if self.accounts.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        match self.accounts.get(&account.map(str::to_owned)) {
+            Some(report) => Cow::Borrowed(report),
+            None => Cow::Owned(Self {
+                now: self.now,
+                statuses: self.statuses.clone(),
+                ..Self::default()
+            }),
+        }
+    }
+
     /// Whether there is anything to show.
     pub fn has_content(&self) -> bool {
         self.limits != Limits::default() || self.total.week.total() > 0 || self.cost.week > 0
@@ -343,6 +365,7 @@ impl Default for UsageReport {
             cost: Cost::default(),
             spend_amount: None,
             statuses: BTreeMap::new(),
+            accounts: BTreeMap::new(),
         }
     }
 }
@@ -365,9 +388,38 @@ fn window_of(mut times: Vec<i64>, now: i64) -> Option<(i64, i64)> {
 pub struct UsageStore {
     transcripts: BTreeMap<String, Transcript>,
     reported: limits::Reported,
+    /// The account of each Session seen, by Session ID; empty is the first.
+    accounts: BTreeMap<String, String>,
+    /// Where Session logs are, to learn a Session's account; without it every new one counts
+    /// for the first.
+    dirs: Option<Dirs>,
+}
+
+/// The account of `session` (empty is the first), from its record the first time it is seen.
+fn learn(accounts: &mut BTreeMap<String, String>, dirs: Option<&Dirs>, session: &str) -> String {
+    if let Some(account) = accounts.get(session) {
+        return account.clone();
+    }
+    let Some((dirs, id)) = dirs.zip(SessionId::parse(session).ok()) else {
+        return String::new();
+    };
+    // No log yet: ask again later.
+    if !dirs.events_dir().join(format!("{id}.jsonl")).is_file() {
+        return String::new();
+    }
+    let account = account_of(dirs, &id).unwrap_or_default();
+    accounts.insert(session.to_owned(), account.clone());
+    account
 }
 
 impl UsageStore {
+    /// The store of `dirs`' `usage.json`, which finds each Session's account in its record.
+    pub fn open(dirs: &Dirs) -> Self {
+        let mut store = Self::load(&dirs.usage_file());
+        store.dirs = Some(dirs.clone());
+        store
+    }
+
     /// Reads `usage.json`. A missing, unreadable or other-version file is empty (transcripts are
     /// read again from the start when their Sessions are seen).
     ///
@@ -376,10 +428,19 @@ impl UsageStore {
         let parsed = fs::read_to_string(path)
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .filter(|v| v.get("v").and_then(Value::as_u64) == Some(USAGE_VERSION));
+            .filter(|v| {
+                let version = v.get("v").and_then(Value::as_u64);
+                version.is_some_and(|v| (1..=USAGE_VERSION).contains(&v))
+            });
         let mut store = Self::default();
         if let Some(doc) = &parsed {
             store.reported = limits::Reported::load(doc);
+            let sessions = doc.get("sessions").and_then(Value::as_object);
+            store.accounts = sessions
+                .into_iter()
+                .flatten()
+                .filter_map(|(s, a)| Some((s.clone(), a.as_str()?.to_owned())))
+                .collect();
         }
         let Some(map) = parsed
             .as_ref()
@@ -480,9 +541,10 @@ impl UsageStore {
                 )
             })
             .collect();
-        let (limits, costs) = self.reported.save();
+        let (limits, account_limits, costs) = self.reported.save();
         let doc = json!({
-            "v": USAGE_VERSION, "transcripts": transcripts, "limits": limits, "costs": costs,
+            "v": USAGE_VERSION, "transcripts": transcripts, "limits": limits,
+            "account_limits": account_limits, "costs": costs, "sessions": self.accounts,
         });
         let text = serde_json::to_string(&doc).map_err(|e| Error::Session(e.to_string()))?;
         write_atomic(path, text.as_bytes())
@@ -495,6 +557,7 @@ impl UsageStore {
     /// At `changed |= self.refresh_file(session, …`: One unreadable sub-agent file must not hide
     /// the others.
     pub fn refresh(&mut self, session: &str, transcript: &Path) -> Result<bool> {
+        learn(&mut self.accounts, self.dirs.as_ref(), session);
         let mut changed = self.refresh_file(session, transcript)?;
         for path in subagent_transcripts(transcript) {
             changed |= self.refresh_file(session, &path).unwrap_or(false);
@@ -555,7 +618,9 @@ impl UsageStore {
     /// Reads the statusline snapshots in `dir` ([`crate::Dirs::statusline_dir`]). Returns
     /// whether anything changed.
     pub fn refresh_reported(&mut self, dir: &Path, now: OffsetDateTime) -> bool {
-        self.reported.refresh(dir, now)
+        let (accounts, dirs) = (&mut self.accounts, self.dirs.as_ref());
+        self.reported
+            .refresh(dir, now, &mut |session| learn(accounts, dirs, session))
     }
 
     /// Drops samples older than [`WEEK_DAYS`] and transcripts that are gone and empty.
@@ -567,6 +632,10 @@ impl UsageStore {
         self.transcripts
             .retain(|p, t| !t.samples.is_empty() || Path::new(p).exists());
         self.reported.prune(now);
+        self.accounts.retain(|session, _| {
+            self.reported.sessions.contains_key(session)
+                || self.transcripts.values().any(|t| t.session == *session)
+        });
     }
 
     /// Totals and per-Session totals as of `now`.
@@ -576,19 +645,48 @@ impl UsageStore {
     ///
     /// At `kept.1 = kept.1.min(s.ts);`: Not by the order of the map the files are kept in.
     pub fn report(&self, now: OffsetDateTime) -> UsageReport {
+        let accounts: BTreeSet<&str> = self
+            .transcripts
+            .values()
+            .map(|t| self.account(&t.session))
+            .chain(self.reported.accounts())
+            .chain([""])
+            .collect();
+        let mut report = self.part(now, None);
+        report.accounts = accounts
+            .into_iter()
+            .map(|a| {
+                let key = (!a.is_empty()).then(|| a.to_owned());
+                (key, self.part(now, Some(a)))
+            })
+            .collect();
+        report
+    }
+
+    /// The account a Session is known to run in; empty is the first.
+    fn account(&self, session: &str) -> &str {
+        self.accounts.get(session).map_or("", String::as_str)
+    }
+
+    /// The report of `only` one account, or of all with the first account's limits.
+    fn part(&self, now: OffsetDateTime, only: Option<&str>) -> UsageReport {
         let now_ts = now.unix_timestamp();
         let week_from = now_ts - WEEK_DAYS * 86_400;
         let today_from = now_ts - now_ts.rem_euclid(86_400);
-        let times: Vec<i64> = self
+        let mine: Vec<&Transcript> = self
             .transcripts
             .values()
+            .filter(|t| only.is_none_or(|a| self.account(&t.session) == a))
+            .collect();
+        let times: Vec<i64> = mine
+            .iter()
             .flat_map(|t| t.samples.iter().map(|s| s.ts))
             .filter(|t| *t >= week_from)
             .collect();
         let window = window_of(times, now_ts);
         let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
         let mut samples: Vec<(&str, i64, Tokens, Option<&str>)> = Vec::new();
-        for t in self.transcripts.values() {
+        for t in mine {
             for s in &t.samples {
                 let model = s.model.as_deref();
                 if let Some(key) = &s.key {
@@ -638,7 +736,7 @@ impl UsageStore {
             window: window.map(|(a, b)| (ts(a), ts(b))),
             total,
             models,
-            model_costs: self.reported.model_costs(now_ts, window),
+            model_costs: self.reported.model_costs(now_ts, window, only),
             sessions: per
                 .into_iter()
                 .filter(|(s, _)| !s.is_empty())
@@ -648,10 +746,11 @@ impl UsageStore {
                     models,
                 })
                 .collect(),
-            limits: self.reported.limits(now_ts),
-            cost: self.reported.cost(now_ts),
-            spend_amount: self.reported.spend_amount(now_ts),
+            limits: self.reported.limits(now_ts, only.unwrap_or_default()),
+            cost: self.reported.cost(now_ts, only),
+            spend_amount: self.reported.spend_amount(now_ts, only.unwrap_or_default()),
             statuses: self.reported.sessions.clone(),
+            accounts: BTreeMap::new(),
         }
     }
 }

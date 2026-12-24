@@ -278,6 +278,42 @@ fn a_focused_shell_names_no_model_and_the_card_button_opens_and_closes() {
     h.finish();
 }
 
+#[test]
+fn with_more_accounts_the_bar_names_whose_figures_it_shows() {
+    let (mut h, ticker) = claude_with_usage("status-bar-account", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let first = |h: &Harness| -> String {
+        ticker.read_with(&h.cx, |t, cx| {
+            t.segments(cx)
+                .first()
+                .map(crate::status_bar_model::Segment::text)
+                .unwrap_or_default()
+        })
+    };
+    assert!(first(&h).starts_with("5h"), "{}", first(&h));
+
+    let mut settings = Settings::load_from(&h.dirs).expect("settings");
+    settings.accounts = vec![kiln_core::settings::Account {
+        id: "work".into(),
+        name: "Work".into(),
+        colour: "teal".into(),
+        dir: None,
+        extra: Default::default(),
+    }];
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_context(ws, settings)));
+    assert_eq!(first(&h), "Your own login");
+
+    let claude = area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW));
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.wait_for("the shell in front", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != claude)
+    });
+    h.settle();
+    assert_eq!(first(&h), "Your own login");
+    h.finish();
+}
+
 /// At `for (id, terminal) in [&first, &second]`: The line takes its height off the top of the grid
 /// and off its rows. The pane bounds are those inside its border.
 #[test]
