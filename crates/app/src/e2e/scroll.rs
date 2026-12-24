@@ -404,6 +404,21 @@ fn waiting_tab() -> TabSpec {
     }
 }
 
+/// Waits until [`waiting_tab`] has written all it will: `ready` and the newline after it. A
+/// screen fed to the model before that newline arrives (ConPTY can send it in a later read)
+/// would have its cursor moved down by it.
+fn wait_until_waiting(h: &mut Harness, t: &TerminalHandle) {
+    h.wait_for("the program", |_| {
+        t.with_model(|m| {
+            let cursor = m.term().grid().cursor.point;
+            cursor.column.0 == 0
+                && cursor.line.0 > 0
+                && m.line_text(cursor.line.0 - 1).contains("ready")
+        })
+    });
+    h.settle();
+}
+
 /// With the prompt pinned, the pointer finds what is drawn under it: nothing on the blank rows
 /// above the rule, and after a scroll what is there now.
 #[test]
@@ -418,10 +433,7 @@ fn pointer_over_a_pinned_view_finds_what_is_there() {
     };
     let (view, t) = open(&mut h, Some(spec));
     hold_claude(&mut h);
-    h.wait_for("the program", |_| {
-        t.with_model(|m| m.has_line_anywhere("ready"))
-    });
-    h.settle();
+    wait_until_waiting(&mut h, &t);
     let cols = t.with_model(|m| m.size().cols);
     // The last row of history names the file, and ten blank rows follow the footer.
     let screen = format!(
@@ -529,10 +541,7 @@ fn prompt_stays_pinned_while_scrolled_up() {
     h.open_workspace();
     let (view, t) = open(&mut h, Some(waiting_tab()));
     hold_claude(&mut h);
-    h.wait_for("the program", |_| {
-        t.with_model(|m| m.has_line_anywhere("ready"))
-    });
-    h.settle();
+    wait_until_waiting(&mut h, &t);
     let feed = |h: &mut Harness, text: String| {
         t.set_claude_seen(true);
         t.with_model(|m| m.feed(text.as_bytes()));
@@ -624,10 +633,7 @@ fn a_secondary_click_in_the_prompt_moves_the_cursor() {
     h.open_workspace();
     let (view, t) = open(&mut h, Some(waiting_tab()));
     hold_claude(&mut h);
-    h.wait_for("the program", |_| {
-        t.with_model(|m| m.has_line_anywhere("ready"))
-    });
-    h.settle();
+    wait_until_waiting(&mut h, &t);
     let cols = t.with_model(|m| m.size().cols);
     t.set_claude_seen(true);
     t.with_model(|m| m.feed(prompt_screen(cols, "hello there").as_bytes()));

@@ -432,6 +432,13 @@ mod tests {
             }
         }
 
+        /// Turns the switch on a minute ago: a file's time of change comes from a coarser
+        /// clock than `now_utc` (Linux), so one written right after can look older.
+        fn switch_on(&self) {
+            let before = OffsetDateTime::now_utc() - Duration::minutes(1);
+            since(&self.dirs, &self.settings, before).unwrap();
+        }
+
         fn folder(&self) -> PathBuf {
             self.tmp.path().join("claude-home")
         }
@@ -464,7 +471,7 @@ mod tests {
     #[test]
     fn an_outside_session_is_read_once_and_says_what_is_missing() {
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         w.transcript(500);
         assert_eq!(w.run(&[], true), 1);
         assert_eq!(w.run(&[], true), 0);
@@ -490,7 +497,7 @@ mod tests {
         }
 
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         let path = w.transcript(500);
         let text = fs::read_to_string(&path).unwrap();
         let text = text.replace(r#""cwd":"work""#, r#""cwd":"/home/alice""#);
@@ -505,7 +512,7 @@ mod tests {
     #[test]
     fn the_record_names_the_folder_and_only_this_computer_keeps_its_path() {
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         let repo = w.tmp.path().join("repo");
         let cwd = repo.to_string_lossy().into_owned();
         let at = format_ts(OffsetDateTime::now_utc());
@@ -545,7 +552,7 @@ mod tests {
     #[test]
     fn a_session_resumed_in_kiln_takes_over_the_outside_record() {
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         let path = w.transcript(500);
         assert_eq!(w.run(&[], true), 1);
         let transcripts = BTreeSet::from([path.to_string_lossy().into_owned()]);
@@ -559,7 +566,7 @@ mod tests {
     #[test]
     fn a_failed_call_is_not_repeated_on_the_next_pass() {
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         w.transcript(500);
         let reply = w.tmp.path().join("reply.json");
         let good = fs::read_to_string(&reply).unwrap();
@@ -572,7 +579,7 @@ mod tests {
     #[test]
     fn a_session_resumed_in_kiln_is_not_read_again() {
         let w = World::new();
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         let path = w.transcript(500);
         assert_eq!(w.run(&[], true), 1);
         let payload = json!({"hook_event_name": "UserPromptSubmit", "prompt": "hi",
@@ -589,8 +596,7 @@ mod tests {
     #[test]
     fn switched_off_it_stops_at_once_and_forgets_the_day() {
         let mut w = World::new();
-        let now = OffsetDateTime::now_utc();
-        since(&w.dirs, &w.settings, now).unwrap();
+        w.switch_on();
         w.transcript(500);
         assert_eq!(w.run(&[], false), 0);
         w.settings.retro.outside = false;
@@ -606,7 +612,7 @@ mod tests {
         let file = File::options().write(true).open(&path).unwrap();
         file.set_modified(old).unwrap();
         drop(file);
-        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.switch_on();
         assert_eq!(w.run(&[], true), 0);
     }
 }
