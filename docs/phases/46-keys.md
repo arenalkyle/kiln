@@ -16,6 +16,15 @@
 - By hand: Win+H and a Japanese IME in Claude and in PowerShell; fast typing without doubled letters.
 - Done when: those pass and typing latency is unchanged in the smoke run.
 
+Check first, done 2026-12-24 on Windows with the bytes sent through Kiln's terminal service: Claude Code 2.1.358 (a throwaway repository, nothing submitted), Windows PowerShell 5.1, `cmd` and bash 5.2 take Home and End as start and end of line, Claude and PowerShell also on the second line of a prompt. zsh and macOS could not be tried. zsh binds neither Home, End nor Ctrl+arrow by itself, so it gets its own bytes.
+
+Decisions:
+- zsh (told by the shell the terminal was started with) gets Ctrl+A and Ctrl+E for start and end, and Alt+B and Alt+F for words.
+- macOS sends Alt+B and Alt+F for Option+arrow, to Claude and shells; Windows and Linux keep sending Ctrl+arrow.
+- A full-screen program on macOS gets nothing for Cmd+arrow, as before: a terminal has no bytes for Cmd.
+- With Shift added, an arrow is never a line key.
+- A printable key without Ctrl or Alt is not sent from the key press: the platform's text input delivers it, once. So dead keys, AltGr and IMEs work, and a held key on macOS is still repeated by Kiln.
+
 ## 46.2 Ctrl+number (builder)
 - Files: `crates/app/src/session_bar.rs` (`Numbers`), `crates/app/src/terminal_area/keymap.rs`, `crates/app/src/e2e/bar.rs`, `docs/adr/0010-sessions-are-numbered-terminals.md` (one line).
 - Ctrl+1 to Ctrl+9 (macOS Cmd+1 to Cmd+9) goes to the Session that shows that number, in whichever pane, tab or window it is. Nothing happens when there is none.
