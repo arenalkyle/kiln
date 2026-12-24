@@ -16,8 +16,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 ## In progress
 
 - Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2; CI green on Windows, macOS and Linux. No pull request yet.
-- Built, not reviewed, not merged (each on its own local branch, not pushed): 48.1, 51.1, 53.1, 57.1.
-- Running: nothing. The run is paused.
+- Running: review of 48.1, 51.1, 53.1 and 57.1 (each on its own local branch, not pushed).
 
 ## Blocked
 
