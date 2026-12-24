@@ -12,6 +12,15 @@ Asked: only what repeats is worth a card, not a mistake made once.
 - "No" silences the pattern for good; "Later" until it was seen three more times. A pattern that comes back after its fix was saved is raised once more, saying so.
 - Tests: the three limits and their edges; two spellings of one command; silence; the daily limit; the overlap with Script cards.
 
+Decisions (62.1):
+- Only a pattern that a finding named can become a card; how often it was seen comes from the facts of every record, so an unrepeated or unnamed command never does.
+- "About what it cost" is in tokens: a command's output characters / 4, the model's, context or thinking tokens where the facts have them, else 1,000 per occurrence.
+- The 30 days count by the Session's end. A day, for the limit of three, is a UTC day.
+- "Later" is the card's own put-aside; the card returns after three more sightings. "No" and "Done" are its options.
+- "Offered for all projects": a Skill or hook card seen in several projects offers all projects only; one project offers both, that one first. Script cards save to the Workspace, as before.
+- A Script card holds the commands as the newest Session ran them.
+- `retro::raise::raise` does the raising; nothing calls it yet.
+
 ## 62.2 In the app, and Sessions outside Kiln (builder)
 - Files: new `crates/core/src/retro/outside.rs`, `settings_view/sections/retro.rs`, new `crates/app/src/retro_view.rs`, `crates/app/src/live_card.rs`, `crates/app/src/cards_panel.rs`, `e2e/retro.rs` (new), `docs/USER_GUIDE.md`.
 - **Section:** the switch, with what it costs (the average of its own calls so far); the three limits; the smallest Session; **Also read Claude Sessions run outside Kiln**, its own switch, off.

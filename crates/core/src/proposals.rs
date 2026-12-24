@@ -195,9 +195,18 @@ pub fn user_config(dirs: &Dirs, env: impl Fn(&str) -> Option<OsString>) -> Optio
         .or_else(|| get(home).map(|h| h.join(".claude")))
 }
 
-/// The repository (the main checkout, not a linked worktree) a Session works in.
-fn repository(session: &SessionRecord) -> Option<PathBuf> {
-    let info = repo_info(Path::new(&session.cwd)).ok()??;
+/// The project of a folder: its repository, else the folder itself; `None` when it is gone.
+pub(crate) fn project_of(cwd: &str) -> Option<String> {
+    if cwd.is_empty() || !Path::new(cwd).is_dir() {
+        return None;
+    }
+    let project = repository(cwd).unwrap_or_else(|| PathBuf::from(cwd));
+    Some(project.to_string_lossy().into_owned())
+}
+
+/// The repository (the main checkout, not a linked worktree) of a Session's folder.
+fn repository(cwd: &str) -> Option<PathBuf> {
+    let info = repo_info(Path::new(cwd)).ok()??;
     match info.common_dir.parent() {
         Some(main) if info.common_dir.ends_with(".git") => Some(main.to_path_buf()),
         _ => Some(info.toplevel),
@@ -237,7 +246,7 @@ fn build(
         let (key, card) = script::proposed_card(path, &shown, draft, workspace)?;
         return Ok(Proposed { key, card });
     }
-    let repo = repository(session);
+    let repo = repository(&session.cwd);
     let mut meta = json!({
         "type": META_TYPE,
         "what": kind.as_str(),
