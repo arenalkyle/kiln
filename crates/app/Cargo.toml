@@ -19,8 +19,15 @@ gpui_platform.workspace = true
 gpui-component = { version = "=1.1.0", features = ["syntect"] }
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+# The phone server (ADR-0023): the request parser, the pairing QR code, token hashes and
+# randomness.
+httparse = "1.10"
+qrcodegen = "1.8"
+sha2 = "0.11"
+getrandom = "0.3"
 # The write queue (`writes`); already in the tree for gpui.
 flume = "0.12"
 # Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree

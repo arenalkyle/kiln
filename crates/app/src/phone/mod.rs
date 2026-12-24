@@ -1,0 +1,479 @@
+//! Looking after Kiln from a phone (ADR-0023). The server runs while `[phone] on` is set, for as
+//! long as Kiln runs, whether or not a window is open. Calls to Tailscale stay off the UI thread.
+
+pub mod pair;
+pub mod server;
+pub mod tailscale;
+
+use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
+
+use gpui::{App, BorrowAppContext, Global};
+use kiln_core::{Dirs, Settings};
+
+use pair::{Device, Pairing};
+use server::{Limits, Server};
+use tailscale::{Route, Tailscale};
+
+/// How often Tailscale is asked again what it serves.
+const LOOK_EVERY: Duration = Duration::from_secs(60);
+
+/// What Tailscale last said.
+#[derive(Default)]
+pub struct Link {
+    /// Requests are taken only for this address.
+    pub route: Option<Route>,
+    pub problem: Option<String>,
+    /// What went wrong other than in asking Tailscale: saving, a code, switching off.
+    pub note: Option<String>,
+    pub busy: bool,
+}
+
+/// What the server, the watcher of Tailscale and the Settings page share.
+pub struct Hub {
+    pairing: Arc<Mutex<Pairing>>,
+    link: Mutex<Link>,
+    changes: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Hub {
+    pub fn new(phones: &Path) -> Self {
+        Self::with(Arc::new(Mutex::new(Pairing::load(phones))))
+    }
+
+    /// The paired phones outlive a server, so that one file has one writer.
+    fn with(pairing: Arc<Mutex<Pairing>>) -> Self {
+        Self {
+            pairing,
+            link: Mutex::default(),
+            changes: AtomicU64::new(0),
+        }
+    }
+
+    pub fn pairing(&self) -> MutexGuard<'_, Pairing> {
+        lock(&self.pairing)
+    }
+
+    pub fn link(&self) -> MutexGuard<'_, Link> {
+        lock(&self.link)
+    }
+
+    pub fn changed(&self) {
+        self.changes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Takes what Tailscale said. Funnel ends a code that is live.
+    pub fn found(&self, found: Result<Route, String>, failed: Option<String>) {
+        if found.as_ref().is_ok_and(|r| r.funnel.is_some()) {
+            self.pairing().cancel();
+        }
+        {
+            let mut link = self.link();
+            link.busy = false;
+            match found {
+                Ok(route) => {
+                    link.route = Some(route);
+                    link.problem = failed;
+                }
+                Err(problem) => {
+                    link.route = None;
+                    link.problem = Some(problem);
+                }
+            }
+        }
+        self.changed();
+    }
+}
+
+enum Ask {
+    Look,
+    Share(u16),
+    /// Phone was switched off: stop sharing, then end.
+    Off,
+}
+
+fn stop_sharing(hub: &Hub, tailscale: &dyn Tailscale, port: u16) {
+    let left = tailscale::unshare(tailscale, port).err();
+    hub.link().note = left;
+    hub.changed();
+}
+
+/// Ends when the sender is dropped.
+fn watch_tailscale(
+    hub: Arc<Hub>,
+    tailscale: Arc<dyn Tailscale>,
+    port: u16,
+    asks: flume::Receiver<Ask>,
+) {
+    let mut ask = Ask::Look;
+    let mut failed = None;
+    loop {
+        match ask {
+            Ask::Off => return stop_sharing(&hub, tailscale.as_ref(), port),
+            Ask::Share(https_port) => {
+                failed = tailscale::share(tailscale.as_ref(), https_port, port).err();
+            }
+            Ask::Look => {}
+        }
+        let found = tailscale::route(tailscale.as_ref(), port);
+        if found.as_ref().is_ok_and(|r| r.served) {
+            failed = None;
+        }
+        hub.found(found, failed.clone());
+        ask = match asks.recv_timeout(LOOK_EVERY) {
+            Ok(ask) => ask,
+            Err(flume::RecvTimeoutError::Timeout) => Ask::Look,
+            Err(flume::RecvTimeoutError::Disconnected) => return,
+        };
+    }
+}
+
+struct Running {
+    server: Server,
+    asks: flume::Sender<Ask>,
+}
+
+/// The phone server of this Kiln.
+#[derive(Default)]
+struct Phone {
+    /// The port asked for while Phone is on.
+    on: Option<u16>,
+    /// That of the server that runs, or of the last one.
+    hub: Option<Arc<Hub>>,
+    running: Option<Running>,
+    error: Option<String>,
+    tailscale: Option<Arc<dyn Tailscale>>,
+}
+
+impl Global for Phone {}
+
+impl Phone {
+    fn sync(&mut self, dirs: &Dirs, settings: &mut Settings, tailscale: Arc<dyn Tailscale>) {
+        let hub = self
+            .hub
+            .get_or_insert_with(|| Arc::new(Hub::new(&dirs.data_dir().join("phones.json"))))
+            .clone();
+        self.tailscale = Some(tailscale);
+        if !settings.phone.on {
+            self.switch_off();
+            return;
+        }
+        let mut unsaved = None;
+        if settings.phone.port == 0 {
+            // The port that runs stays, should saving it have failed before.
+            let known = self.running.as_ref().map(|r| r.server.port());
+            match known.map_or_else(free_port, Ok) {
+                Ok(port) => {
+                    settings.phone.port = port;
+                    if let Err(e) = settings.save_to(dirs) {
+                        unsaved = Some(format!("Could not save the phone's port: {e}"));
+                    }
+                }
+                Err(e) => unsaved = Some(format!("No free port: {e}")),
+            }
+        }
+        let port = settings.phone.port;
+        self.on = Some(port);
+        if self
+            .running
+            .as_ref()
+            .is_none_or(|r| r.server.port() != port)
+        {
+            self.start(port);
+        }
+        if unsaved.is_some() {
+            let hub = self.hub.as_ref().unwrap_or(&hub);
+            hub.link().note = unsaved;
+            hub.changed();
+        }
+    }
+
+    fn start(&mut self, port: u16) {
+        self.running = None;
+        self.error = None;
+        let (Some(last), Some(tailscale)) = (&self.hub, &self.tailscale) else {
+            return;
+        };
+        if port == 0 {
+            self.error = Some("No free port.".into());
+            return;
+        }
+        let hub = Arc::new(Hub::with(last.pairing.clone()));
+        match start(hub.clone(), tailscale.clone(), port) {
+            Ok(running) => {
+                self.running = Some(running);
+                self.hub = Some(hub);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn switch_off(&mut self) {
+        let Some(port) = self.on.take() else { return };
+        self.error = None;
+        let (Some(hub), Some(tailscale)) = (self.hub.clone(), self.tailscale.clone()) else {
+            return;
+        };
+        {
+            let mut link = hub.link();
+            link.route = None;
+            link.problem = None;
+            link.note = None;
+            link.busy = false;
+        }
+        hub.pairing().cancel();
+        hub.changed();
+        match self.running.take() {
+            // The watcher does it, after whatever it is running now.
+            Some(running) => {
+                let _ = running.asks.send(Ask::Off);
+            }
+            None if port != 0 => {
+                std::thread::spawn(move || stop_sharing(&hub, tailscale.as_ref(), port));
+            }
+            None => {}
+        }
+    }
+}
+
+/// What the Settings page shows.
+pub struct Status {
+    /// The port the server listens on, when it runs.
+    pub port: Option<u16>,
+    pub route: Option<Route>,
+    pub problem: Option<String>,
+    pub note: Option<String>,
+    pub busy: bool,
+    pub code: Option<String>,
+    pub phones: Vec<Device>,
+}
+
+/// The user's `tailscale`; in test builds a fake, so that no test ever reaches it.
+fn tailscale_program() -> Arc<dyn Tailscale> {
+    let program: Arc<dyn Tailscale> = Arc::new(tailscale::Cli);
+    #[cfg(test)]
+    let program: Arc<dyn Tailscale> = {
+        drop(program);
+        Arc::new(tailscale::fake::Fake::new("{}"))
+    };
+    program
+}
+
+/// A free port of this computer, to keep from now on.
+fn free_port() -> std::io::Result<u16> {
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
+        .local_addr()?
+        .port())
+}
+
+fn start(hub: Arc<Hub>, tailscale: Arc<dyn Tailscale>, port: u16) -> Result<Running, String> {
+    let server = Server::start(port, hub.clone(), Limits::default())
+        .map_err(|e| format!("Port {port} cannot be used: {e}"))?;
+    let (asks, receive) = flume::unbounded();
+    std::thread::Builder::new()
+        .name("phone-tailscale".into())
+        .spawn(move || watch_tailscale(hub, tailscale, port, receive))
+        .map_err(|e| e.to_string())?;
+    Ok(Running { server, asks })
+}
+
+/// Starts or stops the server to match the settings, picking and saving a port the first time.
+pub fn sync(dirs: &Dirs, settings: &mut Settings, cx: &mut App) {
+    sync_with(dirs, settings, tailscale_program(), cx);
+}
+
+fn sync_with(dirs: &Dirs, settings: &mut Settings, tailscale: Arc<dyn Tailscale>, cx: &mut App) {
+    cx.default_global::<Phone>();
+    cx.update_global(|phone: &mut Phone, _| phone.sync(dirs, settings, tailscale));
+}
+
+fn hub(cx: &App) -> Option<&Arc<Hub>> {
+    cx.try_global::<Phone>()?.hub.as_ref()
+}
+
+/// Why the server is not running although it should.
+pub fn error(cx: &App) -> Option<String> {
+    cx.try_global::<Phone>()?.error.clone()
+}
+
+/// Tries the port again after [`error`].
+pub fn retry(cx: &mut App) {
+    if !cx.has_global::<Phone>() {
+        return;
+    }
+    cx.update_global(|phone: &mut Phone, _| {
+        if let (Some(port), None) = (phone.on, &phone.running) {
+            phone.start(port);
+        }
+    });
+}
+
+pub fn status(cx: &App) -> Option<Status> {
+    let phone = cx.try_global::<Phone>()?;
+    let hub = phone.hub.as_ref()?;
+    let (route, problem, note, busy) = {
+        let link = hub.link();
+        (
+            link.route.clone(),
+            link.problem.clone(),
+            link.note.clone(),
+            link.busy,
+        )
+    };
+    let pairing = hub.pairing();
+    Some(Status {
+        port: phone.running.as_ref().map(|r| r.server.port()),
+        route,
+        problem,
+        note: note.or_else(|| pairing.problem().map(str::to_string)),
+        busy,
+        code: pairing
+            .code(Instant::now(), SystemTime::now())
+            .map(str::to_string),
+        phones: pairing.phones().to_vec(),
+    })
+}
+
+/// Which server, a number and the code's presence: the Settings page draws again when one changes.
+pub fn version(cx: &App) -> Option<(usize, u64, bool)> {
+    let hub = hub(cx)?;
+    let live = hub
+        .pairing()
+        .code(Instant::now(), SystemTime::now())
+        .is_some();
+    let which = Arc::as_ptr(hub) as usize;
+    Some((which, hub.changes.load(Ordering::SeqCst), live))
+}
+
+fn ask(ask: Ask, cx: &App) {
+    let Some(phone) = cx.try_global::<Phone>() else {
+        return;
+    };
+    if let (Some(running), Some(hub)) = (&phone.running, &phone.hub) {
+        hub.link().busy = true;
+        hub.changed();
+        let _ = running.asks.send(ask);
+    }
+}
+
+/// Asks Tailscale again.
+pub fn look(cx: &App) {
+    ask(Ask::Look, cx);
+}
+
+/// Runs the shown `tailscale serve` command.
+pub fn share(https_port: u16, cx: &App) {
+    ask(Ask::Share(https_port), cx);
+}
+
+/// Shows a new code, or takes it away. A code is made only while the server is shared and
+/// Funnel does not lead to it.
+pub fn pairing(on: bool, cx: &App) {
+    let Some(hub) = hub(cx) else { return };
+    let shared = hub
+        .link()
+        .route
+        .as_ref()
+        .is_some_and(|r| r.served && r.funnel.is_none());
+    let failed = if on && shared {
+        hub.pairing()
+            .begin(Instant::now(), SystemTime::now())
+            .err()
+            .map(|e| format!("Could not make a code: {e}"))
+    } else {
+        hub.pairing().cancel();
+        None
+    };
+    hub.link().note = failed;
+    hub.changed();
+}
+
+/// Ends a phone's access at once.
+pub fn unpair(id: &str, cx: &App) {
+    let Some(hub) = hub(cx) else { return };
+    let failed = hub.pairing().unpair(id).err();
+    hub.link().note =
+        failed.map(|e| format!("The phone is unpaired until Kiln closes; saving that failed: {e}"));
+    hub.changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::tailscale::fake::Fake;
+    use super::*;
+
+    /// Waits for the thread that talks to Tailscale.
+    fn until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
+        let start = Instant::now();
+        while !cx.update(|cx| done(cx)) {
+            assert!(start.elapsed() < Duration::from_secs(10), "did not happen");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn sync_on(on: bool, dirs: &Dirs, s: &mut Settings, t: &Arc<Fake>, cx: &mut TestAppContext) {
+        s.phone.on = on;
+        cx.update(|cx| sync_with(dirs, s, t.clone(), cx));
+    }
+
+    #[gpui::test]
+    fn switching_on_and_off_shares_no_more_than_kiln_put_there(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        let mut settings = Settings::default();
+        let port = free_port().unwrap();
+        settings.phone.port = port;
+        let fake = Arc::new(Fake::new(&format!(
+            r#"{{"Web":{{"pc.tail.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{port}"}}}}}}}}}}"#
+        )));
+        let off = |fake: &Fake| fake.ran.lock().unwrap().iter().any(|c| c.ends_with(" off"));
+        sync_on(false, &dirs, &mut settings, &fake, cx);
+        assert!(fake.ran.lock().unwrap().is_empty());
+        sync_on(true, &dirs, &mut settings, &fake, cx);
+        until(cx, |cx| status(cx).unwrap().route.is_some());
+        cx.update(|cx| pairing(true, cx));
+        assert!(cx.update(|cx| status(cx).unwrap().code.is_some()));
+        sync_on(false, &dirs, &mut settings, &fake, cx);
+        until(cx, |_| off(&fake));
+        let status = cx.update(|cx| status(cx).unwrap());
+        assert!(status.port.is_none() && status.code.is_none() && status.note.is_none());
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok());
+    }
+
+    #[gpui::test]
+    fn a_taken_port_can_be_tried_again_and_phones_stay_listed(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data.clone());
+        let phones = data.join("phones.json");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            &phones,
+            r#"{"version":1,"phones":[{"id":"a","name":"p","token_hash":"h","paired_at":1,"last_seen":1}]}"#,
+        )
+        .unwrap();
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut settings = Settings::default();
+        settings.phone.port = taken.local_addr().unwrap().port();
+        let fake = Arc::new(Fake::new("{}"));
+        sync_on(true, &dirs, &mut settings, &fake, cx);
+        assert!(cx.update(|cx| error(cx).is_some()));
+        assert_eq!(cx.update(|cx| status(cx).unwrap().phones.len()), 1);
+        drop(taken);
+        cx.update(retry);
+        assert!(cx.update(|cx| error(cx).is_none() && status(cx).unwrap().port.is_some()));
+        sync_on(false, &dirs, &mut settings, &fake, cx);
+        cx.update(|cx| unpair("a", cx));
+        assert!(cx.update(|cx| status(cx).unwrap().phones.is_empty()));
+        assert!(Pairing::load(&phones).phones().is_empty());
+    }
+}
