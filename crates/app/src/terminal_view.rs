@@ -151,6 +151,8 @@ struct Pointed {
     cell: MCell,
     /// In the pinned prompt: how far the view is scrolled.
     pinned: Option<usize>,
+    /// On the blank rows above the rule, where no text is; `cell` is then the last text row.
+    blank: bool,
 }
 
 impl Pointed {
@@ -212,8 +214,9 @@ pub struct TerminalView {
     last_cell: Option<MCell>,
     /// Title and exit code last reported through [`TerminalChanged`].
     reported: (Option<String>, Option<u32>),
-    /// The cell under the pointer, while it is over this terminal.
-    pointer: Option<Pointed>,
+    /// Where the pointer is, while it is over this terminal. The cell under it is worked out when
+    /// asked, as scrolling and output change it.
+    pointer: Option<Point<Pixels>>,
     hover: Option<Hover>,
     /// The line and character last looked up, so a still pointer asks the disk once.
     probed: Option<(String, usize)>,
@@ -390,11 +393,13 @@ impl TerminalView {
         let y = (pos.y - m.origin.y).as_f32().max(0.0);
         let mut row = ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1));
         let mut pinned = None;
+        let mut blank = false;
         if let Some(p) = self.pinned() {
             if row >= p.top {
                 row = p.live.start + (row - p.top) + p.offset;
                 pinned = Some(p.offset);
             } else {
+                blank = row >= p.text_rows();
                 row = row.min(p.text_rows().saturating_sub(1));
             }
         }
@@ -404,7 +409,20 @@ impl TerminalView {
                 row,
             },
             pinned,
+            blank,
         }
+    }
+
+    /// The pane rows the hovered link is drawn on.
+    #[cfg(test)]
+    pub fn link_rows(&self) -> Vec<i32> {
+        let Some(h) = &self.hover else {
+            return Vec::new();
+        };
+        let (over, prompt) = split_link(h.cells.clone(), h.pinned, self.pinned().as_ref());
+        let mut rows: Vec<i32> = over.iter().chain(&prompt).map(|c| c.row).collect();
+        rows.dedup();
+        rows
     }
 
     fn mode(&self) -> TermMode {
@@ -415,19 +433,37 @@ impl TerminalView {
         &self.handle
     }
 
-    fn line_at(&self, cell: MCell) -> Option<LineAt> {
-        self.handle.with_model(|m| line_at(m, cell.row, cell.col))
+    fn line_at(&self, at: Pointed) -> Option<LineAt> {
+        if at.blank {
+            return None;
+        }
+        self.handle
+            .with_model(|m| line_at(m, at.cell.row, at.cell.col))
     }
 
-    /// Drops the hover when output or scrolling moved its text.
+    /// Drops the hover when the text under the pointer is no longer the one looked up, else
+    /// keeps it on the rows that text is on now.
     fn check_hover(&mut self) {
         if self.hover.is_none() && self.probed.is_none() {
             return;
         }
-        let now = self.pointer.and_then(|at| self.line_at(at.cell));
-        if !matches!((&now, &self.probed), (Some(l), Some((text, _))) if l.text == *text) {
-            self.hover = None;
-            self.probed = None;
+        let now = self.pointer.and_then(|pos| {
+            let at = self.cell_at(pos);
+            Some((at.pinned.is_some(), self.line_at(at)?))
+        });
+        match (now, &self.probed) {
+            (Some((pinned, l)), Some((text, _))) if l.text == *text => {
+                if let Some(h) = &mut self.hover
+                    && let Some(cells) = l.cells.get(h.start..h.end)
+                {
+                    h.cells = cells.to_vec();
+                    h.pinned = pinned;
+                }
+            }
+            _ => {
+                self.hover = None;
+                self.probed = None;
+            }
         }
     }
 
@@ -442,7 +478,7 @@ impl TerminalView {
     /// (a click that came before the hover did).
     fn probe(&mut self, at: Pointed, open: bool, cx: &mut Context<Self>) {
         let pinned = at.pinned.is_some();
-        let Some(line) = self.line_at(at.cell) else {
+        let Some(line) = self.line_at(at) else {
             return self.clear_hover(cx);
         };
         let key = (line.text.clone(), line.index);
@@ -497,6 +533,8 @@ impl TerminalView {
                         open: target,
                         pinned,
                     });
+                    // The view may have scrolled while the disk was asked.
+                    v.check_hover();
                     cx.notify();
                 }
             });
@@ -506,10 +544,11 @@ impl TerminalView {
 
     /// Ctrl+click (Cmd+click on macOS) on a path. True when the click was taken: a program
     /// reading the mouse still gets it anywhere that is not an existing file.
-    fn open_at(&mut self, at: Pointed, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
-        self.pointer = Some(at);
+    fn open_at(&mut self, pos: Point<Pixels>, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
+        self.pointer = Some(pos);
         self.check_hover();
-        let under = self.line_at(at.cell);
+        let at = self.cell_at(pos);
+        let under = self.line_at(at);
         let hit = self.hover.as_ref().zip(under).and_then(|(h, l)| {
             (h.text == l.text && (h.start..h.end).contains(&l.index)).then(|| h.open.clone())
         });
@@ -528,7 +567,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         match self.pointer {
-            Some(at) if ev.modifiers.secondary(cx) => self.probe(at, false, cx),
+            Some(pos) if ev.modifiers.secondary(cx) => self.probe(self.cell_at(pos), false, cx),
             _ => self.clear_hover(cx),
         }
     }
@@ -828,8 +867,13 @@ impl TerminalView {
 
     /// A press that selects: Shift extends what is there, else a new selection starts.
     fn press_selection(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
-        let (at, pinned) = self.select_at(ev.position);
         let by = SelectBy::clicks(ev.click_count);
+        // There is no word or line on the blank rows.
+        if !matches!(by, SelectBy::Character) && self.cell_at(ev.position).blank {
+            self.handle.with_model(|t| t.clear_selection());
+            return cx.notify();
+        }
+        let (at, pinned) = self.select_at(ev.position);
         let same_side = mem::replace(&mut self.select_pinned, pinned) == pinned;
         let extend = same_side && ev.modifiers.shift && ev.click_count < 2;
         self.handle.with_model(|t| {
@@ -1131,7 +1175,7 @@ impl TerminalView {
         let mouse_mode = self.mode().intersects(TermMode::MOUSE_MODE) && !ev.modifiers.shift;
         if button == MouseButtonKind::Left
             && ev.modifiers.secondary(cx)
-            && self.open_at(self.cell_at(ev.position), mouse_mode, cx)
+            && self.open_at(ev.position, mouse_mode, cx)
         {
             return;
         }
@@ -1184,7 +1228,7 @@ impl TerminalView {
             return;
         }
         let at = self.cell_at(ev.position);
-        self.pointer = Some(at);
+        self.pointer = Some(ev.position);
         if ev.modifiers.secondary(cx) && self.pressed.is_none() {
             self.probe(at, false, cx);
         } else {
@@ -1818,7 +1862,14 @@ mod tests {
     #[test]
     fn a_cell_in_the_pinned_prompt_reaches_the_program_as_a_live_one() {
         let cell = MCell { col: 4, row: 18 };
-        let at = |pinned| Pointed { cell, pinned }.on_screen();
+        let at = |pinned| {
+            Pointed {
+                cell,
+                pinned,
+                blank: false,
+            }
+            .on_screen()
+        };
         assert_eq!((at(Some(3)).col, at(Some(3)).row), (4, 15));
         assert_eq!(at(None).row, 18);
     }

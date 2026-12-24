@@ -314,6 +314,8 @@ impl Finder {
         let row = start.line.0 + offset;
         let under = row < covered as i32 && end.column.0 >= size.cols / 2;
         let mut end_row = size.lines as i32;
+        // The rows of the box that will lie over the view once it is scrolled.
+        let boxed = pinned.as_ref().map_or(0, |p| p.len());
         if let Some(p) = pinned.filter(|_| offset > 0) {
             if usize::try_from(start.line.0).is_ok_and(|l| p.contains(&l)) {
                 return false;
@@ -324,7 +326,8 @@ impl Finder {
             return false;
         }
         let history = model.history_size() as i32;
-        let target = (size.lines as i32 / 2 - start.line.0).clamp(0, history);
+        let middle = size.lines.saturating_sub(boxed) as i32 / 2;
+        let target = (middle - start.line.0).clamp(0, history);
         model.scroll_lines(target - offset);
         target != offset
     }
@@ -520,7 +523,22 @@ mod tests {
         m.scroll_lines(5);
         assert!(!f.reveal(&mut m, 0, None), "row 7 of 10");
         assert!(f.reveal(&mut m, 0, Some(6..10)), "behind the box");
-        assert_eq!(m.display_offset(), 5, "to the middle");
+        assert_eq!(
+            m.display_offset(),
+            3,
+            "to the middle of what the box leaves"
+        );
+    }
+
+    #[test]
+    fn a_match_is_centred_above_a_box_of_half_the_pane() {
+        let text = format!("{}needle high\r\n{}", rows(0..30), rows(30..60));
+        let mut m = model(40, 10, 1000, &text);
+        let f = find(&mut m, "needle");
+        m.scroll_to_bottom();
+        assert!(f.reveal(&mut m, 0, Some(5..10)));
+        let row = f.matches[f.current].0.line.0 + m.display_offset() as i32;
+        assert_eq!(row, 2, "above the box");
     }
 
     #[test]

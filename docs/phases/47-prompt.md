@@ -21,7 +21,8 @@ Decisions:
 - A choice is waiting when the cursor is hidden and the screen ends in "esc to cancel"; read from the screen, so the view needs no Session state.
 - No recording covers the plan-approval dialog, so it is not known to end in "esc to cancel"; if it does not, the view stays where it is while that dialog waits. It is a manual check.
 - Where the box is above the screen bottom and the view is scrolled only a little, the scrolled text ends where it would show the box a second time; the rows from there to the line are blank.
-- Find scrolls to a match hidden behind the pinned rows and tints matches in them.
+- Those blank rows count as empty: nothing to open or hover there, and a double or triple click only clears the selection. A program reading the mouse still gets the click.
+- Find scrolls to a match hidden behind the pinned rows, to the middle of what they leave, and tints matches in them.
 - A box taller than half the pane shows its end, or from the cursor's row where that is higher.
 - `Enter` after a backslash adds a line and holds the view; so does every key but `Enter` and `Esc` without modifiers.
 - Besides the listed files: `terminal/snapshot.rs` (rows of the live screen), `terminal/select.rs` and `terminal/linktext.rs` (a row below a scrolled viewport is a live one).
