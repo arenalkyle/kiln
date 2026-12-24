@@ -3,14 +3,14 @@
 use gpui::{App, Context, Div, SharedString, Window, div, prelude::*, px};
 use gpui_component::button::Button;
 use gpui_component::button::ButtonVariants;
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Input, InputState};
 use kiln_core::validate::{check_external_prefixes, parse_retention_days};
 use kiln_core::{ExternalPrefix, Settings};
 
-use crate::settings_view::{Row, SettingsView, Slot};
-use crate::tokens::{HIT_TARGET, space};
-use crate::ui::{error_text, field};
+use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
+use crate::settings_view::{PrefixRow, SettingsView, switch};
+use crate::tokens::space;
+use crate::ui::error_text;
 
 impl SettingsView {
     pub fn set_scratch_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -31,7 +31,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let (p, t) = (prefix.to_string(), template.to_string());
-        self.rows.push(Row {
+        let row = PrefixRow {
             prefix: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(p)
@@ -42,7 +42,10 @@ impl SettingsView {
                     .default_value(t)
                     .placeholder("https://linear.app/acme/issue/{id}")
             }),
-        });
+        };
+        Self::watch(&row.prefix, cx);
+        Self::watch(&row.template, cx);
+        self.rows.push(row);
         cx.notify();
     }
 
@@ -55,7 +58,101 @@ impl SettingsView {
     }
 }
 
-pub(super) fn render(view: &SettingsView, cx: &mut Context<SettingsView>) -> Vec<(Slot, Div)> {
+pub(in crate::settings_view) const SECTION: Section = Section {
+    title: "Tickets",
+    rows: &[
+        Setting {
+            key: "tickets_enabled",
+            name: "Show Tickets",
+            description: "Adds the Ticket sidebar, Ticket chips and cards and Working Docs. Ticket \
+                          files are kept either way.",
+            default: "Off",
+            changes: Part::Sidebar,
+            control: Some(Control {
+                labelled: true,
+                draw: |view, row, cx| {
+                    switch(
+                        row,
+                        view.tickets_enabled,
+                        true,
+                        cx,
+                        SettingsView::set_tickets_enabled,
+                    )
+                },
+                store: |view, s, _, _| s.tickets_enabled = view.tickets_enabled,
+                reset: Some(|view, s, _, cx| view.set_tickets_enabled(s.tickets_enabled, cx)),
+            }),
+        },
+        Setting {
+            key: "done_retention_days",
+            name: "Keep done Tickets (days)",
+            description: "Done Tickets leave the list after this many days.",
+            default: "30",
+            changes: Part::Sidebar,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().w(px(120.0)).child(Input::new(&view.retention)),
+                store: |view, s, errors, cx| match parse_retention_days(
+                    &view.retention.read(cx).value(),
+                ) {
+                    Ok(n) => s.done_retention_days = n,
+                    Err(e) => {
+                        errors.insert(e.field.into(), e.message);
+                    }
+                },
+                reset: Some(|view, s, window, cx| {
+                    let value = s.done_retention_days.to_string();
+                    view.retention
+                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                }),
+            }),
+        },
+        Setting {
+            key: "scratch_result_cards",
+            name: "Raise a result card when a Scratch Session ends",
+            description: "Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail.",
+            default: "Off",
+            changes: Part::Card,
+            control: Some(Control {
+                labelled: true,
+                draw: |view, row, cx| {
+                    switch(
+                        row,
+                        view.scratch_result_cards,
+                        true,
+                        cx,
+                        SettingsView::set_scratch_result_cards,
+                    )
+                },
+                store: |view, s, _, _| s.scratch_result_cards = view.scratch_result_cards,
+                reset: Some(|view, s, _, cx| {
+                    view.set_scratch_result_cards(s.scratch_result_cards, cx);
+                }),
+            }),
+        },
+        Setting {
+            key: "external_prefixes",
+            name: "External ticket prefixes",
+            description: "Prefix like UX and a URL template containing {id}.",
+            default: "None",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_prefixes,
+                store: store_prefixes,
+                reset: Some(|view, s, window, cx| {
+                    view.rows.clear();
+                    for p in &s.external_prefixes {
+                        view.add_row(&p.prefix, &p.url_template, window, cx);
+                    }
+                    cx.notify();
+                }),
+            }),
+        },
+    ],
+};
+
+fn draw_prefixes(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
     let mut rows = div().flex().flex_col().gap_2();
     for (i, row) in view.rows.iter().enumerate() {
         let mut r = div().flex().flex_col().gap_1().child(
@@ -81,85 +178,18 @@ pub(super) fn render(view: &SettingsView, cx: &mut Context<SettingsView>) -> Vec
         rows = rows.child(r);
     }
 
-    vec![
-        (
-            Slot::Tickets,
-            field(
-                "Tickets",
-                Checkbox::new("tickets-enabled")
-                    .min_h(HIT_TARGET)
-                    .py(space::XS)
-                    .label("Show Tickets")
-                    .checked(view.tickets_enabled)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_tickets_enabled(*checked, cx);
-                    })),
-                Some(
-                    "Adds the Ticket sidebar, Ticket chips and cards and Working Docs. Ticket files are kept either way.",
-                ),
-                None,
-                cx,
-            ),
+    rows.child(
+        div().child(
+            Button::new("add-row")
+                .label("Add prefix")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.add_row("", "", window, cx);
+                })),
         ),
-        (
-            Slot::Retention,
-            field(
-                "Keep done Tickets (days)",
-                div().w(px(120.0)).child(Input::new(&view.retention)),
-                None,
-                view.err("done_retention_days"),
-                cx,
-            ),
-        ),
-        (
-            Slot::ScratchCards,
-            field(
-                "Scratch result cards",
-                Checkbox::new("scratch-result-cards")
-                    .min_h(HIT_TARGET)
-                    .py(space::XS)
-                    .label("Raise a result card when a Scratch Session ends")
-                    .checked(view.scratch_result_cards)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_scratch_result_cards(*checked, cx);
-                    })),
-                Some("Ticket Sessions follow the \"Result cards\" toggle in the Ticket detail."),
-                None,
-                cx,
-            ),
-        ),
-        (
-            Slot::Prefixes,
-            field(
-                "External ticket prefixes",
-                rows,
-                Some("Prefix like UX and a URL template containing {id}."),
-                None,
-                cx,
-            ),
-        ),
-        (
-            Slot::AddPrefix,
-            div().child(
-                Button::new("add-row")
-                    .label("Add prefix")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.add_row("", "", window, cx);
-                    })),
-            ),
-        ),
-    ]
+    )
 }
 
-pub(super) fn apply(view: &mut SettingsView, s: &mut Settings, cx: &App) {
-    s.scratch_result_cards = view.scratch_result_cards;
-    s.tickets_enabled = view.tickets_enabled;
-    match parse_retention_days(&view.retention.read(cx).value()) {
-        Ok(n) => s.done_retention_days = n,
-        Err(e) => {
-            view.errors.insert(e.field.into(), e.message);
-        }
-    }
+fn store_prefixes(view: &SettingsView, s: &mut Settings, errors: &mut Errors, cx: &App) {
     let rows: Vec<ExternalPrefix> = view
         .rows
         .iter()
@@ -185,7 +215,7 @@ pub(super) fn apply(view: &mut SettingsView, s: &mut Settings, cx: &App) {
         } else {
             format!("url:{i}")
         };
-        view.errors.insert(key, e.message);
+        errors.insert(key, e.message);
     }
     s.external_prefixes = kept_rows;
 }

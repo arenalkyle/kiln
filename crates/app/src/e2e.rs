@@ -49,6 +49,7 @@ mod restore;
 mod scroll;
 mod search;
 mod sessions;
+mod settings;
 mod shots;
 mod split_diff;
 mod status_bar;

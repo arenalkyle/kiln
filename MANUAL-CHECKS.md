@@ -704,3 +704,8 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## 48.1 Settings page
+
+1. **Look and feel.** Open Settings (`ctrl-,`). Pass: the sections are at the left, the footer stays while the page scrolls, the scroll stretches and springs back at both ends, and a window narrower than 820 px puts the sections in a row on top.
+2. **Keyboard.** Type part of a setting's name, Tab to it, change it, `ctrl-s` (`cmd-s`). Pass: the focus is always visible and the change is saved.

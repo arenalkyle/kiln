@@ -1,24 +1,32 @@
-//! Settings screen: edits every field of `kiln_core::Settings`.
+//! Settings screen: sections at the side, a search box on top and a footer that stays on screen.
+//! The rows come from the tables in [`registry`].
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{
-    Context, Entity, EventEmitter, FontWeight, IntoElement, Render, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Global, IntoElement, KeyDownEvent, Render, ScrollHandle, SharedString, Window, div, prelude::*,
+    px,
 };
-use gpui_component::Disableable;
+use gpui_base::ScrollBounce;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::InputState;
+use gpui_component::checkbox::Checkbox;
+use gpui_component::input::{Escape, Input, InputState};
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::{ActiveTheme, Disableable, Selectable};
 use kiln_core::validate::validate_settings;
 use kiln_core::{Dirs, ReviewerCli, Settings};
 
 use crate::background::QuitKiln;
-use crate::tokens::{space, text};
+use crate::motion::wipe_in;
+use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{error_text, paint_probe, screen};
 
+mod registry;
 mod sections;
 
+use registry::{Control, Errors, SECTIONS, Section, Setting, row_of};
 use sections::REPOS;
 
 pub enum SettingsEvent {
@@ -28,31 +36,20 @@ pub enum SettingsEvent {
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
-/// The place of a row in the page, top to bottom.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Slot {
-    Workspace,
-    IdPrefix,
-    Tickets,
-    AgentCommand,
-    Editor,
-    ReviewerCli,
-    ReviewerCommand,
-    ReviewTimeout,
-    Retention,
-    FontSize,
-    ScratchCards,
-    Notifications,
-    Scrollback,
-    Power,
-    IdleAlert,
-    Sounds,
-    Prefixes,
-    AddPrefix,
-    Repos,
-}
+/// The section last shown, kept while Kiln runs.
+#[derive(Clone, Copy, Default)]
+struct ChosenSection(usize);
 
-struct Row {
+impl Global for ChosenSection {}
+
+/// Under this window width the list of sections is a row on top.
+const NARROW_BELOW: f32 = 820.0;
+/// The width of the list of sections at the side.
+const LIST_WIDTH: f32 = 200.0;
+/// The widest a row gets.
+const ROW_WIDTH: f32 = 640.0;
+
+struct PrefixRow {
     prefix: Entity<InputState>,
     template: Entity<InputState>,
 }
@@ -60,6 +57,9 @@ struct Row {
 pub struct SettingsView {
     dirs: Dirs,
     settings: Settings,
+    /// What the page would save as it opened; unsaved changes are measured against it.
+    baseline: Settings,
+    baseline_errors: HashMap<&'static str, Errors>,
     workspace_path: Option<PathBuf>,
     /// Prefix of the open Workspace (read-only here).
     workspace_prefix: String,
@@ -82,12 +82,41 @@ pub struct SettingsView {
     sound_permission: bool,
     sound_idle: bool,
     sound_finished: bool,
-    rows: Vec<Row>,
+    rows: Vec<PrefixRow>,
     no_comment_repos: Vec<PathBuf>,
     /// Folders still being looked up in git; saving waits for them.
     checking_repos: usize,
-    errors: HashMap<String, String>,
+    errors: Errors,
     banner: Option<String>,
+    search: Entity<InputState>,
+    scroll: ScrollHandle,
+    /// The row to open and scroll to on the next draw.
+    reveal: Option<&'static str>,
+    /// Whether the footer is asking about unsaved changes.
+    asking: bool,
+    keep_editing: FocusHandle,
+    focus: FocusHandle,
+    #[cfg(test)]
+    footer: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+}
+
+/// A check box that carries the name of its setting.
+fn switch(
+    row: &Setting,
+    checked: bool,
+    enabled: bool,
+    cx: &mut Context<SettingsView>,
+    set: impl Fn(&mut SettingsView, bool, &mut Context<SettingsView>) + 'static,
+) -> Div {
+    div().child(
+        Checkbox::new(SharedString::from(format!("setting-{}", row.key)))
+            .min_h(HIT_TARGET)
+            .py(space::XS)
+            .label(row.name)
+            .checked(checked)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |this, on: &bool, _, cx| set(this, *on, cx))),
+    )
 }
 
 impl SettingsView {
@@ -104,6 +133,7 @@ impl SettingsView {
         let timeout_value = settings.review_timeout_secs.to_string();
         let editor_value = settings.editor_command.clone();
         let idle_value = settings.idle_alert_minutes.to_string();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut view = Self {
             dirs,
             workspace_path: settings.workspace_path.clone(),
@@ -139,12 +169,52 @@ impl SettingsView {
             checking_repos: 0,
             errors: HashMap::new(),
             banner: None,
+            search,
+            scroll: ScrollHandle::new(),
+            reveal: None,
+            asking: false,
+            keep_editing: cx.focus_handle(),
+            focus: cx.focus_handle(),
+            #[cfg(test)]
+            footer: Default::default(),
+            baseline: settings.clone(),
+            baseline_errors: HashMap::new(),
             settings,
         };
+        for input in [
+            &view.agent,
+            &view.retention,
+            &view.reviewer_command,
+            &view.editor_command,
+            &view.review_timeout,
+            &view.idle_minutes,
+            &view.search,
+        ] {
+            Self::watch(input, cx);
+        }
         for p in view.settings.external_prefixes.clone() {
             view.add_row(&p.prefix, &p.url_template, window, cx);
         }
+        let mut baseline = view.settings.clone();
+        for (row, control) in registry::shown() {
+            let mut errors = Errors::new();
+            (control.store)(&view, &mut baseline, &mut errors, cx);
+            view.baseline_errors.insert(row.key, errors);
+        }
+        view.baseline = baseline;
+        cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
+            .detach();
+        view.focus_search(window, cx);
         view
+    }
+
+    /// Redraws the page, and with it the count of changes, when `input` changes.
+    fn watch(input: &Entity<InputState>, cx: &mut Context<Self>) {
+        cx.observe(input, |_, _, cx| cx.notify()).detach();
+    }
+
+    fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        self.search.update(cx, |s, cx| s.focus(window, cx));
     }
 
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
@@ -152,93 +222,514 @@ impl SettingsView {
         self.errors.clear();
         self.banner = None;
         let mut s = self.settings.clone();
+        let mut errors = Errors::new();
 
-        sections::apply(self, &mut s, cx);
+        for (_, control) in registry::shown() {
+            (control.store)(self, &mut s, &mut errors, cx);
+        }
         for e in validate_settings(&s) {
             match e.field {
                 "agent_command" | "done_retention_days" | "terminal_font_size" | REPOS => {
-                    self.errors.entry(e.field.into()).or_insert(e.message);
+                    errors.entry(e.field.into()).or_insert(e.message);
                 }
                 "id_prefix" => self.banner = Some(e.to_string()),
                 _ => {}
             }
         }
+        self.errors = errors;
 
         if self.errors.is_empty() && self.banner.is_none() {
             match s.save_to(&self.dirs) {
                 Ok(()) => cx.emit(SettingsEvent::Saved(Box::new(s))),
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
             }
+        } else {
+            self.asking = false;
+            self.reveal = self.first_error().map(|(row, _)| row.key);
         }
         cx.notify();
+    }
+
+    /// The first row in the order of the page that has an error, and the error.
+    fn first_error(&self) -> Option<(&'static Setting, &str)> {
+        registry::shown().find_map(|(row, _)| {
+            let mut keys: Vec<&String> = self
+                .errors
+                .keys()
+                .filter(|k| row_of(k) == row.key)
+                .collect();
+            keys.sort();
+            keys.first().map(|k| (row, self.errors[*k].as_str()))
+        })
     }
 
     fn err(&self, key: &str) -> Option<&str> {
         self.errors.get(key).map(String::as_str)
     }
+
+    /// What the footer says went wrong: the first error with the name of its setting.
+    pub fn footer_error(&self) -> Option<String> {
+        self.first_error()
+            .map(|(row, message)| format!("{}: {message}", row.name))
+            .or_else(|| self.banner.clone())
+    }
+
+    /// Whether the row shows something else than when the page opened.
+    fn is_unsaved(&self, row: &Setting, control: &Control, cx: &App) -> bool {
+        let mut s = self.baseline.clone();
+        let mut errors = Errors::new();
+        (control.store)(self, &mut s, &mut errors, cx);
+        s != self.baseline || self.baseline_errors.get(row.key) != Some(&errors)
+    }
+
+    fn unsaved(&self, cx: &App) -> usize {
+        registry::shown()
+            .filter(|(row, control)| self.is_unsaved(row, control, cx))
+            .count()
+    }
+
+    /// Whether the row shows something else than the default.
+    fn differs_from_default(&self, control: &Control, cx: &App) -> bool {
+        let default = Settings::default();
+        let mut s = default.clone();
+        let mut errors = Errors::new();
+        (control.store)(self, &mut s, &mut errors, cx);
+        s != default || !errors.is_empty()
+    }
+
+    pub fn reset(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reset) = registry::shown()
+            .find(|(row, _)| row.key == key)
+            .and_then(|(_, control)| control.reset)
+        else {
+            return;
+        };
+        self.errors.retain(|k, _| row_of(k) != key);
+        reset(self, &Settings::default(), window, cx);
+        cx.notify();
+    }
+
+    /// Saves unless a folder is still being looked up in git.
+    fn request_save(&mut self, cx: &mut Context<Self>) {
+        if self.checking_repos == 0 {
+            self.save(cx);
+        }
+    }
+
+    /// Closes the page, asking first in the footer when something is unsaved.
+    fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.unsaved(cx) == 0 {
+            cx.emit(SettingsEvent::Cancelled);
+        } else {
+            self.asking = true;
+            window.focus(&self.keep_editing, cx);
+            cx.notify();
+        }
+    }
+
+    fn stop_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = false;
+        self.focus_search(window, cx);
+        cx.notify();
+    }
+
+    /// Esc: takes back the question, else empties the search, else closes.
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking {
+            self.stop_asking(window, cx);
+        } else if !self.search.read(cx).value().is_empty() {
+            self.clear_search(window, cx);
+            self.focus_search(window, cx);
+        } else {
+            self.request_close(window, cx);
+        }
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn choose(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
+        cx.set_global(ChosenSection(section));
+        self.scroll = ScrollHandle::new();
+        self.clear_search(window, cx);
+    }
+
+    /// The sections on screen, each with its rows: the chosen one, or what the search finds.
+    fn listed(
+        &self,
+        cx: &App,
+    ) -> Vec<(&'static Section, Vec<(&'static Setting, &'static Control)>)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let chosen = cx
+            .try_global::<ChosenSection>()
+            .copied()
+            .unwrap_or_default();
+        SECTIONS
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !query.is_empty() || *i == chosen.0)
+            .map(|(_, section)| {
+                let rows = section
+                    .shown()
+                    .filter(|(row, _)| row.matches(&query))
+                    .collect::<Vec<_>>();
+                (*section, rows)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect()
+    }
+
+    /// Opens the section of the row and scrolls to it.
+    fn show_row(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(section) = SECTIONS
+            .iter()
+            .position(|s| s.shown().any(|(row, _)| row.key == key))
+        else {
+            return;
+        };
+        self.choose(section, window, cx);
+        if let Some(i) = SECTIONS[section]
+            .shown()
+            .position(|(row, _)| row.key == key)
+        {
+            self.scroll.scroll_to_item(i + 1);
+        }
+    }
+
+    fn setting_row(
+        &self,
+        row: &'static Setting,
+        control: &'static Control,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let mut col = div()
+            .w_full()
+            .max_w(px(ROW_WIDTH))
+            .flex()
+            .flex_none()
+            .flex_col()
+            .gap(space::XS);
+        if !control.labelled {
+            col = col.child(div().text_size(text::BODY).child(row.name));
+        }
+        col = col
+            .child((control.draw)(self, row, cx))
+            .child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(muted)
+                    .child(row.description),
+            )
+            .children(self.err(row.key).map(|e| error_text(e, cx)));
+        if control.reset.is_some() && self.differs_from_default(control, cx) {
+            col = col.child(
+                div().flex().child(
+                    Button::new(SharedString::from(format!("reset-{}", row.key)))
+                        .ghost()
+                        .h(HIT_TARGET)
+                        .label("Reset to default")
+                        .tooltip(format!("Default: {}", row.default))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reset(row.key, window, cx);
+                        })),
+                ),
+            );
+        }
+        col
+    }
+
+    /// The rows on screen under a heading for each section, as direct children of the scrolled
+    /// area so that it can scroll to one of them.
+    fn content(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        for (section, rows) in self.listed(cx) {
+            out.push(
+                div()
+                    .w_full()
+                    .max_w(px(ROW_WIDTH))
+                    .flex_none()
+                    .text_size(text::TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(section.title)
+                    .into_any_element(),
+            );
+            for (row, control) in rows {
+                out.push(self.setting_row(row, control, cx).into_any_element());
+            }
+            if !searching && std::ptr::eq(section, SECTIONS[0]) && !cfg!(target_os = "macos") {
+                out.push(quit_row().into_any_element());
+            }
+        }
+        if out.is_empty() {
+            out.push(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No setting matches.")
+                    .into_any_element(),
+            );
+        }
+        out
+    }
+
+    fn section_list(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+        let chosen = cx
+            .try_global::<ChosenSection>()
+            .copied()
+            .unwrap_or_default();
+        let searching = !self.search.read(cx).value().trim().is_empty();
+        let list = div().flex().flex_none().gap(space::XS);
+        let list = if narrow {
+            list.flex_row().flex_wrap().px(space::XL).pb(space::SM)
+        } else {
+            list.flex_col().w(px(LIST_WIDTH)).p(space::MD)
+        };
+        SECTIONS
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.shown().next().is_some())
+            .fold(list, |list, (i, section)| {
+                list.child(
+                    Button::new(SharedString::from(format!("section-{i}")))
+                        .ghost()
+                        .h(HIT_TARGET)
+                        .label(section.title)
+                        .selected(!searching && i == chosen.0)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.choose(i, window, cx)),
+                        ),
+                )
+            })
+    }
+
+    /// Names each value of the settings file that was refused.
+    pub fn refused_notice(&self) -> Option<String> {
+        let keys = self.settings.unusable_keys();
+        (!keys.is_empty()).then(|| {
+            format!(
+                "Not usable in the settings file, so the default applies: {}",
+                keys.join(", ")
+            )
+        })
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> Div {
+        let unsaved = self.unsaved(cx);
+        let count = match unsaved {
+            0 => String::new(),
+            1 => "1 unsaved change".to_string(),
+            n => format!("{n} unsaved changes"),
+        };
+        let error = self.footer_error();
+        let status = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .text_size(text::SMALL)
+            .child(div().text_color(cx.theme().muted_foreground).child(count))
+            .children(error.map(|e| error_text(&e, cx)));
+        let save = Button::new("save")
+            .primary()
+            .h(HIT_TARGET)
+            .label("Save")
+            .disabled(self.checking_repos > 0)
+            .on_click(cx.listener(|this, _, _, cx| this.request_save(cx)));
+        let buttons = div().flex().flex_none().items_center().gap(space::SM);
+        let buttons = if self.asking {
+            let question = buttons
+                .child(div().text_size(text::SMALL).child("Save your changes?"))
+                .child(save)
+                .child(
+                    Button::new("keep-editing")
+                        .h(HIT_TARGET)
+                        .track_focus(&self.keep_editing)
+                        .label("Keep editing")
+                        .on_click(cx.listener(|this, _, window, cx| this.stop_asking(window, cx))),
+                )
+                .child(
+                    Button::new("discard")
+                        .ghost()
+                        .h(HIT_TARGET)
+                        .ml(space::DESTRUCTIVE)
+                        .label("Discard")
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled))),
+                );
+            div().child(wipe_in("settings-ask", question))
+        } else {
+            buttons.child(save).child(
+                Button::new("close")
+                    .ghost()
+                    .h(HIT_TARGET)
+                    .label("Close")
+                    .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
+            )
+        };
+        let footer = div()
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::MD)
+            .px(space::XL)
+            .py(space::SM)
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(status)
+            .child(buttons);
+        #[cfg(test)]
+        let footer = {
+            let seen = self.footer.clone();
+            footer.child(
+                gpui::canvas(move |bounds, _, _| seen.set(bounds), |_, _, _, _| ())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        };
+        footer
+    }
+}
+
+#[cfg(test)]
+impl SettingsView {
+    pub fn listed_keys(&self, cx: &App) -> Vec<&'static str> {
+        self.listed(cx)
+            .into_iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|(row, _)| row.key)
+            .collect()
+    }
+
+    pub fn unsaved_count(&self, cx: &App) -> usize {
+        self.unsaved(cx)
+    }
+
+    pub fn asking(&self) -> bool {
+        self.asking
+    }
+
+    pub fn footer_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.footer.get()
+    }
+
+    /// Whether the row of `key`, in the section on screen, is inside the scrolled area.
+    pub fn is_in_view(&self, key: &str) -> bool {
+        SECTIONS
+            .iter()
+            .find_map(|s| s.shown().position(|(row, _)| row.key == key))
+            .and_then(|i| self.scroll.bounds_for_item(i + 1))
+            .is_some_and(|item| {
+                let area = self.scroll.bounds();
+                let top = item.top() + self.scroll.offset().y;
+                top >= area.top() && top < area.bottom()
+            })
+    }
+}
+
+/// Quit, in the General section: macOS has Cmd+Q; elsewhere closing the window no longer quits.
+fn quit_row() -> Div {
+    div()
+        .w_full()
+        .max_w(px(ROW_WIDTH))
+        .flex()
+        .flex_none()
+        .child(
+            Button::new("quit")
+                .ghost()
+                .h(HIT_TARGET)
+                .label("Quit Kiln")
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(QuitKiln), cx);
+                }),
+        )
+}
+
+impl Focusable for SettingsView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl Render for SettingsView {
-    /// At `.when(!cfg!(target_os = "macos"), |row|`: macOS has Cmd+Q; elsewhere closing the window
-    /// no longer quits.
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let form = div()
-            .w(px(640.0))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(key) = self.reveal.take() {
+            self.show_row(key, window, cx);
+        }
+        let narrow = window.viewport_size().width.as_f32() < NARROW_BELOW;
+        let header = div()
             .flex()
+            .flex_none()
             .flex_col()
-            .gap(space::LG)
-            .p(space::XL)
+            .gap(space::SM)
+            .px(space::XL)
+            .py(space::MD)
             .child(
                 div()
                     .text_size(text::HEADING)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
             )
-            .children(sections::render(self, cx))
-            .children(self.banner.as_deref().map(|b| error_text(b, cx)))
             .child(
                 div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("save")
-                            .primary()
-                            .label("Save")
-                            .disabled(self.checking_repos > 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .ghost()
-                            .label("Cancel")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Cancelled))),
-                    )
-                    .when(!cfg!(target_os = "macos"), |row| {
-                        row.child(
-                            Button::new("quit")
-                                .ghost()
-                                .ml(space::DESTRUCTIVE)
-                                .label("Quit Kiln")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(QuitKiln), cx);
-                                }),
-                        )
-                    }),
+                    .max_w(px(ROW_WIDTH))
+                    .child(Input::new(&self.search).cleanable(true)),
+            )
+            .children(self.refused_notice().map(|text| error_text(&text, cx)));
+        let content = self.content(cx);
+        let area = div()
+            .id("settings-scroll")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .px(space::XL)
+            .py(space::MD)
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(content);
+        let body = div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .map(|body| {
+                if narrow {
+                    body.flex_col()
+                } else {
+                    body.flex_row()
+                }
+            })
+            .child(self.section_list(narrow, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(ScrollBounce::new("settings-bounce", &self.scroll, area).enabled(true))
+                    .vertical_scrollbar(&self.scroll),
             );
 
         screen(cx)
-            .items_center()
-            .child(
-                div()
-                    .id("settings-scroll")
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(form)
-                    .overflow_y_scrollbar()
-                    .scroll_bounce(true),
-            )
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let key = &ev.keystroke;
+                if key.key == "escape" {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                } else if key.key == "s" && key.modifiers.secondary(cx) && !key.modifiers.shift {
+                    cx.stop_propagation();
+                    this.request_save(cx);
+                }
+            }))
+            .child(header)
+            .child(body)
+            .child(self.footer(cx))
             .child(paint_probe("settings"))
     }
 }
