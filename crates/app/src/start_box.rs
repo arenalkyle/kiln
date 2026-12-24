@@ -197,6 +197,14 @@ impl StartBox {
         visible.get(self.selected).map(|r| r.folder.clone())
     }
 
+    /// The folder Start uses: the selected row, else the path typed where no row matches.
+    fn folder(&self, cx: &gpui::App) -> Option<PathBuf> {
+        self.selected_folder(cx).or_else(|| {
+            let typed = self.filter.read(cx).value();
+            (!typed.trim().is_empty()).then(|| typed_folder(&typed))
+        })
+    }
+
     fn accounts(&self, cx: &gpui::App) -> Vec<Account> {
         let settings = self.area.read(cx).settings();
         settings.map(|s| s.accounts).unwrap_or_default()
@@ -209,7 +217,7 @@ impl StartBox {
         if let Some(picked) = &self.picked {
             return picked.clone().filter(|id| known(id));
         }
-        let folder = self.selected_folder(cx)?;
+        let folder = self.folder(cx)?;
         recent_folders::account_for(&settings.folder_accounts, &folder)
             .filter(|id| known(id))
             .map(str::to_owned)
@@ -322,12 +330,7 @@ impl StartBox {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        let typed = self.filter.read(cx).value().to_string();
-        let folder = self.selected_folder(cx).or_else(|| {
-            let folder = typed_folder(&typed);
-            (!typed.trim().is_empty()).then_some(folder)
-        });
-        let Some(folder) = folder.filter(|f| f.is_dir()) else {
+        let Some(folder) = self.folder(cx).filter(|f| f.is_dir()) else {
             return;
         };
         cx.emit(StartBoxEvent::Start {

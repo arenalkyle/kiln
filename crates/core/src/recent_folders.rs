@@ -42,6 +42,17 @@ fn read(dirs: &Dirs) -> Option<File> {
     serde_json::from_str(&text).ok()
 }
 
+/// The file's version alone, which also reads where a newer Kiln changed the rest.
+fn version(dirs: &Dirs) -> Option<u32> {
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: u32,
+    }
+    let text = std::fs::read_to_string(path(dirs)).ok()?;
+    let file: Versioned = serde_json::from_str(&text).ok()?;
+    Some(file.version)
+}
+
 /// The latest starts, newest first. Empty for a missing or damaged file, and for one a newer
 /// Kiln wrote.
 pub fn load(dirs: &Dirs) -> Vec<Recent> {
@@ -53,7 +64,7 @@ pub fn load(dirs: &Dirs) -> Vec<Recent> {
 
 /// Puts a start at the front. A file of a newer Kiln is left as it is.
 pub fn record(dirs: &Dirs, folder: &Path, account: Option<&str>) -> Result<()> {
-    if read(dirs).is_some_and(|f| f.version > VERSION) {
+    if version(dirs).is_some_and(|v| v > VERSION) {
         return Ok(());
     }
     let mut folders = load(dirs);
@@ -224,7 +235,7 @@ mod tests {
         record(&dirs, Path::new("a"), Some("work")).expect("record");
         let folders: Vec<_> = load(&dirs).into_iter().map(|r| r.folder).collect();
         assert_eq!(folders, [PathBuf::from("a"), PathBuf::from("b")]);
-        let newer = r#"{"version":2,"folders":[]}"#;
+        let newer = r#"{"version":2,"folders":{"changed":"shape"}}"#;
         std::fs::write(path(&dirs), newer).expect("write");
         record(&dirs, Path::new("c"), None).expect("record");
         assert_eq!(std::fs::read_to_string(path(&dirs)).expect("read"), newer);

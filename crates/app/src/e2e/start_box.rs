@@ -170,6 +170,12 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     let start = open(&mut h, Launch::Claude);
     let account = start.read_with(&h.cx, |b, cx| b.account(cx));
     assert_eq!(account.as_deref(), Some("work"));
+    // A path that matches no row takes the account of the folder above it, too.
+    let typed = folder(&h, "work/typed");
+    h.type_text(&typed.display().to_string());
+    assert_eq!(start.read_with(&h.cx, |b, cx| b.visible(cx)), []);
+    let account = start.read_with(&h.cx, |b, cx| b.account(cx));
+    assert_eq!(account.as_deref(), Some("work"));
     h.wait_for("the login to be read", |h| {
         start.read_with(&h.cx, |b, cx| b.signed_out(cx))
     });
@@ -179,7 +185,7 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     h.cx.update(|cx| {
         area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
     });
-    started_in(&mut h, &project);
+    started_in(&mut h, &typed);
     h.wait_for("starting to be over", |h| {
         area.read_with(&h.cx, |a, _| a.starting() == 0)
     });
@@ -190,5 +196,41 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     let (colour, name) = mark.expect("an account mark");
     assert!(colour.is_some());
     assert_eq!(name, "Work");
+    h.finish();
+}
+
+#[test]
+fn save_keeps_the_pins_and_accounts_chosen_while_settings_was_open() {
+    let mut h = Harness::new("start-box-settings-save");
+    h.open_workspace();
+    let alpha = folder(&h, "alpha");
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    let page = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+
+    pin(&mut h, &alpha);
+    let used = FolderChange::Used {
+        folder: alpha.clone(),
+        account: None,
+    };
+    let area = area(&h);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.change_folders(used, cx)));
+    let load = |h: &Harness| Settings::load_from(&h.dirs).expect("settings");
+    h.wait_for("the folder to be written", |h| {
+        !load(h).folder_accounts.is_empty()
+    });
+    h.cx.update(|cx| page.update(cx, |p, cx| p.save(cx)));
+    h.settle();
+
+    let saved = load(&h);
+    assert_eq!(saved.pinned_folders, [alpha]);
+    assert_eq!(saved.folder_accounts.len(), 1);
+    h.view.read_with(&h.cx, |v, _| {
+        assert_eq!(v.settings_for_test().pinned_folders, saved.pinned_folders);
+        assert_eq!(v.settings_for_test().folder_accounts, saved.folder_accounts);
+    });
     h.finish();
 }

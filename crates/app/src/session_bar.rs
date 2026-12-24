@@ -732,7 +732,10 @@ impl SessionBar {
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, _| this.press = None))
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.press = None),
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.long_pressed = false;
+                }),
             )
             .on_mouse_down(
                 MouseButton::Right,
