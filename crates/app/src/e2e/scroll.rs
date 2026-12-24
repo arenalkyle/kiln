@@ -12,6 +12,13 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::Harness;
 use crate::terminal_view::TerminalView;
 
+/// Stops the header poll from overwriting the Claude flag a test sets: the stand-in program is
+/// not Claude in the process list.
+fn hold_claude(h: &mut Harness) {
+    let area = super::sessions::area(h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.claude_held = true));
+}
+
 /// Opens a tab and returns its view and terminal once it has been laid out.
 fn open(h: &mut Harness, spec: Option<TabSpec>) -> (Entity<TerminalView>, TerminalHandle) {
     let area = h
@@ -410,6 +417,7 @@ fn pointer_over_a_pinned_view_finds_what_is_there() {
         ..waiting_tab()
     };
     let (view, t) = open(&mut h, Some(spec));
+    hold_claude(&mut h);
     h.wait_for("the program", |_| {
         t.with_model(|m| m.has_line_anywhere("ready"))
     });
@@ -520,6 +528,7 @@ fn prompt_stays_pinned_while_scrolled_up() {
     let mut h = Harness::new("scroll-pinned");
     h.open_workspace();
     let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
     h.wait_for("the program", |_| {
         t.with_model(|m| m.has_line_anywhere("ready"))
     });
@@ -614,6 +623,7 @@ fn a_secondary_click_in_the_prompt_moves_the_cursor() {
     let mut h = Harness::new("scroll-prompt-click");
     h.open_workspace();
     let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
     h.wait_for("the program", |_| {
         t.with_model(|m| m.has_line_anywhere("ready"))
     });
@@ -653,6 +663,31 @@ fn a_secondary_click_in_the_prompt_moves_the_cursor() {
     click(&mut h, at(4.0, draft + 2.0));
     assert!(moved(&h).is_empty(), "outside the text");
     click(&mut h, at(2.0, draft));
-    h.wait_for("the arrows", |h| moved(h) == b"\x1b[D".repeat(11));
+    let seen = std::cell::RefCell::new(Vec::new());
+    h.wait_for_or(
+        "the arrows",
+        |h| {
+            *seen.borrow_mut() = moved(h);
+            *seen.borrow() == b"\x1b[D".repeat(11)
+        },
+        || {
+            let screen = t.with_model(|m| {
+                let lines: Vec<String> = (0..m.size().lines)
+                    .map(|line| m.line_text(line as i32))
+                    .collect();
+                format!(
+                    "cursor {:?}\n{}",
+                    m.term().grid().cursor.point,
+                    lines.join("\n")
+                )
+            });
+            format!(
+                ": moved {:?}, alive {}, runs Claude {}, {screen}",
+                String::from_utf8_lossy(&seen.borrow()),
+                t.is_alive(),
+                t.runs_claude()
+            )
+        },
+    );
     h.finish();
 }

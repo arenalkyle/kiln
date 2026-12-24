@@ -230,6 +230,9 @@ pub struct TerminalArea {
     headers: HashMap<TerminalId, Header>,
     /// Counts the headers read ahead of their poll, which makes a poll on its way stale.
     headers_epoch: u64,
+    /// Set by a test that forces a terminal's Claude flag, so the header poll leaves it alone.
+    #[cfg(test)]
+    pub(crate) claude_held: bool,
     /// Remembered Working Doc tabs not reopened because Tickets are off.
     held_tabs: Vec<TabSpec>,
     subs: HashMap<TerminalId, Subscription>,
@@ -381,6 +384,8 @@ impl TerminalArea {
             titles: HashMap::new(),
             headers: HashMap::new(),
             headers_epoch: 0,
+            #[cfg(test)]
+            claude_held: false,
             held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
