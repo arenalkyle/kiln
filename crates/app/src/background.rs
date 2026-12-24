@@ -308,7 +308,7 @@ impl TerminalArea {
                 Work::Working | Work::AgentOpen => true,
             })
             .count()
-            + self.ghost_work()
+            + self.ghost_quit_work()
     }
 
     /// Said once, on closing. The window had the focus, so only the settings hold it back.

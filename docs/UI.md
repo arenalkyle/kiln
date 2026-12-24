@@ -78,9 +78,9 @@ The quick-add line has one control of three segments beside it, H, M and L, each
 
 320 px on the side Settings gives it (right at first), revealed with a mask. Its title bar button is there while Ghosts are on or one is running (and while the panel is open), with the number running and "3 Ghosts working" as its tooltip.
 
-A row per Ticket: a stage icon, ID and title; then stage in words, repository, pull request number, time in the stage and tokens ("about"); a queued one says why. Order: waiting for you, failed, working, pull requests open, queued, finished today. A press grows the row, and again shrinks it: the stages passed with time and tokens, a thin bar of their token shares, branch, base and stack, what it does now, **Stop** and **Pull request**. Growing does not move the scroll position. The bottom line gives running of allowed and the tokens Ghosts used today. With Ghosts off, one sentence says so beside a **Settings** button.
+A row per Ticket: a stage icon, ID and title; then stage in words, repository, pull request number, time in the stage and tokens ("about"); a queued one says why. Order: waiting for you, failed, working, pull requests open, queued, finished today. A press grows the row, and again shrinks it: the stages passed with time and tokens, a thin bar of their token shares, branch, base and stack, what it does now, **Start** (stopped and failed ones), **Stop** (also on an open pull request, which holds back the merge) and **Pull request**. A stopped one says "stopped". Growing does not move the scroll position. The bottom line gives running of allowed and the tokens Ghosts used today. With Ghosts off, one sentence says so beside a **Settings** button.
 
-A running Ghost is work: it keeps Kiln running without a window, keeps the computer awake, and quitting asks about it.
+A running Ghost is work: it keeps Kiln running without a window, keeps the computer awake, and quitting asks about it. A pull request Kiln will merge once its checks pass does the same, except that the computer may sleep.
 
 ## Status
 

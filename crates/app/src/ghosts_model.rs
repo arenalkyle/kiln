@@ -51,6 +51,8 @@ pub struct Row {
     pub stack: Vec<String>,
     pub doing: Option<String>,
     pub can_stop: bool,
+    /// A stopped or failed one that can be taken up again.
+    pub can_start: bool,
 }
 
 /// Everything the panel and its button show.
@@ -61,6 +63,9 @@ pub struct Snapshot {
     pub running: usize,
     /// Those this Kiln directs: they are its work.
     pub own: usize,
+    /// Those this Kiln directs that are not among `own` and whose pull request it will merge
+    /// once the checks pass: quitting would leave that undone.
+    pub merging: usize,
     pub allowed: u32,
     pub tokens_today: u64,
     /// Why nothing is directed.
@@ -278,13 +283,12 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
     } else {
         Group::Working
     };
-    let why = (group == Group::Queued).then(|| {
-        if stopped {
-            "stopped".to_owned()
-        } else {
-            reason(facts, &run.account, f.blocked_by.as_deref(), running)
-        }
-    });
+    let why = if stopped && !matches!(group, Group::Failed | Group::Finished) {
+        Some("stopped".to_owned())
+    } else {
+        (group == Group::Queued)
+            .then(|| reason(facts, &run.account, f.blocked_by.as_deref(), running))
+    };
     let stage = run.stage();
     let (words, sign) = if group == Group::Queued {
         ("Queued", "icons/clock.svg")
@@ -312,7 +316,13 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
         base: (!target.is_empty()).then_some(target),
         stack: stack(&facts.runs, &run.ticket),
         doing: f.doing.clone().filter(|_| group == Group::Working),
-        can_stop: !stopped && matches!(group, Group::Waiting | Group::Working | Group::Queued),
+        can_stop: !stopped
+            && matches!(
+                group,
+                Group::Waiting | Group::Working | Group::PrOpen | Group::Queued
+            ),
+        can_start: facts.on
+            && (group == Group::Failed || (stopped && !run.running && group != Group::Finished)),
     })
 }
 
@@ -350,6 +360,7 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
             stack: Vec::new(),
             doing: None,
             can_stop: !stopped,
+            can_start: facts.on && stopped,
         }
     });
     let queued: Vec<Row> = queued.collect();
@@ -458,7 +469,7 @@ mod tests {
         assert_eq!(rows[0].stage, "Waiting for you");
         assert_eq!(rows[3].doing.as_deref(), Some("Edit a file"));
         assert_eq!(rows[5].reason.as_deref(), Some("stopped"));
-        assert!(!rows[5].can_stop && rows[6].can_stop && !rows[4].can_stop);
+        assert!(!rows[5].can_stop && rows[6].can_stop && rows[4].can_stop && !rows[7].can_stop);
     }
 
     #[test]
@@ -525,6 +536,43 @@ mod tests {
         );
         assert_eq!(row.since, Some(at("2026-05-02T11:40:00Z")));
         assert_eq!(row.tokens, 110);
+    }
+
+    #[test]
+    fn a_stopped_or_failed_ghost_can_be_started_and_an_open_pr_held_back() {
+        let mut facts = base();
+        facts.runs = vec![
+            run("T-1", |r| r.todo = Todo::Watch),
+            run("T-2", |r| {
+                r.todo = Todo::Watch;
+                r.stopped = true;
+            }),
+            run("T-3", |r| r.failed = true),
+            run("T-4", |r| r.stopped = true),
+        ];
+        let by_ticket = |facts: &Facts| -> Vec<(String, bool, bool, Option<String>)> {
+            let mut all: Vec<_> = rows(facts)
+                .into_iter()
+                .map(|r| (r.ticket, r.can_stop, r.can_start, r.reason))
+                .collect();
+            all.sort();
+            all
+        };
+        let stopped = || Some("stopped".to_owned());
+        assert_eq!(
+            by_ticket(&facts),
+            [
+                ("T-1".to_owned(), true, false, None),
+                ("T-2".to_owned(), false, true, stopped()),
+                ("T-3".to_owned(), false, true, None),
+                ("T-4".to_owned(), false, true, stopped()),
+            ]
+        );
+        // A stop asked for on the command line shows on an open pull request too.
+        facts.stop.insert("T-1".into());
+        assert_eq!(by_ticket(&facts)[0].3, stopped());
+        facts.on = false;
+        assert!(rows(&facts).iter().all(|r| !r.can_start));
     }
 
     #[test]

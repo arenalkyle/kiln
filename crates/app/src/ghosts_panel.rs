@@ -97,6 +97,21 @@ impl GhostsPanel {
                     });
                 }))
         });
+        let ticket = row.ticket.clone();
+        let start = row.can_start.then(|| {
+            Button::new(SharedString::from(format!("ghost-start-{ticket}")))
+                .label("Start")
+                .small()
+                .h(HIT_TARGET)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let ticket = ticket.clone();
+                    this.area.update(cx, |a, _| {
+                        if let Err(e) = a.start_ghost(&ticket) {
+                            eprintln!("kiln: cannot start the Ghost on {ticket}: {e}");
+                        }
+                    });
+                }))
+        });
         let pr = row.pr.clone().map(|(_, url)| {
             Button::new(SharedString::from(format!("ghost-pr-{}", row.ticket)))
                 .label("Pull request")
@@ -127,7 +142,14 @@ impl GhostsPanel {
                     .then(|| line(format!("Stack, bottom first: {}", row.stack.join(", ")))),
             )
             .children(row.doing.clone().map(|d| div().child(d)))
-            .child(div().flex().gap(space::SM).children(stop).children(pr))
+            .child(
+                div()
+                    .flex()
+                    .gap(space::SM)
+                    .children(start)
+                    .children(stop)
+                    .children(pr),
+            )
             .into_any_element()
     }
 

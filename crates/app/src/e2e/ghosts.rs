@@ -1,10 +1,11 @@
 //! The Ghosts panel and Ghosts as the app's work (59.1), from a snapshot put in by hand: the
 //! director itself is tested in `core` and `terminal_area/ghosts.rs`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{Entity, point, px};
 use kiln_core::windows::MAIN_WINDOW;
+use kiln_core::workspace::Workspace;
 
 use super::Harness;
 use super::sessions::area;
@@ -36,6 +37,7 @@ fn row(n: usize) -> Row {
         stack: Vec::new(),
         doing: None,
         can_stop: true,
+        can_start: false,
     }
 }
 
@@ -74,6 +76,65 @@ fn growing_one_of_thirty_rows_keeps_the_scroll_position() {
         h.cx.run_until_parked();
         assert_eq!(scroll.offset().y, px(-200.0));
     }
+}
+
+#[test]
+fn a_pull_request_to_be_merged_is_asked_about_on_quit() {
+    let mut h = Harness::new("ghosts-merging");
+    h.open_workspace();
+    let area = area(&mut h);
+    let view = Snapshot {
+        rows: vec![row(1)],
+        merging: 1,
+        ..Snapshot::default()
+    };
+    h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(view, cx)));
+    area.update(&mut h.cx, |a, _| {
+        assert_eq!(a.kept_count(), 1);
+        a.check_awake(Instant::now());
+        assert!(
+            !a.awake.held(),
+            "waiting on checks does not hold the computer"
+        );
+    });
+
+    assert!(h.update(|_, cx| area.update(cx, |a, cx| a.ask_close_running(Target::Quit, cx))));
+    let text = area.read_with(&h.cx, |a, _| a.close_prompt_text(MAIN_WINDOW, None));
+    assert_eq!(
+        text.as_deref(),
+        Some("1 Ghost is still working. Quit Kiln and end it?")
+    );
+}
+
+/// The settings file leaves Ghosts off, so the thread makes no director.
+#[test]
+fn another_workspace_gets_its_own_director() {
+    let mut h = Harness::new("ghosts-switch");
+    h.open_workspace();
+    let area = area(&mut h);
+    let (ws, mut settings) = area.read_with(&h.cx, |a, _| {
+        (
+            a.workspace().expect("a Workspace").clone(),
+            a.settings().expect("Settings"),
+        )
+    });
+    settings.ghosts.on = true;
+    let temp = tempfile::tempdir().expect("a folder");
+    let other = Workspace::init(temp.path(), "kiln").expect("a second Workspace");
+    let directed = |h: &mut Harness, ws: &Workspace| {
+        let (ws, settings) = (ws.clone(), settings.clone());
+        let root = ws.root().to_path_buf();
+        area.update(&mut h.cx, |a, _| a.set_context(ws, settings));
+        h.cx.advance_clock(Duration::from_secs(1));
+        h.cx.run_until_parked();
+        area.read_with(&h.cx, |a, _| {
+            assert_eq!(a.directed_root(), Some(root.as_path()));
+        });
+    };
+    directed(&mut h, &ws);
+    publish(&mut h, &area, 1, 1);
+    directed(&mut h, &other);
+    area.read_with(&h.cx, |a, _| assert!(a.ghosts().rows.is_empty()));
 }
 
 #[test]

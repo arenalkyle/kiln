@@ -183,7 +183,7 @@ impl TerminalArea {
     /// The Ghosts `target` would end.
     fn asked_ghosts(&self, target: Target) -> usize {
         match target {
-            Target::Quit => self.ghost_work(),
+            Target::Quit => self.ghost_quit_work(),
             _ => 0,
         }
     }
