@@ -36,6 +36,12 @@
 - A Session has at most 3 open proposals.
 - A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, as is any unindented frontmatter line that is not a plain `key:`.
 
+### Left for 54.2
+- `proposals.rs` `carry_out` uses the card loaded before the lock: reload it under the lock and refuse if it is resolved or already saved; guard the app against a double send.
+- The limit of 3 open cards is skipped when a stale open card of another Session exists: skip it only when the stale card is this Session's.
+- `propose.rs` (CLI) `plan_lines` ignores `plan.taken`: list the taken paths and stop before asking.
+- The app offers no save for Skill or hook cards: add it only once the draft has been shown.
+
 ## 54.2 In the app, and HTML mock-ups (builder)
 - Files: `crates/app/src/cards_panel/{card,evidence}.rs`, new `cards_panel/proposal.rs`, `crates/app/src/webview.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`.
 - A proposal card: tag; what it would save you in one sentence; how often it was seen, with a line per Session; the full text, open and scrolling, never cut; **Save for this project**, **Save for all projects**, **No**. The save buttons are on once the text was on screen to its end. "No" keeps the same proposal from coming back.

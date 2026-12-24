@@ -15,8 +15,12 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress
 
-- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 48.1, 48.2, 51.1, 53.1, 57.1, 61.1; CI green on Windows, macOS and Linux only up to 44.2; run 51540455898 failed and is being read. No pull request yet.
-- Running: 47.1, 50.1, 54.1 and 57.2 (building or fixing), 53.2 (review). Each on its own local branch, not pushed.
+- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 48.1, 48.2, 51.1, 53.1, 54.1, 57.1, 61.1, plus new screenshot baselines. No pull request yet.
+- CI red on the last push (run 51540455898); green on Windows, macOS and Linux only up to 44.2.
+- Building or fixing: 57.2, 61.2, 63.1, CI regressions (smoke ticker and review, one macOS window test).
+- In review: 47.1, 50.1.
+- Needs fixes: 53.2.
+- Each on its own local branch, not pushed.
 
 ## Blocked
 
@@ -24,7 +28,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-- [Phases 44 to 64](docs/phases/README.md): merge 47.1, 50.1, 53.2, 54.1 and 57.2; then step 3 of [docs/phases/README.md](docs/phases/README.md).
+- [Phases 44 to 64](docs/phases/README.md): fix CI; merge 47.1, 50.1, 53.2, 57.2, 61.2 and 63.1; then step 3 of [docs/phases/README.md](docs/phases/README.md).
 
 ## User to do
 
