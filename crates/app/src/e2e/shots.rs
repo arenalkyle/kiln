@@ -2,7 +2,9 @@
 //! shows is fixed (IDs, commit dates, terminal output), so that it can be compared.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -30,14 +32,15 @@ use crate::terminal_area::TerminalArea;
 /// it is the same on every machine rather than under the checkout.
 ///
 /// At `let root = if cfg!(windows)`: Absolute, as agents name files; `PUBLIC` has no user's name in
-/// it.
+/// it. One root for each account: git refuses a folder another account made ("dubious ownership").
 ///
 /// At `let _ = fs::remove_dir_all(&dir);`: Git's object files are read-only, which Windows will not
 /// remove; a rerun reuses them.
 pub(super) fn fixture(name: &str) -> PathBuf {
     let root = if cfg!(windows) {
         let public = std::env::var_os("PUBLIC").unwrap_or_else(|| r"C:\Users\Public".into());
-        PathBuf::from(public).join("kiln-shots")
+        let profile = std::env::var_os("USERPROFILE").expect("USERPROFILE");
+        PathBuf::from(public).join(account_root(&profile))
     } else {
         PathBuf::from("/tmp/kiln-shots")
     };
@@ -55,6 +58,23 @@ pub(super) fn fixture(name: &str) -> PathBuf {
     }
     fs::create_dir_all(&dir).expect("fixture dir");
     dir
+}
+
+/// The Windows root of the account whose profile folder is `profile`: a number made from it, as
+/// the name is drawn and must not tell who ran the test.
+fn account_root(profile: &OsStr) -> String {
+    let mut hasher = DefaultHasher::new();
+    profile.hash(&mut hasher);
+    format!("kiln-shots-{:08x}", hasher.finish() as u32)
+}
+
+#[test]
+fn each_account_has_its_own_root_without_its_name() {
+    let one = account_root(OsStr::new(r"C:\Users\one"));
+    assert_eq!(one, account_root(OsStr::new(r"C:\Users\one")));
+    assert_ne!(one, account_root(OsStr::new(r"C:\Users\two")));
+    let number = one.strip_prefix("kiln-shots-").expect("prefix");
+    assert!(number.len() == 8 && number.chars().all(|c| c.is_ascii_hexdigit()));
 }
 
 /// Two runs on one machine (two CI jobs on one runner) would remove each other's folder: each
