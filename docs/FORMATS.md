@@ -405,7 +405,15 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}],"Stop":[{"hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}]}}
 ```
 
-It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
+It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`. With `trim_output` on it also gets `KILN_TRIM_OUTPUT_CHARS` (the value of `trim_output_chars`).
+
+### Saved outputs
+
+After a `Bash` or `PowerShell` call that succeeded with more than `KILN_TRIM_OUTPUT_CHARS` characters of `stdout` and `stderr`, `kiln-hook` writes the whole output to `<local app data>/output/<session>/<n>.txt` (`<n>` counts up from 1) and answers `PostToolUse` with `hookSpecificOutput.updatedToolOutput` (`stdout`, `stderr`, `interrupted`, `isImage`). The file is `stdout`; when `stderr` alone is over the limit, a line `[stderr]` and `stderr` follow. When Claude Code had already saved the output itself (`persistedOutputPath`), that file is the source. The event log keeps the response as received.
+
+Nothing is trimmed, and nothing said, for images, output with a NUL byte, a command that names a file under `output/`, or when the file cannot be written. A command that exits non-zero raises `PostToolUseFailure`, whose result Claude Code does not let a hook replace.
+
+Files may hold secrets; they have the same permissions as the event log. At each Session start those older than 7 days are removed, then the oldest until at most 500 MB are left.
 
 A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`.
 

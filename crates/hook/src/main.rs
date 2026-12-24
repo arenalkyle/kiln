@@ -6,12 +6,16 @@
 //!
 //! At `SessionStart` it also prints the Session's Primer (`<KILN_DATA_DIR>/primers/<session>.md`,
 //! written by Kiln before the agent starts) as Claude Code `additionalContext`. No other event
-//! prints anything, and a missing Primer prints nothing.
+//! prints anything but what follows, and a missing Primer prints nothing.
+//!
+//! After a `Bash` or `PowerShell` call whose output is over `KILN_TRIM_OUTPUT_CHARS`, it answers
+//! with a shorter one: see [`trim`].
 //!
 //! `kiln-hook statusline` is the other use: see [`statusline`].
 
 mod json;
 mod statusline;
+mod trim;
 
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
@@ -23,8 +27,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Upper bound on how long we wait for stdin.
 const READ_BUDGET: Duration = Duration::from_secs(2);
-/// Upper bound on bytes read.
+/// Largest input the event log keeps, in bytes.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
+/// Upper bound on bytes read: more than [`MAX_INPUT`], so that long output can be trimmed.
+const MAX_READ: u64 = 32 * 1024 * 1024;
 /// Largest Primer printed, in bytes (Kiln writes at most about 3 KiB).
 const MAX_PRIMER: u64 = 64 * 1024;
 /// Spool line format version.
@@ -36,10 +42,7 @@ fn read_stdin() -> Vec<u8> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = std::io::stdin()
-            .lock()
-            .take(MAX_INPUT)
-            .read_to_end(&mut buf);
+        let _ = std::io::stdin().lock().take(MAX_READ).read_to_end(&mut buf);
         let _ = tx.send(buf);
     });
     rx.recv_timeout(READ_BUDGET).unwrap_or_default()
@@ -236,6 +239,18 @@ fn print_primer(dir: &Path, session: &str, input: &[u8]) {
     }
 }
 
+/// Prints the shorter form of a long command result, when trimming is on.
+fn print_trimmed(dir: &Path, session: &str, input: &[u8]) {
+    let limit = std::env::var("KILN_TRIM_OUTPUT_CHARS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok());
+    if let Some(out) = limit.and_then(|limit| trim::run(dir, session, limit, input)) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{out}");
+        let _ = stdout.flush();
+    }
+}
+
 fn run() {
     let session = std::env::var("KILN_SESSION").unwrap_or_default();
     let data = std::env::var_os("KILN_DATA_DIR")
@@ -247,6 +262,7 @@ fn run() {
     let input = read_stdin();
     record(&data, &session, &input);
     print_primer(&data, &session, &input);
+    print_trimmed(&data, &session, &input);
 }
 
 fn main() -> ExitCode {

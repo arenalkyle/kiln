@@ -8,7 +8,8 @@ const MAX_DEPTH: usize = 64;
 pub enum Value {
     Str(String),
     Obj(Vec<(String, Value)>),
-    /// A number, boolean, null or array: nothing here reads them.
+    Bool(bool),
+    /// A number, null or array: nothing here reads them.
     Other,
 }
 
@@ -24,6 +25,13 @@ impl Value {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -54,6 +62,10 @@ impl Reader<'_> {
         self.eat('"')?;
         let mut out = String::new();
         loop {
+            let text = self.rest.as_str();
+            let plain = text.find(['"', '\\'])?;
+            out.push_str(&text[..plain]);
+            self.rest = text[plain..].chars();
             match self.rest.next()? {
                 '"' => return Some(out),
                 '\\' => out.push(match self.rest.next()? {
@@ -116,7 +128,11 @@ impl Reader<'_> {
                     .unwrap_or(text.len());
                 (end > 0).then(|| {
                     self.rest = text[end..].chars();
-                    Value::Other
+                    match &text[..end] {
+                        "true" => Value::Bool(true),
+                        "false" => Value::Bool(false),
+                        _ => Value::Other,
+                    }
                 })
             }
         }
