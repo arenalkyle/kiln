@@ -2,17 +2,18 @@
 //! File, diff and document tabs), the only tab list there is. One number is one terminal;
 //! [`Numbers`] hands them out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    PathPromptOptions, Render, SharedString, Subscription, Window, deferred, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Render, SharedString,
+    Subscription, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, Icon, IconName, Selectable, Sizable};
+use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use kiln_core::clock::Clock;
 use kiln_core::terminal::{AgentPhase, TerminalId};
 use kiln_core::time::OffsetDateTime;
@@ -29,7 +30,9 @@ use crate::ui::{Pulses, hit_box};
 use crate::waiting::WaitingFor;
 use crate::warnings_model;
 
-const WIDTH: f32 = 176.0;
+/// Two 28 px buttons, 4 px between them and 4 px around. The right edge's 1 px border is part of
+/// the 4 px on that side.
+const WIDTH: f32 = 68.0;
 
 /// Where each entry was last drawn, for the end-to-end tests to click and drag.
 #[cfg(test)]
@@ -151,6 +154,9 @@ fn entry_name(kind: Launch, number: Option<u32>) -> String {
 /// The idle alert in a terminal entry's tooltip and accessible name.
 const IDLE_WORDS: &str = "no message for a while";
 
+/// In the tooltip and accessible name of an entry whose Session has a page open.
+const BROWSER_WORDS: &str = "has a browser page";
+
 /// A terminal entry's tooltip: kind and title, then the Ticket and the folder when there are any.
 fn terminal_tip(kind: Launch, title: &str, ticket: Option<&str>, folder: Option<&str>) -> String {
     let mut parts = vec![format!("{}: {title}", kind.name())];
@@ -168,13 +174,154 @@ fn typed_folder(typed: &str) -> PathBuf {
     }
 }
 
-/// The popover beside a button.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The popover beside a button or an entry.
+#[derive(Clone, Copy)]
 enum Popover {
-    /// The right-click menu.
+    /// The right-click menu of the Claude or Shell button.
     Menu(Launch),
     /// The path is typed: there is no system folder picker.
     Typed(Launch),
+    /// The right-click menu of an entry, and where it was pressed (none by keyboard).
+    Entry(TerminalId, Option<Point<Pixels>>),
+}
+
+/// What the menu of an entry offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Card,
+    Browser,
+    Close,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Card => "Session card",
+            Self::Browser => "Browser",
+            Self::Close => "Close",
+        }
+    }
+}
+
+/// The entry menu's items, in order: what the entry has, then Close.
+fn actions(card: bool, browser: bool) -> Vec<Action> {
+    [
+        card.then_some(Action::Card),
+        browser.then_some(Action::Browser),
+        Some(Action::Close),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The menu key, or Shift+F10.
+fn is_menu_key(stroke: &Keystroke) -> bool {
+    let m = stroke.modifiers;
+    match stroke.key.as_str() {
+        "menu" => !m.modified(),
+        "f10" => m.shift && !m.control && !m.alt && !m.platform,
+        _ => false,
+    }
+}
+
+/// The one mark on an entry's icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Badge {
+    Waiting,
+    Warning,
+    Idle,
+}
+
+/// The most urgent mark: waiting, then warnings, then idle.
+fn badge(waiting: bool, warnings: usize, idle: bool) -> Option<Badge> {
+    if waiting {
+        Some(Badge::Waiting)
+    } else if warnings > 0 {
+        Some(Badge::Warning)
+    } else if idle {
+        Some(Badge::Idle)
+    } else {
+        None
+    }
+}
+
+/// Every mark in words, the most urgent first.
+fn mark_words(waiting: Option<WaitingFor>, warnings: usize, idle: bool) -> Vec<String> {
+    let mut words: Vec<String> = waiting.map(|w| w.words().to_owned()).into_iter().collect();
+    if warnings > 0 {
+        words.push(warnings_model::count_tip(warnings));
+    }
+    if idle {
+        words.push(IDLE_WORDS.to_owned());
+    }
+    words
+}
+
+/// An entry's name for screen readers: what it is, then all that its icon and tooltip say.
+fn accessible_name(base: &str, exit: Option<u32>, browser: bool, marks: &[String]) -> String {
+    let mut parts = vec![base.to_owned()];
+    parts.extend(exit.map(|code| format!("exited {code}")));
+    parts.extend(marks.iter().cloned());
+    if browser {
+        parts.push(BROWSER_WORDS.to_owned());
+    }
+    parts.join(", ")
+}
+
+/// A run of entries under one heading.
+#[derive(Debug, PartialEq, Eq)]
+struct Group {
+    /// None: no heading.
+    folder: Option<PathBuf>,
+    members: Vec<usize>,
+}
+
+/// The order the bar lists its tabs in, given for each tab whether it is a terminal and its
+/// folder: terminals by folder, the folders in the order of their first terminal; then File, diff
+/// and document tabs. Terminals with no known folder come first, without a heading.
+fn grouped(tabs: &[(bool, Option<&Path>)]) -> Vec<Group> {
+    let mut groups: Vec<Group> = Vec::new();
+    let mut others = Vec::new();
+    for (i, &(terminal, folder)) in tabs.iter().enumerate() {
+        if !terminal {
+            others.push(i);
+            continue;
+        }
+        match groups.iter_mut().find(|g| g.folder.as_deref() == folder) {
+            Some(group) => group.members.push(i),
+            None => groups.push(Group {
+                folder: folder.map(Path::to_path_buf),
+                members: vec![i],
+            }),
+        }
+    }
+    groups.sort_by_key(|g| g.folder.is_some());
+    if !others.is_empty() {
+        groups.push(Group {
+            folder: None,
+            members: others,
+        });
+    }
+    groups
+}
+
+/// A folder's heading: its last name part, the tooltip with the full path, and the name for screen
+/// readers. When another folder in the bar has the same name, both of the latter name the parent.
+fn heading(folder: &Path, all: &[&Path]) -> (String, String, String) {
+    let last = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let name = last(folder).unwrap_or_else(|| folder.display().to_string());
+    let full = folder.display().to_string();
+    let twin = all
+        .iter()
+        .any(|&other| other != folder && last(other).as_deref() == Some(name.as_str()));
+    match folder.parent().and_then(last).filter(|_| twin) {
+        Some(parent) => {
+            let told = format!("{name} in {parent}");
+            (name, format!("{told}\n{full}"), told)
+        }
+        None => (name.clone(), full, name),
+    }
 }
 
 /// What an entry's tab shows.
@@ -197,6 +344,9 @@ struct Entry {
     shown: bool,
     exit: Option<u32>,
     mark: Mark,
+    /// Terminals only: what they are grouped by.
+    folder: Option<PathBuf>,
+    /// File, diff and document tabs only: their title.
     label: SharedString,
     tip: SharedString,
     /// The Session's clock and context, for the tooltip's second line.
@@ -225,6 +375,12 @@ pub struct SessionBar {
     /// The card panel of this window, for the card button.
     cards_panel: Entity<CardsPanel>,
     popover: Option<Popover>,
+    /// The entries' focus handles, so that an entry keeps the focus when it moves.
+    focus: HashMap<TerminalId, FocusHandle>,
+    /// The focus handles of the open menu's items.
+    item_focus: [FocusHandle; 3],
+    /// Where the keyboard was before a menu took it.
+    return_to: Option<FocusHandle>,
     path: Entity<InputState>,
     error: Option<String>,
     pulses: Pulses,
@@ -253,6 +409,9 @@ impl SessionBar {
             window: id,
             cards_panel,
             popover: None,
+            focus: HashMap::new(),
+            item_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            return_to: None,
             path,
             error: None,
             pulses: Pulses::default(),
@@ -278,6 +437,7 @@ impl SessionBar {
             multiple: false,
             prompt: Some("Start here".into()),
         });
+        let path = self.path.clone();
         cx.spawn_in(window, async move |this, cx| match rx.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
@@ -289,6 +449,9 @@ impl SessionBar {
                     this.popover = Some(Popover::Typed(launch));
                     this.error = Some(format!("No folder picker, type the path instead. ({e:#})"));
                     cx.notify();
+                });
+                let _ = cx.update(|window, cx| {
+                    path.update(cx, |input, cx| input.focus(window, cx));
                 });
             }
             Ok(Ok(None)) | Err(_) => {}
@@ -310,6 +473,159 @@ impl SessionBar {
             self.error = Some(format!("\"{}\" is not a folder", typed.trim()));
             cx.notify();
         }
+    }
+
+    /// Whether the keyboard is in the open popover.
+    fn popover_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
+        self.item_focus.iter().any(|f| f.is_focused(window))
+            || self.path.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    /// Opens a popover and gives its first item the keyboard.
+    fn open_menu(&mut self, popover: Popover, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.popover_has_focus(window, cx) {
+            self.return_to = window.focused(cx);
+        }
+        self.popover = Some(popover);
+        self.error = None;
+        window.focus(&self.item_focus[0], cx);
+        cx.notify();
+    }
+
+    /// Closes the popover and puts the keyboard back where it was.
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.popover_has_focus(window, cx);
+        self.popover = None;
+        if let Some(back) = self.return_to.take().filter(|_| held) {
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
+    /// Does an entry menu item's work.
+    fn act(
+        &mut self,
+        action: Action,
+        terminal: TerminalId,
+        shown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = match self.popover {
+            Some(Popover::Entry(_, at)) => at,
+            _ => None,
+        };
+        self.close_menu(window, cx);
+        let id = self.window;
+        match action {
+            Action::Card => {
+                let session = self
+                    .area
+                    .read(cx)
+                    .session_in(terminal)
+                    .map(|s| s.id.clone());
+                if let Some(session) = session {
+                    self.cards_panel.update(cx, |p, pcx| {
+                        p.toggle_session(session, SESSION_CARD, at, window, pcx);
+                    });
+                }
+            }
+            Action::Browser => self.area.update(cx, |a, acx| {
+                let open = a.browser_panel(terminal).is_some();
+                a.show_numbered(id, terminal, acx);
+                if !open || shown {
+                    a.toggle_browser_panel(terminal, acx);
+                }
+            }),
+            Action::Close => self.area.update(cx, |a, acx| a.close_tab(terminal, acx)),
+        }
+    }
+
+    /// One item of a menu: a 28 px row that takes the keyboard.
+    fn menu_item(
+        &self,
+        index: usize,
+        label: &'static str,
+        selected: bool,
+        on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let hover = theme.border;
+        div()
+            .id(label)
+            .role(gpui::accesskit::Role::MenuItem)
+            .aria_label(label)
+            .aria_selected(selected)
+            .track_focus(&self.item_focus[index])
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(HIT_TARGET)
+            .px(space::SM)
+            .rounded(radius::SM)
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .when(selected, |d| d.bg(theme.list_active))
+            .hover(move |d| d.bg(hover))
+            .focus(move |d| d.border_color(theme.ring))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                on(this, window, cx);
+            }))
+            .child(label)
+            .into_any_element()
+    }
+
+    /// The frame of a popover, at the bar's right edge beside what opened it. Esc and a press
+    /// outside close it; the arrows move between its `items`.
+    fn render_popover(
+        &self,
+        content: AnyElement,
+        items: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let popover = div()
+            .id("bar-popover")
+            .occlude()
+            .p(space::XS)
+            .rounded(radius::MD)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_size(text::SMALL)
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_menu(window, cx)))
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let step = match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        cx.stop_propagation();
+                        this.close_menu(window, cx);
+                        return;
+                    }
+                    "down" => 1,
+                    "up" => items.saturating_sub(1),
+                    _ => return,
+                };
+                let at = this.item_focus[..items]
+                    .iter()
+                    .position(|f| f.is_focused(window));
+                if let Some(at) = at {
+                    cx.stop_propagation();
+                    window.focus(&this.item_focus[(at + step) % items], cx);
+                    cx.notify();
+                }
+            }))
+            .child(content);
+        deferred(
+            div().absolute().top_0().left(px(WIDTH - 4.0)).child(
+                anchored()
+                    .snap_to_window()
+                    .child(wipe_in("bar-popover-wipe", popover)),
+            ),
+        )
+        .into_any_element()
     }
 
     /// At `.on_click(cx.listener(move |this, _, _, cx|`: Enter and Space reach the focused button
@@ -347,13 +663,18 @@ impl SessionBar {
             .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-                    this.popover = Some(Popover::Menu(launch));
-                    this.error = None;
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
                     cx.stop_propagation();
-                    cx.notify();
+                    this.open_menu(Popover::Menu(launch), window, cx);
                 }),
             )
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if is_menu_key(&ev.keystroke) {
+                    cx.stop_propagation();
+                    this.open_menu(Popover::Menu(launch), window, cx);
+                }
+            }))
             .child(button)
             .children(pulse(
                 match launch {
@@ -368,8 +689,7 @@ impl SessionBar {
 
     /// The two buttons side by side, and the popover of whichever was right-clicked.
     fn render_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let row = div()
+        let mut row = div()
             .relative()
             .flex()
             .flex_none()
@@ -378,24 +698,22 @@ impl SessionBar {
             .child(self.render_button(Launch::Claude, cx))
             .child(self.render_button(Launch::Shell, cx));
         let content = match self.popover {
-            Some(Popover::Menu(launch)) => Some(
-                Button::new("bar-choose-folder")
-                    .small()
-                    .h(HIT_TARGET)
-                    .ghost()
-                    .label("Choose folder\u{2026}")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.choose_folder(launch, window, cx);
-                    }))
-                    .into_any_element(),
-            ),
+            Some(Popover::Menu(launch)) => Some(self.menu_item(
+                0,
+                "Choose folder\u{2026}",
+                false,
+                move |this, window, cx| {
+                    this.close_menu(window, cx);
+                    this.choose_folder(launch, window, cx);
+                },
+                cx,
+            )),
             Some(Popover::Typed(_)) => Some(
                 div()
                     .flex()
                     .flex_col()
                     .gap(space::XS)
                     .w(px(280.0))
-                    .text_size(text::SMALL)
                     .children(self.error.clone())
                     .child(Input::new(&self.path))
                     .child(
@@ -407,38 +725,18 @@ impl SessionBar {
                     )
                     .into_any_element(),
             ),
-            None => None,
+            Some(Popover::Entry(..)) | None => None,
         };
-        let mut row = row;
         if let Some(content) = content {
-            let popover = div()
-                .id("bar-popover")
-                .occlude()
-                .p(space::XS)
-                .rounded(radius::MD)
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.popover = None;
-                    cx.notify();
-                }))
-                .child(content);
-            row = row.child(deferred(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(WIDTH - 4.0))
-                    .child(wipe_in("bar-popover-wipe", popover)),
-            ));
+            row = row.child(self.render_popover(content, 1, cx));
         }
         row.into_any_element()
     }
 
     /// The tabs of every window: terminals by number, then the other tabs as they opened.
     ///
-    /// At `Mark::Terminal(kind) =>`: A terminal's entry shows only its mark and number; the rest is
-    /// in the tip.
+    /// At `Mark::Terminal(kind) =>`: A terminal's entry shows only its icon and number, the others
+    /// their icon; the rest is in the tip.
     fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
         let area = self.area.read(cx);
         let windows = area.windows();
@@ -470,32 +768,32 @@ impl SessionBar {
                 };
                 let handle = area.terminal(terminal);
                 let exit = handle.as_ref().and_then(|h| h.exit_status());
-                let (label, mut tip) = match mark {
+                let (label, folder, mut tip) = match mark {
                     Mark::Terminal(kind) => {
                         let folder = area
                             .header(terminal)
                             .and_then(|h| h.folder.clone())
                             .or_else(|| handle.and_then(|h| h.spec().cwd.clone()));
                         let ticket = area.session_label(terminal).filter(|s| *s != "Scratch");
-                        let folder = folder.map(|f| short_folder(&f, home.as_deref()));
-                        let tip = terminal_tip(kind, &title, ticket, folder.as_deref());
-                        (String::new(), tip)
+                        let short = folder.as_ref().map(|f| short_folder(f, home.as_deref()));
+                        let tip = terminal_tip(kind, &title, ticket, short.as_deref());
+                        (String::new(), folder, tip)
                     }
-                    _ => (title.clone(), title),
+                    _ => (title.clone(), None, title),
                 };
                 let warnings = area
                     .session_in(terminal)
                     .map_or(0, |s| area.unseen_warnings(&s.id).len());
-                if warnings > 0 {
-                    tip = format!("{tip} \u{b7} {}", warnings_model::count_tip(warnings));
-                }
                 let waiting = area.waiting_for(terminal);
-                if let Some(w) = waiting {
-                    tip = format!("{tip} \u{b7} {}", w.words());
-                }
                 let idle = area.idle_alerting(terminal);
-                if idle {
-                    tip = format!("{tip} \u{b7} {IDLE_WORDS}");
+                for words in mark_words(waiting, warnings, idle) {
+                    tip = format!("{tip} \u{b7} {words}");
+                }
+                let browser = area
+                    .has_browser(terminal)
+                    .then(|| area.browser_panel(terminal).is_some());
+                if browser.is_some() {
+                    tip = format!("{tip} \u{b7} {BROWSER_WORDS}");
                 }
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
@@ -507,11 +805,10 @@ impl SessionBar {
                     shown,
                     exit,
                     mark,
+                    folder,
                     label: label.into(),
                     tip: tip.into(),
-                    browser: area
-                        .has_browser(terminal)
-                        .then(|| area.browser_panel(terminal).is_some()),
+                    browser,
                     warnings,
                     waiting,
                     idle,
@@ -553,8 +850,26 @@ impl SessionBar {
             .collect()
     }
 
-    /// One tab. A click shows it, the `x` on hover or a middle click closes it, and it drags
-    /// onto a pane or out of the window.
+    /// Where an entry's menu gets the keyboard from (tests).
+    #[cfg(test)]
+    pub fn entry_focus(&self, terminal: TerminalId) -> Option<FocusHandle> {
+        self.focus.get(&terminal).cloned()
+    }
+
+    /// The terminal whose menu is open, and the focused item's place in it (tests).
+    #[cfg(test)]
+    pub fn entry_menu(&self, window: &Window) -> Option<(TerminalId, Option<usize>)> {
+        match self.popover {
+            Some(Popover::Entry(terminal, _)) => Some((
+                terminal,
+                self.item_focus.iter().position(|f| f.is_focused(window)),
+            )),
+            _ => None,
+        }
+    }
+
+    /// One tab. A click or Enter shows it, a middle click closes it, a right click, the menu key
+    /// or Shift+F10 opens its menu, and it drags onto a pane or out of the window.
     ///
     /// At `.map(|d| match mark`: Claude is round, a shell square: told apart without colour too.
     ///
@@ -568,13 +883,6 @@ impl SessionBar {
     ///
     /// At `.on_click(cx.listener(move |this, _, _, cx|`: On release, so that dragging an entry does
     /// not first move its tab.
-    ///
-    /// At `a.show_numbered(id, terminal, acx);`: The panel is beside its terminal: bring that into
-    /// view first.
-    ///
-    /// At `if !open || shown`: An open panel closes only if it was in view.
-    ///
-    /// At `hit_box()`: Closing ends the program: shown only under the pointer, and apart.
     fn render_entry(&self, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
         let Entry {
             terminal,
@@ -583,6 +891,7 @@ impl SessionBar {
             shown,
             exit,
             mark,
+            folder: _,
             label,
             tip,
             vitals,
@@ -594,8 +903,9 @@ impl SessionBar {
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
-        let (area, id) = (self.area.clone(), self.window);
-        let background = theme.background;
+        let ring = theme.ring;
+        let area = self.area.clone();
+        let id = self.window;
         let key = format!("bar-tab-{}", terminal.0);
         let group = SharedString::from(key.clone());
         let drag = DragTab::new(
@@ -621,27 +931,34 @@ impl SessionBar {
             Mark::Diff => file_icon("icons/diff.svg"),
             Mark::Document => file_icon("icons/book-open.svg"),
         };
-        let accessible: SharedString = match mark {
-            Mark::Terminal(kind) => entry_name(kind, number).into(),
-            _ => label.clone(),
+        let base = match mark {
+            Mark::Terminal(kind) => entry_name(kind, number),
+            _ => label.to_string(),
         };
-        let accessible: SharedString = if warnings > 0 {
-            format!("{accessible}, {}", warnings_model::count_tip(warnings)).into()
-        } else {
-            accessible
-        };
-        let accessible: SharedString = match waiting {
-            Some(w) => format!("{accessible}, {}", w.words()).into(),
-            None => accessible,
-        };
-        let accessible: SharedString = if idle {
-            format!("{accessible}, {IDLE_WORDS}").into()
-        } else {
-            accessible
-        };
+        let accessible: SharedString = accessible_name(
+            &base,
+            exit,
+            browser.is_some(),
+            &mark_words(waiting, warnings, idle),
+        )
+        .into();
+        let badge = badge(waiting.is_some(), warnings, idle).map(|badge| {
+            let (path, color) = match badge {
+                Badge::Waiting => ("icons/hand.svg", crate::tokens::waiting(theme.is_dark())),
+                Badge::Warning => ("icons/triangle-alert.svg", theme.warning),
+                Badge::Idle => ("icons/clock.svg", theme.muted_foreground),
+            };
+            div()
+                .absolute()
+                .top(px(-6.0))
+                .right(px(-8.0))
+                .rounded_full()
+                .bg(theme.sidebar)
+                .child(Icon::empty().path(path).xsmall().text_color(color))
+        });
         let row = div()
             .id(group.clone())
-            .group(group.clone())
+            .when_some(self.focus.get(&terminal), |d, f| d.track_focus(f))
             .role(gpui::accesskit::Role::Button)
             .aria_label(accessible)
             .aria_selected(focused)
@@ -649,10 +966,10 @@ impl SessionBar {
             .flex()
             .flex_none()
             .items_center()
+            .justify_center()
             .w_full()
             .h(HIT_TARGET)
             .gap(space::XS)
-            .pl(space::SM)
             .map(|d| match mark {
                 Mark::Terminal(Launch::Claude) => d.rounded_full(),
                 Mark::Terminal(Launch::Shell) => d.rounded(radius::SM),
@@ -674,6 +991,7 @@ impl SessionBar {
             .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
+            .focus_visible(move |d| d.border_color(ring))
             .tooltip(move |window, cx| {
                 let (clock, context) = vitals;
                 let tip = match vitals_line(clock, context, OffsetDateTime::now_utc()) {
@@ -700,7 +1018,28 @@ impl SessionBar {
                 this.area
                     .update(cx, |a, acx| a.show_numbered(id, terminal, acx));
             }))
-            .child(div().flex_none().child(mark_icon))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    let at = Some(ev.position);
+                    this.open_menu(Popover::Entry(terminal, at), window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                if is_menu_key(&ev.keystroke) {
+                    cx.stop_propagation();
+                    this.open_menu(Popover::Entry(terminal, None), window, cx);
+                }
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(mark_icon)
+                    .children(badge),
+            )
             .children(number.map(|n| {
                 div()
                     .flex_none()
@@ -708,85 +1047,6 @@ impl SessionBar {
                     .font_weight(gpui::FontWeight::BOLD)
                     .child(n.to_string())
             }))
-            .children((warnings > 0).then(|| {
-                div().flex_none().child(
-                    Icon::empty()
-                        .path("icons/triangle-alert.svg")
-                        .xsmall()
-                        .text_color(theme.warning),
-                )
-            }))
-            .children(waiting.map(|_| {
-                div().flex_none().child(
-                    Icon::empty()
-                        .path("icons/hand.svg")
-                        .xsmall()
-                        .text_color(crate::tokens::waiting(theme.is_dark())),
-                )
-            }))
-            .children(idle.then(|| {
-                div().flex_none().child(
-                    Icon::empty()
-                        .path("icons/clock.svg")
-                        .xsmall()
-                        .text_color(theme.muted_foreground),
-                )
-            }))
-            .child(div().flex_1().min_w_0().truncate().child(label))
-            .children(exit.map(|code| div().flex_none().child(format!("exit {code}"))))
-            .children(card.map(|session| {
-                let panel = self.cards_panel.clone();
-                Button::new(SharedString::from(format!("session-card-{}", terminal.0)))
-                    .ghost()
-                    .xsmall()
-                    .h(HIT_TARGET)
-                    .w(HIT_TARGET)
-                    .icon(Icon::empty().path("icons/id-card.svg"))
-                    .tooltip("Session card")
-                    .accessibility_label("Session card")
-                    .on_click(move |ev: &ClickEvent, window, cx| {
-                        cx.stop_propagation();
-                        let at = Some(ev.position());
-                        panel.update(cx, |p, pcx| {
-                            p.toggle_session(session.clone(), SESSION_CARD, at, window, pcx);
-                        });
-                    })
-            }))
-            .children(browser.map(|open| {
-                let area = area.clone();
-                Button::new(SharedString::from(format!("browser-{}", terminal.0)))
-                    .ghost()
-                    .xsmall()
-                    .h(HIT_TARGET)
-                    .icon(Icon::empty().path("icons/globe.svg"))
-                    .tooltip("Browser")
-                    .accessibility_label("Browser")
-                    .selected(open)
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        area.update(cx, |a, acx| {
-                            a.show_numbered(id, terminal, acx);
-                            if !open || shown {
-                                a.toggle_browser_panel(terminal, acx);
-                            }
-                        });
-                    })
-            }))
-            .child(
-                hit_box()
-                    .id(SharedString::from(format!("bar-close-{}", terminal.0)))
-                    .flex_none()
-                    .rounded(radius::SM)
-                    .invisible()
-                    .group_hover(group, |d| d.visible())
-                    .hover(move |d| d.bg(background))
-                    .child("\u{d7}")
-                    .on_mouse_down(MouseButton::Left, move |_: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        area.update(cx, |a, acx| a.close_tab(terminal, acx));
-                    }),
-            )
             .children(pulse("bar-pulse-tab", count, theme.foreground));
         #[cfg(test)]
         let row = row.child(
@@ -801,7 +1061,58 @@ impl SessionBar {
             .left_0()
             .size_full(),
         );
-        row.into_any_element()
+        let menu = match self.popover {
+            Some(Popover::Entry(open, _)) if open == terminal => {
+                let actions = actions(card.is_some(), browser.is_some());
+                let items: Vec<AnyElement> = actions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &action)| {
+                        let selected = action == Action::Browser && browser == Some(true);
+                        self.menu_item(
+                            index,
+                            action.name(),
+                            selected,
+                            move |this, window, cx| {
+                                this.act(action, terminal, shown, window, cx);
+                            },
+                            cx,
+                        )
+                    })
+                    .collect();
+                let content = div().flex().flex_col().min_w(px(140.0)).children(items);
+                Some(self.render_popover(content.into_any_element(), actions.len(), cx))
+            }
+            _ => None,
+        };
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .child(row)
+            .children(menu)
+            .into_any_element()
+    }
+
+    /// The heading over the Sessions of one folder.
+    fn render_heading(&self, folder: &Path, all: &[&Path], cx: &mut Context<Self>) -> AnyElement {
+        let (name, tip, label) = heading(folder, all);
+        let tip = SharedString::from(tip);
+        div()
+            .id(SharedString::from(format!(
+                "bar-folder-{}",
+                folder.display()
+            )))
+            .role(gpui::accesskit::Role::Heading)
+            .aria_label(label)
+            .flex_none()
+            .w_full()
+            .truncate()
+            .text_size(text::CAPTION)
+            .text_color(cx.theme().muted_foreground)
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(name)
+            .into_any_element()
     }
 }
 
@@ -812,6 +1123,24 @@ impl Render for SessionBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let starting = self.area.read(cx).starting();
         let entries = self.entries(cx);
+        self.focus
+            .retain(|terminal, _| entries.iter().any(|e| e.terminal == *terminal));
+        for entry in &entries {
+            self.focus
+                .entry(entry.terminal)
+                .or_insert_with(|| cx.focus_handle().tab_stop(true));
+        }
+        if let Some(Popover::Entry(open, _)) = self.popover
+            && !self.focus.contains_key(&open)
+        {
+            self.popover = None;
+        }
+        let tabs: Vec<(bool, Option<&Path>)> = entries
+            .iter()
+            .map(|e| (matches!(e.mark, Mark::Terminal(_)), e.folder.as_deref()))
+            .collect();
+        let groups = grouped(&tabs);
+        let folders: Vec<&Path> = groups.iter().filter_map(|g| g.folder.as_deref()).collect();
         let mut list = div()
             .id("bar-sessions")
             .flex()
@@ -821,8 +1150,16 @@ impl Render for SessionBar {
             .w_full()
             .gap(space::XS)
             .overflow_y_scroll();
-        for entry in entries {
-            list = list.child(self.render_entry(entry, cx));
+        let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
+        for group in &groups {
+            if let Some(folder) = group.folder.as_deref() {
+                list = list.child(self.render_heading(folder, &folders, cx));
+            }
+            for &member in &group.members {
+                if let Some(entry) = entries[member].take() {
+                    list = list.child(self.render_entry(entry, cx));
+                }
+            }
         }
         if starting > 0 {
             list = list.child(busy_after(
@@ -843,6 +1180,7 @@ impl Render for SessionBar {
             .w(px(WIDTH))
             .h_full()
             .p(space::XS)
+            .pr(space::XS - px(1.0))
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().border)
@@ -891,6 +1229,108 @@ mod tests {
         assert_eq!(entry_name(Launch::Claude, Some(3)), "Claude 3");
         assert_eq!(entry_name(Launch::Shell, Some(2)), "Shell 2");
         assert_eq!(entry_name(Launch::Shell, None), "Shell");
+    }
+
+    #[test]
+    fn the_bar_is_as_wide_as_its_two_buttons() {
+        assert_eq!(px(WIDTH), HIT_TARGET * 2.0 + space::XS * 3.0);
+    }
+
+    #[test]
+    fn the_most_urgent_mark_is_the_badge_and_the_words_keep_that_order() {
+        assert_eq!(badge(true, 2, true), Some(Badge::Waiting));
+        assert_eq!(badge(false, 2, true), Some(Badge::Warning));
+        assert_eq!(badge(false, 0, true), Some(Badge::Idle));
+        assert_eq!(badge(false, 0, false), None);
+        assert_eq!(
+            mark_words(Some(WaitingFor::Answer), 2, true),
+            [
+                WaitingFor::Answer.words().to_owned(),
+                warnings_model::count_tip(2),
+                IDLE_WORDS.to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_accessible_name_says_all_the_icon_leaves_out() {
+        assert_eq!(
+            accessible_name("Claude 1", None, false, &[]),
+            "Claude 1",
+            "nothing to add"
+        );
+        assert_eq!(
+            accessible_name("Shell 2", Some(1), true, &mark_words(None, 0, true)),
+            "Shell 2, exited 1, no message for a while, has a browser page"
+        );
+    }
+
+    #[test]
+    fn the_menu_offers_what_the_entry_has_and_close() {
+        use Action::{Browser, Card, Close};
+        assert_eq!(actions(true, true), [Card, Browser, Close]);
+        assert_eq!(actions(false, true), [Browser, Close]);
+        assert_eq!(actions(false, false), [Close]);
+    }
+
+    #[test]
+    fn the_menu_key_and_shift_f10_open_a_menu() {
+        let key = |k: &'static str| Keystroke::parse(k).expect("keystroke");
+        assert!(is_menu_key(&key("menu")));
+        assert!(is_menu_key(&key("shift-f10")));
+        assert!(!is_menu_key(&key("f10")));
+        assert!(!is_menu_key(&key("ctrl-shift-f10")));
+        assert!(!is_menu_key(&key("enter")));
+    }
+
+    #[test]
+    fn sessions_group_by_folder_in_the_order_of_their_first_and_other_tabs_come_last() {
+        let (a, b) = (Path::new("x/a"), Path::new("x/b"));
+        let tabs = [
+            (true, Some(b)),
+            (false, None),
+            (true, Some(a)),
+            (true, None),
+            (true, Some(b)),
+        ];
+        let group = |folder: Option<&Path>, members: &[usize]| Group {
+            folder: folder.map(Path::to_path_buf),
+            members: members.to_vec(),
+        };
+        assert_eq!(
+            grouped(&tabs),
+            [
+                group(None, &[3]),
+                group(Some(b), &[0, 4]),
+                group(Some(a), &[2]),
+                group(None, &[1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_heading_names_the_parent_only_when_two_folders_share_a_name() {
+        let (one, two, lone) = (
+            Path::new("work/app"),
+            Path::new("play/app"),
+            Path::new("work/kiln"),
+        );
+        let all = [one, two, lone];
+        let (name, tip, label) = heading(one, &all);
+        assert_eq!(
+            (name.as_str(), label.as_str()),
+            ("app", "app in work"),
+            "the parent is told"
+        );
+        assert_eq!(tip, format!("app in work\n{}", one.display()));
+        assert_eq!(
+            heading(lone, &all),
+            (
+                "kiln".to_owned(),
+                lone.display().to_string(),
+                "kiln".to_owned()
+            )
+        );
     }
 
     #[test]

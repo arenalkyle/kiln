@@ -2,15 +2,16 @@
 //! and a drag do what a tab strip did.
 
 use gpui::{
-    Bounds, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, point, px,
+    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
+use kiln_core::layout::Axis;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::sessions::{active, area, click, send};
-use crate::session_bar::rows;
+use crate::session_bar::{SessionBar, rows};
 use crate::terminal_area::TerminalArea;
 
 /// Where the bar last drew the entry of `id`.
@@ -20,10 +21,49 @@ fn row(id: TerminalId) -> Bounds<Pixels> {
         .expect("an entry in the bar")
 }
 
-/// Near the right end of an entry, where its `x` is.
-fn close_of(id: TerminalId) -> Point<Pixels> {
-    let b = row(id);
-    point(b.right() - px(14.0), b.center().y)
+fn bar(h: &mut Harness) -> Entity<SessionBar> {
+    h.view
+        .read_with(&h.cx, |v, _| v.session_bar().cloned())
+        .expect("Session bar")
+}
+
+/// A key pressed and let go: a focused element clicks on the release.
+fn tap(h: &mut Harness, key: &'static str) {
+    let keystroke = Keystroke::parse(key).expect("keystroke");
+    h.update(|window, cx| {
+        window.dispatch_event(
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+    });
+    h.settle();
+}
+
+fn focus_entry(h: &mut Harness, bar: &Entity<SessionBar>, id: TerminalId) {
+    let focus = bar
+        .read_with(&h.cx, |b, _| b.entry_focus(id))
+        .expect("an entry's focus");
+    h.update(|window, cx| window.focus(&focus, cx));
+    h.settle();
+}
+
+fn entry_has_focus(h: &mut Harness, bar: &Entity<SessionBar>, id: TerminalId) -> bool {
+    let bar = bar.clone();
+    h.update(|window, cx| {
+        bar.read(cx)
+            .entry_focus(id)
+            .is_some_and(|f| f.is_focused(window))
+    })
+}
+
+fn menu(h: &mut Harness, bar: &Entity<SessionBar>) -> Option<(TerminalId, Option<usize>)> {
+    let bar = bar.clone();
+    h.update(|window, cx| bar.read(cx).entry_menu(window))
 }
 
 fn move_to(h: &mut Harness, position: Point<Pixels>, pressed: Option<MouseButton>) {
@@ -116,8 +156,21 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
     );
     assert_eq!(area.read_with(&h.cx, |a, _| a.summary().panes), 2);
 
-    move_to(&mut h, close_of(file), None);
-    click(&mut h, close_of(file));
+    assert_eq!(
+        row(shell).size.width,
+        px(58.0),
+        "68 px less 4 px on each side and the entry's own border"
+    );
+
+    let bar = bar(&mut h);
+    focus_entry(&mut h, &bar, file);
+    h.press("shift-f10");
+    assert_eq!(menu(&mut h, &bar), Some((file, Some(0))));
+    h.press("escape");
+    assert_eq!(menu(&mut h, &bar), None);
+    assert!(entry_has_focus(&mut h, &bar, file), "Esc gives focus back");
+    h.press("menu");
+    tap(&mut h, "enter");
     assert_eq!(tabs(&mut h, &area), [shell]);
     assert_eq!(area.read_with(&h.cx, |a, _| a.summary().panes), 1);
 
@@ -132,5 +185,42 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
         }),
     );
     assert_eq!(tabs(&mut h, &area), []);
+    h.finish();
+}
+
+/// A Session that changes folder moves to that folder's group and keeps the keyboard.
+#[test]
+fn a_session_moves_to_its_new_folders_group_and_keeps_the_focus() {
+    let mut h = Harness::new("bar-groups");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    let dir = std::path::absolute(h.root.join("other-folder")).expect("absolute");
+    std::fs::create_dir_all(&dir).expect("folder");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_cwd(cwd);
+            a.new_tab(MAIN_WINDOW, cx);
+        })
+    });
+    h.settle();
+    let (first, _) = active(&mut h, &area);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.split(MAIN_WINDOW, Axis::Row, cx)));
+    h.wait_for("the second terminal", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != Some(first))
+    });
+    let (second, t) = active(&mut h, &area);
+    h.settle();
+    let gap = |a, b| row(b).top() - row(a).bottom();
+    let together = gap(first, second);
+
+    let bar = bar(&mut h);
+    focus_entry(&mut h, &bar, second);
+    t.write(format!("cd \"{}\"\r", dir.display()).as_bytes());
+    h.wait_for("a second group", |h| {
+        h.settle();
+        gap(first, second) > together
+    });
+    assert!(entry_has_focus(&mut h, &bar, second));
     h.finish();
 }
