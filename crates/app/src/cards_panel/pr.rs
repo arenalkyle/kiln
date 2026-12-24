@@ -166,7 +166,11 @@ pub(super) fn render_pr<V: 'static>(
             }))
             .child(b)
     };
-    let merge = button("merge", "Merge", option(pr_card::MERGE), cx)
+    let shown = CardCmd::MergeShown {
+        id: v.id.clone(),
+        head: pr.head.clone(),
+    };
+    let merge = button("merge", "Merge", shown, cx)
         .primary()
         .disabled(pr.busy || pr.blocked.is_some());
     let chat = button("chat", "Chat", CardCmd::Chat(v.id.clone()), cx).ghost();

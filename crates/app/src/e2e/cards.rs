@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::{Card, CardKind, CardOption, CardStore, DECISION_META};
@@ -121,7 +122,20 @@ fn a_pull_request_card_is_merged_with_m_twice() {
     });
     h.settle();
     h.press("enter");
+    // The Session of this card is not known, so Chat fails and marks nothing.
+    h.press("c");
+    assert!(panel.read_with(&h.cx, |p, cx| !p.views(cx)[0].chatting));
     h.press("m");
+    // Keys that are held down are no second press.
+    for key in ["m", "enter"] {
+        let held = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        h.update(|window, cx| window.dispatch_event(held, cx));
+        h.settle();
+    }
     assert!(github.merged.lock().expect("lock").is_empty());
     h.press("m");
     h.wait_for("the merge", |h| !stored(h, "sample-card-pr").is_open());

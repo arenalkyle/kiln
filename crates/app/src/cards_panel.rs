@@ -55,14 +55,7 @@ pub use card::{CardUi, render_card};
 
 actions!(
     kiln_cards,
-    [
-        CardPrimary,
-        CardLater,
-        CardEscape,
-        CardMerge,
-        CardChat,
-        ClosePanel
-    ]
+    [CardPrimary, CardLater, CardEscape, CardChat, ClosePanel]
 );
 
 /// How often the checks of a pull request card on screen are asked.
@@ -82,7 +75,8 @@ pub(crate) fn image_width() -> gpui::Pixels {
     px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
 }
 
-/// Key bindings that apply while the panel or a card in it has focus. `KilnCardKeys` is on a
+/// Key bindings that apply while the panel or a card in it has focus. `M` is not one of them:
+/// a binding cannot tell a held key from a new press, so the card reads it itself. `KilnCardKeys` is on a
 /// card only while it has the focus itself, so these never take a key from its text box or from
 /// a button in it.
 pub fn bind_keys(cx: &mut App) {
@@ -92,7 +86,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("2", CardChoose(1), Some("KilnCardKeys")),
         KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
         KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
-        KeyBinding::new("m", CardMerge, Some("KilnCardKeys")),
         KeyBinding::new("c", CardChat, Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
@@ -113,9 +106,21 @@ pub enum CardCmd {
         key: String,
     },
     /// `M` on a pull request card: the first press waits for a second, which merges.
-    Merge(String),
+    Merge {
+        id: String,
+        /// The head commit the card showed, as in the two below.
+        head: String,
+    },
     /// Enter on a pull request card: merges if `M` was pressed.
-    Confirm(String),
+    Confirm {
+        id: String,
+        head: String,
+    },
+    /// The Merge button.
+    MergeShown {
+        id: String,
+        head: String,
+    },
     /// Open the Session of a pull request card beside the panel.
     Chat(String),
     /// Send the chosen option, with the text as a note.
@@ -449,10 +454,11 @@ impl CardsPanel {
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
             CardCmd::Option { id, key } if self.pr_of(&id, cx).is_some() => {
-                self.answer_pr(id, &key, cx);
+                self.answer_pr(id, &key, String::new(), cx);
             }
-            CardCmd::Merge(id) => self.press_merge(id, true, cx),
-            CardCmd::Confirm(id) => self.press_merge(id, false, cx),
+            CardCmd::Merge { id, head } => self.press_merge(id, head, true, cx),
+            CardCmd::Confirm { id, head } => self.press_merge(id, head, false, cx),
+            CardCmd::MergeShown { id, head } => self.answer_pr(id, pr_card::MERGE, head, cx),
             CardCmd::Chat(id) => self.chat(id, cx),
             CardCmd::Option { id, key } => {
                 if key == script::SAVE {
@@ -543,7 +549,7 @@ impl CardsPanel {
     }
 
     /// Merge or Discard: one call to GitHub at a time per card.
-    fn answer_pr(&mut self, id: String, key: &str, cx: &mut Context<Self>) {
+    fn answer_pr(&mut self, id: String, key: &str, head: String, cx: &mut Context<Self>) {
         self.state.armed = None;
         let blocked = self
             .pr_of(&id, cx)
@@ -555,7 +561,7 @@ impl CardsPanel {
         self.state.answered.insert(id.clone());
         let resolved = self
             .area
-            .update(cx, |a, acx| a.resolve_card_option(&id, key, acx));
+            .update(cx, |a, acx| a.answer_pr_card(&id, key, head, acx));
         cx.spawn(async move |this, cx| {
             let done = resolved.recv_async().await == Ok(true);
             let _ = this.update(cx, |this, cx| {
@@ -570,35 +576,42 @@ impl CardsPanel {
         .detach();
     }
 
-    /// `M` (`arms`) or Enter: merges when `M` was pressed before on the head commit still shown.
-    fn press_merge(&mut self, id: String, arms: bool, cx: &mut Context<Self>) {
+    /// `M` (`arms`) or Enter on the card showing `head`: merges when `M` was pressed before on
+    /// that commit.
+    fn press_merge(&mut self, id: String, head: String, arms: bool, cx: &mut Context<Self>) {
         let Some(facts) = self.pr_of(&id, cx) else {
             return;
         };
         if facts.merge_blocked().is_some() || self.answering.contains(&id) {
             return;
         }
-        let pressed = (id.clone(), facts.head);
+        let pressed = (id.clone(), head.clone());
         if self.state.armed.as_ref() == Some(&pressed) {
-            self.answer_pr(id, pr_card::MERGE, cx);
+            self.answer_pr(id, pr_card::MERGE, head, cx);
         } else if arms {
             self.state.armed = Some(pressed);
         }
     }
 
-    /// Marks the card "In conversation" and shows its Session.
+    /// Shows the card's Session and, when that worked, marks the card "In conversation".
     fn chat(&mut self, id: String, cx: &mut Context<Self>) {
         self.state.armed = None;
         let window = self.window;
         let session = self.area.read(cx).cards().iter().find(|c| c.id == id);
         let session = session.and_then(|c| c.session.as_ref());
         let session = session.map(|s| s.as_str().to_owned());
-        if session.is_some() {
-            self.state.chatting.insert(id);
-        }
-        self.area.update(cx, |a, acx| {
-            a.chat_session(window, session.as_deref(), acx);
-        });
+        let shown = self
+            .area
+            .update(cx, |a, acx| a.chat_session(window, session.as_deref(), acx));
+        cx.spawn(async move |this, cx| {
+            if shown.recv_async().await == Ok(true) {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.chatting.insert(id);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Asks GitHub about the pull request cards on screen that are due, and arranges the redraw

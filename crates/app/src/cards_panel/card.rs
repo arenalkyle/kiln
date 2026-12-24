@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Window, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::InputState;
@@ -14,9 +15,7 @@ use kiln_core::md::Doc;
 use super::answer::render_answer;
 use super::evidence::render_evidence;
 use super::pr::tag;
-use super::{
-    CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardMerge, CardPrimary,
-};
+use super::{CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary};
 use crate::cards_model::{CardView, OptionRow, ScriptView};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, wipe_in};
@@ -69,7 +68,8 @@ pub fn render_card<V: 'static>(
             let pr = v.pr.is_some();
             move |this, _: &CardPrimary, w, cx| {
                 if pr {
-                    on(this, CardCmd::Confirm(id.clone()), w, cx);
+                    // To the key listener below, which knows a held key from a press.
+                    cx.propagate();
                 } else if compared {
                     on(this, CardCmd::Send(id.clone()), w, cx);
                 } else if let Some(key) = &primary {
@@ -108,11 +108,22 @@ pub fn render_card<V: 'static>(
             let id = id.clone();
             move |this, _: &CardEscape, w, cx| on(this, CardCmd::Escape(id.clone()), w, cx)
         }))
-        .on_action(cx.listener({
-            let (id, pr) = (id.clone(), v.pr.is_some());
-            move |this, _: &CardMerge, w, cx| {
-                if pr {
-                    on(this, CardCmd::Merge(id.clone()), w, cx);
+        // Merge takes two presses, so a held key is not one.
+        .on_key_down(cx.listener({
+            let (id, head) = (id.clone(), v.pr.as_ref().map(|p| p.head.clone()));
+            let focus = focus.clone();
+            move |this, ev: &KeyDownEvent, w, cx| {
+                let Some(head) = head.clone() else {
+                    return;
+                };
+                if ev.is_held || ev.keystroke.modifiers.modified() || !focus.is_focused(w) {
+                    return;
+                }
+                let id = id.clone();
+                match ev.keystroke.key.as_str() {
+                    "m" => on(this, CardCmd::Merge { id, head }, w, cx),
+                    "enter" => on(this, CardCmd::Confirm { id, head }, w, cx),
+                    _ => {}
                 }
             }
         }))

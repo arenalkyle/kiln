@@ -44,3 +44,10 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - Chat shows a living Session's terminal as the Session bar does. An ended one is resumed in a pane beside the focused one, once per app run.
 - A replaced card is followed to the open card of the same Session with the same creation time.
 - The panel got a close button at the right of its tabs; it had none.
+- `kiln decide --replaces` cannot replace a PR card. Whoever raises PR cards (54, 58) must update the existing card instead of raising another.
+- A held key is never one of Merge's two presses, so the card reads `M` and Enter from key events, not from bindings.
+- Merge carries the head commit on screen; when the stored one differs, nothing is merged.
+- Merge and Discard run beside the card write queue, one at a time per card.
+- A refresh leaves a card that changed while GitHub was being asked, and drops a "why Merge is off" note once it no longer holds.
+- Chat shows a running Session that has the card's conversation before it resumes one.
+- `terminal_area.rs` and `terminal_area/cards.rs` are touched for the card's calls (GitHub, Session panes), which the panel does not own.

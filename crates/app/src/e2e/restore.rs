@@ -174,6 +174,20 @@ fn the_last_sessions_come_back_on_a_click_only() {
     let log = fs::read_to_string(h.dirs.events_dir().join(format!("{session}.jsonl")))
         .expect("the new log");
     assert!(log.contains(&format!("\"resumed_from\":\"{CONVERSATION}\"")));
+
+    // Chat on a card of the ended Session: the running one with its conversation is shown, and
+    // nothing is resumed a second time, though this run has not chatted before.
+    let ended = claude.session.clone().expect("the old Session");
+    h.wait_for("the new Session", |h| {
+        second.read_with(&h.cx, |a, _| {
+            matches!(a.living_terminal(&session), Some(Some(_)))
+        })
+    });
+    let shown =
+        h.cx.update(|cx| second.update(cx, |a, cx| a.chat_session(MAIN_WINDOW, Some(&ended), cx)));
+    h.wait_for("Chat", |_| !shown.is_empty());
+    assert_eq!(shown.try_recv(), Ok(true));
+    assert_eq!(second.read_with(&h.cx, |a, _| a.summary().terminals), 2);
 }
 
 #[test]

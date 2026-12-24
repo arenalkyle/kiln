@@ -31,22 +31,33 @@ fn github(cx: &App) -> Arc<dyn GitHub + Send + Sync> {
         })
 }
 
-/// Merge or Discard on the open pull request card `id`. Blocks on `gh`.
+/// Merge or Discard on the pull request card `id`, by a user who saw the head commit `seen`.
+/// Blocks on `gh`.
 fn answer_pr(
     store: &CardStore,
     id: &str,
     option: &str,
+    seen: &str,
     gh: &dyn GitHub,
-) -> kiln_core::Result<Option<Card>> {
+) -> kiln_core::Result<Card> {
     let card = store.load()?.find(id)?.clone();
     if !pr_card::is_pr(&card) {
-        return Ok(None);
+        return Err(kiln_core::Error::Card(format!(
+            "card {id} is no pull request card"
+        )));
     }
     if !card.is_open() {
-        return Ok(Some(card));
+        return Ok(card);
     }
     // The user answered in the app, so this is not by an agent.
-    pr_card::answer(store, &card, option, gh).map(Some)
+    pr_card::answer_shown(store, &card, option, seen, gh)
+}
+
+/// What Chat found to do about an ended Session, off the UI thread.
+enum Chat {
+    /// A running Session has its conversation: show that one.
+    Running(String),
+    Resume(Box<PreparedSession>),
 }
 
 /// Resolved cards kept for the panel's "show resolved" list.
@@ -321,6 +332,10 @@ impl TerminalArea {
         text: Option<String>,
         cx: &mut Context<Self>,
     ) -> flume::Receiver<bool> {
+        if self.cards.iter().any(|c| c.id == id && pr_card::is_pr(c)) {
+            // Without a head commit seen, nothing is merged.
+            return self.answer_pr_card(id, option, String::new(), cx);
+        }
         let (tx, rx) = flume::bounded(1);
         let Some((ws, _)) = self.context.clone() else {
             return rx;
@@ -330,16 +345,10 @@ impl TerminalArea {
         };
         let write = turn.id;
         let (dirs, card, key) = (self.dirs.clone(), id.to_owned(), option.to_owned());
-        let gh = github(cx);
         let job = cx.background_spawn(turn.run(move || {
-            let store = CardStore::new(dirs.cards_file());
-            let done = match answer_pr(&store, &card, &key, gh.as_ref()) {
-                Ok(Some(done)) => Ok(done),
-                // The user answered in the app, whatever environment Kiln was started from.
-                Ok(None) => answer_card(&ws, &dirs, &card, &key, text.as_deref(), false),
-                Err(e) => Err(e),
-            }
-            .map_err(|e| e.to_string())?;
+            // The user answered in the app, whatever environment Kiln was started from.
+            let done = answer_card(&ws, &dirs, &card, &key, text.as_deref(), false)
+                .map_err(|e| e.to_string())?;
             let deliveries = DeliveryStore::for_dirs(&dirs).load().unwrap_or_default();
             Ok::<_, String>((done, deliveries))
         }));
@@ -348,20 +357,8 @@ impl TerminalArea {
             let result = job.await;
             let _ = this.update(cx, |a, cx| {
                 a.card_writes.finish(write);
-                // A pull request card may come back open, with a note.
                 let _ = tx.send(result.as_ref().is_ok_and(|(done, _)| !done.is_open()));
                 match result {
-                    Ok((done, deliveries)) if pr_card::is_pr(&done) => {
-                        a.deliveries = deliveries;
-                        let facts = pr_card::PrFacts::of(&done);
-                        a.notice = match facts.and_then(|f| f.note) {
-                            Some(note) if done.is_open() => Some(note),
-                            _ => None,
-                        };
-                        if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
-                            *c = done;
-                        }
-                    }
                     Ok((done, deliveries)) => {
                         let accepted =
                             option == "accept" && kiln_core::review::cards::is_finding(&done);
@@ -378,6 +375,55 @@ impl TerminalArea {
                             (option == "attach")
                                 .then(|| "Result attached to the Working Doc.".to_owned())
                         };
+                    }
+                    Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        rx
+    }
+
+    /// Merge or Discard on the pull request card `id`, by a user who saw the head commit `seen`.
+    /// It runs beside the card writes, which up to six `gh` calls must not hold up, and only one
+    /// at a time per card. The receiver gets whether the card is resolved; a call turned away
+    /// gets nothing.
+    pub fn answer_pr_card(
+        &mut self,
+        id: &str,
+        option: &str,
+        seen: String,
+        cx: &mut Context<Self>,
+    ) -> flume::Receiver<bool> {
+        let (tx, rx) = flume::bounded(1);
+        if !self.pr_sends.insert(id.to_owned()) {
+            return rx;
+        }
+        let (dirs, gh) = (self.dirs.clone(), github(cx));
+        let (id, option) = (id.to_owned(), option.to_owned());
+        let card = id.clone();
+        let job = cx.background_spawn(async move {
+            let store = CardStore::new(dirs.cards_file());
+            answer_pr(&store, &card, &option, &seen, gh.as_ref()).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |a, cx| {
+                a.pr_sends.remove(&id);
+                // The card may come back open, with a note.
+                let _ = tx.send(result.as_ref().is_ok_and(|done| !done.is_open()));
+                match result {
+                    Ok(done) => {
+                        let facts = pr_card::PrFacts::of(&done);
+                        a.notice = match facts.and_then(|f| f.note) {
+                            Some(note) if done.is_open() => Some(note),
+                            _ => None,
+                        };
+                        if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
+                            *c = done;
+                        }
                     }
                     Err(e) => a.notice = Some(format!("Could not resolve the card: {e}")),
                 }
@@ -423,46 +469,58 @@ impl TerminalArea {
     }
 
     /// Chat on a card: shows `session` in a pane while the card panel stays, resuming its
-    /// conversation in a pane beside the focused one if it has ended.
+    /// conversation in a pane beside the focused one if it has ended and no running Session has
+    /// that conversation already. The receiver gets whether a Session is shown.
     pub fn chat_session(
         &mut self,
         window: WindowId,
         session: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> flume::Receiver<bool> {
+        let (tx, rx) = flume::bounded(1);
         let record = session.and_then(|s| self.sessions.iter().find(|r| r.id == s));
         let Some(record) = record.cloned() else {
             self.set_notice("That card has no Session to chat with.".into(), cx);
-            return;
+            return rx;
         };
         let id = record.id.to_string();
-        if let Some(Some(terminal)) = self.living_terminal(&id) {
-            self.show_numbered(window, terminal, cx);
-            return;
+        if record.state != SessionState::Ended {
+            let _ = tx.send(self.show_running(window, &id, cx));
+            return rx;
         }
         match cx.default_global::<PrLinks>().resumed.get(&id).copied() {
-            Some(None) => return,
+            Some(None) => return rx,
             Some(Some(terminal)) if self.windows.pane_of(terminal).is_some() => {
                 self.show_numbered(window, terminal, cx);
-                return;
+                let _ = tx.send(true);
+                return rx;
             }
             _ => {}
         }
         let Some((ws, settings)) = self.context.clone() else {
-            return;
+            return rx;
         };
-        let hook = match default_hook_path() {
-            Ok(hook) => hook,
-            Err(e) => return self.set_notice(format!("Could not resume the Session: {e}"), cx),
-        };
+        let running: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|s| s.state != SessionState::Ended && s.workspace == self.workspace_key)
+            .map(|s| s.id.to_string())
+            .collect();
         cx.default_global::<PrLinks>()
             .resumed
             .insert(id.clone(), None);
         let dirs = self.dirs.clone();
         let job = cx.background_spawn(async move {
-            let conversation = kiln_core::restore::conversation(&dirs, &record.id.to_string())
-                .id
+            let conversation_of = |id: &str| kiln_core::restore::conversation(&dirs, id).id;
+            let conversation = conversation_of(&record.id.to_string())
                 .ok_or("it has no conversation to resume")?;
+            if let Some(other) = running
+                .into_iter()
+                .find(|s| conversation_of(s).as_ref() == Some(&conversation))
+            {
+                return Ok(Chat::Running(other));
+            }
+            let hook = default_hook_path().map_err(|e| e.to_string())?;
             let opts = StartOptions {
                 id: Some(SessionId::generate()),
                 shell: Some(new_shell()),
@@ -471,28 +529,50 @@ impl TerminalArea {
             };
             let cwd = PathBuf::from(&record.cwd);
             prepare_session_opts(&ws, &dirs, &settings, &hook, record.binding, &cwd, &opts)
+                .map(|p| Chat::Resume(Box::new(p)))
                 .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
-            let prepared = job.await;
+            let found = job.await;
             let _ = this.update(cx, |a, cx| {
-                let opened = prepared.and_then(|p| {
-                    a.open_session_beside(window, &p, cx)
-                        .inspect_err(|e| p.failed(e))
-                });
-                let links = cx.default_global::<PrLinks>();
-                match opened {
-                    Ok(terminal) => {
-                        links.resumed.insert(id, Some(terminal));
-                    }
+                cx.default_global::<PrLinks>().resumed.remove(&id);
+                let shown = match found {
+                    Ok(Chat::Running(other)) => a.show_running(window, &other, cx),
+                    Ok(Chat::Resume(p)) => match a.open_session_beside(window, &p, cx) {
+                        Ok(terminal) => {
+                            let links = cx.default_global::<PrLinks>();
+                            links.resumed.insert(id, Some(terminal));
+                            true
+                        }
+                        Err(e) => {
+                            p.failed(&e);
+                            a.set_notice(format!("Could not resume the Session: {e}"), cx);
+                            false
+                        }
+                    },
                     Err(e) => {
-                        links.resumed.remove(&id);
                         a.set_notice(format!("Could not resume the Session: {e}"), cx);
+                        false
                     }
-                }
+                };
+                let _ = tx.send(shown);
             });
         })
         .detach();
+        rx
+    }
+
+    /// Shows the terminal of the running Session `id`, or says why it cannot.
+    fn show_running(&mut self, window: WindowId, id: &str, cx: &mut Context<Self>) -> bool {
+        let Some(Some(terminal)) = self.living_terminal(id) else {
+            self.set_notice(
+                "That Session is running, but not in a terminal of this Kiln.".into(),
+                cx,
+            );
+            return false;
+        };
+        self.show_numbered(window, terminal, cx);
+        true
     }
 
     fn open_session_beside(
@@ -513,7 +593,7 @@ impl TerminalArea {
 
     /// Whether a card is still being resolved.
     pub fn saving_cards(&self) -> bool {
-        self.card_writes.busy()
+        self.card_writes.busy() || !self.pr_sends.is_empty()
     }
 
     /// "Open" on a card: the Session's tab when it runs here, else the Ticket's detail.
