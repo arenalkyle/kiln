@@ -105,6 +105,26 @@ pub trait GitHub {
     fn merge(&self, pr: &PrRef, method: MergeMethod, head: &str) -> GhResult<()>;
     /// Closes the pull request and keeps its branch.
     fn close(&self, pr: &PrRef) -> GhResult<()>;
+
+    /// Whether GitHub says it can be merged; `None` while it does not know yet.
+    fn mergeable(&self, _pr: &PrRef) -> GhResult<Option<bool>> {
+        Ok(None)
+    }
+
+    /// The open pull request whose head is `branch`.
+    fn open_for(&self, _repo: &str, _branch: &str) -> GhResult<Option<PrRef>> {
+        Ok(None)
+    }
+
+    /// Whether an open pull request has `branch` as its base. Unknown counts as yes.
+    fn based_on(&self, _repo: &str, _branch: &str) -> GhResult<bool> {
+        Ok(true)
+    }
+
+    /// The failed checks: each one's name and its log, empty when GitHub keeps none.
+    fn failures(&self, _pr: &PrRef) -> GhResult<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
 }
 
 /// [`GitHub`] by running `gh`.
@@ -361,6 +381,92 @@ impl GitHub for GhCli {
         self.run(&["pr", "close", &n, "--repo", &pr.repo])?;
         Ok(())
     }
+
+    fn mergeable(&self, pr: &PrRef) -> GhResult<Option<bool>> {
+        let n = pr.number.to_string();
+        let fields = "isDraft,mergeable,mergeStateStatus";
+        parse_mergeable(&self.run(&["pr", "view", &n, "--repo", &pr.repo, "--json", fields])?)
+    }
+
+    fn open_for(&self, repo: &str, branch: &str) -> GhResult<Option<PrRef>> {
+        let out = self.run(&[
+            "pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number",
+        ])?;
+        Ok(json(&out)?[0]["number"].as_u64().map(|number| PrRef {
+            repo: repo.to_owned(),
+            number,
+        }))
+    }
+
+    fn based_on(&self, repo: &str, branch: &str) -> GhResult<bool> {
+        let out = self.run(&[
+            "pr", "list", "--repo", repo, "--base", branch, "--state", "open", "--json", "number",
+        ])?;
+        Ok(json(&out)?.as_array().is_none_or(|a| !a.is_empty()))
+    }
+
+    fn failures(&self, pr: &PrRef) -> GhResult<Vec<(String, String)>> {
+        let n = pr.number.to_string();
+        let args = [
+            "pr",
+            "checks",
+            &n,
+            "--repo",
+            &pr.repo,
+            "--json",
+            "bucket,name,link",
+        ];
+        let out = self.output(&args)?;
+        if !out.stdout.trim_start().starts_with('[') {
+            return Err(classify(out.code, &out.stderr));
+        }
+        let all = json(&out.stdout)?;
+        Ok(all
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| matches!(c["bucket"].as_str(), Some("fail" | "cancel")))
+            .map(|c| {
+                let name = c["name"].as_str().unwrap_or("a check").to_owned();
+                let log = job_of(c["link"].as_str().unwrap_or_default())
+                    .and_then(|job| {
+                        let args = [
+                            "run",
+                            "view",
+                            "--repo",
+                            &pr.repo,
+                            "--job",
+                            job,
+                            "--log-failed",
+                        ];
+                        self.run(&args).ok()
+                    })
+                    .unwrap_or_default();
+                (name, log)
+            })
+            .collect())
+    }
+}
+
+/// The job id of a GitHub Actions check link, `.../actions/runs/<run>/job/<job>`.
+fn job_of(link: &str) -> Option<&str> {
+    let (run, job) = link.split_once("/actions/runs/")?.1.split_once("/job/")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let job = job.split(['?', '#']).next()?;
+    (digits(run) && digits(job)).then_some(job)
+}
+
+fn parse_mergeable(text: &str) -> GhResult<Option<bool>> {
+    let v = json(text)?;
+    let state = v["mergeStateStatus"].as_str();
+    if v["isDraft"] == true || v["mergeable"] == "CONFLICTING" {
+        return Ok(Some(false));
+    }
+    Ok(match (v["mergeable"].as_str(), state) {
+        (Some("MERGEABLE"), Some("CLEAN" | "HAS_HOOKS" | "UNSTABLE")) => Some(true),
+        (_, None | Some("UNKNOWN")) | (Some("UNKNOWN"), _) => None,
+        _ => Some(false),
+    })
 }
 
 #[cfg(test)]

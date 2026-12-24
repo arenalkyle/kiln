@@ -20,6 +20,7 @@ use crate::cards::{Card, CardStore};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{Entry, KilnEvent, format_ts, read_log};
+use crate::github::GitHub;
 use crate::index::Index;
 use crate::review::exec::{Job as Process, run_job_quiet};
 use crate::review::schema::{Findings, SCHEMA_JSON};
@@ -29,10 +30,11 @@ use crate::ticket_usage::{UsageCounter, record_stages};
 use crate::usage::UsageStore;
 use crate::workspace::Workspace;
 
+use super::pr::{ask_every, listed, run_git};
 use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
-use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_work, raise};
+use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
 
 const STATE_VERSION: u64 = 1;
 /// In the stop requests, every Ticket.
@@ -64,6 +66,8 @@ pub struct Facts {
     pub stop: BTreeSet<String>,
     /// Waiting Tickets whose cards are all answered.
     pub answers: BTreeMap<String, Answer>,
+    /// The time, in seconds since 1970.
+    pub now: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,8 +80,10 @@ pub enum Action {
     /// The process of a running step is gone.
     Lost(String),
     Stop(String),
-    /// Checked and reviewed; the pull request is due (58.2).
+    /// Checked and reviewed; the pull request is due.
     OpenPr(String),
+    /// Time to ask GitHub about the pull request.
+    Watch(String),
 }
 
 /// The accounts' limits and how many may run.
@@ -137,7 +143,16 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
         } else if let Some(answer) = facts.answers.get(ticket).filter(|_| !run.cards.is_empty()) {
             actions.push(Action::Answer(ticket.clone(), answer.clone()));
         } else if run.todo == Todo::OpenPr && run.cards.is_empty() && !run.failed && !run.stopped {
-            actions.push(Action::OpenPr(ticket.clone()));
+            if facts.on {
+                actions.push(Action::OpenPr(ticket.clone()));
+            }
+        } else if run.todo == Todo::Watch {
+            let asked = run.asked_at != 0;
+            let early = asked && facts.now - run.asked_at < ask_every(facts.now - run.pushed_at);
+            let held = run.merged || run.failed || run.stopped || run.with.is_some();
+            if facts.on && run.number != 0 && run.cards.is_empty() && !held && !early {
+                actions.push(Action::Watch(ticket.clone()));
+            }
         } else if run.is_due()
             && !facts.live.contains(ticket)
             && facts.queue.allowed.contains(ticket)
@@ -146,19 +161,38 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
             due.push(run);
         }
     }
+    let mut stepping: BTreeSet<&str> = state
+        .runs
+        .values()
+        .filter(|r| r.running)
+        .filter_map(|r| r.group.as_deref())
+        .collect();
+    let mut working: BTreeSet<&str> = state
+        .runs
+        .values()
+        .filter(|r| !r.failed && !matches!(r.todo, Todo::OpenPr | Todo::Watch))
+        .filter_map(|r| r.group.as_deref())
+        .collect();
     // Work under way goes before new work.
     for run in due {
-        if slots.take(&run.account, run.todo.uses_claude()) {
+        let group = run.group.as_deref();
+        if group.is_none_or(|g| !stepping.contains(g))
+            && slots.take(&run.account, run.todo.uses_claude())
+        {
+            stepping.extend(group);
             actions.push(Action::Launch(run.ticket.clone()));
         }
     }
     for candidate in &facts.queue.ready {
         let ticket = &candidate.ticket;
+        let group = candidate.group.as_deref();
         if !state.runs.contains_key(ticket)
             && !facts.live.contains(ticket)
             && !stop(ticket)
+            && group.is_none_or(|g| !working.contains(g) && !stepping.contains(g))
             && slots.take(&candidate.account, true)
         {
+            working.extend(group);
             actions.push(Action::Start(candidate.clone()));
         }
     }
@@ -448,6 +482,9 @@ pub struct Director {
     send: mpsc::Sender<(String, Done)>,
     receive: mpsc::Receiver<(String, Done)>,
     counter: UsageCounter,
+    /// Without it, finished work stays local: nothing is pushed.
+    github: Option<Arc<dyn GitHub + Send + Sync>>,
+    ahead: i64,
     _lock: File,
 }
 
@@ -477,12 +514,49 @@ impl Director {
             send,
             receive,
             counter: UsageCounter::default(),
+            github: None,
+            ahead: 0,
             _lock: lock,
         })
     }
 
+    /// Lets the director push branches and open, follow and merge their pull requests.
+    pub fn with_github(mut self, github: Arc<dyn GitHub + Send + Sync>) -> Self {
+        self.github = Some(github);
+        self
+    }
+
+    /// Moves the director's clock forward, so that a test need not wait.
+    pub fn skip(&mut self, secs: i64) {
+        self.ahead += secs;
+    }
+
     pub fn state(&self) -> &State {
         &self.state
+    }
+
+    pub(super) fn github(&self) -> Option<Arc<dyn GitHub + Send + Sync>> {
+        self.github.clone()
+    }
+
+    pub(super) fn ws(&self) -> &Workspace {
+        &self.ws
+    }
+
+    pub(super) fn dirs(&self) -> &Dirs {
+        &self.dirs
+    }
+
+    pub(super) fn run_mut(&mut self, ticket: &str) -> Option<&mut Run> {
+        self.state.runs.get_mut(ticket)
+    }
+
+    pub(super) fn now(&self) -> i64 {
+        OffsetDateTime::now_utc().unix_timestamp() + self.ahead
+    }
+
+    pub(super) fn stop_requests(&self) -> BTreeSet<String> {
+        stop_requests(&self.dirs)
     }
 
     /// Whether a step's process runs.
@@ -576,10 +650,11 @@ impl Director {
             live: self.live.keys().cloned().collect(),
             stop: stop_requests(&self.dirs),
             answers,
+            now: self.now(),
         })
     }
 
-    fn save(&self, ticket: &str, text: &str) -> Result<()> {
+    pub(super) fn save(&self, ticket: &str, text: &str) -> Result<()> {
         if let Some(run) = self.state.runs.get(ticket) {
             note(&self.dirs, run, text);
         }
@@ -592,6 +667,8 @@ impl Director {
                 let ticket = candidate.ticket.clone();
                 let mut run = Run::new(&ticket);
                 run.account.clone_from(&candidate.account);
+                run.below.clone_from(&candidate.below);
+                run.group.clone_from(&candidate.group);
                 self.state.runs.insert(ticket.clone(), run);
                 self.save(&ticket, "taken from the queue")?;
                 self.launch(settings, &ticket)
@@ -614,8 +691,17 @@ impl Director {
                 }
                 self.save(ticket, "stopped")
             }
-            // 58.2 opens it.
-            Action::OpenPr(_) => Ok(()),
+            Action::OpenPr(ticket) => match self.open_pr(settings, ticket) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    self.card(ticket, &e.to_string())?;
+                    self.save(ticket, "no pull request")
+                }
+            },
+            Action::Watch(ticket) => match self.follow(settings, ticket) {
+                Ok(()) => Ok(()),
+                Err(e) => self.save(ticket, &format!("could not follow the pull request: {e}")),
+            },
         }
     }
 
@@ -681,14 +767,36 @@ impl Director {
     }
 
     fn spawn(&mut self, settings: &Settings, ticket: &str) -> Result<()> {
+        let lower = self.state.runs.get(ticket).and_then(|r| {
+            let below = self.state.runs.get(r.below.as_ref()?)?;
+            r.worktree.as_os_str().is_empty().then_some(below)
+        });
+        let merged = lower.is_some_and(|l| l.merged);
+        let from = match lower {
+            Some(l) if !l.merged => Some(listed(self, l)?.branch),
+            _ => None,
+        };
         let Some(run) = self.state.runs.get_mut(ticket) else {
             return Ok(());
         };
         if run.worktree.as_os_str().is_empty() {
-            let work = prepare_work(&self.ws, &self.dirs, settings, ticket, None)?;
+            if merged {
+                run.below = None;
+            }
+            let work = prepare_shared(
+                &self.ws,
+                &self.dirs,
+                settings,
+                ticket,
+                from.as_deref(),
+                run.group.as_deref(),
+            )?;
+            run.base = work.worktree.base;
+            if run.group.is_some() {
+                run.base = run_git(&work.worktree.path, &["rev-parse", "HEAD"])?;
+            }
             run.worktree = work.worktree.path;
             run.repo = work.repo.path;
-            run.base = work.worktree.base;
             run.account = work.account;
             run.task = work.task;
         }
@@ -834,6 +942,9 @@ impl Director {
             }
         };
         run.ended(ended);
+        if review && run.todo == Todo::OpenPr {
+            run.reviewed = run_git(&run.worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
+        }
         self.save(ticket, "step ended")
     }
 
@@ -920,6 +1031,8 @@ mod tests {
             created: OffsetDateTime::UNIX_EPOCH,
             account: None,
             repo: PathBuf::from("one"),
+            below: None,
+            group: None,
         }
     }
 
@@ -1041,7 +1154,7 @@ mod tests {
                             state.runs.get_mut(&t).unwrap().lost();
                         }
                         Action::Stop(t) => state.runs.get_mut(&t).unwrap().stopped = true,
-                        Action::OpenPr(_) => {}
+                        Action::OpenPr(_) | Action::Watch(_) => {}
                     }
                 }
                 assert!(live.len() <= 4);

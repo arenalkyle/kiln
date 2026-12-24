@@ -12,6 +12,7 @@ use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::ghost::director::{
     Action, Director, Programs, load_state, read_ghost_log, request_stop, take_back_stop,
 };
+use kiln_core::github::GhCli;
 use kiln_core::session::default_hook_path;
 use kiln_core::settings::Settings;
 use serde_json::{Value, json};
@@ -151,7 +152,8 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
     };
     // Before any step starts, so that none is left behind.
     let end = end_requested()?;
-    let mut director = Director::new(ws, dirs.clone(), Arc::new(programs))?;
+    let mut director = Director::new(ws, dirs.clone(), Arc::new(programs))?
+        .with_github(Arc::new(GhCli::default()));
     take_back_stop(dirs, ticket)?;
     director.restart(ticket)?;
     drive(&mut director, dirs, &end, json)
@@ -188,9 +190,13 @@ fn drive(director: &mut Director, dirs: &Dirs, end: &AtomicBool, json: bool) -> 
             bail!("interrupted: the runs go on at the next `kiln ghost start`");
         }
         // Read again, so that a change in Settings counts for the next step.
-        let actions = director.tick(&Settings::load_from(dirs)?)?;
+        let settings = Settings::load_from(dirs)?;
+        let actions = director.tick(&settings)?;
         print_new();
-        if !director.busy() && actions.iter().all(|a| matches!(a, Action::OpenPr(_))) {
+        let pr_only = actions
+            .iter()
+            .all(|a| matches!(a, Action::OpenPr(_) | Action::Watch(_)));
+        if !director.busy() && pr_only && !director.waiting(&settings) {
             return Ok(());
         }
         std::thread::sleep(TICK);

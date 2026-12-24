@@ -1,0 +1,545 @@
+//! Ghost pull requests (58.2) against real local repositories and a stand-in for GitHub.
+
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use kiln_core::cards::CardStore;
+use kiln_core::ghost::director::{Director, Runner};
+use kiln_core::ghost::merge::sentence;
+use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
+use kiln_core::ghost::stage::{Run, Todo};
+use kiln_core::github::{
+    Checks, GhError, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView,
+};
+use kiln_core::review::schema::Findings;
+use kiln_core::session::SessionId;
+use kiln_core::settings::{self, MergeRule, Repo, Settings};
+use kiln_core::ticket::{
+    AGENT_READY_LABEL, State, Ticket, TicketId, allow_agent_ready, create_ticket,
+};
+use kiln_core::{Dirs, Result, Workspace};
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn commit(dir: &Path, file: &str, text: &str) {
+    fs::write(dir.join(file), text).unwrap();
+    git(dir, &["add", file]);
+    git(dir, &["commit", "-qm", file]);
+}
+
+/// Commits one file per Ticket, or what `writes` says for its title.
+#[derive(Default)]
+struct Builder {
+    writes: Mutex<BTreeMap<String, (String, String)>>,
+    steps: AtomicU64,
+}
+
+impl Runner for Builder {
+    fn step(&self, _: &Settings, step: &Step, _: &AtomicBool) -> Result<StepResult> {
+        if step.job != Job::Review {
+            let n = self.steps.fetch_add(1, Ordering::SeqCst);
+            let known = self.writes.lock().unwrap().get(&step.ticket).cloned();
+            match (step.job, known) {
+                (Job::Build, Some((file, text))) => commit(&step.worktree, &file, &text),
+                _ => commit(
+                    &step.worktree,
+                    &format!("{}-{n}.txt", step.ticket),
+                    "work\n",
+                ),
+            }
+        }
+        let conversation = match &step.prompt {
+            Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
+                conversation.clone()
+            }
+            Prompt::Task(_) => String::new(),
+        };
+        let outcome = if step.job == Job::Review {
+            Outcome::Reviewed(Findings {
+                summary: String::new(),
+                findings: Vec::new(),
+                dropped: 0,
+            })
+        } else {
+            Outcome::Done(Report {
+                done: true,
+                title: format!("Work on {}", step.ticket),
+                body: "What the agent did.".into(),
+                problems: Vec::new(),
+            })
+        };
+        Ok(StepResult {
+            session: step.id.clone().unwrap_or_else(SessionId::generate),
+            conversation,
+            ran: true,
+            outcome,
+            first_request_tokens: None,
+            output_tokens: None,
+        })
+    }
+
+    fn checks(&self, _: &Path, _: &[String], _: &AtomicBool) -> Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+struct Pr {
+    head: String,
+    base: String,
+    body: String,
+    merged: Option<String>,
+}
+
+/// GitHub as far as the director asks it, on a bare repository.
+struct Hub {
+    bare: PathBuf,
+    scratch: PathBuf,
+    prs: Mutex<Vec<Pr>>,
+    /// Checks never end.
+    hold: AtomicBool,
+    /// No pull request has any check.
+    none: AtomicBool,
+    refuses: AtomicBool,
+    /// The number whose check fails.
+    failing: AtomicU64,
+    /// The number whose check has not ended.
+    running: AtomicU64,
+}
+
+impl Hub {
+    fn oid(&self, branch: &str) -> String {
+        git(&self.bare, &["rev-parse", &format!("refs/heads/{branch}")])
+    }
+
+    fn has(&self, branch: &str) -> bool {
+        !git(&self.bare, &["branch", "--list", branch]).is_empty()
+    }
+
+    /// Commits to a branch behind Kiln's back.
+    fn commit_on(&self, branch: &str, file: &str, text: &str) {
+        let dir = self.scratch.join(format!("other-{file}"));
+        let bare = self.bare.to_str().unwrap();
+        git(
+            &self.scratch,
+            &["clone", "-q", "-b", branch, bare, dir.to_str().unwrap()],
+        );
+        commit(&dir, file, text);
+        git(&dir, &["push", "-q", "origin", branch]);
+    }
+}
+
+impl GitHub for Hub {
+    fn view(&self, pr: &PrRef) -> GhResult<PrView> {
+        let prs = self.prs.lock().unwrap();
+        let p = &prs[pr.number as usize - 1];
+        Ok(PrView {
+            title: "t".into(),
+            state: if p.merged.is_some() {
+                PrState::Merged
+            } else {
+                PrState::Open
+            },
+            base: p.base.clone(),
+            head: p.merged.clone().unwrap_or_else(|| self.oid(&p.head)),
+            added: 1,
+            removed: 0,
+            files: 1,
+            unmergeable: false,
+        })
+    }
+
+    fn checks(&self, pr: &PrRef) -> GhResult<Checks> {
+        let (passed, failed, pending) = if self.none.load(Ordering::SeqCst) {
+            (0, 0, 0)
+        } else if self.hold.load(Ordering::SeqCst)
+            || self.running.load(Ordering::SeqCst) == pr.number
+        {
+            (0, 0, 1)
+        } else if self.failing.load(Ordering::SeqCst) == pr.number {
+            (0, 1, 0)
+        } else {
+            (1, 0, 0)
+        };
+        Ok(Checks {
+            passed,
+            failed,
+            pending,
+        })
+    }
+
+    fn create(&self, new: &NewPr) -> GhResult<PrRef> {
+        let mut prs = self.prs.lock().unwrap();
+        prs.push(Pr {
+            head: new.head.clone(),
+            base: new.base.clone(),
+            body: new.body.clone(),
+            merged: None,
+        });
+        Ok(PrRef {
+            repo: new.repo.clone(),
+            number: prs.len() as u64,
+        })
+    }
+
+    fn edit_base(&self, pr: &PrRef, base: &str) -> GhResult<()> {
+        self.prs.lock().unwrap()[pr.number as usize - 1].base = base.to_owned();
+        Ok(())
+    }
+
+    fn merge_method(&self, _: &str) -> GhResult<MergeMethod> {
+        Ok(MergeMethod::Merge)
+    }
+
+    fn merge(&self, pr: &PrRef, method: MergeMethod, head: &str) -> GhResult<()> {
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(GhError::Failed("a review is required".into()));
+        }
+        let mut prs = self.prs.lock().unwrap();
+        let p = &mut prs[pr.number as usize - 1];
+        assert_eq!(self.oid(&p.head), head, "merged another commit");
+        let dir = self.scratch.join(format!("merge-{}", pr.number));
+        let bare = self.bare.to_str().unwrap();
+        git(
+            &self.scratch,
+            &["clone", "-q", "-b", &p.base, bare, dir.to_str().unwrap()],
+        );
+        let from = format!("origin/{}", p.head);
+        if method == MergeMethod::Squash {
+            git(&dir, &["merge", "-q", "--squash", &from]);
+            git(&dir, &["commit", "-qm", "squashed"]);
+        } else {
+            git(&dir, &["merge", "-q", "--no-ff", "-m", "merged", &from]);
+        }
+        git(&dir, &["push", "-q", "origin", &p.base]);
+        p.merged = Some(head.to_owned());
+        Ok(())
+    }
+
+    fn close(&self, _: &PrRef) -> GhResult<()> {
+        Ok(())
+    }
+
+    fn mergeable(&self, _: &PrRef) -> GhResult<Option<bool>> {
+        Ok(Some(true))
+    }
+
+    fn open_for(&self, _: &str, branch: &str) -> GhResult<Option<PrRef>> {
+        let prs = self.prs.lock().unwrap();
+        Ok(prs
+            .iter()
+            .position(|p| p.head == branch && p.merged.is_none())
+            .map(|n| PrRef {
+                repo: "acme/widget".into(),
+                number: n as u64 + 1,
+            }))
+    }
+
+    fn based_on(&self, _: &str, branch: &str) -> GhResult<bool> {
+        let prs = self.prs.lock().unwrap();
+        Ok(prs.iter().any(|p| p.base == branch && p.merged.is_none()))
+    }
+
+    fn failures(&self, _: &PrRef) -> GhResult<Vec<(String, String)>> {
+        Ok(vec![("build".into(), "error: it broke\n".into())])
+    }
+}
+
+struct Env {
+    _tmp: tempfile::TempDir,
+    ws: Workspace,
+    dirs: Dirs,
+    settings: Settings,
+    builder: Arc<Builder>,
+    hub: Arc<Hub>,
+}
+
+impl Env {
+    /// `rules` is the CLAUDE.md on the default branch.
+    fn new(rules: &str, merge: MergeRule) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        let bare = tmp.path().join("origin.git");
+        let repo = tmp.path().join("app");
+        fs::create_dir_all(&repo).unwrap();
+        git(
+            tmp.path(),
+            &["init", "-q", "--bare", "-b", "main", "origin.git"],
+        );
+        git(&repo, &["init", "-q", "-b", "main"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        git(&repo, &["config", "user.email", "test@example.test"]);
+        git(&repo, &["config", "core.autocrlf", "false"]);
+        commit(&repo, "CLAUDE.md", rules);
+        let url = "https://github.com/acme/widget";
+        let rewrite = format!("url.{}.insteadOf", bare.to_str().unwrap());
+        git(&repo, &["config", &rewrite, url]);
+        git(&repo, &["remote", "add", "origin", url]);
+        git(&repo, &["push", "-q", "origin", "main"]);
+        let mut settings = Settings {
+            repos: vec![Repo {
+                name: "app".into(),
+                path: repo,
+                merge,
+                ..Repo::default()
+            }],
+            ..Settings::default()
+        };
+        settings.ghosts.on = true;
+        settings.save_to(&dirs).unwrap();
+        let hub = Arc::new(Hub {
+            bare,
+            scratch: tmp.path().to_path_buf(),
+            prs: Mutex::default(),
+            hold: AtomicBool::new(true),
+            none: AtomicBool::new(false),
+            refuses: AtomicBool::new(false),
+            failing: AtomicU64::new(0),
+            running: AtomicU64::new(0),
+        });
+        Self {
+            _tmp: tmp,
+            ws,
+            dirs,
+            settings,
+            builder: Arc::default(),
+            hub,
+        }
+    }
+
+    fn may_merge(merge: MergeRule) -> Self {
+        Self::new(&format!("# Rules\n\n{}\n", sentence("main")), merge)
+    }
+
+    /// Sub-Tickets of one parent, each blocking the next.
+    fn stack(&self, size: usize) -> Vec<String> {
+        let parent = create_ticket(&self.ws, "parent", None).unwrap();
+        let made: Vec<_> = (0..size)
+            .map(|n| create_ticket(&self.ws, format!("part {n}"), Some(&parent.id)).unwrap())
+            .collect();
+        for (n, ticket) in made.iter().enumerate() {
+            let path = self.ws.tickets_dir().join(format!("{}.md", ticket.id));
+            let mut t = Ticket::read(&path).unwrap();
+            t.repo = Some("app".into());
+            t.labels = vec![AGENT_READY_LABEL.into()];
+            t.blocks = made
+                .get(n + 1)
+                .map(|next| next.id.clone())
+                .into_iter()
+                .collect::<Vec<TicketId>>();
+            t.save(&path).unwrap();
+            allow_agent_ready(&self.dirs, &self.ws, &t).unwrap();
+        }
+        made.iter().map(|t| t.id.to_string()).collect()
+    }
+
+    fn director(&self) -> Director {
+        let runner: Arc<dyn Runner> = self.builder.clone();
+        Director::new(self.ws.clone(), self.dirs.clone(), runner)
+            .unwrap()
+            .with_github(self.hub.clone())
+    }
+
+    /// Ticks, a minute of the director's clock each time.
+    fn until(&self, director: &mut Director, done: impl Fn(&Director) -> bool) {
+        let end = Instant::now() + Duration::from_secs(90);
+        while !done(director) {
+            assert!(Instant::now() < end, "{:#?}", director.state());
+            director.tick(&self.settings).unwrap();
+            director.skip(61);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Until every Ticket has its pull request, with the checks still running.
+    fn opened(&self, tickets: &[String]) -> Director {
+        let mut director = self.director();
+        self.until(&mut director, |d| {
+            tickets
+                .iter()
+                .all(|t| d.state().runs.get(t).is_some_and(|r| r.number != 0))
+        });
+        director
+    }
+
+    fn state_of(&self, ticket: &str) -> State {
+        let path = self.ws.tickets_dir().join(format!("{ticket}.md"));
+        Ticket::read(&path).unwrap().state
+    }
+
+    fn card_is_open(&self, run: &Run) -> bool {
+        let id = run.pr_card.as_ref().expect("no pull request card");
+        let cards = CardStore::new(self.dirs.cards_file()).load().unwrap();
+        cards.find(id).unwrap().is_open()
+    }
+}
+
+fn run<'a>(director: &'a Director, ticket: &str) -> &'a Run {
+    &director.state().runs[ticket]
+}
+
+fn carded(director: &Director, ticket: &str) -> bool {
+    director
+        .state()
+        .runs
+        .get(ticket)
+        .is_some_and(|r| r.pr_card.is_some())
+}
+
+#[test]
+fn a_stack_of_two_merges_by_itself_with_the_setting_and_the_sentence() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(2);
+    let mut director = env.opened(&t);
+    let first = env.hub.prs.lock().unwrap()[0].head.clone();
+    {
+        let prs = env.hub.prs.lock().unwrap();
+        assert_eq!(prs[0].base, "main");
+        assert_eq!(prs[1].base, first);
+        let line = format!("Stacked on `{first}`.\n");
+        assert!(prs[1].body.starts_with(&line), "{}", prs[1].body);
+    }
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| t.iter().all(|t| run(d, t).merged));
+    assert!(env.hub.prs.lock().unwrap().iter().all(|p| p.base == "main"));
+    assert!(!env.hub.has(&first), "the merged branch is deleted");
+    for ticket in &t {
+        assert_eq!(env.state_of(ticket), State::Done);
+        assert!(!run(&director, ticket).worktree.exists());
+    }
+}
+
+#[test]
+fn without_the_setting_a_stack_stops_at_a_card() {
+    let env = Env::may_merge(MergeRule::default());
+    let t = env.stack(2);
+    let mut director = env.opened(&t);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| carded(d, &t[0]));
+    assert!(env.card_is_open(run(&director, &t[0])));
+    assert!(!run(&director, &t[0]).merged);
+    assert!(run(&director, &t[1]).pr_card.is_none(), "only the bottom");
+    assert!(
+        env.hub
+            .prs
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|p| p.merged.is_none())
+    );
+}
+
+#[test]
+fn the_sentence_on_the_ghost_branch_only_does_not_count() {
+    let env = Env::new("# Rules\n", MergeRule::WhenGreen);
+    let t = env.stack(1);
+    let text = format!("{}\n", sentence("main"));
+    env.builder
+        .writes
+        .lock()
+        .unwrap()
+        .insert(t[0].clone(), ("AGENTS.md".into(), text));
+    let mut director = env.opened(&t);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| carded(d, &t[0]));
+    assert!(env.hub.prs.lock().unwrap()[0].merged.is_none());
+}
+
+#[test]
+fn a_stack_of_three_whose_middle_one_fails_merges_only_the_bottom() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(3);
+    let mut director = env.opened(&t);
+    let middle = run(&director, &t[1]).number;
+    env.hub.running.store(middle, Ordering::SeqCst);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+    assert_eq!(env.hub.prs.lock().unwrap()[1].base, "main");
+    env.hub.failing.store(middle, Ordering::SeqCst);
+    env.hub.running.store(0, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[1]).failures.is_some());
+    let failed = run(&director, &t[1]);
+    assert_eq!(failed.todo, Todo::Fix);
+    let said = failed.failures.as_deref().unwrap();
+    assert!(said.contains("Failing job: build"), "{said}");
+    assert!(said.contains("error: it broke"), "{said}");
+    let prs = env.hub.prs.lock().unwrap();
+    assert!(prs[1].merged.is_none() && prs[2].merged.is_none());
+    assert_eq!(prs[2].base, prs[1].head);
+}
+
+#[test]
+fn a_conflict_after_a_squash_goes_to_fixing_and_nothing_is_pushed() {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].method = settings::MergeMethod::Squash;
+    let t = env.stack(2);
+    env.builder
+        .writes
+        .lock()
+        .unwrap()
+        .insert(t[1].clone(), ("same.txt".into(), "the ghost's\n".into()));
+    let mut director = env.opened(&t);
+    let upper = env.hub.prs.lock().unwrap()[1].head.clone();
+    let pushed = env.hub.oid(&upper);
+    env.hub.commit_on("main", "same.txt", "somebody's\n");
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[1]).failures.is_some());
+    let said = run(&director, &t[1]).failures.clone().unwrap();
+    assert!(said.contains("git rebase --onto origin/main"), "{said}");
+    assert!(run(&director, &t[0]).merged);
+    assert_eq!(env.hub.oid(&upper), pushed);
+}
+
+#[test]
+fn a_refused_merge_raises_the_card() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    env.hub.refuses.store(true, Ordering::SeqCst);
+    let t = env.stack(1);
+    let mut director = env.opened(&t);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| carded(d, &t[0]));
+    assert!(env.card_is_open(run(&director, &t[0])));
+    assert!(!run(&director, &t[0]).merged);
+}
+
+#[test]
+fn a_head_that_moved_is_never_merged() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(1);
+    let mut director = env.opened(&t);
+    let branch = env.hub.prs.lock().unwrap()[0].head.clone();
+    env.hub.commit_on(&branch, "stranger.txt", "not reviewed\n");
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| carded(d, &t[0]));
+    assert!(env.hub.prs.lock().unwrap()[0].merged.is_none());
+}
+
+#[test]
+fn a_pull_request_without_checks_is_never_merged() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    env.hub.none.store(true, Ordering::SeqCst);
+    let t = env.stack(1);
+    let mut director = env.director();
+    env.until(&mut director, |d| carded(d, &t[0]));
+    assert!(env.hub.prs.lock().unwrap()[0].merged.is_none());
+}

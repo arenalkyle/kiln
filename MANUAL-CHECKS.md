@@ -847,3 +847,14 @@ Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks
 - [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
 - [ ] A check that fails once is fixed in the same conversation.
 - [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
+
+## 58.2 Ghost pull requests
+
+None of this has been tried against GitHub. Needs a throwaway repository with at least one Actions check, a real Claude and a stack of two sub-Tickets (the first `blocks` the second).
+
+- [ ] With `merge = "when_green"` and the sentence in `CLAUDE.md` on `main`, both merge by themselves; the second is repointed to `main` and its checks run again first.
+- [ ] Without the setting, and without the sentence, each stops at a pull request card.
+- [ ] Right after a push, the card or merge does not come before the checks have appeared.
+- [ ] A failing check reaches the Ghost with the job's name and log.
+- [ ] The merged branch is deleted, also with "Automatically delete head branches" on.
+- [ ] With `method = "squash"`, the second is rebased and merges.

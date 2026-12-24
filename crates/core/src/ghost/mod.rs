@@ -3,6 +3,8 @@
 //! [`run`] runs one step. Call everything here off the UI thread.
 
 pub mod director;
+pub mod merge;
+pub mod pr;
 pub mod queue;
 pub mod run;
 pub mod stage;
@@ -113,6 +115,18 @@ pub fn prepare_work(
     id: &str,
     base: Option<&str>,
 ) -> Result<Work> {
+    prepare_shared(ws, dirs, settings, id, base, None)
+}
+
+/// [`prepare_work`] on the branch and in the worktree that the sub-Tickets of `group` share.
+pub(crate) fn prepare_shared(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    id: &str,
+    base: Option<&str>,
+    group: Option<&str>,
+) -> Result<Work> {
     let mut index = Index::open(ws, dirs)?;
     index.sync()?;
     let found = index.resolve(id)?;
@@ -142,9 +156,12 @@ pub fn prepare_work(
     };
     let base = base.map_or_else(|| default_base(&found.path), str::to_owned);
     let ticket_id = ticket.id.to_string();
-    let branch = ghost_branch(&ticket_id, &ticket.title);
-    let worktree =
-        Worktrees::new(dirs).add(&found.path, &found.name, &ticket_id, &branch, &base)?;
+    let (key, title) = match (group, &parent) {
+        (Some(group), Some(p)) => (group.to_owned(), p.title.clone()),
+        _ => (ticket_id.clone(), ticket.title.clone()),
+    };
+    let branch = ghost_branch(&key, &title);
+    let worktree = Worktrees::new(dirs).add(&found.path, &found.name, &key, &branch, &base)?;
     let rules: Vec<&str> = RULE_FILES
         .into_iter()
         .filter(|f| worktree.path.join(f).is_file())
