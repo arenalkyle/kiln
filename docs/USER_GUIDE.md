@@ -111,7 +111,7 @@ A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on 
 
 ### Long command output
 
-When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. **Settings > Tokens** turns this off or changes the size; it applies to Sessions started afterwards.
+When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. Its rows under **Settings > Tokens** are not shown yet; until then the keys `trim_output` (on or off) and `trim_output_chars` (the size) in the settings file do it. A change applies to Sessions started afterwards.
 
 A command that fails (exits with an error) is not shortened: Claude Code does not allow it.
 
