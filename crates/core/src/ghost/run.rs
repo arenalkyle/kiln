@@ -867,6 +867,14 @@ fn judge(
         return Ok(Outcome::Blocked(cards));
     }
     Ok(match report {
+        // A review that says `done` instead would be started again for ever.
+        Some(report) if report.done && step.job == Job::Review => {
+            let why = "The review ended without its findings.".to_owned();
+            Outcome::Failed {
+                card: card(&why)?,
+                why,
+            }
+        }
         Some(report) if report.done => Outcome::Done(report),
         Some(report) => {
             let why = format!("Not done.\n\n- {}", report.problems.join("\n- "));

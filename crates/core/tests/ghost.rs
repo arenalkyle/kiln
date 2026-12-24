@@ -488,6 +488,97 @@ fn settings_that_cannot_be_read_run_nothing_and_raise_a_card() {
     assert!(matches!(e.task().outcome, Outcome::Done(_)));
 }
 
+fn done(e: &Env, step: &Step) {
+    let mut step = step.clone();
+    step.id = Some(SessionId::generate());
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
+    assert!(matches!(ran.outcome, Outcome::Done(_)), "{:?}", ran.outcome);
+}
+
+fn write(step: &Step, name: &str, text: &str) {
+    let path = step.worktree.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn nested_claude_folders_are_compared_on_disk_in_the_index_and_in_head() {
+    let e = Env::new();
+    let skill = "pkg/.claude/skills/n/SKILL.md";
+    let files = [(".gitignore", "node_modules/\nhidden/\n"), (skill, "n\n")];
+    let step = committed(&e, &files);
+    let tree = &step.worktree;
+    let new = "sub/.claude/commands/e.md";
+
+    // Untracked, ignored or not, staged, committed, and committed but gone from the disk.
+    write(&step, "hidden/.claude/commands/h.md", "h\n");
+    refused(&e, &step, "hidden/.claude/commands/h.md");
+    fs::remove_dir_all(tree.join("hidden")).unwrap();
+    write(&step, new, "e\n");
+    refused(&e, &step, new);
+    git(tree, &["add", "-A"]);
+    refused(&e, &step, new);
+    git(tree, &["commit", "-qm", "sneak"]);
+    refused(&e, &step, new);
+    fs::remove_dir_all(tree.join("sub")).unwrap();
+    refused(&e, &step, "in HEAD");
+    git(tree, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    // Only the index differs.
+    write(&step, skill, "other\n");
+    git(tree, &["add", "-A"]);
+    write(&step, skill, "n\n");
+    refused(&e, &step, "in the index");
+    git(tree, &["reset", "-q"]);
+
+    // Only HEAD differs, for the top folder too.
+    write(&step, ".claude/commands/top.md", "t\n");
+    git(tree, &["add", "-A"]);
+    git(tree, &["commit", "-qm", "top"]);
+    git(tree, &["rm", "-q", "--cached", ".claude/commands/top.md"]);
+    fs::remove_dir_all(tree.join(".claude")).unwrap();
+    refused(&e, &step, "in HEAD");
+    git(tree, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    // Installed packages bring their own folders and block nothing.
+    write(&step, "node_modules/dep/.claude/skills/x/SKILL.md", "x\n");
+    write(&step, "pkg/node_modules/dep/.claude/settings.json", "{}\n");
+    done(&e, &step);
+}
+
+#[test]
+fn hooks_of_a_nested_skill_or_command_are_found_however_the_key_is_written() {
+    for (name, front) in [
+        ("pkg/.claude/skills/a/SKILL.md", "\"hooks\":\n  Stop: []"),
+        ("pkg/.claude/commands/c.md", "  'hooks' : {}"),
+        (".claude/commands/c.md", "{name: c, \"hooks\": {}}"),
+    ] {
+        let e = Env::new();
+        let text = format!("---\n{front}\n---\nbody\n");
+        let step = committed(&e, &[(name, &text)]);
+        refused(&e, &step, name);
+    }
+    let e = Env::new();
+    let text = "---\nname: a\ndescription: about hooks\n---\nhooks: none\n";
+    let step = committed(&e, &[("pkg/.claude/skills/a/SKILL.md", text)]);
+    done(&e, &step);
+}
+
+#[test]
+fn a_review_without_findings_asks_instead_of_passing_as_done() {
+    let e = Env::new();
+    let mut step = e.step(Prompt::Task("review".into()));
+    step.job = Job::Review;
+    e.plays(&[init("auto"), result(r#"{"done":true}"#, json!([]))]);
+    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
+    let Outcome::Failed { card, why } = ran.outcome else {
+        panic!("{:?}", ran.outcome);
+    };
+    assert!(why.contains("findings"), "{why}");
+    stuck(&e, &card);
+}
+
 #[test]
 fn a_step_that_cannot_start_leaves_no_file() {
     let e = Env::new();
@@ -506,7 +597,10 @@ fn a_step_that_cannot_start_leaves_no_file() {
         &stop,
     );
     let ran = ran.unwrap();
-    assert!(matches!(ran.outcome, Outcome::Failed { .. }), "{ran:?}");
+    assert!(
+        matches!(&ran.outcome, Outcome::Failed { why, .. } if why.contains("MCP server named \"nowhere\"")),
+        "{ran:?}"
+    );
     assert!(e.step_files().is_empty());
 }
 
@@ -564,7 +658,7 @@ fn an_mcp_server_comes_from_the_commit_and_the_account_never_from_the_worktree()
     );
     let outcome = ran.unwrap().outcome;
     assert!(
-        matches!(outcome, Outcome::Failed { .. }),
+        matches!(&outcome, Outcome::Failed { why, .. } if why.contains("MCP server named \"c\"")),
         "only the worktree names it: {outcome:?}"
     );
 }

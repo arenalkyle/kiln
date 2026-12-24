@@ -39,6 +39,10 @@ Decisions (58.1):
 - The 5-hour limit is known for the first account only; for another, one Claude step at a time.
 - A run whose review is clean rests until 58.2 opens its pull request.
 - A card's answer counts when all the run's cards are answered.
+- Git-ignored `node_modules`, `.venv`, `vendor` and `target` folders are not searched for `.claude` folders.
+- A review that ends with `done` and no findings raises a card.
+- Check commands keep the console (no hidden window), so that Ctrl-C reaches them on Windows; 59.1 decides what the app does.
+- `kiln ghost stop` with a Ticket that has no run fails.
 
 ## 58.2 Pull requests and merging (builder)
 - Files: new `crates/core/src/ghost/pr.rs`, `ghost/merge.rs`, `crates/core/src/pr_card.rs`, `docs/USER_GUIDE.md`.

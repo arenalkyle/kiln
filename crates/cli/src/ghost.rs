@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -113,6 +114,11 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
             if session().is_some() {
                 bail!("only the user stops Ghosts, not an agent in a Session");
             }
+            if let Some(t) = &ticket
+                && !load_state(dirs)?.runs.contains_key(t)
+            {
+                bail!("there is no Ghost run for {t:?}");
+            }
             let what = ticket.as_deref().unwrap_or("*");
             request_stop(dirs, what)?;
             if json {
@@ -143,19 +149,160 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
         dirs: dirs.clone(),
         hook: default_hook_path()?,
     };
+    // Before any step starts, so that none is left behind.
+    let end = end_requested()?;
     let mut director = Director::new(ws, dirs.clone(), Arc::new(programs))?;
     take_back_stop(dirs, ticket)?;
     director.restart(ticket)?;
+    drive(&mut director, dirs, &end, json)
+}
+
+/// Set when the terminal or the system asks this process to end. Unix only: there a step's
+/// processes have their own group and would go on. On Windows they end with this process.
+fn end_requested() -> Result<Arc<AtomicBool>> {
+    let flag = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    {
+        use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+        for signal in [SIGINT, SIGTERM, SIGHUP] {
+            signal_hook::flag::register(signal, Arc::clone(&flag))?;
+        }
+    }
+    Ok(flag)
+}
+
+/// Ticks until nothing is left to do, or ends the running steps when `end` is set.
+fn drive(director: &mut Director, dirs: &Dirs, end: &AtomicBool, json: bool) -> Result<()> {
     let mut shown = read_ghost_log(dirs).len();
+    let mut print_new = || {
+        let log = read_ghost_log(dirs);
+        if log.len() > shown {
+            print_rows(&log[shown..], json, &["ts", "ticket", "stage", "note"]);
+            shown = log.len();
+        }
+    };
     loop {
+        if end.load(Ordering::SeqCst) {
+            director.shutdown()?;
+            print_new();
+            bail!("interrupted: the runs go on at the next `kiln ghost start`");
+        }
         // Read again, so that a change in Settings counts for the next step.
         let actions = director.tick(&Settings::load_from(dirs)?)?;
-        let log = read_ghost_log(dirs);
-        print_rows(&log[shown..], json, &["ts", "ticket", "stage", "note"]);
-        shown = log.len();
+        print_new();
         if !director.busy() && actions.iter().all(|a| matches!(a, Action::OpenPr(_))) {
             return Ok(());
         }
         std::thread::sleep(TICK);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::path::Path;
+
+    use kiln_core::Workspace;
+    use kiln_core::ghost::director::Runner;
+    use kiln_core::ghost::run::{Outcome, Step, StepResult};
+    use kiln_core::session::SessionId;
+    use kiln_core::settings::Repo;
+    use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
+
+    use super::*;
+
+    /// A step that asks this process to end, and returns only when told to stop.
+    struct Interrupted(Arc<AtomicBool>);
+
+    impl Runner for Interrupted {
+        fn step(
+            &self,
+            _: &Settings,
+            step: &Step,
+            stop: &AtomicBool,
+        ) -> kiln_core::Result<StepResult> {
+            self.0.store(true, Ordering::SeqCst);
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(StepResult {
+                session: step.id.clone().unwrap_or_else(SessionId::generate),
+                conversation: String::new(),
+                ran: false,
+                outcome: Outcome::Stopped,
+                first_request_tokens: None,
+                output_tokens: None,
+            })
+        }
+
+        fn checks(
+            &self,
+            _: &Path,
+            _: &[String],
+            _: &AtomicBool,
+        ) -> kiln_core::Result<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn being_asked_to_end_stops_the_running_step_and_keeps_the_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        let repo = tmp.path().join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["commit", "-qm", "start", "--allow-empty"],
+        ] {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+        let mut settings = Settings {
+            repos: vec![Repo {
+                name: "app".into(),
+                path: repo,
+                ..Repo::default()
+            }],
+            ..Settings::default()
+        };
+        settings.ghosts.on = true;
+        settings.save_to(&dirs).unwrap();
+        let made = create_ticket(&ws, "One", None).unwrap();
+        let path = ws.tickets_dir().join(format!("{}.md", made.id));
+        let mut ticket = Ticket::read(&path).unwrap();
+        ticket.repo = Some("app".into());
+        ticket.labels = vec![AGENT_READY_LABEL.into()];
+        ticket.save(&path).unwrap();
+        allow_agent_ready(&dirs, &ws, &ticket).unwrap();
+
+        let end = Arc::new(AtomicBool::new(false));
+        let runner = Arc::new(Interrupted(Arc::clone(&end)));
+        let mut director = Director::new(ws, dirs.clone(), runner).unwrap();
+        assert!(drive(&mut director, &dirs, &end, true).is_err());
+        assert!(!director.busy());
+        let run = load_state(&dirs).unwrap().runs[&ticket.id.to_string()].clone();
+        assert!(!run.running && !run.stopped && !run.failed, "{run:?}");
+
+        let stop = GhostCmd::Stop {
+            ticket: Some("nope-9".into()),
+            json: true,
+        };
+        assert!(super::run(None, &dirs, stop).is_err(), "an unmatched id");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_asks_to_end() {
+        let end = end_requested().unwrap();
+        signal_hook::low_level::raise(signal_hook::consts::SIGINT).unwrap();
+        assert!(end.load(Ordering::SeqCst));
     }
 }

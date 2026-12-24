@@ -28,6 +28,12 @@ struct Fake {
     broken: AtomicBool,
     /// Steps do not end until they are stopped.
     hang: AtomicBool,
+    /// Checks do not end until they are stopped.
+    hang_checks: AtomicBool,
+    /// Fixing steps do not end until they are stopped.
+    hang_fix: AtomicBool,
+    /// What resumed conversations were told.
+    resumed: Mutex<Vec<String>>,
 }
 
 impl Runner for Fake {
@@ -40,8 +46,12 @@ impl Runner for Fake {
         if self.broken.swap(false, Ordering::SeqCst) {
             return Err(Error::Session("no Claude".into()));
         }
-        while self.hang.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+        let fixing = matches!(step.job, Job::Fix(_)) && self.hang_fix.load(Ordering::SeqCst);
+        while (fixing || self.hang.load(Ordering::SeqCst)) && !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Prompt::Resume { text, .. } = &step.prompt {
+            self.resumed.lock().unwrap().push(text.clone());
         }
         let conversation = match &step.prompt {
             Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
@@ -75,7 +85,10 @@ impl Runner for Fake {
         })
     }
 
-    fn checks(&self, _: &Path, _: &[String], _: &AtomicBool) -> Result<Option<String>> {
+    fn checks(&self, _: &Path, _: &[String], stop: &AtomicBool) -> Result<Option<String>> {
+        while self.hang_checks.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(self.checks.lock().unwrap().pop_front().flatten())
     }
 }
@@ -206,6 +219,55 @@ fn a_restart_goes_on_and_a_stop_waits_for_the_next_start() {
     kiln_core::ghost::director::take_back_stop(&e.dirs, Some(&id)).unwrap();
     director.restart(Some(&id)).unwrap();
     e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+}
+
+#[test]
+fn checks_stopped_by_quitting_neither_pass_nor_start_a_fixing_round() {
+    // Checks that did not run say nothing; a killed one says it failed.
+    for said in [None, Some("`cargo test` was killed".to_owned())] {
+        let e = Env::new();
+        let id = e.ticket("One");
+        let fake = Arc::new(Fake::default());
+        fake.hang_checks.store(true, Ordering::SeqCst);
+        fake.checks.lock().unwrap().push_back(said);
+        let mut director = e.director(&fake);
+        e.until(&mut director, |d| {
+            d.busy() && d.state().runs[&id].todo == Todo::Check
+        });
+        director.shutdown().unwrap();
+        let run = &director.state().runs[&id];
+        assert_eq!((run.todo, run.round), (Todo::Check, 0), "{run:?}");
+        assert!(!run.running && run.failures.is_none(), "{run:?}");
+    }
+}
+
+#[test]
+fn a_fixing_step_that_was_lost_once_is_still_told_what_failed() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.checks
+        .lock()
+        .unwrap()
+        .push_back(Some("`cargo test` failed".into()));
+    fake.hang_fix.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| {
+        d.busy() && d.state().runs[&id].todo == Todo::Fix
+    });
+    drop(director);
+    fake.hang_fix.store(false, Ordering::SeqCst);
+    fake.resumed.lock().unwrap().clear();
+    // As after its process was found gone.
+    let path = e.dirs.usage_file().with_file_name("ghosts.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    saved["runs"][&id]["lost"] = 1.into();
+    fs::write(&path, saved.to_string()).unwrap();
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let resumed = fake.resumed.lock().unwrap();
+    assert!(resumed[0].contains("`cargo test` failed"), "{resumed:?}");
 }
 
 #[test]

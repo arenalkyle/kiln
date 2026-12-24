@@ -21,7 +21,7 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{Entry, KilnEvent, format_ts, read_log};
 use crate::index::Index;
-use crate::review::exec::{Job as Process, run_job};
+use crate::review::exec::{Job as Process, run_job_quiet};
 use crate::review::schema::{Findings, SCHEMA_JSON};
 use crate::session::SessionId;
 use crate::settings::{Repo, Settings, write_atomic};
@@ -273,7 +273,7 @@ fn check(folder: &Path, worktree: &Path, line: &str, stop: &AtomicBool) -> Resul
         timeout_secs: CHECK_LIMIT.as_secs(),
     };
     let ran = std::thread::scope(|scope| {
-        let running = scope.spawn(|| run_job(&job));
+        let running = scope.spawn(|| run_job_quiet(&job));
         while !running.is_finished() {
             if stop.load(Ordering::SeqCst) {
                 crate::review::exec::kill_orphan(&pid);
@@ -511,7 +511,7 @@ impl Director {
     /// Takes in what ended, decides and does it. Returns what it did.
     pub fn tick(&mut self, settings: &Settings) -> Result<Vec<Action>> {
         while let Ok((ticket, done)) = self.receive.try_recv() {
-            self.ended(&ticket, done)?;
+            self.ended(&ticket, done, false)?;
         }
         self.watch_stages()?;
         let facts = self.facts(settings)?;
@@ -531,7 +531,7 @@ impl Director {
             let _ = live.thread.join();
         }
         while let Ok((ticket, done)) = self.receive.try_recv() {
-            self.ended(&ticket, done)?;
+            self.ended(&ticket, done, true)?;
         }
         Ok(())
     }
@@ -742,7 +742,8 @@ impl Director {
                 Some(conversation) => {
                     let (text, allow) = match (&run.pending, &run.failures) {
                         (Some(p), _) => (p.text.clone(), p.allow.clone()),
-                        (None, Some(f)) if run.todo == Todo::Fix && run.lost == 0 => {
+                        // Also after an interruption: the conversation may not have them.
+                        (None, Some(f)) if run.todo == Todo::Fix => {
                             (format!("Fix only this, then commit:\n{f}"), Vec::new())
                         }
                         _ => (INTERRUPTED.to_owned(), Vec::new()),
@@ -785,8 +786,11 @@ impl Director {
         Ok(())
     }
 
-    fn ended(&mut self, ticket: &str, done: Done) -> Result<()> {
+    fn ended(&mut self, ticket: &str, done: Done, quitting: bool) -> Result<()> {
+        // Checks that were told to stop say nothing: some did not run, or were killed.
+        let mut stopped = quitting;
         if let Some(live) = self.live.remove(ticket) {
+            stopped |= live.stop.load(Ordering::SeqCst);
             let _ = live.thread.join();
         }
         self.watch(ticket)?;
@@ -797,7 +801,7 @@ impl Director {
         let review = run.todo == Todo::Review;
         run.launching = None;
         let ended = match done {
-            Done::Checks(Ok(_)) if run.stopped => Ended::Stopped,
+            Done::Checks(_) if stopped || run.stopped => Ended::Stopped,
             Done::Checks(Ok(failed)) => Ended::Checked(failed),
             Done::Step(Ok(result)) => {
                 if result.ran {
