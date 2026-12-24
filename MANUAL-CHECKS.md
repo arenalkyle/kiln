@@ -725,3 +725,17 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 - `kiln cards resolve <card> merge` merges with the repository's merge method, and the branch is still there.
 - Push a commit to another open pull request, then `merge` its card: nothing is merged and the card shows the new head.
 - `discard` closes the pull request and keeps the branch.
+
+## Dictation and IME in a terminal
+
+1. In PowerShell and in Claude, press `Win+H` (macOS: the dictation key) and say a sentence. Pass: it appears once, and nothing runs or submits until you press Enter.
+2. Type fast, for a few lines. Pass: no letter is doubled or lost. Then Enter, Backspace, Ctrl+C, `ß` or another letter of your layout, a dead key followed by a letter (`^` then `e`) and then more letters, and an AltGr character: each arrives once, and only the letter after the dead key has the accent.
+3. With a Japanese IME, in Claude and in PowerShell, compose a word, commit it, then compose another and press `Esc` until it is gone. Pass: the unfinished text is underlined at the cursor, the candidate window is beside it, the committed word arrives once and the cancelled one not at all.
+4. macOS: hold a letter key at a shell prompt. Pass: it repeats. Linux: repeat 2 with a compose key.
+5. Linux, on X11 and on Wayland, with a dead-key layout: at a shell prompt, press a dead key and a letter (dead acute then `e`), then a dead key and `Enter`. Pass: `é` arrives once, `Enter` runs the line once, and no underlined text stays at the cursor.
+
+## Line keys
+
+1. In Claude, type two lines (`Shift+Enter` between them). `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line the cursor is on; `Ctrl+Left` and `Ctrl+Right` (macOS `Option`) move by word.
+2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
+3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.

@@ -142,6 +142,6 @@ fn a_picture_is_saved_and_its_path_pasted_unless_there_is_text() {
 }
 
 /// The screen as one string: a wrapped line reads as one.
-fn screen(m: &mut kiln_core::terminal::TermModel) -> String {
+pub(super) fn screen(m: &mut kiln_core::terminal::TermModel) -> String {
     (0..m.size().lines).map(|l| m.line_text(l as i32)).collect()
 }

@@ -1,5 +1,7 @@
 //! Keyboard -> pty byte encoding (xterm style), independent of GPUI types.
 
+use std::path::Path;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyMods {
     pub ctrl: bool,
@@ -37,6 +39,80 @@ pub struct KeyContext {
     /// Claude Code runs in the terminal.
     pub claude: bool,
     pub windows: bool,
+    pub mac: bool,
+    /// The terminal's shell is zsh.
+    pub zsh: bool,
+}
+
+/// Whether a shell started as `program` is zsh.
+pub fn is_zsh(program: &str) -> bool {
+    Path::new(program)
+        .file_name()
+        .is_some_and(|name| name == "zsh")
+}
+
+/// The bytes of a line key, or `None` when [`encode_terminal_key`] has the key.
+///
+/// | | start, end of the line | word by word |
+/// | --- | --- | --- |
+/// | macOS | Cmd+Left, Cmd+Right | Option+Left, Option+Right |
+/// | Windows, Linux | Alt+Left, Alt+Right | Ctrl+Left, Ctrl+Right |
+///
+/// - Claude Code and shells get Home and End for the start and end; zsh, which binds neither by
+///   itself, gets Ctrl+A and Ctrl+E.
+/// - Words: Alt+B and Alt+F on macOS and in zsh. Elsewhere Ctrl+arrow is what it always sends.
+/// - A full-screen program that is not Claude keeps the plain key with its modifier.
+/// - `cmd` is the platform key. With Shift it is never a line key.
+pub fn line_key(key: &str, mods: KeyMods, cmd: bool, ctx: KeyContext) -> Option<Vec<u8>> {
+    let back = match key {
+        "left" => true,
+        "right" => false,
+        _ => return None,
+    };
+    if mods.shift || (ctx.alt_screen && !ctx.claude) {
+        return None;
+    }
+    let KeyMods { ctrl, alt, .. } = mods;
+    let (line, word) = if ctx.mac {
+        (cmd && !ctrl && !alt, alt && !cmd && !ctrl)
+    } else {
+        (alt && !cmd && !ctrl, ctrl && !cmd && !alt)
+    };
+    let zsh = ctx.zsh && !ctx.claude;
+    if line {
+        return Some(match (zsh, back) {
+            (true, true) => vec![0x01],
+            (true, false) => vec![0x05],
+            (false, true) => csi('H', KeyMods::default()),
+            (false, false) => csi('F', KeyMods::default()),
+        });
+    }
+    (word && (ctx.mac || zsh)).then(|| vec![0x1b, if back { b'b' } else { b'f' }])
+}
+
+/// Whether a key press is left to the platform's text input, which delivers its text once, after
+/// dead keys, AltGr and an IME have had their say. Sending it from the key press as well would
+/// type it twice, and keeping it from the platform would break a dead key.
+///
+/// `prefer_character_input` is GPUI's mark, on Windows, for a dead key or an AltGr character.
+///
+/// Without Ctrl or Alt, any printable `key_char` is text whatever the key is named: on Linux a
+/// composed key is named after its keysym (`eacute`).
+pub fn types_text(
+    key: &str,
+    key_char: Option<&str>,
+    mods: KeyMods,
+    prefer_character_input: bool,
+) -> bool {
+    match (mods.ctrl, mods.alt) {
+        (false, false) => {
+            key == "space"
+                || key.chars().count() == 1
+                || key_char.is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control))
+        }
+        (true, true) => prefer_character_input && key_char.is_some_and(|s| !s.is_empty()),
+        _ => false,
+    }
 }
 
 /// [`encode_key`] with what depends on the program:
@@ -286,7 +362,7 @@ mod tests {
                 windows,
                 claude,
                 alt_screen,
-                app_cursor: false,
+                ..KeyContext::default()
             };
             encode_terminal_key("backspace", None, CTRL, ctx).unwrap()
         };
@@ -305,6 +381,113 @@ mod tests {
         assert_eq!(send("home", NONE), b"\x1b[H");
         assert_eq!(send("end", NONE), b"\x1b[F");
         assert_eq!(send("tab", SHIFT), b"\x1b[Z");
+    }
+
+    #[test]
+    fn line_keys_for_each_system_program_and_modifier() {
+        const ALT: KeyMods = KeyMods { alt: true, ..NONE };
+        let none = KeyContext::default();
+        let mac = KeyContext { mac: true, ..none };
+        let windows = KeyContext {
+            windows: true,
+            ..none
+        };
+        let pair = |mods, cmd, ctx| {
+            (
+                line_key("left", mods, cmd, ctx),
+                line_key("right", mods, cmd, ctx),
+            )
+        };
+        let both = |a: &[u8], b: &[u8]| (Some(a.to_vec()), Some(b.to_vec()));
+        let home_end = both(b"\x1b[H", b"\x1b[F");
+        let ctrl_a_e = both(b"\x01", b"\x05");
+        let words = both(b"\x1bb", b"\x1bf");
+        for base in [none, windows, mac] {
+            for claude in [false, true] {
+                for zsh in [false, true] {
+                    let ctx = KeyContext {
+                        claude,
+                        zsh,
+                        ..base
+                    };
+                    let line = if zsh && !claude { &ctrl_a_e } else { &home_end };
+                    if ctx.mac {
+                        assert_eq!(&pair(NONE, true, ctx), line);
+                        assert_eq!(pair(ALT, false, ctx), words);
+                        assert_eq!(pair(CTRL, false, ctx), (None, None));
+                    } else {
+                        assert_eq!(&pair(ALT, false, ctx), line);
+                        let word = pair(CTRL, false, ctx);
+                        if zsh && !claude {
+                            assert_eq!(word, words);
+                        } else {
+                            assert_eq!(word, (None, None), "Ctrl+arrow as always");
+                        }
+                        assert_eq!(pair(NONE, true, ctx), (None, None));
+                    }
+                    assert_eq!(pair(NONE, false, ctx), (None, None));
+                    let shifted = KeyMods { shift: true, ..ALT };
+                    assert_eq!(pair(shifted, false, ctx), (None, None));
+                }
+            }
+            let full = KeyContext {
+                alt_screen: true,
+                ..base
+            };
+            for (mods, cmd) in [(NONE, true), (ALT, false), (CTRL, false)] {
+                assert_eq!(pair(mods, cmd, full), (None, None), "an editor's own keys");
+                let claude = KeyContext {
+                    claude: true,
+                    ..full
+                };
+                assert_eq!(
+                    pair(mods, cmd, claude),
+                    pair(
+                        mods,
+                        cmd,
+                        KeyContext {
+                            claude: true,
+                            ..base
+                        }
+                    )
+                );
+            }
+        }
+        assert_eq!(line_key("up", ALT, false, none), None);
+    }
+
+    #[test]
+    fn zsh_is_told_by_its_name() {
+        assert!(is_zsh("/bin/zsh"));
+        assert!(is_zsh("zsh"));
+        assert!(!is_zsh("/bin/bash"));
+        assert!(!is_zsh("/opt/zsh/bin/fish"));
+    }
+
+    #[test]
+    fn a_key_that_is_also_text_is_left_to_text_input() {
+        const ALT: KeyMods = KeyMods { alt: true, ..NONE };
+        const ALTGR: KeyMods = KeyMods { alt: true, ..CTRL };
+        assert!(types_text("a", Some("a"), NONE, false));
+        assert!(types_text("ß", Some("ß"), NONE, false));
+        assert!(types_text("a", Some("A"), SHIFT, false));
+        assert!(types_text("space", Some(" "), NONE, false));
+        assert!(
+            types_text("eacute", Some("é"), NONE, false),
+            "composed on Linux"
+        );
+        for (key, text) in [("enter", "\n"), ("enter", "\r"), ("tab", "\t")] {
+            assert!(!types_text(key, Some(text), NONE, false), "{key}");
+        }
+        assert!(types_text("^", Some("^"), NONE, true), "a dead key");
+        assert!(types_text("^", None, NONE, false), "a dead key on macOS");
+        assert!(types_text("q", Some("@"), ALTGR, true));
+        assert!(!types_text("q", Some("@"), ALTGR, false));
+        assert!(!types_text("b", Some("b"), ALT, false), "Alt is a prefix");
+        assert!(!types_text("c", None, CTRL, false));
+        for key in ["enter", "tab", "backspace", "left", "escape", "f1"] {
+            assert!(!types_text(key, None, NONE, false), "{key}");
+        }
     }
 
     #[test]
