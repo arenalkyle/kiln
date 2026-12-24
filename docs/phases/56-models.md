@@ -14,6 +14,20 @@ Measured the same week: sub-agents were 78% of the cost and nearly all ran on So
 - Check first: the names plugin agents get (`kiln:finder`?), so the Primer names them right; that `model` and `effort` in a plugin's agents are honoured; the startup size with the Kit, which may not grow by more than 500 tokens.
 - Tests: the written Kit is byte for byte what the build holds; override order; an edited file survives an update; a broken override is reported and Kiln's own is used.
 
+Checked (56.1, Claude Code 2.1.358, `claude -p` in a throwaway repository):
+- A plugin's agents are named `kiln:finder` and so on; a project's `finder` exists beside `kiln:finder`.
+- `model` and `effort` of a plugin's agents are honoured (a `sonnet` agent under a `haiku` parent ran on Sonnet; `low` and `high` reached the request), also with `CLAUDE_CODE_SUBAGENT_MODEL` set. A `model` the parent passes to the Agent tool wins.
+- The first request grew by 228 tokens with the four agents (25,268 to 25,496), without the Primer's three lines.
+
+Decisions (56.1):
+- An agent whose name the user or project has is left out of the written Kit, so theirs is the only one.
+- Only agent files can be replaced by a copy, not the manifest ([ADR-0025](../adr/0025-kit-copies.md)).
+- The `ghost` skill stays out of the Kit: a Ghost's step already appends its text, and no copy replaces it.
+- A changed or omitted file puts the Kit in `<version>-<hash>/`, so Sessions do not overwrite each other's.
+- A broken copy shows in the window's notice line.
+
+Not in 56.1: `[models] hard` is not used yet; the plan does not say how a Ticket is marked hard.
+
 ## 56.2 Did it save anything (builder)
 - Files: new `crates/core/src/savings.rs`, `crates/app/src/usage_panel.rs`, `crates/cli/src/usage.rs`, `docs/CLI.md`.
 - `[savings]` marks in local app data: a date and a name for each change that should save tokens. Kiln sets one when a switch of the Tokens section, a model per job or a Kit version changes, or a proposal is saved; `kiln usage mark "..."` sets one by hand.

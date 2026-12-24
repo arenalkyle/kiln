@@ -199,6 +199,8 @@ pub struct PreparedSession {
     pub browser: Option<Arc<Browser>>,
     /// Why there is no browser although Settings asks for one. The Session starts anyway.
     pub browser_error: Option<String>,
+    /// What went wrong with the Kit ([`crate::kit`]). The Session starts anyway.
+    pub kit_problem: Option<String>,
     /// The agent command line to type into [`Self::spawn`]'s shell ([`StartOptions::shell`]).
     pub typed: Option<String>,
     /// What bringing the account's folder up to date should tell the user.
@@ -446,12 +448,36 @@ pub fn prepare_session_opts(
         None => (None, Vec::new()),
     };
     let (mut browser, mut browser_error) = (None, None);
+    let (mut kit_agents, mut kit_problem) = (Vec::new(), None);
     if opts.ghost {
         // The step writes the file and removes it again.
         let file = crate::ghost::settings_file(dirs, &id);
         words.push("--settings".into());
         words.push(file.to_string_lossy().into_owned());
     } else if claude {
+        let first = opts
+            .first_account
+            .clone()
+            .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)));
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let of = crate::kit::KitFor {
+            root: ws.root(),
+            workspace: &workspace_key(ws),
+            claude_dir: folder
+                .as_deref()
+                .or(first.as_ref().map(|f| f.dir.as_path())),
+            cwd,
+            home: home.as_deref().map(Path::new),
+        };
+        match crate::kit::write(dirs, settings, &of) {
+            Ok(kit) => {
+                words.push("--plugin-dir".into());
+                words.push(kit.dir.to_string_lossy().into_owned());
+                kit_problem = (!kit.problems.is_empty()).then(|| kit.problems.join("; "));
+                kit_agents = kit.agents;
+            }
+            Err(e) => kit_problem = Some(format!("the Kit: {e}")),
+        }
         let mcp = split_command(&settings.playwright_mcp_command);
         if !mcp.is_empty() {
             match start_browser(dirs, &id, &mcp) {
@@ -504,7 +530,14 @@ pub fn prepare_session_opts(
         resumed_from: opts.resume.clone(),
     };
     if !opts.ghost {
-        crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
+        crate::primer::write_primer_with_agents(
+            ws,
+            dirs,
+            &id,
+            &binding,
+            settings.tickets_enabled,
+            &kit_agents,
+        );
     }
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
     sweep_outputs(dirs, OUTPUT_MAX_AGE, OUTPUT_MAX_BYTES);
@@ -574,6 +607,7 @@ pub fn prepare_session_opts(
         binding,
         browser,
         browser_error,
+        kit_problem,
         typed,
         claude,
         notices,

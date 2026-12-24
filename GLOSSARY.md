@@ -52,6 +52,10 @@ _Avoid_: Status card, live card
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
 
+**Kit**:
+The small Claude Code plugin Kiln passes to the Sessions it starts: its lean agents. Nothing is installed in the user's Claude setup.
+_Avoid_: Extension, add-on
+
 **Scratch session**:
 An agent Session with no Ticket, for ad-hoc questions.
 

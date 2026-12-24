@@ -262,6 +262,8 @@ impl TerminalArea {
                         .map(|_| {
                             if let Some(e) = &p.browser_error {
                                 a.set_notice(format!("Session started without {e}"), acx);
+                            } else if let Some(e) = &p.kit_problem {
+                                a.set_notice(e.clone(), acx);
                             } else if p.browser.as_ref().is_some_and(|b| b.headed()) {
                                 a.set_notice(
                                     "No headless browser; this Session's has a window".into(),
