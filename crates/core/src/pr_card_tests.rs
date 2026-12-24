@@ -325,9 +325,28 @@ fn refresh_changes_the_card_in_place_and_keeps_it_on_an_error() {
 fn only_the_head_the_user_saw_is_merged() {
     let (_d, store, card) = setup();
     let gh = Fake::new();
-    let open = answer_shown(&store, &card, MERGE, "000", &gh).unwrap();
+    let shown = PrFacts::of(&card).unwrap().seen();
+    let seen = Seen {
+        head: "000".into(),
+        ..shown.clone()
+    };
+    let open = answer_shown(&store, &card, MERGE, &seen, &gh).unwrap();
     assert!(open.is_open() && gh.calls.borrow().is_empty());
     assert_eq!(note(&open).as_deref(), Some(PUSHED_SINCE));
+}
+
+#[test]
+fn a_pull_request_moved_to_another_base_is_not_merged() {
+    let (_d, store, card) = setup();
+    let gh = Fake::new();
+    let shown = PrFacts::of(&card).unwrap().seen();
+    let seen = Seen {
+        base: "develop".into(),
+        ..shown
+    };
+    let open = answer_shown(&store, &card, MERGE, &seen, &gh).unwrap();
+    assert!(open.is_open() && gh.calls.borrow().is_empty());
+    assert_eq!(note(&open).as_deref(), Some(RETARGETED_SINCE));
 }
 
 #[test]

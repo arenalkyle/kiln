@@ -27,7 +27,7 @@ use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable, Theme};
 use kiln_core::cards::{Card, DECISION_META, DECLINE, OTHER};
 use kiln_core::decide::REPLACED;
-use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -108,19 +108,21 @@ pub enum CardCmd {
     /// `M` on a pull request card: the first press waits for a second, which merges.
     Merge {
         id: String,
-        /// The head commit the card showed, as in the two below.
-        head: String,
+        /// What the card showed, as in the two below.
+        seen: Seen,
     },
     /// Enter on a pull request card: merges if `M` was pressed.
     Confirm {
         id: String,
-        head: String,
+        seen: Seen,
     },
     /// The Merge button.
     MergeShown {
         id: String,
-        head: String,
+        seen: Seen,
     },
+    /// `M` or Enter was let go on a pull request card.
+    Released(&'static str),
     /// Open the Session of a pull request card beside the panel.
     Chat(String),
     /// Send the chosen option, with the text as a note.
@@ -212,6 +214,7 @@ impl CardsPanel {
             this.was_open = open;
             if !open {
                 this.state.answered.clear();
+                this.state.armed = None;
             }
             cx.notify();
         });
@@ -454,11 +457,14 @@ impl CardsPanel {
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
             CardCmd::Option { id, key } if self.pr_of(&id, cx).is_some() => {
-                self.answer_pr(id, &key, String::new(), cx);
+                self.answer_pr(id, &key, Seen::default(), cx);
             }
-            CardCmd::Merge { id, head } => self.press_merge(id, head, true, cx),
-            CardCmd::Confirm { id, head } => self.press_merge(id, head, false, cx),
-            CardCmd::MergeShown { id, head } => self.answer_pr(id, pr_card::MERGE, head, cx),
+            CardCmd::Merge { id, seen } => self.press_merge(id, seen, true, cx),
+            CardCmd::Confirm { id, seen } => self.press_merge(id, seen, false, cx),
+            CardCmd::MergeShown { id, seen } => self.answer_pr(id, pr_card::MERGE, seen, cx),
+            CardCmd::Released(key) => {
+                self.state.held.remove(key);
+            }
             CardCmd::Chat(id) => self.chat(id, cx),
             CardCmd::Option { id, key } => {
                 if key == script::SAVE {
@@ -549,7 +555,7 @@ impl CardsPanel {
     }
 
     /// Merge or Discard: one call to GitHub at a time per card.
-    fn answer_pr(&mut self, id: String, key: &str, head: String, cx: &mut Context<Self>) {
+    fn answer_pr(&mut self, id: String, key: &str, seen: Seen, cx: &mut Context<Self>) {
         self.state.armed = None;
         let blocked = self
             .pr_of(&id, cx)
@@ -561,7 +567,7 @@ impl CardsPanel {
         self.state.answered.insert(id.clone());
         let resolved = self
             .area
-            .update(cx, |a, acx| a.answer_pr_card(&id, key, head, acx));
+            .update(cx, |a, acx| a.answer_pr_card(&id, key, seen, acx));
         cx.spawn(async move |this, cx| {
             let done = resolved.recv_async().await == Ok(true);
             let _ = this.update(cx, |this, cx| {
@@ -576,18 +582,21 @@ impl CardsPanel {
         .detach();
     }
 
-    /// `M` (`arms`) or Enter on the card showing `head`: merges when `M` was pressed before on
-    /// that commit.
-    fn press_merge(&mut self, id: String, head: String, arms: bool, cx: &mut Context<Self>) {
+    /// `M` (`arms`) or Enter on the card showing `seen`: merges when `M` was pressed before on
+    /// that. A key not released since its last press is held, and its presses are not counted.
+    fn press_merge(&mut self, id: String, seen: Seen, arms: bool, cx: &mut Context<Self>) {
+        if !self.state.held.insert(if arms { "m" } else { "enter" }) {
+            return;
+        }
         let Some(facts) = self.pr_of(&id, cx) else {
             return;
         };
         if facts.merge_blocked().is_some() || self.answering.contains(&id) {
             return;
         }
-        let pressed = (id.clone(), head.clone());
+        let pressed = (id.clone(), seen.clone());
         if self.state.armed.as_ref() == Some(&pressed) {
-            self.answer_pr(id, pr_card::MERGE, head, cx);
+            self.answer_pr(id, pr_card::MERGE, seen, cx);
         } else if arms {
             self.state.armed = Some(pressed);
         }
@@ -1087,12 +1096,12 @@ impl CardsPanel {
             window.focus(first, cx);
         }
         // The second press counts only on the card it was asked on, showing the same commit.
-        if let Some((id, head)) = &self.state.armed {
+        if let Some((id, seen)) = &self.state.armed {
             let focused = self
                 .card_focus
                 .get(id)
                 .is_some_and(|f| f.is_focused(window));
-            let same = self.pr_of(id, cx).is_some_and(|f| f.head == *head);
+            let same = self.pr_of(id, cx).is_some_and(|f| f.seen() == *seen);
             if !focused || !same {
                 self.state.armed = None;
             }

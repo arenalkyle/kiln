@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, SharedString, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, SharedString,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::InputState;
@@ -108,12 +108,13 @@ pub fn render_card<V: 'static>(
             let id = id.clone();
             move |this, _: &CardEscape, w, cx| on(this, CardCmd::Escape(id.clone()), w, cx)
         }))
-        // Merge takes two presses, so a held key is not one.
+        // Merge takes two presses, so a held key is not one. `is_held` does not say so
+        // everywhere (X11 sends repeats as new presses), so the releases are watched too.
         .on_key_down(cx.listener({
-            let (id, head) = (id.clone(), v.pr.as_ref().map(|p| p.head.clone()));
+            let (id, seen) = (id.clone(), v.pr.as_ref().map(|p| p.seen.clone()));
             let focus = focus.clone();
             move |this, ev: &KeyDownEvent, w, cx| {
-                let Some(head) = head.clone() else {
+                let Some(seen) = seen.clone() else {
                     return;
                 };
                 if ev.is_held || ev.keystroke.modifiers.modified() || !focus.is_focused(w) {
@@ -121,9 +122,22 @@ pub fn render_card<V: 'static>(
                 }
                 let id = id.clone();
                 match ev.keystroke.key.as_str() {
-                    "m" => on(this, CardCmd::Merge { id, head }, w, cx),
-                    "enter" => on(this, CardCmd::Confirm { id, head }, w, cx),
+                    "m" => on(this, CardCmd::Merge { id, seen }, w, cx),
+                    "enter" => on(this, CardCmd::Confirm { id, seen }, w, cx),
                     _ => {}
+                }
+            }
+        }))
+        .on_key_up(cx.listener({
+            let pr = v.pr.is_some();
+            move |this, ev: &KeyUpEvent, w, cx| {
+                let key = match ev.keystroke.key.as_str() {
+                    "m" => "m",
+                    "enter" => "enter",
+                    _ => return,
+                };
+                if pr {
+                    on(this, CardCmd::Released(key), w, cx);
                 }
             }
         }))

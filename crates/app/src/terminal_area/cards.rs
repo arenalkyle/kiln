@@ -1,7 +1,7 @@
 //! Opening, answering and putting aside cards, and delivering the answers.
 
 use kiln_core::github::{GhCli, GitHub};
-use kiln_core::pr_card;
+use kiln_core::pr_card::{self, Seen};
 
 use super::*;
 
@@ -10,11 +10,37 @@ use super::*;
 pub struct PrLinks {
     /// GitHub; `None` is the `gh` command. Tests set a fake.
     pub github: Option<Arc<dyn GitHub + Send + Sync>>,
-    /// The terminal of each ended Session resumed by Chat, `None` while it starts.
+    /// The terminal of each conversation Chat has resumed, by conversation id, `None` while it
+    /// starts.
     resumed: HashMap<String, Option<TerminalId>>,
 }
 
 impl gpui::Global for PrLinks {}
+
+/// What is left to do about an ended conversation.
+#[derive(Debug, PartialEq, Eq)]
+enum Claim {
+    /// Another Chat is resuming it.
+    Starting,
+    /// It was resumed, and that terminal is still in a pane.
+    Shown(TerminalId),
+    /// The caller resumes it, and is the only one to.
+    Start,
+}
+
+impl PrLinks {
+    /// Checks and marks in one step, so two cards of one conversation start one agent.
+    fn claim(&mut self, conversation: &str, open: impl Fn(TerminalId) -> bool) -> Claim {
+        match self.resumed.get(conversation) {
+            Some(None) => Claim::Starting,
+            Some(Some(terminal)) if open(*terminal) => Claim::Shown(*terminal),
+            _ => {
+                self.resumed.insert(conversation.to_owned(), None);
+                Claim::Start
+            }
+        }
+    }
+}
 
 fn github(cx: &App) -> Arc<dyn GitHub + Send + Sync> {
     cx.try_global::<PrLinks>()
@@ -31,13 +57,12 @@ fn github(cx: &App) -> Arc<dyn GitHub + Send + Sync> {
         })
 }
 
-/// Merge or Discard on the pull request card `id`, by a user who saw the head commit `seen`.
-/// Blocks on `gh`.
+/// Merge or Discard on the pull request card `id`, by a user who saw `seen`. Blocks on `gh`.
 fn answer_pr(
     store: &CardStore,
     id: &str,
     option: &str,
-    seen: &str,
+    seen: &Seen,
     gh: &dyn GitHub,
 ) -> kiln_core::Result<Card> {
     let card = store.load()?.find(id)?.clone();
@@ -51,13 +76,6 @@ fn answer_pr(
     }
     // The user answered in the app, so this is not by an agent.
     pr_card::answer_shown(store, &card, option, seen, gh)
-}
-
-/// What Chat found to do about an ended Session, off the UI thread.
-enum Chat {
-    /// A running Session has its conversation: show that one.
-    Running(String),
-    Resume(Box<PreparedSession>),
 }
 
 /// Resolved cards kept for the panel's "show resolved" list.
@@ -334,7 +352,7 @@ impl TerminalArea {
     ) -> flume::Receiver<bool> {
         if self.cards.iter().any(|c| c.id == id && pr_card::is_pr(c)) {
             // Without a head commit seen, nothing is merged.
-            return self.answer_pr_card(id, option, String::new(), cx);
+            return self.answer_pr_card(id, option, Seen::default(), cx);
         }
         let (tx, rx) = flume::bounded(1);
         let Some((ws, _)) = self.context.clone() else {
@@ -386,7 +404,7 @@ impl TerminalArea {
         rx
     }
 
-    /// Merge or Discard on the pull request card `id`, by a user who saw the head commit `seen`.
+    /// Merge or Discard on the pull request card `id`, by a user who saw `seen`.
     /// It runs beside the card writes, which up to six `gh` calls must not hold up, and only one
     /// at a time per card. The receiver gets whether the card is resolved; a call turned away
     /// gets nothing.
@@ -394,7 +412,7 @@ impl TerminalArea {
         &mut self,
         id: &str,
         option: &str,
-        seen: String,
+        seen: Seen,
         cx: &mut Context<Self>,
     ) -> flume::Receiver<bool> {
         let (tx, rx) = flume::bounded(1);
@@ -488,15 +506,6 @@ impl TerminalArea {
             let _ = tx.send(self.show_running(window, &id, cx));
             return rx;
         }
-        match cx.default_global::<PrLinks>().resumed.get(&id).copied() {
-            Some(None) => return rx,
-            Some(Some(terminal)) if self.windows.pane_of(terminal).is_some() => {
-                self.show_numbered(window, terminal, cx);
-                let _ = tx.send(true);
-                return rx;
-            }
-            _ => {}
-        }
         let Some((ws, settings)) = self.context.clone() else {
             return rx;
         };
@@ -506,50 +515,77 @@ impl TerminalArea {
             .filter(|s| s.state != SessionState::Ended && s.workspace == self.workspace_key)
             .map(|s| s.id.to_string())
             .collect();
-        cx.default_global::<PrLinks>()
-            .resumed
-            .insert(id.clone(), None);
         let dirs = self.dirs.clone();
-        let job = cx.background_spawn(async move {
-            let conversation_of = |id: &str| kiln_core::restore::conversation(&dirs, id).id;
-            let conversation = conversation_of(&record.id.to_string())
-                .ok_or("it has no conversation to resume")?;
-            if let Some(other) = running
-                .into_iter()
-                .find(|s| conversation_of(s).as_ref() == Some(&conversation))
-            {
-                return Ok(Chat::Running(other));
+        // The conversation, and the running Session that has it already.
+        let find = cx.background_spawn({
+            let dirs = dirs.clone();
+            let id = record.id.to_string();
+            async move {
+                let conversation_of = |id: &str| kiln_core::restore::conversation(&dirs, id).id;
+                let conversation =
+                    conversation_of(&id).ok_or("it has no conversation to resume")?;
+                let other = running
+                    .into_iter()
+                    .find(|s| conversation_of(s).as_ref() == Some(&conversation));
+                Ok::<_, &str>((conversation, other))
             }
-            let hook = default_hook_path().map_err(|e| e.to_string())?;
-            let opts = StartOptions {
-                id: Some(SessionId::generate()),
-                shell: Some(new_shell()),
-                resume: Some(conversation),
-                ..StartOptions::default()
-            };
-            let cwd = PathBuf::from(&record.cwd);
-            prepare_session_opts(&ws, &dirs, &settings, &hook, record.binding, &cwd, &opts)
-                .map(|p| Chat::Resume(Box::new(p)))
-                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
-            let found = job.await;
+            let found = find.await;
+            let started = this.update(cx, |a, cx| {
+                let conversation = match found {
+                    Ok((_, Some(other))) => {
+                        let _ = tx.send(a.show_running(window, &other, cx));
+                        return None;
+                    }
+                    Ok((conversation, None)) => conversation,
+                    Err(e) => {
+                        a.set_notice(format!("Could not resume the Session: {e}"), cx);
+                        let _ = tx.send(false);
+                        return None;
+                    }
+                };
+                let open = |t| a.windows.pane_of(t).is_some();
+                match cx.default_global::<PrLinks>().claim(&conversation, open) {
+                    Claim::Starting => return None,
+                    Claim::Shown(terminal) => {
+                        a.show_numbered(window, terminal, cx);
+                        let _ = tx.send(true);
+                        return None;
+                    }
+                    Claim::Start => {}
+                }
+                let resume = conversation.clone();
+                let job = cx.background_spawn(async move {
+                    let hook = default_hook_path().map_err(|e| e.to_string())?;
+                    let opts = StartOptions {
+                        id: Some(SessionId::generate()),
+                        shell: Some(new_shell()),
+                        resume: Some(resume),
+                        ..StartOptions::default()
+                    };
+                    let cwd = PathBuf::from(&record.cwd);
+                    prepare_session_opts(&ws, &dirs, &settings, &hook, record.binding, &cwd, &opts)
+                        .map_err(|e| e.to_string())
+                });
+                Some((conversation, job, tx))
+            });
+            let Ok(Some((conversation, job, tx))) = started else {
+                return;
+            };
+            let prepared = job.await;
             let _ = this.update(cx, |a, cx| {
-                cx.default_global::<PrLinks>().resumed.remove(&id);
-                let shown = match found {
-                    Ok(Chat::Running(other)) => a.show_running(window, &other, cx),
-                    Ok(Chat::Resume(p)) => match a.open_session_beside(window, &p, cx) {
-                        Ok(terminal) => {
-                            let links = cx.default_global::<PrLinks>();
-                            links.resumed.insert(id, Some(terminal));
-                            true
-                        }
-                        Err(e) => {
-                            p.failed(&e);
-                            a.set_notice(format!("Could not resume the Session: {e}"), cx);
-                            false
-                        }
-                    },
+                cx.default_global::<PrLinks>().resumed.remove(&conversation);
+                let shown = prepared.and_then(|p| {
+                    let opened = a.open_session_beside(window, &p, cx);
+                    opened.inspect_err(|e| p.failed(e))
+                });
+                let shown = match shown {
+                    Ok(terminal) => {
+                        let links = cx.default_global::<PrLinks>();
+                        links.resumed.insert(conversation, Some(terminal));
+                        true
+                    }
                     Err(e) => {
                         a.set_notice(format!("Could not resume the Session: {e}"), cx);
                         false
@@ -632,5 +668,23 @@ impl TerminalArea {
                 cx.notify();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_conversation_is_resumed_once() {
+        let mut links = PrLinks::default();
+        let terminal = TerminalId(1);
+        assert_eq!(links.claim("talk", |_| true), Claim::Start);
+        assert_eq!(links.claim("talk", |_| true), Claim::Starting);
+        assert_eq!(links.claim("other", |_| true), Claim::Start);
+        links.resumed.insert("talk".into(), Some(terminal));
+        assert_eq!(links.claim("talk", |_| true), Claim::Shown(terminal));
+        // Its pane was closed, so it is resumed again.
+        assert_eq!(links.claim("talk", |_| false), Claim::Start);
     }
 }

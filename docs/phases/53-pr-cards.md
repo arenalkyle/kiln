@@ -46,7 +46,9 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - The panel got a close button at the right of its tabs; it had none.
 - `kiln decide --replaces` cannot replace a PR card. Whoever raises PR cards (54, 58) must update the existing card instead of raising another.
 - A held key is never one of Merge's two presses, so the card reads `M` and Enter from key events, not from bindings.
-- Merge carries the head commit on screen; when the stored one differs, nothing is merged.
+- Merge carries the head commit and base branch on screen; when GitHub has another of either, nothing is merged.
+- A key counts again only after its release: X11 sends a held key as new presses. Closing the panel forgets the first press.
+- Chat resumes a conversation once, however many cards have it.
 - Merge and Discard run beside the card write queue, one at a time per card.
 - A refresh leaves a card that changed while GitHub was being asked, and drops a "why Merge is off" note once it no longer holds.
 - Chat shows a running Session that has the card's conversation before it resumes one.

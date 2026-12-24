@@ -168,7 +168,7 @@ pub(super) fn render_pr<V: 'static>(
     };
     let shown = CardCmd::MergeShown {
         id: v.id.clone(),
-        head: pr.head.clone(),
+        seen: pr.seen.clone(),
     };
     let merge = button("merge", "Merge", shown, cx)
         .primary()

@@ -8,7 +8,7 @@ use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileR
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
 use kiln_core::github::Checks;
-use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
@@ -151,9 +151,11 @@ pub struct PanelState {
     pub show_put_aside: bool,
     /// Pull request cards whose Chat was pressed.
     pub chatting: BTreeSet<String>,
-    /// The pull request card waiting for the second press of Merge, and the head commit it
-    /// showed at the first.
-    pub armed: Option<(String, String)>,
+    /// The pull request card waiting for the second press of Merge, and what it showed at the
+    /// first.
+    pub armed: Option<(String, Seen)>,
+    /// Merge's keys pressed on a card and not released since.
+    pub held: BTreeSet<&'static str>,
 }
 
 impl PanelState {
@@ -354,8 +356,8 @@ pub fn picture_width(available: f32, gap: f32, grown: bool) -> f32 {
 pub struct PrLines {
     /// Checks, repository, number, base branch and lines.
     pub facts: String,
-    /// The head commit on screen.
-    pub head: String,
+    /// The head commit and base branch on screen.
+    pub seen: Seen,
     /// Why Merge is off.
     pub blocked: Option<String>,
     pub before: Option<String>,
@@ -405,7 +407,7 @@ fn pr_lines(f: &PrFacts) -> PrLines {
             f.removed,
             f.files,
         ),
-        head: f.head.clone(),
+        seen: f.seen(),
         blocked: f.merge_blocked(),
         before: f.before.clone(),
         after: f.after.clone(),

@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use gpui::{KeyDownEvent, Keystroke, PlatformInput};
+use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::{Card, CardKind, CardOption, CardStore, DECISION_META};
@@ -76,6 +76,15 @@ impl GitHub for FakeGitHub {
     }
 }
 
+/// Lets go of `key`; a harness press is only the key going down.
+fn release(h: &mut Harness, key: &'static str) {
+    let up = PlatformInput::KeyUp(KeyUpEvent {
+        keystroke: Keystroke::parse(key).expect("key"),
+    });
+    h.update(|window, cx| window.dispatch_event(up, cx));
+    h.settle();
+}
+
 /// `M` once waits; `M` again merges. The screenshots are of the open card, in both themes.
 #[test]
 fn a_pull_request_card_is_merged_with_m_twice() {
@@ -122,10 +131,12 @@ fn a_pull_request_card_is_merged_with_m_twice() {
     });
     h.settle();
     h.press("enter");
+    release(&mut h, "enter");
     // The Session of this card is not known, so Chat fails and marks nothing.
     h.press("c");
     assert!(panel.read_with(&h.cx, |p, cx| !p.views(cx)[0].chatting));
     h.press("m");
+    release(&mut h, "m");
     // Keys that are held down are no second press.
     for key in ["m", "enter"] {
         let held = PlatformInput::KeyDown(KeyDownEvent {
@@ -137,6 +148,26 @@ fn a_pull_request_card_is_merged_with_m_twice() {
         h.settle();
     }
     assert!(github.merged.lock().expect("lock").is_empty());
+
+    // Closing the panel forgets the first press.
+    let area = area(&mut h);
+    for open in [false, true] {
+        h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(open, cx)));
+        h.settle();
+    }
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("sample-card-pr", window, pcx));
+    });
+    h.settle();
+    h.press("enter");
+    assert!(github.merged.lock().expect("lock").is_empty());
+
+    // A held key as X11 sends it: more presses, none marked as held, and no release.
+    for key in ["m", "m", "m", "enter"] {
+        h.press(key);
+    }
+    assert!(github.merged.lock().expect("lock").is_empty());
+    release(&mut h, "m");
     h.press("m");
     h.wait_for("the merge", |h| !stored(h, "sample-card-pr").is_open());
     assert_eq!(*github.merged.lock().expect("lock"), ["abc123"]);
