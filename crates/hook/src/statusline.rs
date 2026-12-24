@@ -148,12 +148,12 @@ fn shell(command: &str) -> Command {
     }
 }
 
+/// At `c.process_group(0);`: Its own group, so that a timeout can end everything it started.
 #[cfg(not(windows))]
 fn shell(command: &str) -> Command {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new("/bin/sh");
     c.args(["-c", command]);
-    // Its own group, so that a timeout can end everything it started.
     c.process_group(0);
     c
 }
@@ -248,6 +248,9 @@ mod win {
 
 /// Runs `command` with `input` on stdin. Its output, or `None` when it failed or took longer
 /// than `budget`.
+///
+/// At `if let Some(mut stdin) = child.stdin.take()`: Both pipes on their own threads: a command
+/// that reads nothing or says much must not stall.
 fn run_user(command: &str, input: Vec<u8>, budget: Duration) -> Option<Vec<u8>> {
     #[cfg(windows)]
     win::keep_std_handles();
@@ -260,7 +263,6 @@ fn run_user(command: &str, input: Vec<u8>, budget: Duration) -> Option<Vec<u8>> 
         .ok()?;
     let tree = Tree::of(&child);
     let started = Instant::now();
-    // Both pipes on their own threads: a command that reads nothing or says much must not stall.
     if let Some(mut stdin) = child.stdin.take() {
         std::thread::spawn(move || {
             let _ = stdin.write_all(&input);
@@ -306,13 +308,15 @@ fn run_user(command: &str, input: Vec<u8>, budget: Duration) -> Option<Vec<u8>> 
 }
 
 /// The wrapper's whole run.
+///
+/// At `let _ = keep(Path::new(&data), &session, &input);`: Best effort: the user's statusline shows
+/// either way.
 pub fn run() {
     let input = crate::read_stdin();
     let session = std::env::var("KILN_SESSION").unwrap_or_default();
     if let Some(data) = env("KILN_DATA_DIR")
         && crate::valid_session(&session)
     {
-        // Best effort: the user's statusline shows either way.
         let _ = keep(Path::new(&data), &session, &input);
     }
     if env(ENV_NESTED).is_some() {

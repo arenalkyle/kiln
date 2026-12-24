@@ -184,7 +184,6 @@ fn a_valid_payload_appends_exactly_one_line() {
     };
     assert_eq!(tool, "Bash");
     assert_eq!(input["command"], "echo \"hi\"\nls");
-    // The timestamp is current.
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
