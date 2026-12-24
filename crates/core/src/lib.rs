@@ -50,6 +50,7 @@ pub mod session;
 pub mod settings;
 pub mod shell_path;
 pub mod shellcmd;
+pub mod shortcuts;
 pub mod terminal;
 pub mod textfile;
 pub mod ticket;

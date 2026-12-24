@@ -768,6 +768,10 @@ Needs a second real Claude login.
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
 
+## 49.2 Shortcuts
+
+- [ ] Settings, Shortcuts: change a key with your keyboard layout (also a punctuation key with `Shift`), save, and it works at once in a terminal; on macOS also one with `Option`.
+
 ## 46.2 Ctrl+number
 
 - [ ] With three Sessions, `Ctrl+2` (macOS `Cmd+2`) goes to Session 2 from Claude and from a shell, also when it is in a detached window, which comes to the front with the keyboard.
