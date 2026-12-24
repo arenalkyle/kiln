@@ -215,7 +215,10 @@ impl TerminalArea {
                 self.open_account_shell(window, folder, account, cx);
             }
             (Launch::Claude, account) => {
-                let result = self.context.clone().ok_or("no Workspace is open".to_owned());
+                let result = self
+                    .context
+                    .clone()
+                    .ok_or("no Workspace is open".to_owned());
                 let result = result.and_then(|(_, settings)| {
                     let shell = Some(new_shell());
                     let binding = Binding::Scratch;
@@ -379,8 +382,7 @@ impl TerminalArea {
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
         let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
-        let id =
-            self.launch_session(window, &settings, binding.clone(), cwd, shell, None, cx)?;
+        let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, None, cx)?;
         self.starting_for.push((binding, id.clone()));
         Ok(id)
     }

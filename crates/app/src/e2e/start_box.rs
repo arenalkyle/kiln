@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::Entity;
+use gpui::{Entity, Keystroke};
 use kiln_core::Settings;
 use kiln_core::accounts::First;
 use kiln_core::recent_folders::FolderChange;
@@ -56,7 +56,7 @@ fn terminals(h: &Harness) -> usize {
 
 fn started_in(h: &mut Harness, folder: &Path) {
     let area = area(h);
-    let folder = folder.to_path_buf();
+    let folder = fs::canonicalize(folder).expect("the folder");
     h.wait_for("the terminal in the folder", |h| {
         if let Some(notice) = area.read_with(&h.cx, |a, _| a.notice().map(str::to_owned)) {
             panic!("{notice}");
@@ -68,7 +68,8 @@ fn started_in(h: &mut Harness, folder: &Path) {
         }) && area.read_with(&h.cx, |a, cx| {
             a.active_terminal(MAIN_WINDOW)
                 .and_then(|t| a.view(t))
-                .and_then(|v| v.read(cx).handle().spec().cwd.clone())
+                .and_then(|v| v.read(cx).handle().spec().cwd.as_ref())
+                .and_then(|cwd| fs::canonicalize(cwd).ok())
                 == Some(folder.clone())
         })
     });
@@ -133,6 +134,7 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     let mut h = Harness::new("start-box-accounts");
     h.open_workspace();
     let project = folder(&h, "work/app");
+    super::sessions::hook_beside_this_test();
     let fake = fake_claude(&h);
     let first = h.root.join("first");
     fs::create_dir_all(&first).expect("the first account");
@@ -171,7 +173,9 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     h.wait_for("the login to be read", |h| {
         start.read_with(&h.cx, |b, cx| b.signed_out(cx))
     });
-    h.press("enter");
+    h.update(|window, cx| {
+        window.dispatch_keystroke(Keystroke::parse("enter").expect("a key"), cx);
+    });
     h.cx.update(|cx| {
         area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
     });

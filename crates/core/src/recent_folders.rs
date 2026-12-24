@@ -148,9 +148,7 @@ impl FolderChange {
     pub fn apply(&self, settings: &mut Settings) {
         match self {
             Self::Pin { folder, pinned } => {
-                settings
-                    .pinned_folders
-                    .retain(|f| !same_folder(f, folder));
+                settings.pinned_folders.retain(|f| !same_folder(f, folder));
                 if *pinned {
                     settings.pinned_folders.push(folder.clone());
                 }
@@ -249,6 +247,9 @@ mod tests {
             account: None,
         }
         .apply(&mut settings);
-        assert_eq!(account_for(&settings.folder_accounts, Path::new("a")), Some(""));
+        assert_eq!(
+            account_for(&settings.folder_accounts, Path::new("a")),
+            Some("")
+        );
     }
 }

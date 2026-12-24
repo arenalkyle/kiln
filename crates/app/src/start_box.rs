@@ -15,7 +15,6 @@ use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use kiln_core::accounts::{self, SignIn};
 use kiln_core::recent_folders::{self, FolderChange};
 use kiln_core::settings::Account;
-use kiln_core::windows::WindowId;
 
 use crate::accounts_model::{Login, colour, program};
 use crate::session_bar::{Launch, typed_folder};
@@ -55,7 +54,6 @@ pub struct Row {
 
 pub struct StartBox {
     area: Entity<TerminalArea>,
-    window: WindowId,
     launch: Launch,
     filter: Entity<InputState>,
     /// The path field, for where there is no system folder dialog.
@@ -76,25 +74,24 @@ pub struct StartBox {
 impl EventEmitter<StartBoxEvent> for StartBox {}
 
 impl StartBox {
-    pub fn new(
-        area: Entity<TerminalArea>,
-        id: WindowId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(area: Entity<TerminalArea>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter folders"));
         let path = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
         let subs = vec![
-            cx.subscribe_in(&filter, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                InputEvent::PressEnter { .. } => this.start(cx),
-                InputEvent::Change => {
-                    this.selected = 0;
-                    this.picked = None;
-                    this.check_login(cx);
-                    cx.notify();
-                }
-                _ => {}
-            }),
+            cx.subscribe_in(
+                &filter,
+                window,
+                |this, _, ev: &InputEvent, _, cx| match ev {
+                    InputEvent::PressEnter { .. } => this.start(cx),
+                    InputEvent::Change => {
+                        this.selected = 0;
+                        this.picked = None;
+                        this.check_login(cx);
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            ),
             cx.subscribe_in(&path, window, |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.use_path(window, cx);
@@ -103,7 +100,6 @@ impl StartBox {
         ];
         Self {
             area,
-            window: id,
             launch: Launch::Claude,
             filter,
             path,
@@ -140,7 +136,10 @@ impl StartBox {
     fn load(&mut self, cx: &mut Context<Self>) {
         let area = self.area.read(cx);
         let dirs = area.dirs().clone();
-        let pinned = area.settings().map(|s| s.pinned_folders).unwrap_or_default();
+        let pinned = area
+            .settings()
+            .map(|s| s.pinned_folders)
+            .unwrap_or_default();
         let mut sessions: Vec<_> = area
             .sessions()
             .iter()
@@ -226,8 +225,7 @@ impl StartBox {
             return;
         };
         self.logins.insert(account.clone(), Login::Checking);
-        let job = cx
-            .background_spawn(async move { accounts::status(&program, folder.as_deref()) });
+        let job = cx.background_spawn(async move { accounts::status(&program, folder.as_deref()) });
         cx.spawn(async move |this, cx| {
             let login = Login::from_status(job.await);
             let _ = this.update(cx, |this, cx| {
@@ -239,11 +237,7 @@ impl StartBox {
     }
 
     /// The `claude` to ask and the account's folder (none for the first).
-    fn login_of(
-        &self,
-        account: Option<&str>,
-        cx: &gpui::App,
-    ) -> Option<(String, Option<PathBuf>)> {
+    fn login_of(&self, account: Option<&str>, cx: &gpui::App) -> Option<(String, Option<PathBuf>)> {
         let area = self.area.read(cx);
         let settings = area.settings()?;
         let folder = match account {
@@ -528,28 +522,30 @@ impl StartBox {
                 this.accounts_open = !this.accounts_open;
                 cx.notify();
             }));
-        let options = all.iter().enumerate().filter(|_| self.accounts_open).map(
-            |(n, (id, name, c))| {
-                let id = id.clone();
-                let selected = id == chosen;
-                Button::new(("start-account-option", n))
-                    .ghost()
-                    .small()
-                    .h(HIT_TARGET)
-                    .w_full()
-                    .selected(selected)
-                    .accessibility_label(SharedString::from(name.clone()))
-                    .child(dot(*c))
-                    .child(name.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        window.focus(&this.filter_focus(cx), cx);
-                        this.picked = Some(id.clone());
-                        this.accounts_open = false;
-                        this.check_login(cx);
-                        cx.notify();
-                    }))
-            },
-        );
+        let options =
+            all.iter()
+                .enumerate()
+                .filter(|_| self.accounts_open)
+                .map(|(n, (id, name, c))| {
+                    let id = id.clone();
+                    let selected = id == chosen;
+                    Button::new(("start-account-option", n))
+                        .ghost()
+                        .small()
+                        .h(HIT_TARGET)
+                        .w_full()
+                        .selected(selected)
+                        .accessibility_label(SharedString::from(name.clone()))
+                        .child(dot(*c))
+                        .child(name.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.filter_focus(cx), cx);
+                            this.picked = Some(id.clone());
+                            this.accounts_open = false;
+                            this.check_login(cx);
+                            cx.notify();
+                        }))
+                });
         div()
             .flex()
             .flex_col()

@@ -13,8 +13,8 @@ use kiln_core::restore::{
     WindowKind, conversation, plan, saved_tree,
 };
 use kiln_core::session::{
-    account_of,
-    Binding, PreparedSession, SessionId, StartOptions, default_hook_path, prepare_session_opts,
+    Binding, PreparedSession, SessionId, StartOptions, account_of, default_hook_path,
+    prepare_session_opts,
 };
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;

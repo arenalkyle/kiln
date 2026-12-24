@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
-    Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
-    Subscription, Task, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Subscription,
+    Task, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -441,7 +441,7 @@ impl SessionBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let start_box = cx.new(|cx| StartBox::new(area.clone(), id, window, cx));
+        let start_box = cx.new(|cx| StartBox::new(area.clone(), window, cx));
         let popover_focus = cx.focus_handle();
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
