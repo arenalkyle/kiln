@@ -139,12 +139,12 @@ impl TerminalArea {
     /// At `if active.is_some_and(|id| self.asked_about(id))`: The question about closing that
     /// terminal keeps the keyboard.
     pub(crate) fn focus_active(&mut self, cx: &mut Context<Self>) {
-        let focused = self.windows.focused();
-        let active = self.windows.layout(focused).and_then(|l| {
-            l.pane(l.focus())
-                .and_then(kiln_core::layout::Pane::active_tab)
-                .map(|t| t.terminal)
-        });
+        self.focus_front(self.windows.focused(), cx);
+    }
+
+    /// Gives the keyboard to the tab in front of `window`, unless its close is being asked about.
+    pub(crate) fn focus_front(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        let active = self.active_terminal(window);
         if active.is_some_and(|id| self.asked_about(id)) {
             return;
         }
@@ -154,6 +154,27 @@ impl TerminalArea {
         if let Some(view) = active.and_then(|id| self.files.get(&id)) {
             view.update(cx, |v, cx| v.request_focus(cx));
         }
+    }
+
+    /// Whether the keyboard of `window`, which shows `here`, is still in a view that has moved to
+    /// another window, where no key would reach this one.
+    pub(crate) fn focus_moved_away(&self, here: WindowId, window: &Window, cx: &App) -> bool {
+        fn held<V: Focusable>(
+            views: &HashMap<TerminalId, Entity<V>>,
+            gone: impl Fn(TerminalId) -> bool,
+            window: &Window,
+            cx: &App,
+        ) -> bool {
+            views
+                .iter()
+                .any(|(id, v)| gone(*id) && v.focus_handle(cx).contains_focused(window, cx))
+        }
+        let gone = |id| self.windows.window_of(id).is_some_and(|w| w != here);
+        held(&self.views, gone, window, cx)
+            || held(&self.files, gone, window, cx)
+            || held(&self.docs, gone, window, cx)
+            || held(&self.diffs, gone, window, cx)
+            || held(&self.browser_panels, gone, window, cx)
     }
 
     /// Opens an OS window for every detached window in the model that has none, and closes the

@@ -254,14 +254,16 @@ pub fn who_line(card: &Card, number: Option<u32>) -> String {
         .join(" \u{b7} ")
 }
 
-/// Gives the view the number of the Session's terminal, when it is still open: the header then
-/// names it, and so does a title that named the Session by its ID.
+/// Names the Session in the header and in a title that named it by its ID the same way: the
+/// number of its terminal while that is open, else the end of its ID.
 pub fn with_session(mut view: CardView, card: &Card, open: Option<(u32, TerminalId)>) -> CardView {
-    if let (Some((number, _)), Some(s)) = (open, &card.session) {
-        view.who = who_line(card, Some(number));
+    if let Some(s) = &card.session {
+        let number = open.map(|(n, _)| n);
+        view.who = who_line(card, number);
+        let name = number.map_or_else(|| id_end(s.as_str()).to_owned(), |n| n.to_string());
         view.title = view.title.replace(
             &format!("Session {}", short_id(s.as_str())),
-            &format!("Session {number}"),
+            &format!("Session {name}"),
         );
     }
     view.terminal = open;
@@ -810,6 +812,9 @@ mod tests {
         let v = card_view(&c, false, at(5 * 60 + 3));
         assert_eq!(v.who, "Session 000001 \u{b7} kiln-3");
         assert_eq!(v.age, "5m ago");
+        let ended = with_session(v.clone(), &c, None);
+        assert_eq!(ended.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(ended.title, "Is Session 000001 now working on kiln-2?");
         let v = with_session(v, &c, Some((3, TerminalId(7))));
         assert_eq!(v.who, "Session 3 \u{b7} kiln-3");
         assert_eq!(v.title, "Is Session 3 now working on kiln-2?");

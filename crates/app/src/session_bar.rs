@@ -1258,7 +1258,12 @@ impl SessionBar {
 pub(crate) const SESSION_CARD: &str = "session-card";
 
 impl Render for SessionBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The keyboard left the bar by another way than Esc: there is nothing to go back to.
+        if !self.focus.values().any(|f| f.is_focused(window)) && !self.popover_has_focus(window, cx)
+        {
+            self.came_from = None;
+        }
         let starting = self.area.read(cx).starting();
         let entries = self.entries(cx);
         self.focus

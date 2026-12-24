@@ -1040,6 +1040,11 @@ impl Render for TerminalWindow {
         let snap = self.snapshot(cx);
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        } else if self.area.read(cx).focus_moved_away(self.id, window, cx) {
+            window.focus(&self.focus, cx);
+            let area = self.area.clone();
+            let id = self.id;
+            area.update(cx, |a, cx| a.focus_front(id, cx));
         }
         let tree = match snap.layout.maximised().and_then(|m| snap.layout.pane(m)) {
             Some(pane) => self.render_pane(&snap, pane, cx),

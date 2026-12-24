@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 
 use gpui::{
-    Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    Bounds, Entity, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
 use kiln_core::Settings;
@@ -400,6 +400,97 @@ fn ctrl_number_goes_to_the_session_and_a_closed_one_frees_its_number() {
     area.read_with(&h.cx, |a, _| {
         assert_ne!(a.windows().window_of(third), Some(MAIN_WINDOW));
     });
+    h.finish();
+}
+
+/// Whether the current window's keyboard is in the view of terminal `id`.
+fn view_has_focus(h: &mut Harness, area: &Entity<TerminalArea>, id: TerminalId) -> bool {
+    let area = area.clone();
+    h.update(|window, cx| {
+        area.read(cx)
+            .view(id)
+            .is_some_and(|v| v.focus_handle(cx).is_focused(window))
+    })
+}
+
+#[test]
+fn a_tab_that_leaves_its_window_does_not_take_the_keys_with_it() {
+    let mut h = Harness::new("bar-moved-focus");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    let first = shell_tab(&mut h, &area);
+    let second = shell_tab(&mut h, &area);
+    let third = shell_tab(&mut h, &area);
+    assert!(view_has_focus(&mut h, &area, third));
+
+    let to =
+        h.cx.update(|cx| area.update(cx, |a, cx| a.detach(third, cx)));
+    let to = to.expect("a second window");
+    h.settle();
+    assert!(view_has_focus(&mut h, &area, second));
+
+    h.cx.update(|cx| area.update(cx, |a, cx| a.move_to_window(second, to, cx)));
+    h.settle();
+    assert!(view_has_focus(&mut h, &area, first));
+    h.press(number_key(3));
+    assert_eq!(front(&mut h, &area), Some(third));
+    h.finish();
+}
+
+#[test]
+fn the_session_bar_shortcut_works_from_a_detached_window() {
+    let mut h = Harness::new("bar-detached-shortcut");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    shell_tab(&mut h, &area);
+    let second = shell_tab(&mut h, &area);
+    let main = h.window;
+    h.cx.update(|cx| area.update(cx, |a, cx| a.detach(second, cx)));
+    h.settle();
+    let detached =
+        h.cx.update(|cx| cx.windows().into_iter().find(|w| *w != main));
+    h.window = detached.expect("the detached window");
+    h.settle();
+    assert!(view_has_focus(&mut h, &area, second));
+
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-shift-j"
+    } else {
+        "ctrl-shift-j"
+    });
+    // The window's own bar took the keyboard: only an entry's Esc gives it back.
+    assert!(!view_has_focus(&mut h, &area, second));
+    tap(&mut h, "escape");
+    assert!(view_has_focus(&mut h, &area, second));
+    h.finish();
+}
+
+#[test]
+fn leaving_the_bar_forgets_where_escape_went_back_to() {
+    let mut h = Harness::new("bar-came-from");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    let first = shell_tab(&mut h, &area);
+    let second = shell_tab(&mut h, &area);
+    let bar = bar(&mut h);
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-shift-j"
+    } else {
+        "ctrl-shift-j"
+    });
+    assert!(entry_has_focus(&mut h, &bar, second));
+    h.press(number_key(1));
+    assert!(view_has_focus(&mut h, &area, first));
+
+    focus_entry(&mut h, &bar, second);
+    tap(&mut h, "escape");
+    assert!(entry_has_focus(&mut h, &bar, second));
     h.finish();
 }
 
