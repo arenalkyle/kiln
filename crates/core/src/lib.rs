@@ -34,6 +34,7 @@ pub mod pr_card;
 pub mod primer;
 pub mod proc;
 pub mod processes;
+pub mod proposals;
 pub mod quickopen;
 pub mod recovery;
 pub mod repos;

@@ -456,3 +456,47 @@ fn resolve_without_gh(e: &Env, session: Option<&str>, args: &[&str]) -> Output {
     }
     cmd.output().unwrap()
 }
+
+#[test]
+fn a_proposal_is_raised_once_and_only_the_user_saves_it() {
+    let e = env();
+    std::fs::write(
+        e.repo.join("SKILL.md"),
+        "---\nname: run-tests\ndescription: How to run them.\n---\n",
+    )
+    .unwrap();
+    let args = [
+        "propose",
+        "skill",
+        "--file",
+        "SKILL.md",
+        "--why",
+        "It saves finding the steps again.",
+        "--json",
+    ];
+    let card = value(&kiln(&e, &args));
+    assert_eq!(card["label"], "skill");
+    assert_eq!(value(&kiln(&e, &args))["existing"], true);
+    let id = card["id"].as_str().unwrap();
+    let user = e.root.join("user");
+    for session in [Some(S), None] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["cards", "resolve", id, "save_all", "--workspace"])
+            .arg(e.ws.root())
+            .env("KILN_CONFIG_DIR", e.root.join("config"))
+            .env("KILN_DATA_DIR", e.root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", &user)
+            .env_remove("KILN_SESSION")
+            .envs(session.map(|s| ("KILN_SESSION", s)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+    assert!(!user.exists());
+    let long = ["propose", "skill", "--file", "SKILL.md", "--why", "a. b"];
+    std::fs::write(e.repo.join("SKILL.md"), "x".repeat(9000)).unwrap();
+    let out = kiln(&e, &long);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("9000 bytes"));
+}

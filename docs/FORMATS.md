@@ -544,6 +544,17 @@ The facts line is `Duration <42s | 5m 03s | 1h 02m>`, then `N file(s) changed (+
 
 A Decision card with `meta.type` `script`, at most 3 open per Workspace, with options `save` and `dismiss`. It holds no command text: `meta` is `{"type":"script","key":"repeated-<16 hex>","kind":"repeated|long|lookup","name":"cargo-test","session":"<id>","records":[12,14],"digest":"<SHA-256 of the steps' tools and text>","steps":["<16 hex per step>"]}`. The text is read from the Session's event log (CRLF as LF) and must match `digest`, both to show it and to save it. A candidate whose steps are all covered by one earlier Script card of the Workspace (open, saved or dismissed), or whose `key` a file in `scripts/` already has, raises no card.
 
+A Script an agent proposed (`kiln propose script`) is a Script card with `meta` `{"type":"script","key":"proposed-<16 hex>","kind":"proposed","name":"run-all","tool":"Bash|PowerShell","draft":"/abs/run-all.sh","sha256":"<of the file>","steps":["<16 hex>"],"evidence":[<sighting>]}`. Its text is the draft file, which must still match `sha256`.
+
+### Proposal cards
+
+Skill and hook proposals (ADR-0022) are Decision cards with `label` `skill` or `hook`, options `save_project` (only inside a repository), `save_all` and `dismiss`, `answer` the sentence saying what saving would spare, `body_md` Kiln's own words on when it is used, and `meta` `{"type":"proposal","what":"skill|hook","key":"skill:<name>|hook:<16 hex>","name":"...","draft":"/abs/file","sha256":"<of the file>","repo":"/abs/repo|null","evidence":[<sighting>]}`, plus `event`, `matcher` and `command` for a hook. A `<sighting>` is `{"session":"<id>","why":"...","ts":"<RFC 3339>"}`. A card whose draft no longer matches is resolved `replaced` when the proposal comes again.
+
+Saving writes `meta.saved` (a `card_updated` line before `card_resolved`): `{"to":"project|all","name":"...","created":[{"path":"...","sha256":"..."}],"settings":null|{"path":"...","sha256":"<after>","backup":"...|null","backup_sha256":"...|null"}}`. Taking it back needs every listed file unchanged.
+
+- `project` is `<repository>/.claude/`, `all` the first account's config folder (`CLAUDE_CONFIG_DIR` unless Kiln made it, else `~/.claude`). A Skill goes to `skills/<name>/SKILL.md`, a hook's script to `hooks/<name>`, its entry to `settings.json`.
+- `settings.json` gains one entry under `hooks.<event>`; no other byte changes. The old file is kept beside it as `settings.json.kiln-backup-<card id>`. A file that is not strict JSON stops the save.
+
 ### Script file
 
 `<Workspace>/scripts/<name>.md` (ADR-0009), written only when a Script card is saved, never over an existing file. `<name>` uses `a-z`, `0-9`, `-`; a taken name gets `-2`, `-3`, ...

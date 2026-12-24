@@ -315,7 +315,7 @@ fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
 }
 
 /// Held while reading and writing, so agents deciding at once keep to the limits.
-fn lock(store: &CardStore) -> Result<fs::File> {
+pub(crate) fn lock(store: &CardStore) -> Result<fs::File> {
     let path = store.path().with_extension("lock");
     let open = || -> std::io::Result<fs::File> {
         if let Some(parent) = path.parent() {

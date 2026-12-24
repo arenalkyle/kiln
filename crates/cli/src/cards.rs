@@ -185,7 +185,7 @@ fn pr_lines(pr: &PrFacts) -> String {
     out
 }
 
-fn is_yes(answer: &str) -> bool {
+pub(crate) fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
@@ -364,6 +364,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if script::is_script(card) && card.is_open() && option == script::SAVE {
                 confirm_script(dirs, card)?;
             }
+            if kiln_core::proposals::is_proposal(card) && card.is_open() {
+                crate::propose::confirm(dirs, card, &option, text.as_deref())?;
+            }
             let by_agent = std::env::var_os("KILN_SESSION").is_some_and(|v| !v.is_empty());
             let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref(), by_agent)?;
             let ds = deliveries.load()?;
@@ -387,6 +390,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
                 return Ok(());
             }
             println!("resolved {}: {option}", c.id);
+            for file in kiln_core::proposals::saved_files(&c) {
+                println!("changed: {} (not committed)", file.display());
+            }
             if let Some(d) = ds.iter().find(|d| d.id == c.id) {
                 println!("delivery: {}", delivery_label(d));
             }
