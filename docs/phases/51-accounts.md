@@ -40,6 +40,14 @@ Decisions (51.1):
 - The Session record and the index (schema 6) get `account`; older indexes are upgraded in place.
 - The link-to-copy fallback is tested by passing the link maker in.
 
+Left for 51.2/52.2:
+
+- `accounts/share.rs`: re-point only paths under `<first>/plugins`.
+- `mcp()`: give the "replaced" notice only if the account's list differs from what Kiln last wrote.
+- An older build rebuilding a newer index leaves `account` null for those Sessions.
+- `sign_in` still runs `create_dir_all` on a `dir` inside the first account's folder.
+- `PreparedSession.notices` is shown nowhere; resume and 52.1 must pass `StartOptions.account`.
+
 ## 51.2 The Accounts section (builder)
 - Files: `settings_view/sections/accounts.rs`, new `crates/app/src/accounts_model.rs`, `e2e/accounts.rs` (new), `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`.
 - One row per account: colour, name, email, plan, signed in or not. The present login is the first row, without setup.
