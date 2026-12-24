@@ -1,10 +1,15 @@
-//! The retro: a look back at finished work (ADR-0024). This part gathers the facts of a Session
-//! without a model: [`facts`] from bytes, [`read`] from the files of a transcript.
+//! The retro: a look back at finished work (ADR-0024). The facts of a Session are gathered
+//! without a model ([`facts`] from bytes, [`read`] from the files of a transcript), scored by one
+//! small model call ([`score`]) and kept in the Workspace ([`store`]).
 //!
 //! [`read`] blocks on the disk; call it off the UI thread.
 
 mod facts;
 mod normal;
+pub mod score;
+#[cfg(test)]
+mod score_tests;
+pub mod store;
 #[cfg(test)]
 mod tests;
 

@@ -776,3 +776,8 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 - [ ] Raise the agent-ready card for the open Ticket and answer yes: the switch turns on.
 
 No way to start a Ghost from the app or `kiln` yet; its trial comes with 58.1.
+
+## 61.2 Retro scores
+
+- [ ] Set `on = true` under `[retro]` in settings.toml, then run `kiln retro run <session>` on ten real ended Sessions, small and large. Pass: each score feels comparable to the others, the sentence says what the usage went on, and the findings are worth doing.
+- [ ] Open the records in `.kiln/retro/`. Pass: no prompt, output, secret or path outside the repository is in them.

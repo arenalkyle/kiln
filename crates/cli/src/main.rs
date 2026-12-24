@@ -6,6 +6,7 @@ mod catchup;
 mod decide;
 mod git;
 mod propose;
+mod retro;
 mod review;
 mod scripts;
 mod search;
@@ -102,6 +103,11 @@ enum Command {
     Catchup(catchup::CatchupArgs),
     /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
     Review(review::ReviewArgs),
+    /// What finished Sessions cost and what would make the next ones cheaper.
+    Retro {
+        #[command(subcommand)]
+        command: retro::RetroCmd,
+    },
     /// Command paths worth saving as Scripts.
     Scripts {
         #[command(subcommand)]
@@ -262,6 +268,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Review(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             review::run(&mut session, &dirs, args)?;
+        }
+        Command::Retro { command } => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            retro::run(&mut session, &dirs, command)?;
         }
         Command::Scripts { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;

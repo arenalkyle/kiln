@@ -110,6 +110,34 @@ todo.md         Your todo list (Todo list, below); made on the first add
 - Written by the Kiln that runs the Session, atomically: at most every 5 minutes while it runs, when it ends and at quit. Ended Sessions without one get it at a later start, if their transcripts still exist.
 - No count ever goes down. Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is "not recorded".
 
+## Retro record
+
+`.kiln/retro/<session id>.json` (ADR-0024) is what the retro found in one Session:
+
+```json
+{
+  "v": 1,
+  "session": "01a297f1437c943970f2",
+  "ticket": "kiln-12",
+  "ghost": false,
+  "read": "2026-12-24T10:00:00Z",
+  "used": 1250000,
+  "difficulty": 2.3,
+  "summary": "Most of the usage went on running the tests again.",
+  "findings": [{ "kind": "script", "pattern": "cargo test -p <str>", "action": "Save it as a Script." }],
+  "facts": { "commands": [], "usage": [] },
+  "Retro": { "calls": 1, "tokens": { "input": 2, "cache_write": 900, "cache_read": 0, "output": 130 }, "cost_micros": 170 }
+}
+```
+
+- `facts` holds counts and normal forms only, never prompts or output: tokens by model, agent and stage (`usage`), `output`, `context`, `expired_caches`, `commands`, `repeats`, `repairs`, `reads`, `rewrites`, `sequences`, `subagents`, `asked`, `refused`, `corrections`, `skipped_lines`. Each list keeps at most 100 entries. Files are relative to the Session's folder, else `<outside>`.
+- `used` is every token the Session had used when read, by its usage record. It is read again once that has doubled.
+- `difficulty` (0.0 to 5.0) and `summary` are `null`, and `findings` empty, when the answer did not fit the form. Such a Session counts as read.
+- `kind` is `script`, `skill`, `hook`, `rule`, `model`, `tool` or `workflow`. `pattern` is a string of the facts, or `context`, `thinking`, `expired_caches` or `corrections`. In `summary` and `action`, words that look like secrets and absolute paths are replaced.
+- `Retro` is what reading this Session cost, over all reads.
+- Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is not read.
+- A Ticket's figures are added up from its Sessions' records and those of its sub-Tickets; nothing is stored for a Ticket.
+
 ## .kiln/config.toml
 
 | Key | Type | Default | Notes |
