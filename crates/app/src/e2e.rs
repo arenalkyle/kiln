@@ -167,10 +167,20 @@ impl Harness {
     /// At `cx.update(|cx| cx.set_reduce_motion(true));`: Screenshots show end states, never an
     /// animation in flight.
     fn sized(name: &str, width: f32) -> Self {
+        Self::sized_with(name, width, None)
+    }
+
+    /// `sized`, with `edit` applied to the temp Settings before the app starts.
+    fn sized_with(name: &str, width: f32, edit: Option<fn(&mut Settings)>) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
         let dirs = Dirs::new(root.join("config"), root.join("data"));
+        if let Some(edit) = edit {
+            let mut settings = Settings::load_from(&dirs).expect("settings");
+            edit(&mut settings);
+            settings.save_to(&dirs).expect("settings");
+        }
 
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
