@@ -22,6 +22,7 @@ use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 
+pub(crate) use facts::list_cost_micros;
 pub use facts::{
     CommandFacts, Context, Counted, Expired, Facts, FileCount, OutputSplit, PRICES_DATE, Reader,
     Repair, Rewrite, Role, Sequence, SubAgent, TokenCounts, UsageRow,

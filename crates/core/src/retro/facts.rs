@@ -205,23 +205,35 @@ struct Request {
     tool_chars: u64,
 }
 
+/// Billionths of a dollar at the base prices; `None` for a model without a price.
+fn base_nanos(model: &str, t: &TokenCounts, write_1h: u64) -> Option<u64> {
+    let [input, write, long_write, read, output] = PRICES.iter().find(|p| p.0 == model)?.1;
+    let long = write_1h.min(t.cache_write);
+    let nanos = [
+        (t.input, input),
+        (t.cache_write - long, write),
+        (long, long_write),
+        (t.cache_read, read),
+        (t.output, output),
+    ]
+    .into_iter()
+    .fold(0u64, |sum, (n, price)| {
+        sum.saturating_add(n.saturating_mul(price))
+    });
+    Some(nanos)
+}
+
+/// Millionths of a dollar for tokens added up over many requests: cache writes at the 5-minute
+/// price, and no prompt counted as long.
+pub(crate) fn list_cost_micros(model: &str, tokens: &TokenCounts) -> Option<u64> {
+    base_nanos(model, tokens, 0).map(|n| n.saturating_add(500) / 1000)
+}
+
 impl Request {
     fn cost_nanos(&self) -> Option<u64> {
         let model = self.model.as_deref()?;
-        let [input, write, write_1h, read, output] = PRICES.iter().find(|p| p.0 == model)?.1;
         let t = &self.tokens;
-        let long = self.write_1h.min(t.cache_write);
-        let nanos = [
-            (t.input, input),
-            (t.cache_write - long, write),
-            (long, write_1h),
-            (t.cache_read, read),
-            (t.output, output),
-        ]
-        .into_iter()
-        .fold(0u64, |sum, (n, price)| {
-            sum.saturating_add(n.saturating_mul(price))
-        });
+        let nanos = base_nanos(model, t, self.write_1h)?;
         let times = if model == "claude-haiku-5-5" && t.input_all() > HAIKU_LONG {
             5
         } else {

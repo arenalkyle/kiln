@@ -953,6 +953,27 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
 - `limits` (optional): the newest reading of `five_hour`, `seven_day` and `spend_limit`: `[unix milliseconds of the snapshot, percent used (rounded), reset in unix seconds or null]`. A reading is shown until its reset (without one: 5 hours, 7 days, 31 days).
 - `costs` (optional): per Claude Code `session_id`, `total` is its last `cost.total_cost_usd` in millionths of a dollar, `at` that snapshot's time, and `samples` the increases of the last 7 days (`[unix seconds, millionths, model]`; `model` is that snapshot's `model.id`, as above, or `null`; approximate, as Claude Code reports cost per session, sub-agents included). A total that went down counts from 0. Older files without these keys read as empty.
 
+## Savings marks
+
+`savings.toml` in local app data holds the changes that should save tokens (56.2), with `savings.lock` beside it:
+
+```toml
+v = 1
+
+[seen]
+trim_output = "on"
+"models.build" = "sonnet"
+kit = "0.1.0"
+
+[[savings]]
+at = "2026-12-24T10:00:00Z"
+name = "models.build: haiku -> sonnet"
+```
+
+- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none.
+- A saved proposal adds a mark, and so does `kiln usage mark`.
+- Unknown top-level keys are kept. A file that does not parse, or has another `v`, is left alone and no mark is added.
+
 ## Recovery copies
 
 `recovery/` in local app data. Written only when the system ends Kiln (Dock Quit, logout, shutdown) while a File tab or a Working Doc edit has unsaved changes. Kiln never writes the edited file for this, and never reads or deletes these files.

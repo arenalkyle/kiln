@@ -714,6 +714,8 @@ pub(crate) fn carry_out(
     let mut meta = card.meta.clone();
     meta["saved"] = save(card, to, name, &user_dir)?;
     store.append_updated(&card.id, &card.title, &meta)?;
+    let name = meta["saved"]["name"].as_str().unwrap_or(&card.title);
+    let _ = crate::savings::mark(dirs, &format!("Proposal saved: {name}"));
     Ok(meta)
 }
 
