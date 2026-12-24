@@ -22,6 +22,7 @@ mod doc_view;
 #[cfg(test)]
 mod e2e;
 mod file_view;
+mod find_bar;
 mod first_run;
 mod frame;
 mod idle_alert;

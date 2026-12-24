@@ -326,7 +326,7 @@ pub const KEYMAP: &[KeyRow] = &[
     },
     KeyRow {
         action: "Filter tickets",
-        other: "ctrl-shift-f",
+        other: "ctrl-shift-l",
         mac: "cmd-shift-f",
     },
     KeyRow {
@@ -344,6 +344,11 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-m",
         mac: "cmd-shift-m",
     },
+    KeyRow {
+        action: "Find in terminal",
+        other: "ctrl-shift-f",
+        mac: "cmd-f",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -353,6 +358,11 @@ pub fn bind_keys(cx: &mut App) {
     let k = |row: usize| {
         let r = &KEYMAP[row];
         if MAC { r.mac } else { r.other }
+    };
+    // Rows added later are looked up by action, so their place can't matter.
+    let by = |action: &str| {
+        let row = KEYMAP.iter().position(|r| r.action == action);
+        k(row.expect("action is in KEYMAP"))
     };
     let area = Some("TerminalArea");
     let app = Some("KilnApp");
@@ -375,7 +385,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
-        KeyBinding::new(k(KEYMAP.len() - 1), MaximisePane, area),
+        KeyBinding::new(
+            by("Maximise the pane, or bring the split back"),
+            MaximisePane,
+            area,
+        ),
+        KeyBinding::new(
+            by("Find in terminal"),
+            crate::find_bar::Find,
+            Some("FindScope"),
+        ),
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(
             "shift-tab",

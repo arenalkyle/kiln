@@ -23,6 +23,7 @@ use kiln_core::settings::{
     DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN,
 };
 use kiln_core::terminal::colors::Palette;
+use kiln_core::terminal::find::Mark;
 use kiln_core::terminal::keys::{ClipKey, KeyContext, KeyMods, clipboard_key, encode_terminal_key};
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
@@ -34,6 +35,7 @@ use kiln_core::terminal::snapshot::Snapshot;
 use kiln_core::terminal::type_path::type_paths;
 use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle};
 
+use crate::find_bar::{Find, FindBar};
 use crate::motion;
 use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
@@ -123,6 +125,7 @@ pub struct TerminalView {
     pasted_dir: PathBuf,
     focus: FocusHandle,
     router: WheelRouter,
+    pub(crate) find: Option<FindBar>,
     drag: Option<Drag>,
     /// Where the right-click menu is open.
     menu: Option<Point<Pixels>>,
@@ -213,6 +216,7 @@ impl TerminalView {
             pasted_dir,
             focus: cx.focus_handle(),
             router: WheelRouter::default(),
+            find: None,
             drag: None,
             menu: None,
             over_bar: false,
@@ -250,7 +254,13 @@ impl TerminalView {
             cx.emit(TerminalChanged);
         }
         self.check_hover();
+        self.find_output(cx);
         cx.notify();
+    }
+
+    /// Find moved the view: a part of a line scrolled before no longer applies.
+    pub(crate) fn scrolled_by_find(&mut self) {
+        self.router.pixel.reset();
     }
 
     pub fn request_focus(&mut self, cx: &mut Context<Self>) {
@@ -973,6 +983,8 @@ struct Prepared {
     fg: Rgb,
     /// Top and height of the scrollbar thumb.
     thumb: Option<(f32, f32)>,
+    /// What Find tints.
+    marks: Vec<Mark>,
 }
 
 impl Render for TerminalView {
@@ -1002,8 +1014,10 @@ impl Render for TerminalView {
             (false, false) => 0.28,
         };
         let view = cx.entity().downgrade();
+        let find_bar = self.render_find(window, cx);
+        let find = self.find.as_ref().map(|f| (f.needle.clone(), f.mark));
 
-        div()
+        let terminal = div()
             .id(SharedString::from(format!(
                 "terminal-{}",
                 self.handle.id().0
@@ -1084,7 +1098,11 @@ impl Render for TerminalView {
                                     .map(|t| (t.top, t.height))
                             })
                         });
+                        let marks = find.as_ref().map_or_else(Vec::new, |(needle, mark)| {
+                            handle.with_model(|m| needle.borrow_mut().visible(m, *mark))
+                        });
                         Prepared {
+                            marks,
                             snap,
                             cell_w,
                             cell_h,
@@ -1110,7 +1128,15 @@ impl Render for TerminalView {
                 .size_full(),
             )
             .children(self.handle.with_model(|m| m.held()).then(|| held_chip(cx)))
-            .children(self.menu.map(|pos| self.render_menu(pos, cx)))
+            .children(self.menu.map(|pos| self.render_menu(pos, cx)));
+        // The bar lies beside the terminal, not in it: its keys must not reach the program.
+        div()
+            .relative()
+            .size_full()
+            .key_context("FindScope")
+            .on_action(cx.listener(|v, a: &Find, w, cx| v.open_find(a, w, cx)))
+            .child(terminal)
+            .children(find_bar)
     }
 }
 
@@ -1210,7 +1236,9 @@ fn paint_snapshot(
         cell_h,
         fg,
         thumb: _,
+        marks,
     } = prep;
+    let found = cx.theme().primary;
     let (cw, ch) = (px(cell_w), px(cell_h));
     let fsize = px(font_size(cx));
     let mask = gpui::ContentMask { bounds };
@@ -1235,6 +1263,14 @@ fn paint_snapshot(
                 };
                 window.paint_quad(fill(b, tint));
             }
+        }
+        for mark in &marks {
+            let b = Bounds::new(
+                point(x_of(mark.col), y_of(mark.row)),
+                size(cw * mark.cells as f32, ch),
+            );
+            let a = if mark.current { 0.7 } else { 0.28 };
+            window.paint_quad(fill(b, Hsla { a, ..found }));
         }
         if let Some(cur) = snap.cursor {
             let b = Bounds::new(point(x_of(cur.col), y_of(cur.row)), size(cw, ch));
