@@ -4,6 +4,7 @@
 //! every toggle off.
 
 use std::fs;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -15,6 +16,8 @@ use crate::workspace::Workspace;
 
 /// Current file format version.
 pub const PREFS_VERSION: u64 = 1;
+
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The parsed file. Unknown keys survive a write.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,21 +61,21 @@ impl TicketPrefs {
             .unwrap_or(false)
     }
 
-    /// The `created` time of the Ticket the user let a Ghost work on (ADR-0020); see
+    /// What the user allowed a Ghost to work on (ADR-0020), as stored; see
     /// [`crate::ticket::is_agent_ready`].
-    pub(crate) fn agent_ready(&self, ws: &Workspace, id: &str) -> Option<&str> {
+    pub(crate) fn agent_ready(&self, ws: &Workspace, id: &str) -> Option<&Value> {
         self.doc
             .get("workspaces")?
             .get(workspace_hash(ws))?
             .get(key(id))?
-            .get("agent_ready")?
-            .as_str()
+            .get("agent_ready")
+            .filter(|v| !v.is_null())
     }
 
     /// Records or clears the user's yes in memory.
-    pub(crate) fn set_agent_ready(&mut self, ws: &Workspace, id: &str, created: Option<&str>) {
+    pub(crate) fn set_agent_ready(&mut self, ws: &Workspace, id: &str, grant: Option<Value>) {
         if let Some(pref) = self.entry(ws, id) {
-            pref["agent_ready"] = json!(created);
+            pref["agent_ready"] = grant.unwrap_or(Value::Null);
         }
     }
 
@@ -117,8 +120,10 @@ impl TicketPrefs {
     }
 }
 
-/// Turns result cards on or off for one Ticket (read, change, write).
+/// Turns result cards on or off for one Ticket (read, change, write). Takes the Workspace lock,
+/// as every writer of the file does, so that no approval is lost. Call it off the UI thread.
 pub fn set_result_cards(dirs: &Dirs, ws: &Workspace, id: &str, on: bool) -> Result<()> {
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
     let mut prefs = TicketPrefs::load(dirs);
     prefs.set_result_cards(ws, id, on);
     prefs.save(dirs)
@@ -134,6 +139,21 @@ mod tests {
         let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
         let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
         (tmp, ws, dirs)
+    }
+
+    #[test]
+    fn a_toggle_waits_for_the_workspace_lock() {
+        let (_t, ws, dirs) = env();
+        let lock = ws.lock(LOCK_TIMEOUT).unwrap();
+        std::thread::scope(|s| {
+            let write = s.spawn(|| set_result_cards(&dirs, &ws, "kiln-1", true));
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!write.is_finished());
+            assert!(!dirs.ticket_prefs_file().exists());
+            drop(lock);
+            write.join().unwrap().unwrap();
+        });
+        assert!(TicketPrefs::load(&dirs).result_cards(&ws, "kiln-1"));
     }
 
     #[test]

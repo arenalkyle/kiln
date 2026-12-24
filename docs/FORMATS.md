@@ -522,7 +522,7 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
 
-- Ghost approval cards (`meta.type` `agent_ready`, with `created`, the Ticket's `created` timestamp) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. Options: `yes` adds the label and records the user's approval; `no` does neither. A process with `KILN_SESSION` set cannot answer `yes`.
+- Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
 
 ### Session result cards
 
@@ -668,7 +668,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 
 ## Ghost worktrees
 
-Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed.
+Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder.
 
 ```json
 {
@@ -699,7 +699,7 @@ Unknown keys are kept. An unreadable file or another `v` is an error and the fil
 
 - `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty (every toggle off) and is replaced by the next write.
 - `workspaces` is keyed by the 16-hex-digit hash of the canonical Workspace path (the name of its index file, `index/<hash>.sqlite`), then by the lower-cased Ticket or External ticket ID.
-- `agent_ready` (absent by default): the Ticket's `created` timestamp at the time the user allowed a Ghost to work on it. The Ticket is agent-ready only while it has the label `agent-ready` and this value equals its `created`, so a later Ticket with the same ID starts unapproved. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it.
+- `agent_ready` (absent or `null` by default): what the user allowed a Ghost to work on, as `{"created": "...", "repo": "web" | null, "path": "/work/web" | null}`: the Ticket's `created` timestamp, the `repo` that counted (its own or the nearest parent's) and the folder Settings gave that name (`null` when none or unknown). The Ticket is agent-ready only while it has the label `agent-ready` and all three still hold, so a later Ticket with the same ID, another repository and another folder all start unapproved; the body and other fields may change. Any other shape, such as the timestamp alone, counts as unapproved. Every write of the file holds the Workspace lock. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it.
 - `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
 
 ## Catch-up file

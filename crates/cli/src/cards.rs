@@ -328,7 +328,8 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if script::is_script(card) && card.is_open() && option == script::SAVE {
                 confirm_script(dirs, card)?;
             }
-            let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref())?;
+            let by_agent = std::env::var_os("KILN_SESSION").is_some_and(|v| !v.is_empty());
+            let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref(), by_agent)?;
             let ds = deliveries.load()?;
             if json {
                 return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);

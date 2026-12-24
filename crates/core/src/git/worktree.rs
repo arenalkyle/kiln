@@ -260,17 +260,24 @@ impl Worktrees {
                 base_id.as_ref(),
             ]);
         }
-        git(&main, args, &[], LONG)?;
         let made = Worktree {
-            repo: main,
-            path,
+            repo: main.clone(),
+            path: path.clone(),
             branch: branch.to_owned(),
-            base: base_id,
+            base: base_id.clone(),
             ticket: ticket.to_owned(),
             extra: serde_json::Map::new(),
         };
+        // Listed first: git can fail and still leave the folder (a post-checkout hook).
         list.worktrees.push(made.clone());
         self.save(&list)?;
+        if let Err(e) = git(&main, args, &[], LONG) {
+            if !path.exists() {
+                list.worktrees.pop();
+                self.save(&list)?;
+            }
+            return Err(e);
+        }
         Ok(made)
     }
 

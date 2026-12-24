@@ -404,7 +404,8 @@ const RECENT_SESSIONS: usize = 20;
 
 /// What the repository picker offers, as (shown, value written to `repo`): the repositories of
 /// Settings, then pinned folders, then the folders of recent Sessions. A folder that Settings
-/// names is offered by that name only. Kiln's own worktrees under `data` are left out.
+/// names is offered by that name only, and by its path when two repositories share the name.
+/// Kiln's own worktrees under `data` are left out.
 pub fn repo_choices(
     repos: &[Repo],
     pinned: &[PathBuf],
@@ -413,8 +414,15 @@ pub fn repo_choices(
 ) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = repos
         .iter()
-        .map(repo_name)
-        .map(|name| (name.clone(), name))
+        .map(|r| {
+            let name = repo_name(r);
+            let value = if repos.iter().filter(|o| repo_name(o) == name).count() > 1 {
+                r.path.display().to_string()
+            } else {
+                name
+            };
+            (value.clone(), value)
+        })
         .collect();
     let mut recent: Vec<&SessionRecord> = sessions.iter().collect();
     recent.sort_by_key(|s| std::cmp::Reverse(s.started_at));
@@ -570,6 +578,18 @@ mod tests {
         let got = repo_choices(&repos, &pinned, &sessions, data);
         let values: Vec<&str> = got.iter().map(|(_, v)| v.as_str()).collect();
         assert_eq!(values, ["web", "tool", "src/notes", "src/new", "src/old"]);
+    }
+
+    #[test]
+    fn repositories_that_share_a_name_are_offered_by_path() {
+        let repo = |path: &str| Repo {
+            path: path.into(),
+            ..Repo::default()
+        };
+        let repos = [repo("one/web"), repo("two/web"), repo("src/tool")];
+        let got = repo_choices(&repos, &[], &[], Path::new("data"));
+        let values: Vec<&str> = got.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["one/web", "two/web", "tool"]);
     }
 
     #[test]

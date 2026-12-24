@@ -57,6 +57,12 @@ fn agent_ready_and_repo_set_in_the_app_count_and_a_label_from_a_file_does_not() 
             s.repo().is_some_and(|(r, _)| r == "web") && !s.saving()
         })
     });
+    // The yes was for no repository: naming one takes it back.
+    assert!(!sidebar.read_with(&h.cx, |s, _| s.agent_ready()));
+    h.cx.update(|cx| sidebar.update(cx, |s, cx| s.set_agent_ready(true, cx)));
+    h.wait_for("the switch for this repository", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.agent_ready() && !s.saving())
+    });
     let text = std::fs::read_to_string(&path).expect("file");
     assert!(text.contains("repo: web"), "{text}");
 }

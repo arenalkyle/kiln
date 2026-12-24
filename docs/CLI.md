@@ -53,7 +53,7 @@
 
 `show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
 
-`agent-ready` is the user's to set. Outside a Session, `create --label agent-ready` and `update --add-label agent-ready` allow a Ghost to work on the Ticket. In a Session (`KILN_SESSION` set) the label is not added; a card asks "Let a Ghost work on <ID>?" instead and stderr says so. The rest of the command still happens. Removing the label takes the approval back. A label written into the file allows nothing (`show` prints `ghost: not allowed by you`).
+`agent-ready` is the user's to set. Outside a Session, `create --label agent-ready` and `update --add-label agent-ready` allow a Ghost to work on the Ticket. In a Session (`KILN_SESSION` set) the label is not added; a card asks "Let a Ghost work on <ID>?" instead and stderr says so. The rest of the command still happens. The approval covers the repository and folder the Ticket meant when it was given: a change of its `repo`, of a parent's, or of the folder in Settings ends it, a change of the body does not. The card names both, and its `yes` is refused once they differ. Removing the label takes the approval back. A label written into the file allows nothing (`show` prints `ghost: not allowed by you`).
 
 ## Decide
 

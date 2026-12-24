@@ -11,7 +11,8 @@
 - Tests: inheriting `repo` over several parents; an unknown name; round trip of the file; label from a Session, the app and the file; worktrees with spaces, a branch that exists, a deleted folder, a repository with no commits.
 
 Decisions (57.1):
-- The approval is kept in `ticket_prefs.json` with the Ticket's `created` timestamp, and forgotten when the label is seen gone.
+- The approval is kept in `ticket_prefs.json` with the Ticket's `created` timestamp, repository and folder, and forgotten when the label is seen gone.
+- A change of repository or folder ends the approval; a change of the body does not.
 - A card's `yes` is refused where `KILN_SESSION` is set; its options are `yes` and `no`. The label is compared ignoring case.
 - No `kiln` flag sets `repo`; a parent's `repo` is read from the parent files, so the index schema does not change.
 - Unpushed means on no remote and not part of the base. Ignored files do not block removing a worktree. The branch is never deleted.

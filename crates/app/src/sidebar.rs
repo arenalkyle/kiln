@@ -30,8 +30,8 @@ use kiln_core::session::{Binding, SessionRecord, SessionState, workspace_key_of}
 use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{
     AGENT_READY_LABEL, Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with,
-    edit_ticket, forget_unlabelled, is_agent_ready, is_agent_ready_label, nearest_repo, now_utc,
-    resolve_repo, revoke_agent_ready,
+    edit_ticket, forget_unlabelled, ghost_state, is_agent_ready_label, now_utc, resolve_repo,
+    revoke_agent_ready,
 };
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -104,8 +104,8 @@ struct Detail {
     body: Doc,
     /// The "Result cards" toggle (a viewing preference kept in local app data).
     result_cards: bool,
-    /// The user let a Ghost work on the Ticket (the label alone does not).
-    agent_ready: bool,
+    /// The user let a Ghost work on the Ticket (the label alone does not); `None` until read.
+    agent_ready: Option<bool>,
     /// The `repo` that counts, and the Ticket that names it.
     repo: Option<(String, TicketId)>,
     /// `[[repos]]` and the pinned folders of Settings, once read.
@@ -149,6 +149,8 @@ pub struct TicketsSidebar {
     notice: Option<String>,
     pulses: Pulses,
     writes: Writes,
+    /// Reads of the open Ticket's repository and approval started so far.
+    ghost_reads: u64,
     loading: bool,
     reload: bool,
     loaded_once: bool,
@@ -240,6 +242,7 @@ impl TicketsSidebar {
             notice: None,
             pulses: Pulses::default(),
             writes: Writes::default(),
+            ghost_reads: 0,
             loading: false,
             reload: false,
             loaded_once: false,
@@ -620,7 +623,7 @@ impl TicketsSidebar {
                     body: Doc::parse(&body_text(ticket.body())),
                     result_cards: kiln_core::ticket_prefs::TicketPrefs::load(&self.dirs)
                         .result_cards(&self.ws, &tid_text),
-                    agent_ready: false,
+                    agent_ready: None,
                     repo: None,
                     places: None,
                     picking_repo: false,
@@ -643,7 +646,7 @@ impl TicketsSidebar {
                 let t = self.title.clone();
                 self.set_input(&t, &title);
                 self.focus_request = Some(FocusTarget::List);
-                self.refresh_ghost();
+                self.refresh_ghost(cx);
                 self.read_places(cx);
             }
             Err(e) => self.notice = Some(format!("Could not open {id}: {e}")),
@@ -664,7 +667,7 @@ impl TicketsSidebar {
     /// Re-reads the open Ticket after the index changed. Unsaved title text is kept; when the
     /// file's title also changed, the detail shows a "changed on disk" note.
     fn reload_detail(&mut self, cx: &mut Context<Self>) {
-        self.refresh_ghost();
+        self.refresh_ghost(cx);
         let typed = self.title.read(cx).value().to_string();
         let Some(d) = &mut self.detail else { return };
         let fresh = match Ticket::read(&d.path) {
@@ -685,7 +688,7 @@ impl TicketsSidebar {
         let new_title = fresh.title.clone();
         d.ticket = fresh;
         d.error = None;
-        self.refresh_ghost();
+        self.refresh_ghost(cx);
         let Some(d) = &mut self.detail else { return };
         if title_changed {
             d.disk_note = !untouched;
@@ -743,7 +746,7 @@ impl TicketsSidebar {
                             d.loaded_title = t.title.clone();
                             d.ticket = t;
                             d.error = None;
-                            this.refresh_ghost();
+                            this.refresh_ghost(cx);
                             this.pulses.fire(done);
                             after(this, cx);
                         }
@@ -881,7 +884,9 @@ impl TicketsSidebar {
     /// Whether the open Ticket may be worked on by a Ghost.
     #[cfg(test)]
     pub fn agent_ready(&self) -> bool {
-        self.detail.as_ref().is_some_and(|d| d.agent_ready)
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.agent_ready == Some(true))
     }
 
     /// Sets the open Ticket's own `repo`; `None` leaves it to the parents.
@@ -907,21 +912,28 @@ impl TicketsSidebar {
         self.detail.as_ref().and_then(|d| d.repo.clone())
     }
 
-    /// Reads again what the open Ticket's switch and repository picker show.
-    fn refresh_ghost(&mut self) {
-        let Some(d) = &mut self.detail else { return };
-        d.agent_ready = is_agent_ready(&self.dirs, &self.ws, &d.ticket);
-        let tickets = &self.snapshot.tickets;
-        d.repo = match &d.ticket.repo {
-            Some(own) => Some((own.clone(), d.id.clone())),
-            None => d.ticket.parent.as_ref().and_then(|parent| {
-                nearest_repo(parent, |id| {
-                    Ok(tickets.iter().find(|t| t.id == *id).cloned())
-                })
-                .ok()
-                .flatten()
-            }),
-        };
+    /// Reads again what the open Ticket's switch and repository picker show, off the UI thread.
+    /// Only the latest read is shown.
+    fn refresh_ghost(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let (dirs, ws, ticket) = (self.dirs.clone(), self.ws.clone(), d.ticket.clone());
+        self.ghost_reads += 1;
+        let read = self.ghost_reads;
+        let job = cx.background_spawn(async move { ghost_state(&dirs, &ws, &ticket) });
+        cx.spawn(async move |this, cx| {
+            let state = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if read != this.ghost_reads {
+                    return;
+                }
+                if let Some(d) = &mut this.detail {
+                    d.agent_ready = Some(state.allowed);
+                    d.repo = state.repo;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Reads the repositories and pinned folders of Settings, off the UI thread.
@@ -1762,17 +1774,20 @@ impl TicketsSidebar {
                     div().min_h(HIT_TARGET).flex().items_center().child(
                         Switch::new("agent-ready")
                             .label("agent-ready: a Ghost may work on this")
-                            .checked(d.agent_ready)
+                            .checked(d.agent_ready == Some(true))
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 this.set_agent_ready(*on, cx);
                             })),
                     ),
                 )
-                .children((labelled && !d.agent_ready).then(|| {
+                .children((labelled && d.agent_ready == Some(false)).then(|| {
                     div()
                         .text_size(text::SMALL)
                         .text_color(theme.muted_foreground)
-                        .child("The label is in the file. Switch it on to allow it.")
+                        .child(
+                            "Labelled, but not allowed for this repository and folder. Switch \
+                             it on to allow it.",
+                        )
                 })),
         );
         col = col.child(self.render_repo(d, window, cx));

@@ -218,6 +218,38 @@ fn a_deleted_folder_is_forgotten_and_can_be_made_again() {
 }
 
 #[test]
+fn a_worktree_left_by_a_failing_hook_is_on_the_list() {
+    let e = env();
+    let hook = e.repo.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let add = || {
+        e.trees
+            .add(&e.repo, "my project", "kiln-4", "ghost/kiln-4", "HEAD")
+    };
+    add().unwrap_err();
+    let listed = e.trees.list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed[0].path.join("a.txt").is_file());
+    assert_eq!(add().unwrap(), listed[0]);
+    e.trees.remove(&listed[0].path).unwrap();
+}
+
+#[test]
+fn a_git_that_makes_no_folder_leaves_no_list_entry() {
+    let e = env();
+    e.trees
+        .add(&e.repo, "my project", "kiln-4", "main", "HEAD")
+        .unwrap_err();
+    assert!(e.trees.list().unwrap().is_empty());
+}
+
+#[test]
 fn a_repository_without_commits_gets_no_worktree() {
     let e = env();
     let empty = e.tmp.path().join("empty");

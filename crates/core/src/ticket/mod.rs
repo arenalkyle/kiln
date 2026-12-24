@@ -26,9 +26,9 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub(crate) use agent_ready::answer_agent_ready;
 pub use agent_ready::{
-    AGENT_READY_LABEL, AGENT_READY_META, AGENT_READY_NO, AGENT_READY_YES, allow_agent_ready,
-    forget_unlabelled, is_agent_ready, is_agent_ready_label, is_agent_ready_request,
-    request_agent_ready, revoke_agent_ready,
+    AGENT_READY_LABEL, AGENT_READY_META, AGENT_READY_NO, AGENT_READY_YES, GhostState,
+    allow_agent_ready, forget_unlabelled, ghost_state, is_agent_ready, is_agent_ready_label,
+    is_agent_ready_request, request_agent_ready, revoke_agent_ready,
 };
 pub use comments::Comment;
 pub use deps::{is_ready, ready};
