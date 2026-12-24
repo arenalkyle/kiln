@@ -131,6 +131,10 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
+    (
+        "icons/chevron-up.svg",
+        icon!(r#"<path d="m18 15-6-6-6 6"/>"#),
+    ),
     // The check button's cross and clock.
     (
         "icons/close.svg",
@@ -214,6 +218,7 @@ mod tests {
             IconName::Minus,
             IconName::ChevronRight,
             IconName::ChevronDown,
+            IconName::ChevronUp,
             IconName::ExternalLink,
             IconName::WindowClose,
             IconName::WindowMaximize,

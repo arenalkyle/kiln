@@ -314,7 +314,7 @@ pub const KEYMAP: &[KeyRow] = &[
     },
     KeyRow {
         action: "Filter tickets",
-        other: "ctrl-shift-f",
+        other: "ctrl-shift-l",
         mac: "cmd-shift-f",
     },
     KeyRow {
@@ -326,6 +326,11 @@ pub const KEYMAP: &[KeyRow] = &[
         action: "Search past Sessions",
         other: "ctrl-shift-s",
         mac: "cmd-shift-s",
+    },
+    KeyRow {
+        action: "Find in terminal",
+        other: "ctrl-shift-f",
+        mac: "cmd-f",
     },
 ];
 
@@ -358,6 +363,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new(k(19), crate::find_bar::Find, Some("FindScope")),
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(
             "shift-tab",

@@ -38,6 +38,7 @@ mod clipboard;
 mod closing;
 mod drop;
 mod files;
+mod find;
 mod live_card;
 mod no_comments;
 mod notify;
