@@ -739,6 +739,7 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_sidebar": { "collapsed": true, "width": 360.0 },
+  "panel_order": ["todo", "ghosts", "tickets", "diff"],
   "tabs": [
     { "title": "kiln-7 doc", "doc": "/ws/tickets/kiln-7/doc.md" },
     { "title": "b.txt (a1b2c3)", "diff": { "session": "01a297f1437c943970f2", "file": "src/b.txt" } },
@@ -752,7 +753,8 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 - `split_diff`: whether diff tabs show two columns. Default `false`.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
 - `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
-- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp.
+- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
+- `panel_order`: `tickets`, `diff`, `todo` and `ghosts`, the one opened longest ago first; in a window too narrow for all, that decides which gives way. Absent or unknown names: those count as the oldest, in the order above.
 - `tabs`: the document, diff and File tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
 ## Restore file

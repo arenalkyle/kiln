@@ -20,11 +20,12 @@ use gpui_component::input::{
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, Sizable};
 use kiln_core::Workspace;
+use kiln_core::settings::Side;
 use kiln_core::ticket::{Priority, create_ticket_with};
 use kiln_core::todo::{self, Band, Item, ItemRef, Op, Outcome, Removed, TodoDoc};
 use kiln_core::windows::MAIN_WINDOW;
 
-use crate::motion::{pulse, wipe_in};
+use crate::motion::{pulse, wipe_in_from_side};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{
     HIT_TARGET, priority_high, priority_low, priority_medium, radius, space, text,
@@ -162,6 +163,8 @@ pub struct TodoPanel {
     stamp: Stamp,
     loaded: bool,
     visible: bool,
+    /// The side of the window it is on, which it is revealed from.
+    on_right: bool,
     add: Entity<InputState>,
     /// The priority a quick-add line gets when it names none; Medium again once the panel closes.
     add_band: Band,
@@ -229,6 +232,7 @@ impl TodoPanel {
             stamp: None,
             loaded: false,
             visible: false,
+            on_right: true,
             add,
             add_band: Band::Medium,
             edit,
@@ -569,6 +573,11 @@ impl TodoPanel {
     #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.loaded && !self.writes.busy()
+    }
+
+    pub fn set_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.on_right = side == Side::Right;
+        cx.notify();
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
@@ -1058,7 +1067,7 @@ impl Render for TodoPanel {
                 cx.notify();
             }))
             .on_action(cx.listener(|_, _: &TodoClose, _, cx| cx.emit(CloseTodo)))
-            .child(wipe_in("todo-reveal", body))
+            .child(wipe_in_from_side("todo-reveal", self.on_right, body))
             .child(paint_probe("todo"))
     }
 }

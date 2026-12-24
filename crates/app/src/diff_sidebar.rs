@@ -867,8 +867,6 @@ impl Render for DiffSidebar {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .border_l_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .flex()

@@ -13,7 +13,7 @@ const SAVE_KEY: &str = if cfg!(target_os = "macos") {
 };
 
 /// Resizes the window the way the platform does.
-fn resize(h: &mut Harness, width: f32, height: f32) {
+pub(super) fn resize(h: &mut Harness, width: f32, height: f32) {
     let to = size(px(width), px(height));
     h.update(|window, cx| {
         window.resize(to);
