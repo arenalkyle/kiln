@@ -33,7 +33,7 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 
 ### Keys added for Phases 45 to 64
 
-All optional. A key at its default is not written. A value Kiln cannot use (unknown word, wrong type, out of range) never stops the file from loading: the key reads as its default, settings validation reports it by name, and saving writes the value back for as long as the setting stays at its default. In `[[accounts]]` and `[[repos]]`, one entry that cannot be read puts the whole list aside in the same way (an unknown `merge` or `method` affects only its entry). Unknown keys inside these tables are preserved. Older builds keep all of them as unknown keys.
+All optional. A key at its default is not written; this includes `merge`, `method` and `one_pr` of a `[[repos]]` entry (`path` is always written). A value Kiln cannot use (unknown word, wrong type, out of range) never stops the file from loading: the key reads as its default, settings validation reports it by name, and saving writes the value back for as long as the setting stays at its default. In a list (`[[accounts]]`, `[[repos]]`, `pinned_folders`, `status_bar_hidden`, `notify_off`), an entry that cannot be read is left out on its own, so a `[[repos]]` entry left out is never merged; saving writes it back at its old place. An unknown `merge` or `method` keeps its entry and reads as the default. Unknown keys inside these tables are preserved. Older builds keep all of them as unknown keys.
 
 | Key | Type | Default | Range and notes |
 | --- | --- | --- | --- |

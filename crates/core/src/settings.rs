@@ -1,7 +1,7 @@
 //! `settings.toml`: user Settings stored in the OS-standard config dir.
 //! Unknown keys survive a load/save round trip.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::ops::RangeInclusive;
@@ -161,6 +161,10 @@ pub enum MergeMethod {
     Other(toml::Value),
 }
 
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// One of `[[repos]]`: a repository on this PC (ADR-0020, ADR-0021).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -169,9 +173,12 @@ pub struct Repo {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
     pub path: PathBuf,
+    #[serde(skip_serializing_if = "is_default")]
     pub merge: MergeRule,
+    #[serde(skip_serializing_if = "is_default")]
     pub method: MergeMethod,
     /// All sub-Tickets of this repository go into one pull request.
+    #[serde(skip_serializing_if = "is_default")]
     pub one_pr: bool,
     /// Names of the MCP servers a Ghost may use here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -294,18 +301,21 @@ impl Default for Phone {
     }
 }
 
-/// A value in the file that this build cannot use: its setting reads as the default, and saving
-/// writes it back while the setting stays at the default.
+/// A value in the file that this build cannot use. A setting's value reads as the default, and
+/// saving writes it back while the setting stays at the default. An entry of a list is left out of
+/// the list, and saving always writes it back.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rejected {
     /// The setting's name, as in `docs/FORMATS.md`.
     pub key: &'static str,
     path: Vec<String>,
+    /// Its place in the file's list, for an entry of one.
+    index: Option<usize>,
     value: toml::Value,
 }
 
-/// Every key added with Phase 44 and what it accepts; a table comes before its keys, and `*` is
-/// each entry of a table.
+/// Every key added with Phase 44 and what it accepts; a table or list comes before what is in it,
+/// `*` is each entry of a table and `[]` each entry of a list.
 type Rule = (&'static str, fn(&toml::Value) -> bool);
 
 fn is<T: DeserializeOwned>(v: &toml::Value) -> bool {
@@ -325,7 +335,8 @@ fn name(v: &toml::Value) -> bool {
 const RULES: &[Rule] = &[
     ("theme", is::<ThemeChoice>),
     ("shell", is::<String>),
-    ("status_bar_hidden", is::<Vec<String>>),
+    ("status_bar_hidden", toml::Value::is_array),
+    ("status_bar_hidden.[]", is::<String>),
     ("shortcuts", toml::Value::is_table),
     ("shortcuts.*", is::<String>),
     ("panel_sides", toml::Value::is_table),
@@ -334,8 +345,10 @@ const RULES: &[Rule] = &[
     ("panel_sides.diff", is::<Side>),
     ("panel_sides.todo", is::<Side>),
     ("panel_sides.ghosts", is::<Side>),
-    ("accounts", is::<Vec<Account>>),
-    ("pinned_folders", is::<Vec<PathBuf>>),
+    ("accounts", toml::Value::is_array),
+    ("accounts.[]", is::<Account>),
+    ("pinned_folders", toml::Value::is_array),
+    ("pinned_folders.[]", is::<PathBuf>),
     ("folder_accounts", toml::Value::is_table),
     ("folder_accounts.*", is::<String>),
     ("trim_output", is::<bool>),
@@ -360,7 +373,8 @@ const RULES: &[Rule] = &[
     ("ghosts.stop_at_percent", |v| {
         whole(v, GHOSTS_STOP_AT_PERCENT_RANGE)
     }),
-    ("repos", is::<Vec<Repo>>),
+    ("repos", toml::Value::is_array),
+    ("repos.[]", is::<Repo>),
     ("retro", toml::Value::is_table),
     ("retro.on", is::<bool>),
     ("retro.outside", is::<bool>),
@@ -372,22 +386,51 @@ const RULES: &[Rule] = &[
     ("phone.on", is::<bool>),
     ("phone.port", is::<u16>),
     ("phone.keep_awake", is::<bool>),
-    ("phone.notify_off", is::<Vec<String>>),
+    ("phone.notify_off", toml::Value::is_array),
+    ("phone.notify_off.[]", is::<String>),
     ("phone.ntfy", is::<String>),
 ];
+
+/// The table at `path` below `table`, if every step is one.
+fn table_at<'a>(table: &'a mut toml::Table, path: &[&str]) -> Option<&'a mut toml::Table> {
+    path.iter()
+        .try_fold(table, |t, key| t.get_mut(*key)?.as_table_mut())
+}
 
 /// Takes out of `table` what the rules refuse.
 fn reject(table: &mut toml::Table) -> Vec<Rejected> {
     let mut out = Vec::new();
-    for &(key, accepts) in RULES {
-        let (parent, leaf) = key
-            .split_once('.')
-            .map_or((None, key), |(p, l)| (Some(p), l));
-        let at = match parent {
-            None => Some(&mut *table),
-            Some(p) => table.get_mut(p).and_then(toml::Value::as_table_mut),
+    for &(rule, accepts) in RULES {
+        let mut parents: Vec<&str> = rule.split('.').collect();
+        let Some(leaf) = parents.pop() else { continue };
+        let owned = |p: &[&str]| p.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>();
+        if leaf == "[]" {
+            let Some(list) = parents.pop() else { continue };
+            let Some(entries) = table_at(table, &parents)
+                .and_then(|t| t.get_mut(list))
+                .and_then(toml::Value::as_array_mut)
+            else {
+                continue;
+            };
+            let mut index = 0;
+            entries.retain(|value| {
+                let ok = accepts(value);
+                if !ok {
+                    out.push(Rejected {
+                        key: rule.trim_end_matches(".[]"),
+                        path: owned(&parents).into_iter().chain([list.into()]).collect(),
+                        index: Some(index),
+                        value: value.clone(),
+                    });
+                }
+                index += 1;
+                ok
+            });
+            continue;
+        }
+        let Some(at) = table_at(table, &parents) else {
+            continue;
         };
-        let Some(at) = at else { continue };
         let refused: Vec<String> = at
             .iter()
             .filter(|(k, v)| (leaf == "*" || *k == leaf) && !accepts(v))
@@ -395,11 +438,42 @@ fn reject(table: &mut toml::Table) -> Vec<Rejected> {
             .collect();
         for k in refused {
             let Some(value) = at.remove(&k) else { continue };
-            let path = parent.map(str::to_owned).into_iter().chain([k]).collect();
-            out.push(Rejected { key, path, value });
+            out.push(Rejected {
+                key: rule.trim_end_matches(".*"),
+                path: owned(&parents).into_iter().chain([k]).collect(),
+                index: None,
+                value,
+            });
         }
     }
     out
+}
+
+/// Puts a rejected value back: a setting where nothing else is, a list entry at its old place.
+fn restore(table: &mut toml::Table, r: &Rejected) {
+    let Some((last, parents)) = r.path.split_last() else {
+        return;
+    };
+    let mut at = table;
+    for key in parents {
+        let next = at
+            .entry(key.clone())
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+        let Some(next) = next.as_table_mut() else {
+            return;
+        };
+        at = next;
+    }
+    let Some(index) = r.index else {
+        at.entry(last.clone()).or_insert_with(|| r.value.clone());
+        return;
+    };
+    let list = at
+        .entry(last.clone())
+        .or_insert_with(|| toml::Value::Array(Vec::new()));
+    if let Some(list) = list.as_array_mut() {
+        list.insert(index.min(list.len()), r.value.clone());
+    }
 }
 
 /// Leaves out of `table` the added keys that are at their default, then puts the rejected values
@@ -435,20 +509,7 @@ fn as_written(table: &mut toml::Table, defaults: &toml::Table, rejected: &[Rejec
         }
     }
     for r in rejected {
-        match r.path.as_slice() {
-            [key] => {
-                table.entry(key.clone()).or_insert_with(|| r.value.clone());
-            }
-            [parent, key] => {
-                let t = table
-                    .entry(parent.clone())
-                    .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-                if let Some(t) = t.as_table_mut() {
-                    t.entry(key.clone()).or_insert_with(|| r.value.clone());
-                }
-            }
-            _ => {}
-        }
+        restore(table, r);
     }
 }
 
@@ -609,8 +670,8 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The names of the settings the file gave a value this build cannot use.
-    pub fn unusable_keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+    /// The names of the settings the file gave a value this build cannot use, each once.
+    pub fn unusable_keys(&self) -> Vec<&'static str> {
         let merge = self
             .repos
             .iter()
@@ -619,20 +680,25 @@ impl Settings {
             .repos
             .iter()
             .any(|r| matches!(r.method, MergeMethod::Other(_)));
-        self.rejected
+        let keys: BTreeSet<_> = self
+            .rejected
             .iter()
             .map(|r| r.key)
             .chain(merge.then_some("repos.merge"))
             .chain(method.then_some("repos.method"))
+            .collect();
+        keys.into_iter().collect()
     }
 
+    /// Goes through text both ways: a `toml::Value` would turn an unknown date into a string.
     fn parse(text: &str) -> std::result::Result<Self, toml::de::Error> {
         let mut table: toml::Table = toml::from_str(text)?;
         let rejected = reject(&mut table);
         if rejected.is_empty() {
             return toml::from_str(text);
         }
-        let mut settings = Self::deserialize(toml::Value::Table(table))?;
+        let kept = toml::to_string(&table).map_err(serde::de::Error::custom)?;
+        let mut settings: Self = toml::from_str(&kept)?;
         settings.rejected = rejected;
         Ok(settings)
     }
@@ -659,13 +725,21 @@ impl Settings {
         Self::load(&dirs.settings_file())
     }
 
+    /// Goes through text: `toml::Table::try_from` would turn an unknown date into a table.
     pub fn to_toml_string(&self) -> Result<String> {
         let failed = |e: toml::ser::Error| Error::Serialize {
             what: "settings",
             message: e.to_string(),
         };
-        let mut table = toml::Table::try_from(self).map_err(failed)?;
-        let defaults = toml::Table::try_from(Self::default()).map_err(failed)?;
+        let table = |settings: &Self| -> Result<toml::Table> {
+            let text = toml::to_string(settings).map_err(failed)?;
+            toml::from_str(&text).map_err(|e| Error::Serialize {
+                what: "settings",
+                message: e.to_string(),
+            })
+        };
+        let defaults = table(&Self::default())?;
+        let mut table = table(self)?;
         as_written(&mut table, &defaults, &self.rejected);
         toml::to_string_pretty(&table).map_err(failed)
     }
@@ -993,10 +1067,10 @@ ntfy = "https://example.test/topic"
     #[test]
     fn every_added_key_makes_a_round_trip() {
         let (_dir, path, s) = load_text(EVERY_KEY);
-        assert_eq!(s.unusable_keys().count(), 0);
+        assert!(s.unusable_keys().is_empty());
         let file: toml::Table = toml::from_str(EVERY_KEY).unwrap();
         for &(key, _) in RULES {
-            if !key.ends_with('*') {
+            if !key.ends_with('*') && !key.ends_with("[]") {
                 let (table, leaf) = match key.split_once('.') {
                     Some((p, l)) => (file[p].as_table().unwrap(), l),
                     None => (&file, key),
@@ -1035,10 +1109,8 @@ ntfy = "https://example.test/topic"
         assert_eq!(s.trim_output_chars, DEFAULT_TRIM_OUTPUT_CHARS);
         assert_eq!(s.ghosts.max_running, 2);
         assert_eq!(s.models.run, "haiku");
-        let mut named: Vec<_> = s.unusable_keys().collect();
-        named.sort_unstable();
         assert_eq!(
-            named,
+            s.unusable_keys(),
             [
                 "ghosts.max_running",
                 "models.run",
@@ -1061,6 +1133,66 @@ ntfy = "https://example.test/topic"
         changed.theme = ThemeChoice::Dark;
         changed.save(&path).unwrap();
         assert_eq!(written(&path)["theme"].as_str(), Some("dark"));
+    }
+
+    #[test]
+    fn unknown_dates_stay_dates_with_and_without_a_rejected_value() {
+        let dates = "made = 2026-01-02\n[later]\nat = 07:30:00\n\
+                     [ghosts]\nsince = 2026-01-02T03:04:05Z\n";
+        for refused in ["", "theme = \"purple\"\n"] {
+            let (_dir, path, s) = load_text(&format!("{refused}{dates}"));
+            s.save(&path).unwrap();
+            let again = Settings::load(&path).unwrap();
+            assert_eq!(again, s, "{refused}");
+            again.save(&path).unwrap();
+            let file = written(&path);
+            assert!(file["made"].is_datetime(), "{refused}{file}");
+            assert!(file["later"]["at"].is_datetime(), "{refused}{file}");
+            assert!(file["ghosts"]["since"].is_datetime(), "{refused}{file}");
+        }
+    }
+
+    #[test]
+    fn a_bad_entry_of_a_list_is_kept_in_place_when_another_is_added() {
+        let text = "pinned_folders = [3, \"a\"]\n\
+                    [[accounts]]\nname = \"no id\"\n[[accounts]]\nid = \"a\"\n\
+                    [[repos]]\npath = \"p\"\nmerge = \"when_green\"\none_pr = \"yes\"\n\
+                    [[repos]]\npath = \"q\"\n\
+                    [phone]\nnotify_off = [\"question\", 1]\n";
+        let (_dir, path, mut s) = load_text(text);
+        assert_eq!(s.accounts.len(), 1);
+        assert_eq!(s.repos.len(), 1);
+        assert_eq!(s.repos[0].path, PathBuf::from("q"));
+        assert_eq!(s.pinned_folders, [PathBuf::from("a")]);
+        assert_eq!(s.phone.notify_off, ["question"]);
+        assert_eq!(
+            s.unusable_keys(),
+            ["accounts", "phone.notify_off", "pinned_folders", "repos"]
+        );
+        s.accounts.push(Account {
+            id: "b".into(),
+            ..Account::default()
+        });
+        s.repos.push(Repo {
+            path: "r".into(),
+            ..Repo::default()
+        });
+        s.pinned_folders.push("b".into());
+        s.save(&path).unwrap();
+        let file = written(&path);
+        let accounts = file["accounts"].as_array().unwrap();
+        assert_eq!(accounts.len(), 3);
+        assert_eq!(accounts[0]["name"].as_str(), Some("no id"));
+        assert_eq!(accounts[2]["id"].as_str(), Some("b"));
+        let repos = file["repos"].as_array().unwrap();
+        assert_eq!(repos.len(), 3);
+        assert_eq!(repos[0]["one_pr"].as_str(), Some("yes"));
+        assert_eq!(repos[0]["merge"].as_str(), Some("when_green"));
+        assert_eq!(repos[2].as_table().unwrap().len(), 1);
+        assert_eq!(file["pinned_folders"][0].as_integer(), Some(3));
+        assert_eq!(file["pinned_folders"].as_array().unwrap().len(), 3);
+        assert_eq!(file["phone"]["notify_off"][1].as_integer(), Some(1));
+        assert_eq!(Settings::load(&path).unwrap().accounts.len(), 2);
     }
 
     #[test]
