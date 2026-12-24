@@ -125,10 +125,12 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     h.open_workspace();
     h.enable_tickets();
     assert!(width_of(&h, Panel::Tickets).is_some());
+    assert!(!tickets_hidden(&mut h));
 
     open_diff(&mut h);
     assert!(width_of(&h, Panel::Diff).is_some());
     assert!(width_of(&h, Panel::Tickets).is_none());
+    assert!(tickets_hidden(&mut h), "closed for room");
     let taken: f32 = columns(&h).all().map(|c| c.width + c.panel.divider()).sum();
     assert!(1000.0 - taken >= TERMINAL_MIN, "{taken}");
 
@@ -136,6 +138,7 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     h.cx.update(|cx| view.update(cx, |v, cx| v.toggle_sidebar(cx)));
     h.settle();
     assert!(width_of(&h, Panel::Tickets).is_some(), "asked for again");
+    assert!(!tickets_hidden(&mut h));
     assert!(width_of(&h, Panel::Diff).is_none());
     assert!(!h.view.read_with(&h.cx, |v, _| v.sidebar_collapsed()));
 
@@ -143,6 +146,11 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     h.settle();
     assert!(width_of(&h, Panel::Tickets).is_none());
     assert!(width_of(&h, Panel::Diff).is_some(), "there is room again");
+}
+
+/// Whether the terminal area believes the Tickets panel is off screen.
+fn tickets_hidden(h: &mut Harness) -> bool {
+    h.area().read_with(&h.cx, |a, _| a.sidebar_hidden())
 }
 
 fn set_todo(h: &mut Harness, open: bool) {

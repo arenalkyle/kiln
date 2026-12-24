@@ -370,8 +370,6 @@ impl AppView {
             let side = self.settings.panel_sides.todo;
             todo.update(cx, |p, cx| p.set_side(side, cx));
         }
-        let hidden = self.sidebar_state.collapsed;
-        area.update(cx, |a, _| a.set_sidebar_hidden(hidden));
         if !self.settings.tickets_enabled {
             self.sidebar = None;
             area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
@@ -379,6 +377,7 @@ impl AppView {
             let days = self.settings.done_retention_days;
             self.sidebar = Some(cx.new(|cx| TicketsSidebar::new(ws, dirs, area, days, window, cx)));
         }
+        self.sync_sidebar_hidden(&self.columns(), cx);
     }
 
     pub fn diff_panel(&self) -> Option<&Entity<DiffSidebar>> {
@@ -504,6 +503,19 @@ impl AppView {
             if todo.read(cx).is_visible() != seen {
                 todo.update(cx, |p, cx| p.set_visible(seen, cx));
             }
+        }
+        self.sync_sidebar_hidden(columns, cx);
+    }
+
+    /// Tells the terminal area whether the Tickets panel is off screen, closed or out of room.
+    /// Without a panel it follows the remembered collapsed state.
+    fn sync_sidebar_hidden(&self, columns: &Columns, cx: &mut Context<Self>) {
+        if let Some(area) = &self.terminals {
+            let hidden = match self.sidebar {
+                Some(_) => !columns.contains(Panel::Tickets),
+                None => self.sidebar_state.collapsed,
+            };
+            area.update(cx, |a, _| a.set_sidebar_hidden(hidden));
         }
     }
 
@@ -665,9 +677,7 @@ impl AppView {
         if self.sidebar_state.collapsed != collapsed {
             self.sidebar_state.collapsed = collapsed;
             self.save_sidebar_state();
-            if let Some(area) = &self.terminals {
-                area.update(cx, |a, _| a.set_sidebar_hidden(collapsed));
-            }
+            self.sync_sidebar_hidden(&self.columns(), cx);
             cx.notify();
         }
     }
