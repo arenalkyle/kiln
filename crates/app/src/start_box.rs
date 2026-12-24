@@ -145,7 +145,7 @@ impl StartBox {
             .iter()
             .map(|s| (s.started_at, PathBuf::from(&s.cwd)))
             .collect();
-        sessions.sort_by(|a, b| b.0.cmp(&a.0));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.0));
         let root = area.cwd().to_path_buf();
         let job = cx.background_spawn(async move {
             let recent = recent_folders::load(&dirs);

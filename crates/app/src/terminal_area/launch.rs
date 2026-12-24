@@ -222,7 +222,12 @@ impl TerminalArea {
                 let result = result.and_then(|(_, settings)| {
                     let shell = Some(new_shell());
                     let binding = Binding::Scratch;
-                    self.launch_session(window, &settings, binding, folder, shell, account, cx)
+                    let opts = StartOptions {
+                        shell,
+                        account,
+                        ..StartOptions::default()
+                    };
+                    self.launch_session(window, &settings, binding, folder, opts, cx)
                 });
                 if let Err(e) = result {
                     self.claude_starting = false;
@@ -382,7 +387,11 @@ impl TerminalArea {
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
         let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
-        let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, None, cx)?;
+        let opts = StartOptions {
+            shell,
+            ..StartOptions::default()
+        };
+        let id = self.launch_session(window, &settings, binding.clone(), cwd, opts, cx)?;
         self.starting_for.push((binding, id.clone()));
         Ok(id)
     }
@@ -399,7 +408,7 @@ impl TerminalArea {
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
         let cwd = self.cwd.clone();
-        self.launch_session(window, settings, binding, cwd, None, None, cx)
+        self.launch_session(window, settings, binding, cwd, StartOptions::default(), cx)
     }
 
     /// Starts a Session in `cwd`; with a `shell`, the agent command is typed into it.
@@ -409,8 +418,7 @@ impl TerminalArea {
         settings: &Settings,
         binding: Binding,
         cwd: PathBuf,
-        shell: Option<ShellSpec>,
-        account: Option<String>,
+        opts: StartOptions,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
         let first_account = self.first_account.clone();
@@ -419,7 +427,7 @@ impl TerminalArea {
         let id = SessionId::generate();
         let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
-        let from_bar = shell.is_some() && binding == Binding::Scratch;
+        let from_bar = opts.shell.is_some() && binding == Binding::Scratch;
         let started = id.clone();
         self.starting += 1;
         cx.notify();
@@ -429,10 +437,8 @@ impl TerminalArea {
                 .spawn(async move {
                     let opts = StartOptions {
                         id: Some(session_id),
-                        shell,
-                        account,
                         first_account,
-                        ..StartOptions::default()
+                        ..opts
                     };
                     prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                         .map_err(|e| e.to_string())
