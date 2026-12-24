@@ -558,17 +558,19 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
             .collect();
         all.push(("todos", Value::from(todos)));
     }
-    // Only the first account's limits are known to the app.
-    let limits = view.limits;
-    all.push((
-        "usage",
-        json!([{
-            "account": Value::Null,
-            "five_hour": limit_json(limits.five_hour),
-            "seven_day": limit_json(limits.seven_day),
-            "spend": limit_json(limits.spend),
-        }]),
-    ));
+    let usage: Vec<Value> = view
+        .limits
+        .iter()
+        .map(|(account, limits)| {
+            json!({
+                "account": account.as_deref().map(|name| roots.scrub(name, &[])),
+                "five_hour": limit_json(limits.five_hour),
+                "seven_day": limit_json(limits.seven_day),
+                "spend": limit_json(limits.spend),
+            })
+        })
+        .collect();
+    all.push(("usage", Value::from(usage)));
     all
 }
 

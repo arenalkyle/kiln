@@ -3,10 +3,12 @@
 use kiln_core::cards::ANSWERED_FROM;
 use kiln_core::github::{GhCli, GitHub};
 use kiln_core::pr_card::{self, Seen};
+use kiln_core::settings::Account;
 use kiln_core::todo::{self, Op};
-use kiln_core::usage::Limits;
+use kiln_core::usage::{Limits, UsageReport};
 
 use super::*;
+use crate::start_box::account_label;
 
 /// What pull request cards reach outside Kiln with, and the Sessions Chat has resumed.
 #[derive(Default)]
@@ -90,7 +92,22 @@ pub struct PhoneView {
     pub tickets: bool,
     /// Sessions that wait on the user, longest wait first.
     pub waiting: Vec<NeedsRow>,
-    pub limits: Limits,
+    /// [`account_limits`] of the last poll.
+    pub limits: Vec<(Option<String>, Limits)>,
+}
+
+/// The limits of each account, by the name shown for it: the first account's, with no name,
+/// then every further one that has a limit standing.
+fn account_limits(report: &UsageReport, further: &[Account]) -> Vec<(Option<String>, Limits)> {
+    let mut all = vec![(None, report.limits)];
+    for (id, part) in &report.accounts {
+        if let Some(id) = id
+            && part.limits != Limits::default()
+        {
+            all.push((Some(account_label(further, Some(id)).0), part.limits));
+        }
+    }
+    all
 }
 
 /// Told what a write asked for by [`TerminalArea`] came to.
@@ -345,14 +362,14 @@ impl TerminalArea {
 
     /// What a phone's pages show from here; `None` before a Workspace is open.
     pub fn phone_view(&self) -> Option<PhoneView> {
-        let (ws, _) = self.context.as_ref()?;
+        let (ws, settings) = self.context.as_ref()?;
         Some(PhoneView {
             ws: ws.clone(),
             dirs: self.dirs.clone(),
             workspace: self.workspace_key.clone(),
             tickets: self.tickets_enabled(),
             waiting: self.needs_you(),
-            limits: self.usage.limits,
+            limits: account_limits(&self.usage, &settings.accounts),
         })
     }
 
@@ -845,5 +862,36 @@ mod tests {
         assert_eq!(links.claim("talk", |_| true), Claim::Shown(terminal));
         // Its pane was closed, so it is resumed again.
         assert_eq!(links.claim("talk", |_| false), Claim::Start);
+    }
+
+    #[test]
+    fn a_phone_reads_the_limits_of_each_account() {
+        let limits = Limits {
+            five_hour: Some(kiln_core::usage::Limit {
+                used_percentage: 61,
+                resets_at: None,
+            }),
+            ..Limits::default()
+        };
+        let part = |limits| UsageReport {
+            limits,
+            ..UsageReport::default()
+        };
+        let report = UsageReport {
+            accounts: [
+                (None, part(Limits::default())),
+                (Some("gone".to_owned()), part(limits)),
+                (Some("idle".to_owned()), part(Limits::default())),
+            ]
+            .into(),
+            ..UsageReport::default()
+        };
+        assert_eq!(
+            account_limits(&report, &[]),
+            [
+                (None, Limits::default()),
+                (Some("A removed account".to_owned()), limits),
+            ]
+        );
     }
 }
