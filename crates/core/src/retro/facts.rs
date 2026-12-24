@@ -418,7 +418,7 @@ fn changes(steps: &[Segment]) -> bool {
     steps.iter().any(|s| {
         let words: Vec<&str> = s.words.iter().map(|w| w.raw.as_str()).collect();
         let program = words.first().copied().unwrap_or("");
-        let sub = words.get(1).copied().unwrap_or("");
+        let sub = normal::subcommand(&words).map_or("", |i| words[i]);
         let install = match program {
             "npm" | "pnpm" | "yarn" | "bun" => matches!(
                 sub,
@@ -472,6 +472,25 @@ fn changes(steps: &[Segment]) -> bool {
                     "fmt" | "add" | "update" | "clean" | "install" | "remove"
                 ))
     })
+}
+
+/// The program and subcommand of the first command of a normal form.
+fn head_of(form: &str) -> String {
+    let mut words = Vec::new();
+    for word in form.split(' ') {
+        if matches!(word, "|" | "||" | "&" | "&&") {
+            break;
+        }
+        words.push(word.trim_end_matches(';'));
+        if word.ends_with(';') {
+            break;
+        }
+    }
+    let program = words.first().copied().unwrap_or("");
+    match normal::subcommand(&words).map(|i| words[i]) {
+        Some(sub) if !sub.starts_with(['-', '<']) => format!("{program} {sub}"),
+        _ => program.to_owned(),
+    }
 }
 
 fn stage_of(steps: &[Segment]) -> Option<String> {
@@ -606,14 +625,7 @@ impl Reader {
                         self.stages.push((ts_ms, stage));
                     }
                     let form = normal_form(text, powershell);
-                    let head = form
-                        .split(' ')
-                        .take(2)
-                        .enumerate()
-                        .filter(|(i, w)| *i == 0 || !w.starts_with(['-', '<']))
-                        .map(|(_, w)| w)
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                    let head = head_of(&form);
                     let index = s.commands.len();
                     s.commands.push(Cmd {
                         text: text.trim().to_owned(),

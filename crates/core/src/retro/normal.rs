@@ -88,7 +88,7 @@ fn quoted(chars: &mut Chars, quote: char, powershell: bool, depth: usize, raw: &
             let escape = if powershell {
                 q == '`'
             } else {
-                q == '\\' && matches!(chars.peek(), Some('"' | '\\'))
+                q == '\\' && matches!(chars.peek(), Some('"' | '\\' | '`' | '$'))
             };
             if escape {
                 raw.extend(chars.next());
@@ -97,6 +97,17 @@ fn quoted(chars: &mut Chars, quote: char, powershell: bool, depth: usize, raw: &
             if q == '$' && chars.peek() == Some(&'(') {
                 raw.push(q);
                 substitution(chars, powershell, depth + 1, raw);
+                continue;
+            }
+            if q == '$' && !powershell && chars.peek() == Some(&'{') {
+                raw.push(q);
+                raw.extend(chars.next());
+                braces(chars, depth + 1, raw);
+                continue;
+            }
+            if q == '`' && !powershell {
+                raw.push(q);
+                backticks(chars, depth + 1, raw);
                 continue;
             }
         }
@@ -127,6 +138,56 @@ fn substitution(chars: &mut Chars, powershell: bool, depth: usize, raw: &mut Str
             }
             '\\' if !powershell => raw.extend(chars.next()),
             '`' if powershell => raw.extend(chars.next()),
+            '`' => backticks(chars, depth + 1, raw),
+            _ => {}
+        }
+    }
+}
+
+/// Takes a backtick substitution of a POSIX shell, whose own quotes do not end the string
+/// around it.
+fn backticks(chars: &mut Chars, depth: usize, raw: &mut String) {
+    if depth > MAX_DEPTH {
+        raw.extend(chars.by_ref());
+        return;
+    }
+    while let Some(c) = chars.next() {
+        raw.push(c);
+        match c {
+            '`' => return,
+            '\\' => raw.extend(chars.next()),
+            '\'' | '"' => {
+                quoted(chars, c, false, depth, raw);
+                raw.push(c);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Takes a `${…}` inside a double-quoted string. A single quote there may or may not open a
+/// string, so everything left counts as quoted.
+fn braces(chars: &mut Chars, depth: usize, raw: &mut String) {
+    if depth > MAX_DEPTH {
+        raw.extend(chars.by_ref());
+        return;
+    }
+    while let Some(c) = chars.next() {
+        raw.push(c);
+        match c {
+            '}' => return,
+            '\\' => raw.extend(chars.next()),
+            '\'' => raw.extend(chars.by_ref()),
+            '"' => {
+                quoted(chars, c, false, depth, raw);
+                raw.push(c);
+            }
+            '`' => backticks(chars, depth + 1, raw),
+            '$' if chars.peek() == Some(&'(') => substitution(chars, false, depth + 1, raw),
+            '$' if chars.peek() == Some(&'{') => {
+                raw.extend(chars.next());
+                braces(chars, depth + 1, raw);
+            }
             _ => {}
         }
     }
@@ -234,7 +295,8 @@ pub fn normal_form(command: &str, powershell: bool) -> String {
         out.push_str(&if guarded {
             guarded_segment(&s.words)
         } else {
-            segment(&s.words)
+            let fed = s.op == "|" && steps.get(i + 1).is_some_and(reads_password);
+            segment(&s.words, fed)
         });
         // What follows an unquoted key on further lines is the key itself.
         if guarded
@@ -257,11 +319,132 @@ pub fn normal_form(command: &str, powershell: bool) -> String {
     }
 }
 
+/// The program of a word: its file name, without `.exe`.
+fn base_name(word: &str) -> &str {
+    let name = word.rsplit(['/', '\\']).next().unwrap_or("");
+    name.strip_suffix(".exe").unwrap_or(name)
+}
+
+/// Where the subcommand is among `words`, which start at the program. Git, Cargo and the
+/// package managers take options of their own before it.
+pub(super) fn subcommand<S: AsRef<str>>(words: &[S]) -> Option<usize> {
+    let program = base_name(words.first()?.as_ref());
+    let valued: &[&str] = match program {
+        "git" => &[
+            "-C",
+            "-c",
+            "--git-dir",
+            "--work-tree",
+            "--namespace",
+            "--super-prefix",
+            "--config-env",
+        ],
+        "cargo" => &["-C", "-Z", "--config", "--color"],
+        "npm" => &["-C", "--prefix", "-w", "--workspace", "--loglevel"],
+        "pnpm" => &["-C", "--dir", "-F", "--filter", "--loglevel"],
+        "yarn" | "bun" => &["--cwd"],
+        "apt" | "apt-get" | "brew" | "winget" | "choco" | "scoop" | "dnf" | "pipx" => &[],
+        _ => return (words.len() > 1).then_some(1),
+    };
+    let mut i = 1;
+    while let Some(w) = words.get(i).map(AsRef::as_ref) {
+        if valued.contains(&w) {
+            i += 2;
+        } else if w.starts_with('-') || (program == "cargo" && w.starts_with('+')) {
+            i += 1;
+        } else {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Whether a command is `sudo` told to read the password from its input.
+fn reads_password(s: &Segment) -> bool {
+    s.words.iter().any(|w| base_name(&w.raw) == "sudo")
+        && s.words.iter().any(|w| {
+            w.raw == "--stdin"
+                || (w.raw.starts_with('-') && !w.raw.starts_with("--") && w.raw.contains('S'))
+        })
+}
+
+/// What a flag of a known program hides.
+enum Hides {
+    /// The next word.
+    Next,
+    /// What is attached to it: the word as it is kept.
+    Attached(String),
+}
+
+/// Programs with flags of their own that take a credential.
+const WITH_SECRET_FLAGS: [&str; 10] = [
+    "curl",
+    "redis-cli",
+    "zip",
+    "unzip",
+    "7z",
+    "7za",
+    "7zz",
+    "openssl",
+    "keytool",
+    "smbclient",
+];
+
+/// A short flag, or a cluster of them, with one of `letters`: its value is what follows the
+/// letter, else the next word.
+fn cluster(word: &str, letters: &[char]) -> Option<Hides> {
+    let flags = word.strip_prefix('-').filter(|f| !f.starts_with('-'))?;
+    let at = flags.find(letters)?;
+    if !flags[..at]
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '#')
+    {
+        return None;
+    }
+    Some(if at + 1 == flags.len() {
+        Hides::Next
+    } else {
+        Hides::Attached(format!("-{}<secret>", &flags[..=at]))
+    })
+}
+
+fn hides(program: &str, word: &str) -> Option<Hides> {
+    let long = |names: &[&str]| {
+        let (name, value) = match word.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (word, false),
+        };
+        names.contains(&name).then(|| {
+            if value {
+                Hides::Attached(format!("{name}=<secret>"))
+            } else {
+                Hides::Next
+            }
+        })
+    };
+    match program {
+        "curl" => long(&["--user", "--proxy-user"]).or_else(|| cluster(word, &['u', 'U'])),
+        "redis-cli" => long(&["--pass"]).or_else(|| cluster(word, &['a'])),
+        "zip" | "unzip" => long(&["--password"]).or_else(|| cluster(word, &['P'])),
+        "7z" | "7za" | "7zz" => {
+            (word.len() > 2 && word.starts_with("-p")).then(|| Hides::Attached("-p<secret>".into()))
+        }
+        "openssl" => matches!(word, "-k" | "-K").then_some(Hides::Next),
+        "keytool" => (word.starts_with('-') && (word.ends_with("pass") || word == "-new"))
+            .then_some(Hides::Next),
+        "smbclient" => long(&["--user"]).or_else(|| cluster(word, &['U'])),
+        _ => None,
+    }
+}
+
 /// A command line that mentions a credential keeps only its programs, the subcommand of a few
 /// known ones and the names of its flags.
 fn guarded_segment(words: &[Word]) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut program = "";
+    let start = words.iter().take_while(|w| is_assignment(&w.shown)).count();
+    let raw: Vec<&str> = words[start..].iter().map(|w| w.raw.as_str()).collect();
+    let sub = subcommand(&raw).map(|i| start + i);
     for (i, w) in words.iter().enumerate() {
         let next = if i == 0 || (program.is_empty() && is_assignment(&w.shown)) {
             if is_assignment(&w.shown) {
@@ -273,9 +456,9 @@ fn guarded_segment(words: &[Word]) -> String {
         } else if program.is_empty() {
             program = &w.raw;
             program_name(w)
-        } else if i == 1
+        } else if Some(i) == sub
             && matches!(
-                program,
+                base_name(program),
                 "git" | "cargo" | "gh" | "docker" | "npm" | "kubectl" | "kiln"
             )
             && is_plain_word(&w.shown)
@@ -305,45 +488,51 @@ fn is_plain_word(w: &str) -> bool {
     w.len() <= 24 && !w.is_empty() && w.chars().all(|c| c.is_ascii_lowercase() || c == '-')
 }
 
-fn segment(words: &[Word]) -> String {
+/// `fed` is a command whose output is read as a password.
+fn segment(words: &[Word], fed: bool) -> String {
     let mut out: Vec<String> = Vec::new();
     let mut started = false;
     let mut secret_next = false;
-    let mut curl = false;
+    let mut tool = String::new();
     // A program that takes `-pVALUE`, one that takes `-p VALUE`, and one whose every argument
     // may be a credential.
-    let (mut attached, mut spaced, mut private) = (false, false, false);
+    let (mut attached, mut spaced, mut private) = (false, false, fed);
     let mut before = String::new();
     for w in words {
         let attached_value =
             |flag: &str| w.raw.len() > flag.len() && w.raw.starts_with(flag) && attached;
+        let hidden = hides(&tool, &w.raw);
+        let flag_takes_next = matches!(hidden, Some(Hides::Next));
         let next = if secret_next {
             "<secret>".to_owned()
         } else if !started && !is_assignment(&w.shown) {
             started = true;
-            curl = w.raw == "curl";
             program_name(w)
+        } else if let Some(Hides::Attached(kept)) = hidden {
+            kept
         } else if attached_value("-p") {
             "-p<secret>".to_owned()
         } else if private {
             private_argument(&w.shown)
-        } else if curl && out.last().is_some_and(|p| p == "-u" || p == "--user") {
-            "<secret>".to_owned()
-        } else if curl && w.raw.len() > 2 && w.raw.starts_with("-u") {
-            "-u<secret>".to_owned()
         } else if w.raw.starts_with("pass:") || w.raw.contains("=pass:") {
             "<secret>".to_owned()
         } else {
             argument(&w.shown)
         };
         secret_next = (!secret_next
-            && (is_secret_flag(&w.shown) || w.raw.eq_ignore_ascii_case("bearer")))
+            && (flag_takes_next
+                || is_secret_flag(&w.shown)
+                || w.raw.eq_ignore_ascii_case("bearer")))
             || (spaced && w.raw == "-p");
         let name = w.raw.rsplit(['/', '\\']).next().unwrap_or("");
         let name = name.to_ascii_lowercase();
         let name = name.strip_suffix(".exe").unwrap_or(&name);
+        if tool.is_empty() && WITH_SECRET_FLAGS.contains(&name) {
+            name.clone_into(&mut tool);
+        }
         spaced |= name == "sshpass";
         private |= name == "login"
+            || name == "convertto-securestring"
             || (matches!(before.as_str(), "net" | "net1") && matches!(name, "use" | "user"));
         attached |=
             spaced || name == "login" || name.starts_with("mysql") || name.starts_with("mariadb");
@@ -355,6 +544,11 @@ fn segment(words: &[Word]) -> String {
 
 /// An argument after `login` or `net use`: only the names of flags are kept.
 fn private_argument(w: &str) -> String {
+    // PowerShell also attaches a value with a colon: `-String:value`.
+    let colon = w.starts_with('-').then(|| w.split_once(':')).flatten();
+    if let Some((name, _)) = colon {
+        return format!("{}:<secret>", argument(name));
+    }
     match w.split_once('=') {
         Some((name, _)) => format!("{}=<secret>", argument(name)),
         None if w.starts_with('-') => argument(w),

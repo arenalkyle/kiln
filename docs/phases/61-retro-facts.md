@@ -25,6 +25,8 @@ Decisions (61.1):
 - A normal form is the whole command line without `cd` and `rtk`, marked, at most 200 characters. A line that mentions a credential keeps only programs, a few subcommands and flag names.
 - "Nothing changed": between two runs of the same text by the same agent, no prompt to it, and no edit or writing command by any agent (main or sub-agent), by timestamp.
 - Secrets in commands err on the side of too much: attached `-p` values of MySQL-like programs, everything after `login` or `net use`, `pass:` values; a guarded line keeps only the letter of a short flag and ends at an unquoted `-----begin`.
+- A pattern list for secrets is never complete: a credential given in a way it does not know is kept as typed. A `${…}` in double quotes with a single quote in it hides the rest of the line.
+- The subcommand of Git, Cargo and the package managers is found past their own options, for writing commands, repairs and guarded lines.
 - A `PowerShell` call is read with the backtick as its escape.
 - A transcript's last line without a newline counts as skipped.
 - A repair is a later command with the same program and subcommand, within 3, that succeeds with other text.

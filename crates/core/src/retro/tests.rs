@@ -220,6 +220,51 @@ fn writing_commands_end_a_repeat() {
 }
 
 #[test]
+fn options_before_the_subcommand_are_skipped() {
+    for writer in [
+        "git -C x commit -m y",
+        "git -c a=b commit",
+        "git --no-pager commit",
+        "cargo +nightly fmt",
+        "npm --prefix x install",
+    ] {
+        let f = run_facts(&[("ls", false), (writer, false), ("ls", false)]);
+        assert!(f.repeats.is_empty(), "{writer}");
+    }
+    // Another subcommand is not the repair of a failed one, also on a guarded line.
+    for (failed, next) in [
+        ("git -C x push", "git -C x status"),
+        (
+            "git --no-pager log --grep token",
+            "git --no-pager show token",
+        ),
+    ] {
+        let f = run_facts(&[(failed, true), (next, false)]);
+        assert!(f.repairs.is_empty(), "{failed}");
+    }
+    let f = run_facts(&[("git -C x push", true), ("git -C y push", false)]);
+    assert_eq!(f.repairs.len(), 1);
+}
+
+#[test]
+fn quoted_substitutions_keep_quote_parity() {
+    for command in [
+        r#"git commit -m "`printf '"'` hunter2""#,
+        r#"echo "${X:-" hunter2 "}""#,
+        r#"echo "$(echo `echo ")"` " hunter2")""#,
+        r#"echo "\`" 'hunter2'"#,
+        r#"echo "${X:-'}" hunter2"#,
+    ] {
+        let form = normal_form(command, false);
+        assert!(!form.contains("hunter2"), "{command}: {form}");
+    }
+    assert_eq!(
+        normal_form(r#"echo "a `b` ${C:-"d"}" e"#, false),
+        "echo <str> e"
+    );
+}
+
+#[test]
 fn a_write_by_any_agent_ends_a_repeat() {
     let main = ran(&[("ls", false), ("ls", false)]);
     let edit = |sec| {
@@ -450,6 +495,20 @@ fn secrets_in_commands_are_not_kept() {
         "vault login hunter2".to_owned(),
         "az login -u bob -phunter2".to_owned(),
         "curl -ubob:hunter2 host".to_owned(),
+        "curl --user=bob:hunter2 host".to_owned(),
+        "curl -su bob:hunter2 host".to_owned(),
+        "curl -sSu bob:hunter2 host".to_owned(),
+        "curl -sSubob:hunter2 host".to_owned(),
+        "sudo curl.exe --proxy-user=bob:hunter2 host".to_owned(),
+        "redis-cli -a hunter2 ping".to_owned(),
+        "zip -P hunter2 a.zip f".to_owned(),
+        "7z a -phunter2 a.7z f".to_owned(),
+        "openssl enc -aes-256-cbc -k hunter2 -in f".to_owned(),
+        "keytool -list -storepass hunter2".to_owned(),
+        "smbclient //box/share -U bob%hunter2".to_owned(),
+        "echo hunter2 | sudo -S ls".to_owned(),
+        "ConvertTo-SecureString -String hunter2 -AsPlainText".to_owned(),
+        "ConvertTo-SecureString -String:hunter2".to_owned(),
         // Guarded: the line mentions a secret.
         "mysql -psecretpw shop".to_owned(),
         r#"git commit -m "$(echo "hunter2 words")""#.to_owned(),
