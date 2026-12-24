@@ -32,4 +32,5 @@ Decisions:
 - Anything that outlives a terminal (cards, timeline, search) must not name an ended Session by number: check each place that prints one, and use the Ticket or the end of the Session's ID there.
 - Check first: what Ctrl+digits send today and whether Claude Code or a shell uses them. `1` to `3` on a focused card stay as they are.
 - Tests: reuse after closing; two windows; a number above 9; an ended Session's card after its number was reused.
+- A "focus the Session bar" shortcut (`crates/app/src/terminal_area/keymap.rs`, with a test), so every bar action is reachable from a focused terminal.
 - Done when: closing Session 2 of 3 and opening another gives 2, and Ctrl+2 goes there.
