@@ -114,6 +114,18 @@ fn a_failed_stop_says_why_and_can_be_pressed_again() {
 }
 
 #[test]
+fn a_reading_begun_before_a_stop_does_not_bring_the_row_back() {
+    let mut running = Running::default();
+    let entry = fake(1, 10, 100, false);
+    running.apply(scan(1, std::slice::from_ref(&entry)));
+    running.begin_stop(entry.key());
+    running.end_stop(entry.key(), Ok(()));
+    running.remove(entry.key());
+    running.apply(scan(2, std::slice::from_ref(&entry)));
+    assert_eq!(running.count(), 0);
+}
+
+#[test]
 fn an_older_reading_does_not_replace_a_newer_one() {
     let mut running = Running::default();
     running.apply(scan(2, &[]));

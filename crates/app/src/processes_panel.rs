@@ -120,6 +120,8 @@ pub struct Running<E = Left> {
     closed: HashMap<TerminalId, u32>,
     /// The windows that have the list open: ports are read only then.
     wanted: HashSet<WindowId>,
+    /// Entries that were stopped: a reading begun before the stop does not bring one back.
+    gone: HashSet<Key>,
 }
 
 impl<E> Default for Running<E> {
@@ -132,6 +134,7 @@ impl<E> Default for Running<E> {
             stopped: 0,
             closed: HashMap::new(),
             wanted: HashSet::new(),
+            gone: HashSet::new(),
         }
     }
 }
@@ -163,11 +166,12 @@ impl<E: Entry> Running<E> {
     }
 
     /// Takes a reading in, unless a later one already was. True when something changed.
-    pub fn apply(&mut self, scan: Scan<E>) -> bool {
+    pub fn apply(&mut self, mut scan: Scan<E>) -> bool {
         if scan.number < self.applied {
             return false;
         }
         self.applied = scan.number;
+        scan.list.retain(|l| !self.gone.contains(&l.key()));
         let changed = self.list != scan.list;
         self.list = scan.list;
         let listed: HashSet<Key> = self.list.iter().map(E::key).collect();
@@ -196,6 +200,7 @@ impl<E: Entry> Running<E> {
         if let Some((_, state)) = self.stops.iter_mut().find(|(l, _)| l.key() == key) {
             *state = match result {
                 Ok(()) => {
+                    self.gone.insert(key);
                     self.stopped += 1;
                     Stop::Stopped(self.stopped)
                 }
@@ -381,6 +386,8 @@ impl ProcessesPanel {
     fn line(&self, i: usize, row: Row, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let muted = theme.muted_foreground;
         let key = row.key;
+        let (terminal, pid, started) = key;
+        let id = format!("{}-{pid}-{started:?}", terminal.0);
         let session = row
             .session
             .map_or_else(|| "Session".to_owned(), |n| format!("Session {n}"));
@@ -398,7 +405,7 @@ impl ProcessesPanel {
                 .child(name)
         });
         let ports = row.ports.into_iter().map(|port| {
-            Button::new(SharedString::from(format!("process-{i}-port-{port}")))
+            Button::new(SharedString::from(format!("process-port-{id}-{port}")))
                 .link()
                 .small()
                 .h(HIT_TARGET)
@@ -407,7 +414,7 @@ impl ProcessesPanel {
                 .on_click(move |_, _, cx| cx.open_url(&format!("http://localhost:{port}")))
         });
         let busy = matches!(row.stop, Some(Stop::Stopping | Stop::Stopped(_)));
-        let stop = Button::new(("process-stop", i))
+        let stop = Button::new(SharedString::from(format!("process-stop-{id}")))
             .outline()
             .small()
             .h(HIT_TARGET)
