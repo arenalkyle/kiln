@@ -24,7 +24,7 @@ use crate::github::GitHub;
 use crate::index::Index;
 use crate::review::exec::{Job as Process, run_job_hidden, run_job_quiet};
 use crate::review::schema::{Findings, SCHEMA_JSON};
-use crate::session::SessionId;
+use crate::session::{SessionId, workspace_key_of};
 use crate::settings::{Repo, Settings, write_atomic};
 use crate::ticket_usage::{UsageCounter, record_stages};
 use crate::usage::UsageStore;
@@ -149,7 +149,13 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
         } else if run.todo == Todo::Watch {
             let asked = run.asked_at != 0;
             let early = asked && facts.now - run.asked_at < ask_every(facts.now - run.pushed_at);
+            // A stop on a Ticket whose commits the pull request holds is a stop on the pull request.
+            let follower_stopped = state
+                .runs
+                .values()
+                .any(|r| r.with.as_ref() == Some(ticket) && (r.stopped || stop(&r.ticket)));
             let held = run.merged || run.failed || run.stopped || run.with.is_some();
+            let held = held || follower_stopped;
             if facts.on && run.number != 0 && run.cards.is_empty() && !held && !early {
                 actions.push(Action::Watch(ticket.clone()));
             }
@@ -439,6 +445,13 @@ pub fn load_state(dirs: &Dirs) -> Result<State> {
     serde_json::from_value(doc).map_err(|e| bad(e.to_string()))
 }
 
+/// Saves the director's own runs together with the other Workspaces' ones.
+fn save_all(dirs: &Dirs, own: &State, elsewhere: &BTreeMap<String, Run>) -> Result<()> {
+    let mut all = own.clone();
+    all.runs.extend(elsewhere.clone());
+    save_state(dirs, &all)
+}
+
 fn save_state(dirs: &Dirs, state: &State) -> Result<()> {
     let mut doc = json!(state);
     doc["v"] = json!(STATE_VERSION);
@@ -464,17 +477,42 @@ pub fn request_stop(dirs: &Dirs, ticket: &str) -> Result<()> {
     save_stop_requests(dirs, &all)
 }
 
-/// Takes back a stop, before a director starts. `None` takes back all.
-pub fn take_back_stop(dirs: &Dirs, ticket: Option<&str>) -> Result<()> {
+/// Takes back a stop, before a director starts. `None` takes back all. Taking one Ticket out of
+/// a stop of [`EVERY`] leaves every other run and queued Ticket stopped.
+pub fn take_back_stop(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    ticket: Option<&str>,
+) -> Result<()> {
     let mut all = stop_requests(dirs);
     match ticket {
         Some(t) => {
+            if all.remove(EVERY) {
+                let (own, elsewhere) = load_state_of(dirs, ws)?;
+                let queue = queue::read(ws, dirs, settings, &own.runs)?;
+                all.extend(queue.ready.into_iter().map(|c| c.ticket));
+                all.extend(queue.held.into_keys());
+                all.extend(own.runs.into_keys());
+                all.extend(elsewhere.into_keys());
+            }
             all.remove(t);
-            all.remove(EVERY);
         }
         None => all.clear(),
     }
     save_stop_requests(dirs, &all)
+}
+
+/// The saved runs of the Workspace `ws`, and apart from them those of other Workspaces. A run
+/// from before runs named their Workspace counts as one of `ws`.
+pub fn load_state_of(dirs: &Dirs, ws: &Workspace) -> Result<(State, BTreeMap<String, Run>)> {
+    let key = workspace_key_of(ws);
+    let mut own = load_state(dirs)?;
+    for run in own.runs.values_mut().filter(|r| r.workspace.is_empty()) {
+        run.workspace.clone_from(&key);
+    }
+    let (runs, elsewhere) = own.runs.into_iter().partition(|(_, r)| r.workspace == key);
+    Ok((State { runs }, elsewhere))
 }
 
 /// The lines of the director's log, oldest first: `ts`, `ticket`, `stage`, `note`.
@@ -520,6 +558,8 @@ pub struct Director {
     dirs: Dirs,
     runner: Arc<dyn Runner>,
     state: State,
+    /// Other Workspaces' runs: left alone, and saved as they are.
+    elsewhere: BTreeMap<String, Run>,
     live: BTreeMap<String, Live>,
     send: mpsc::Sender<(String, Done)>,
     receive: mpsc::Receiver<(String, Done)>,
@@ -545,13 +585,18 @@ impl Director {
             .map_err(|e| Error::io("open", &path, e))?;
         lock.try_lock()
             .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
-        let state = load_state(&dirs)?;
+        let (state, elsewhere) = load_state_of(&dirs, &ws)?;
+        // Saved at once, so that runs from an older file keep this Workspace.
+        if !state.runs.is_empty() {
+            save_all(&dirs, &state, &elsewhere)?;
+        }
         let (send, receive) = mpsc::channel();
         Ok(Self {
             ws,
             dirs,
             runner,
             state,
+            elsewhere,
             live: BTreeMap::new(),
             send,
             receive,
@@ -621,7 +666,7 @@ impl Director {
                 }
             }
         }
-        save_state(&self.dirs, &self.state)
+        save_all(&self.dirs, &self.state, &self.elsewhere)
     }
 
     /// Takes in what ended, decides and does it. Returns what it did.
@@ -688,7 +733,14 @@ impl Director {
             max_running: settings.ghosts.max_running,
             stop_at_percent: settings.ghosts.stop_at_percent,
             usage,
-            queue: queue::read(&self.ws, &self.dirs, settings, &self.state.runs)?,
+            queue: {
+                let mut queue = queue::read(&self.ws, &self.dirs, settings, &self.state.runs)?;
+                // Runs are saved by Ticket ID: another Workspace's run keeps its place.
+                queue
+                    .ready
+                    .retain(|c| !self.elsewhere.contains_key(&c.ticket));
+                queue
+            },
             live: self.live.keys().cloned().collect(),
             stop: stop_requests(&self.dirs),
             answers,
@@ -700,7 +752,7 @@ impl Director {
         if let Some(run) = self.state.runs.get(ticket) {
             note(&self.dirs, run, text);
         }
-        save_state(&self.dirs, &self.state)
+        save_all(&self.dirs, &self.state, &self.elsewhere)
     }
 
     fn perform(&mut self, settings: &Settings, action: &Action) -> Result<()> {
@@ -708,6 +760,7 @@ impl Director {
             Action::Start(candidate) => {
                 let ticket = candidate.ticket.clone();
                 let mut run = Run::new(&ticket);
+                run.workspace = workspace_key_of(&self.ws);
                 run.account.clone_from(&candidate.account);
                 run.below.clone_from(&candidate.below);
                 run.group.clone_from(&candidate.group);
@@ -1108,6 +1161,22 @@ mod tests {
         assert_eq!(started(&next(&none, &f)), 1, "unknown limit");
         f.on = false;
         assert_eq!(started(&next(&none, &f)), 0);
+    }
+
+    #[test]
+    fn a_stop_on_a_follower_holds_the_pull_request() {
+        let mut state = State::default();
+        for ticket in ["T-1", "T-2"] {
+            let mut run = Run::new(ticket);
+            run.todo = Todo::Watch;
+            run.number = 7;
+            state.runs.insert(ticket.into(), run);
+        }
+        state.runs.get_mut("T-2").unwrap().with = Some("T-1".into());
+        let mut f = facts(&[]);
+        assert_eq!(next(&state, &f), [Action::Watch("T-1".into())]);
+        f.stop.insert("T-2".into());
+        assert!(next(&state, &f).is_empty());
     }
 
     #[test]

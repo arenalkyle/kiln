@@ -13,8 +13,8 @@ use kiln_core::Workspace;
 use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
-    Director, Programs, Windowless, load_state, read_ghost_log, request_stop, stop_requests,
-    take_back_stop,
+    Director, Programs, Windowless, load_state, load_state_of, read_ghost_log, request_stop,
+    stop_requests, take_back_stop,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -155,7 +155,7 @@ impl Worker {
             }
             let done = match command {
                 Some(Command::Start(ticket)) => director.as_mut().map(|d| {
-                    take_back_stop(&self.dirs, Some(&ticket))
+                    take_back_stop(&self.ws, &self.dirs, &settings, Some(&ticket))
                         .and_then(|()| d.restart(Some(&ticket)))
                 }),
                 Some(Command::Stop(ticket)) => Some(request_stop(&self.dirs, &ticket)),
@@ -196,10 +196,8 @@ impl Worker {
         settings: &Settings,
         director: Option<&Director>,
     ) -> kiln_core::Result<Snapshot> {
-        let state = match director {
-            Some(d) => d.state().clone(),
-            None => load_state(&self.dirs)?,
-        };
+        let (own, elsewhere) = load_state_of(&self.dirs, &self.ws)?;
+        let state = director.map_or(own, |d| d.state().clone());
         let running = state.runs.values().filter(|r| r.running).count();
         if director.is_some_and(Director::busy) {
             let on = state.runs.values().filter(|r| r.running);
@@ -278,7 +276,10 @@ impl Worker {
             let found = queue::read(&self.ws, &self.dirs, settings, &state.runs)?;
             let ready = found.ready.iter().map(|c| (c.ticket.clone(), None));
             let held = found.held.iter().map(|(t, b)| (t.clone(), Some(b.clone())));
-            for (ticket, blocked_by) in ready.chain(held) {
+            let ours = ready
+                .chain(held)
+                .filter(|(t, _)| !elsewhere.contains_key(t));
+            for (ticket, blocked_by) in ours {
                 let account = found
                     .ready
                     .iter()
@@ -344,6 +345,10 @@ fn to_be_merged(
         .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped)
         .filter(|r| r.cards.is_empty() && r.pr_card.is_none() && when_green(r))
         .filter(|r| !stop.contains("*") && !stop.contains(&r.ticket))
+        .filter(|r| {
+            let mut followers = runs.values().filter(|f| f.with.as_ref() == Some(&r.ticket));
+            !followers.any(|f| f.stopped || stop.contains(&f.ticket))
+        })
         .map(|r| r.ticket.clone())
         .collect()
 }

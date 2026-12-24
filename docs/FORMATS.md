@@ -795,7 +795,7 @@ No step runs, and a `ghost_stuck` card is raised, when the worktree's committed 
 
 In local app data:
 
-- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left. For the pull request a run also keeps `reviewed` (the commit of the last clean review), `head` (the pushed one), `slug`, `number`, `target` (its base branch), `below` (the Ticket it is stacked on, until merged), `group` (parent of a shared branch), `with` (the Ticket whose pull request holds its commits), `pushed_at`, `asked_at`, `settled` and `pr_card`; all may be absent.
+- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left. For the pull request a run also keeps `reviewed` (the commit of the last clean review), `head` (the pushed one), `slug`, `number`, `target` (its base branch), `below` (the Ticket it is stacked on, until merged), `group` (parent of a shared branch), `with` (the Ticket whose pull request holds its commits), `pushed_at`, `asked_at`, `settled` and `pr_card`; all may be absent. `workspace` is the canonical key of the run's Workspace: a director acts only on its own Workspace's runs and keeps the others as they are. A run without it (older files) takes the Workspace of the next director.
 - `output/ghost-ci/<ticket>-<n>.txt`: the whole log of a failing job that was shortened.
 - `ghosts.lock`: held by the one director.
 - `ghosts-stop.json`: an array of Ticket IDs the user asked to stop, `"*"` for all.

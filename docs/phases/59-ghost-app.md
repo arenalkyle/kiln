@@ -14,8 +14,8 @@
   - The director runs on its own thread and the area takes in its snapshot twice a second. It starts when Ghosts are on, or at once when saved runs exist, and lets go of the lock when Ghosts are off and nothing runs.
   - Only running steps of this Kiln's director are work (kept running, awake, the quit question), held for 10 s across the gap between two steps.
   - A pull request this Kiln will merge once its checks pass (merge when green) also counts for the quit question and keeps Kiln running without a window, but does not keep the computer awake. One stopped or waiting for the user does not count.
-  - A stopped or failed Ghost has a Start button. Starting one takes back a "stop all" too, as `kiln ghost start <ticket>` does. An open pull request has Stop, which holds back the merge.
-  - After a Workspace switch the old director ends in the background and a new one takes over.
+  - A stopped or failed Ghost has a Start button. After a "stop all", starting one (also with `kiln ghost start <ticket>`) leaves every other run and queued Ticket stopped. An open pull request has Stop, which holds back the merge; in a shared pull request, stopping any of its Tickets does.
+  - After a Workspace switch the old director ends in the background and a new one takes over. A run names its Workspace and only that one's director acts on it. Runs are still saved by Ticket ID, so a Ticket whose ID another Workspace's run has gets no Ghost until that run is gone.
   - "Today" is the UTC day, as in the usage totals. Times in the panel move in steps of 10 s.
   - The check commands of a Ghost run without a console window in the app.
   - The app starts and stops a Ghost with `TerminalArea::start_ghost` and `stop_ghost`.
