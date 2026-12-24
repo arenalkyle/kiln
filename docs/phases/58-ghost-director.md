@@ -22,6 +22,15 @@ From 57.2, to do in 58.1:
 - Raise a card when `run_step` returns `Err`.
 - A first step that failed before Claude ran (unreadable `settings.json`, round limit) left no conversation: its card's `yes` starts anew instead of resuming.
 
+Left over from the 57.2 review, to do in 58.1:
+- Nested `.claude` folders are neither compared nor denied: refuse uncommitted ones.
+- `SKILL.md` should say the space in "@ types" is Kiln's.
+- `${VAR}` MCP commands are refused falsely; a relative `PYTHONPATH` or `bash -lc` gets through.
+- `*_PAT`, `*_PASS`, `*_PWD` and cookie variables still reach the settings file.
+- An unknown MCP server name ends with no card.
+- A base branch whose `.claude` changed makes later steps refuse.
+- A repository with committed Claude hooks gets no Ghost run (a card puts this to the user; this is the default until answered).
+
 ## 58.2 Pull requests and merging (builder)
 - Files: new `crates/core/src/ghost/pr.rs`, `ghost/merge.rs`, `crates/core/src/pr_card.rs`, `docs/USER_GUIDE.md`.
 - **One pull request per repository** and Ticket tree. Sub-Tickets in other repositories get their own there.
