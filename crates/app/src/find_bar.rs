@@ -174,8 +174,13 @@ impl TerminalView {
         bar.job = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             cx.background_spawn(async move {
-                let mut finder = lock(&finder);
-                handle.with_model(|m| finder.search(m));
+                let mut guard = lock(&finder);
+                handle.with_model(|m| {
+                    // Other text took its place: its mark must not cover the newer one.
+                    if Arc::strong_count(&finder) > 1 {
+                        guard.search(m);
+                    }
+                });
             })
             .await;
             let _ = this.update(cx, |v, cx| {

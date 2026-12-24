@@ -267,11 +267,9 @@ impl Finder {
         };
         self.mark = MARKS.fetch_add(1, Ordering::Relaxed);
         let cell = &mut model.term_mut().grid_mut()[start];
-        // A link the program made stays; the position then has to do.
-        if cell.hyperlink().is_none_or(|h| h.id().starts_with(MARK)) {
-            let id = format!("{MARK}{}", self.mark);
-            cell.set_hyperlink(Some(Hyperlink::new(Some(id), String::new())));
-        }
+        // It takes the place of a link the program made: Kiln reads none.
+        let id = format!("{MARK}{}", self.mark);
+        cell.set_hyperlink(Some(Hyperlink::new(Some(id), String::new())));
     }
 
     /// Scrolls to the current match if it is out of sight, or under the bar: the first
@@ -399,6 +397,27 @@ mod tests {
         f.search(&mut m);
         assert_eq!(at(&f), (2, 4));
         assert_eq!(line(&f, &m), "same 2");
+    }
+
+    #[test]
+    fn a_match_on_a_link_is_marked_too() {
+        let mut m = model(
+            40,
+            5,
+            1000,
+            "\x1b]8;;https://a.test\x07same\x1b]8;;\x07\r\nsame\r\n",
+        );
+        let mut f = find(&mut m, "same");
+        f.step(&mut m, true);
+        m.feed(rows(0..30).as_bytes());
+        m.feed(b"same\r\n");
+        f.search(&mut m);
+        assert_eq!(at(&f), (1, 3));
+        let marks = Needle::new("same").visible(&m, f.mark());
+        assert!(marks.iter().all(|k| !k.current), "it is out of sight");
+        f.reveal(&mut m, 0);
+        let marks = Needle::new("same").visible(&m, f.mark());
+        assert!(marks.iter().any(|k| k.current));
     }
 
     #[test]
