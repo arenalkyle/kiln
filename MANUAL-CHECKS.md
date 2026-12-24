@@ -709,3 +709,7 @@ sequenceDiagram
 
 1. **Look and feel.** Open Settings (`ctrl-,`). Pass: the sections are at the left, the footer stays while the page scrolls, the scroll stretches and springs back at both ends, and a window narrower than 820 px puts the sections in a row on top.
 2. **Keyboard.** Type part of a setting's name, Tab to it, change it, `ctrl-s` (`cmd-s`). Pass: the focus is always visible and the change is saved.
+
+## 45.1 Status bar
+
+1. Resume a real Claude Session and send nothing for 2 minutes. Pass: its Session bar entry shows only the clock, and the status bar shows no "Needs you" chip and no "Tickets awaiting" for it.

@@ -1,5 +1,6 @@
 //! Who is waiting on the user: the mark on a Session's entry in the Session bar and over its
-//! terminal. A finished turn is not waiting; the idle alert covers it.
+//! terminal, and the status bar's "Needs you". A finished turn is not waiting; the idle alert
+//! covers it.
 
 use gpui::{Div, div, prelude::*, px, relative};
 use kiln_core::attention::{SessionAttention, WaitKind};
@@ -30,7 +31,7 @@ impl WaitingFor {
 
 /// The status report wins over the hook events; an open Decision card counts when neither says
 /// the agent waits. `reported` is the last signal of a terminal that reports its status.
-fn resolve(
+pub(crate) fn resolve(
     kind: Launch,
     reported: Option<Signal>,
     hooks: Option<&SessionAttention>,

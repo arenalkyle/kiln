@@ -155,7 +155,7 @@ fn a_900_px_window_has_no_overlap() {
 /// At `if !is_open(&h)`: What another stop opened is closed again, so the walk goes on past it.
 #[test]
 fn usage_of_the_focused_claude_session_is_in_the_bar() {
-    let (mut h, ticker) = claude_with_usage("status-bar", 1000.0, Binding::Scratch);
+    let (mut h, ticker) = claude_with_usage("status-bar", 1100.0, Binding::Scratch);
     let texts = |h: &Harness| -> Vec<String> {
         ticker.read_with(&h.cx, |t, cx| {
             t.segments(cx).iter().map(|s| s.text()).collect()
@@ -245,6 +245,34 @@ fn a_cleared_conversation_shows_no_context_in_the_bar_or_on_the_card() {
     assert!(!shown.iter().any(|t| t.starts_with("context")), "{shown:?}");
     let vitals = area.read_with(&h.cx, |a, _| vitals_of(a, &a.sessions()[0]));
     assert_eq!(vitals, (None, None));
+    h.finish();
+}
+
+#[test]
+fn a_focused_shell_names_no_model_and_the_card_button_opens_and_closes() {
+    let (mut h, ticker) = claude_with_usage("status-bar-shell", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let claude = area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW));
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.wait_for("the shell in front", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != claude)
+    });
+    h.settle();
+    let shown: Vec<String> = ticker.read_with(&h.cx, |t, cx| {
+        t.segments(cx).iter().map(|s| s.text()).collect()
+    });
+    assert!(!shown.iter().any(|t| t.starts_with("Opus")), "{shown:?}");
+
+    let button = ticker
+        .read_with(&h.cx, |t, _| t.painted("cards"))
+        .expect("the card button with no card open")
+        .center();
+    for want in [true, false] {
+        down(&mut h, button);
+        up(&mut h, button);
+        h.settle();
+        assert_eq!(area.read_with(&h.cx, |a, _| a.cards_open()), want);
+    }
     h.finish();
 }
 

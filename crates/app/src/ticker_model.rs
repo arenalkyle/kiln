@@ -9,9 +9,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use kiln_core::attention::SessionAttention;
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::terminal::TerminalId;
+use kiln_core::time::OffsetDateTime;
 
 use crate::cards_model::{CardFilter, PanelTarget, is_put_aside, open_counts};
 use crate::chips::Chip;
+use crate::waiting::WaitingFor;
 
 /// Chip IDs (element IDs, pulse keys and where the panel grows from).
 pub const NEEDS: &str = "needs";
@@ -61,12 +63,15 @@ pub struct TickerInput<'a> {
     /// The running Sessions of this process (see [`crate::chips::build`]), oldest first.
     pub chips: &'a [Chip],
     pub attention: &'a HashMap<String, SessionAttention>,
+    /// What each waiting Session waits for, by Session ID: the rule of the Session bar
+    /// ([`crate::waiting`]).
+    pub waiting: &'a HashMap<String, WaitingFor>,
     pub cards: &'a [Card],
     /// Settings has Tickets on.
     pub tickets: bool,
 }
 
-/// A Session stopped at a permission prompt or a question.
+/// A Session that waits on the user: a permission prompt, a question or a Decision card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NeedsRow {
     pub session: String,
@@ -91,26 +96,60 @@ pub struct TicketRow {
     pub local: bool,
 }
 
-/// Waiting Sessions, longest wait first.
-pub fn needs_you(chips: &[Chip], attention: &HashMap<String, SessionAttention>) -> Vec<NeedsRow> {
-    let mut waiting: Vec<_> = chips
+/// Waiting Sessions, longest wait first. A wait only a status report knows of has no start
+/// time and comes last.
+pub fn needs_you(input: &TickerInput<'_>) -> Vec<NeedsRow> {
+    let mut rows: Vec<_> = input
+        .chips
         .iter()
-        .filter_map(|c| Some((c, attention.get(&c.session)?.waiting.as_ref()?)))
-        .collect();
-    waiting.sort_by_key(|(_, w)| w.since);
-    waiting
-        .into_iter()
-        .map(|(c, w)| NeedsRow {
-            session: c.session.clone(),
-            terminal: c.terminal,
-            label: c.label.clone(),
-            message: w.message.clone(),
-            key: format!("{} {}", c.session, w.since),
+        .filter_map(|c| {
+            let what = *input.waiting.get(&c.session)?;
+            let (since, message, mark) = wait_facts(input, &c.session, what);
+            let row = NeedsRow {
+                session: c.session.clone(),
+                terminal: c.terminal,
+                label: c.label.clone(),
+                message,
+                key: format!("{} {mark}", c.session),
+            };
+            Some((since, row))
         })
-        .collect()
+        .collect();
+    rows.sort_by_key(|(since, _)| (since.is_none(), *since));
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
-/// Tickets whose Session waits for you (a prompt, or its turn is over) or that have an open
+/// When a wait began, what it says and what tells it from the next one.
+fn wait_facts(
+    input: &TickerInput<'_>,
+    session: &str,
+    what: WaitingFor,
+) -> (Option<OffsetDateTime>, String, String) {
+    if what == WaitingFor::Decision {
+        let card = input
+            .cards
+            .iter()
+            .filter(|c| {
+                c.kind == CardKind::Decision
+                    && c.is_open()
+                    && !c.put_aside
+                    && c.session.as_ref().is_some_and(|s| s.to_string() == session)
+            })
+            .min_by_key(|c| c.created);
+        if let Some(c) = card {
+            return (Some(c.created), c.title.clone(), c.id.clone());
+        }
+    } else if let Some(w) = input
+        .attention
+        .get(session)
+        .and_then(|a| a.waiting.as_ref())
+    {
+        return (Some(w.since), w.message.clone(), w.since.to_string());
+    }
+    (None, what.words().to_owned(), what.words().to_owned())
+}
+
+/// Tickets whose Session waits at a permission prompt or a question, or that have an open
 /// Decision card, by ID. None while Tickets are off.
 pub fn tickets_awaiting(input: &TickerInput<'_>) -> Vec<TicketRow> {
     if !input.tickets {
@@ -119,21 +158,17 @@ pub fn tickets_awaiting(input: &TickerInput<'_>) -> Vec<TicketRow> {
     let mut rows: BTreeMap<String, TicketRow> = BTreeMap::new();
     for c in input.chips {
         let Some(id) = c.binding.id() else { continue };
-        let Some(a) = input.attention.get(&c.session) else {
+        if !matches!(
+            input.waiting.get(&c.session),
+            Some(WaitingFor::Permission | WaitingFor::Answer)
+        ) {
             continue;
-        };
-        let why = if a.waiting.is_some() {
-            "Waits for your answer"
-        } else if a.idle {
-            "Waits for your next step"
-        } else {
-            continue;
-        };
+        }
         rows.entry(id.to_ascii_lowercase())
             .or_insert_with(|| TicketRow {
                 id: id.to_owned(),
                 title: c.title.clone(),
-                why: why.to_owned(),
+                why: "Waits for your answer".to_owned(),
                 terminal: Some(c.terminal),
                 local: matches!(c.binding, kiln_core::session::Binding::Ticket(_)),
             });
@@ -166,7 +201,7 @@ pub fn tickets_awaiting(input: &TickerInput<'_>) -> Vec<TicketRow> {
 /// At `let aside = input.cards.iter().filter(|c| …`: Not counted as open, but the way back to them.
 pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
     let mut items: Vec<TickerItem> = Vec::new();
-    let waiting = needs_you(input.chips, input.attention);
+    let waiting = needs_you(input);
     if let Some(first) = waiting.first() {
         let who = match waiting.len() {
             1 => first.label.clone(),
@@ -247,13 +282,7 @@ pub fn chip_keys(input: &TickerInput<'_>) -> ChipKeys {
             .collect()
     };
     HashMap::from([
-        (
-            NEEDS,
-            needs_you(input.chips, input.attention)
-                .into_iter()
-                .map(|r| r.key)
-                .collect(),
-        ),
+        (NEEDS, needs_you(input).into_iter().map(|r| r.key).collect()),
         (DECISIONS, open(CardKind::Decision)),
         (INFO, open(CardKind::Info)),
         (
@@ -294,10 +323,11 @@ impl Arrivals {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use kiln_core::attention::{WaitKind, Waiting};
+    use crate::session_bar::Launch;
+    use kiln_core::attention::{AttentionTracker, WaitKind, Waiting};
     use kiln_core::cards::Resolution;
-    use kiln_core::session::{Binding, SessionState};
-    use kiln_core::time::OffsetDateTime;
+    use kiln_core::events::parse_line;
+    use kiln_core::session::{Binding, SessionId, SessionState};
     use kiln_core::windows::MAIN_WINDOW;
 
     fn at(secs: i64) -> OffsetDateTime {
@@ -336,8 +366,30 @@ mod tests {
                 since: at(since),
             }),
             idle: false,
+            last_activity: Some(at(since)),
             ..SessionAttention::default()
         }
+    }
+
+    /// The waits by the Session bar's rule, for Claude Sessions without a status report.
+    fn waits(
+        chips: &[Chip],
+        attention: &HashMap<String, SessionAttention>,
+        cards: &[Card],
+    ) -> HashMap<String, WaitingFor> {
+        chips
+            .iter()
+            .filter_map(|c| {
+                let what = crate::waiting::resolve(
+                    Launch::Claude,
+                    None,
+                    attention.get(&c.session),
+                    cards,
+                    Some(&c.session),
+                )?;
+                Some((c.session.clone(), what))
+            })
+            .collect()
     }
 
     fn input<'a>(
@@ -348,6 +400,7 @@ mod tests {
         TickerInput {
             chips,
             attention,
+            waiting: Box::leak(Box::new(waits(chips, attention, cards))),
             cards,
             tickets: true,
         }
@@ -371,7 +424,7 @@ mod tests {
         let chips = [chip("a", "Scratch", 1), ticket_chip("b", "kiln-2", 2)];
         let attention = HashMap::from([
             ("a".to_owned(), waiting(10, "Allow Bash?")),
-            ("b".to_owned(), idle(true)),
+            ("b".to_owned(), waiting(20, "Allow Edit?")),
         ]);
         let cards = [
             card("1", CardKind::Info, false),
@@ -384,7 +437,7 @@ mod tests {
         assert_eq!(
             got[..],
             [
-                (TickerKind::NeedsYou, "Needs you \u{b7} Scratch"),
+                (TickerKind::NeedsYou, "Needs you \u{b7} 2"),
                 (TickerKind::Decisions, "1 decision"),
                 (TickerKind::Info, "1 info"),
                 (TickerKind::Tickets, "1 Ticket awaiting"),
@@ -426,17 +479,91 @@ mod tests {
             ("a".to_owned(), waiting(20, "later")),
             ("b".to_owned(), waiting(10, "first")),
         ]);
-        let rows = needs_you(&chips, &attention);
+        let rows = needs_you(&input(&chips, &attention, &[]));
         assert_eq!(rows[0].message, "first");
         let items = build(&input(&chips, &attention, &[]));
         assert_eq!(items[0].text, "Needs you \u{b7} 2");
     }
 
+    /// What the tracker makes of the hook events, `(second, hook event, extra fields)`.
+    fn tracked(events: &[(u32, &str, &str)]) -> SessionAttention {
+        let mut t = AttentionTracker::default();
+        for (sec, event, extra) in events {
+            let line = format!(
+                r#"{{"v":1,"ts":"2026-12-21T10:00:{sec:02}.000Z","session":"a","payload":{{"session_id":"c","hook_event_name":"{event}"{extra}}}}}"#
+            );
+            t.push(&parse_line(&line).unwrap());
+        }
+        t.state().clone()
+    }
+
+    fn needs_chips(attention: SessionAttention, cards: &[Card], session: &str) -> usize {
+        let chips = [chip(session, "Scratch", 1)];
+        let attention = HashMap::from([(session.to_owned(), attention)]);
+        build(&input(&chips, &attention, cards))
+            .iter()
+            .filter(|i| i.kind == TickerKind::NeedsYou)
+            .count()
+    }
+
     #[test]
-    fn tickets_await_on_an_idle_session_or_a_decision_and_never_while_off() {
+    fn only_a_prompt_a_question_or_a_card_needs_you() {
+        const IDLE: &str =
+            r#","notification_type":"idle_prompt","message":"Claude is waiting for your input""#;
+        const ASK: &str = r#","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash""#;
+        const QUESTION: &str = r#","notification_type":"elicitation_dialog","message":"Which?""#;
+        const TOOL: &str = r#","tool_name":"Bash","tool_input":{}"#;
+        let none = |events: &[(u32, &str, &str)]| needs_chips(tracked(events), &[], "a");
+
+        assert_eq!(none(&[(1, "Notification", IDLE)]), 0);
+        assert_eq!(
+            none(&[
+                (1, "PreToolUse", TOOL),
+                (2, "Notification", ASK),
+                (3, "PostToolUse", TOOL),
+                (4, "Stop", ""),
+                (59, "Notification", IDLE),
+            ]),
+            0
+        );
+        assert_eq!(
+            none(&[
+                (1, "SessionStart", r#","source":"resume""#),
+                (59, "Notification", IDLE),
+            ]),
+            0
+        );
+        assert_eq!(
+            none(&[(1, "PreToolUse", TOOL), (2, "Notification", ASK)]),
+            1
+        );
+        assert_eq!(
+            none(&[(1, "PreToolUse", TOOL), (2, "Notification", QUESTION)]),
+            1
+        );
+
+        let session = SessionId::generate();
+        let mut decision = card("1", CardKind::Decision, false);
+        decision.session = Some(session.clone());
+        let id = session.to_string();
+        let cards = [decision];
+        assert_eq!(needs_chips(SessionAttention::default(), &cards, &id), 1);
+        let chips = [chip(&id, "Scratch", 1)];
+        let attention = HashMap::new();
+        let rows = needs_you(&input(&chips, &attention, &cards));
+        assert_eq!(rows[0].message, "1");
+        let mut aside = cards;
+        aside[0].put_aside = true;
+        assert_eq!(needs_chips(SessionAttention::default(), &aside, &id), 0);
+    }
+
+    #[test]
+    fn tickets_await_on_a_question_or_a_decision_and_never_while_off() {
         let chips = [ticket_chip("a", "kiln-1", 1), ticket_chip("b", "kiln-2", 2)];
-        let attention =
-            HashMap::from([("a".to_owned(), idle(false)), ("b".to_owned(), idle(true))]);
+        let attention = HashMap::from([
+            ("a".to_owned(), idle(true)),
+            ("b".to_owned(), waiting(10, "Allow?")),
+        ]);
         let mut decision = card("1", CardKind::Decision, false);
         decision.ticket = Some("KILN-2".into());
         let mut other = card("2", CardKind::Decision, false);
@@ -452,7 +579,7 @@ mod tests {
             [
                 (
                     "kiln-2".to_owned(),
-                    "Waits for your next step \u{b7} 1 decision open".to_owned(),
+                    "Waits for your answer \u{b7} 1 decision open".to_owned(),
                     true
                 ),
                 ("kiln-3".to_owned(), "1 decision open".to_owned(), false),

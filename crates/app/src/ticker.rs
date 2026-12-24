@@ -26,6 +26,7 @@ use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::activity_feed::ActivityFeed;
+use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
@@ -144,6 +145,9 @@ const RUNNING: &str = "running";
 const CHECKS: &str = "checks";
 /// The Activity button.
 const ACTIVITY: &str = "activity";
+
+/// The card button, which the panel grows out of.
+const CARDS: &str = "cards";
 
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
@@ -628,7 +632,6 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .when_some(part.model, |d, tone| {
                     d.text_color(tokens::status_bar(tone, theme))
                 })
-                .when(part.marked, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .when_some(part.tooltip.clone(), |d, tip| {
                     d.tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -641,6 +644,17 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
     if let Some(p) = segment.meter {
         let at = if boxed { 1 } else { parts.len() };
         parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
+    }
+    for at in (1..=rules_within(segment)).rev() {
+        parts.insert(
+            at,
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(METER_HEIGHT * 2.0))
+                .bg(theme.border)
+                .into_any_element(),
+        );
     }
     div()
         .flex_none()
@@ -668,6 +682,14 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         .into_any_element()
 }
 
+/// The thin rules between a segment's parts: the token counts have them.
+fn rules_within(s: &Segment) -> usize {
+    match s.key {
+        SegmentKey::TokensToday => s.parts.len().saturating_sub(1),
+        _ => 0,
+    }
+}
+
 /// The width a segment takes without its reset time, its gap included.
 ///
 /// At `SegmentKey::TokensToday | SegmentKey::Models => …`: The button round the group.
@@ -680,7 +702,10 @@ fn segment_width(s: &Segment) -> f32 {
         SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner + 2.0,
         _ => 0.0,
     };
-    parts + meter + frame + space::SM.as_f32() - inner
+    // At most two rules.
+    #[allow(clippy::cast_precision_loss)]
+    let rules = rules_within(s) as f32 * (1.0 + inner);
+    parts + rules + meter + frame + space::SM.as_f32() - inner
 }
 
 impl Ticker {
@@ -709,7 +734,7 @@ impl Ticker {
                 .map(|(s, reset)| render_segment(s, *reset, theme));
             let (key, name): (&'static str, _) = match group[0].0.key.group() {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
-                Group::Models => (MODELS, "Models used today: show the usage table"),
+                Group::Models => (MODELS, "The focused Session's model: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
                     out.extend(items);
                     continue;
@@ -837,6 +862,37 @@ impl Ticker {
 }
 
 impl Ticker {
+    /// The card button, always there: it opens the card panel on every card, and closes it.
+    fn render_cards_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = self.cards_panel.read(cx);
+        let open = panel.is_open(cx) && panel.origin() == Some(CARDS);
+        let button = Button::new(CARDS)
+            .ghost()
+            .small()
+            .w(HIT_TARGET)
+            .h(HIT_TARGET)
+            .icon(Icon::empty().path("icons/inbox.svg"))
+            .selected(open)
+            .tooltip("Cards")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.cards_panel.update(cx, |p, pcx| {
+                    p.toggle(
+                        PanelTarget::Cards(CardFilter::All),
+                        Some(CARDS),
+                        window,
+                        pcx,
+                    );
+                });
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .pl(space::SM)
+            .child(button)
+            .child(measure(&self.bounds, CARDS.into()))
+            .into_any_element()
+    }
+
     /// Opens the activity log, and closes it again.
     fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new(ACTIVITY)
@@ -960,26 +1016,10 @@ impl Render for Ticker {
         let segments = self.segments(cx);
         let activity =
             focused.as_ref().is_some_and(|f| f.claude) && self.feed.read(cx).has_steps(cx);
-        let has_terminal = {
-            let area = self.area.read(cx);
-            area.windows()
-                .layout(self.window)
-                .is_some_and(|l| l.terminal_ids().into_iter().any(|t| area.view(t).is_some()))
-        };
         let open = self.usage.read(cx).is_open();
         let log_open = self.checks.read(cx).is_open();
         let running = button_label(self.area.read(cx).left_running().count());
         let list_open = self.processes.read(cx).is_open();
-        if !has_terminal
-            && items.is_empty()
-            && segments.is_empty()
-            && running.is_none()
-            && !open
-            && !log_open
-            && !list_open
-        {
-            return div().into_any_element();
-        }
         let theme = cx.theme().clone();
         let over = settle("ticker-stretch", self.over, window, cx);
         let mut row = div()
@@ -1081,7 +1121,11 @@ impl Render for Ticker {
             .borrow()
             .get(STRIP)
             .map_or(f32::MAX, |b| b.size.width.as_f32());
-        let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
+        let card_button = HIT_TARGET.as_f32() + gap;
+        let shown = fit(
+            &widths,
+            width - chips.min(CHIPS_KEEP) - card_button - 3.0 * gap - rules,
+        );
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
         let (reset_shown, shown) = shown.split_at(segments.len());
@@ -1207,6 +1251,7 @@ impl Render for Ticker {
                 let places = places.child(measure(&self.bounds, "places".into()));
                 places
             }))
+            .child(self.render_cards_button(cx))
             .child(row)
             .children((!right.is_empty()).then(|| {
                 cluster()
@@ -1228,6 +1273,7 @@ impl Render for Ticker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_core::usage::UsageReport;
 
     /// At `assert_eq!(panel_left(250.0, 200.0, 300.0, …`: A strip narrower than the panel keeps the
     /// margin.
@@ -1240,5 +1286,34 @@ mod tests {
             1000.0 - PANEL_WIDTH - PANEL_MARGIN
         );
         assert_eq!(panel_left(250.0, 200.0, 300.0, PANEL_WIDTH), PANEL_MARGIN);
+    }
+
+    /// The three token counts are one segment with its two rules, so they fit or go together.
+    #[test]
+    fn the_token_counts_take_their_rules_and_go_together() {
+        let report = UsageReport {
+            total: kiln_core::usage::Periods {
+                today: kiln_core::usage::Tokens {
+                    input: 100,
+                    output: 1200,
+                    cache_read: 900,
+                    cache_creation: 0,
+                },
+                ..Default::default()
+            },
+            ..UsageReport::default()
+        };
+        let segments = status_bar_model::segments(&report, None, OffsetDateTime::UNIX_EPOCH);
+        let [tokens] = &segments[..] else {
+            panic!("{segments:?}");
+        };
+        assert_eq!(rules_within(tokens), 2);
+        let mut bare = tokens.clone();
+        bare.key = SegmentKey::Models;
+        let rules = 2.0 * (1.0 + space::XS.as_f32());
+        assert_eq!(segment_width(tokens), segment_width(&bare) + rules);
+        let item = [(tokens.key.priority(), segment_width(tokens))];
+        assert_eq!(fit(&item, segment_width(tokens)), [true]);
+        assert_eq!(fit(&item, segment_width(tokens) - 1.0), [false]);
     }
 }

@@ -45,6 +45,12 @@ const ICONS: &[(&str, &str)] = &[
         ),
     ),
     (
+        "icons/inbox.svg",
+        icon!(
+            r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-7a2 2 0 0 0-1.8-1H7.3a2 2 0 0 0-1.8 1z"/>"#
+        ),
+    ),
+    (
         "icons/id-card.svg",
         icon!(
             r#"<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h10"/><path d="M7 14h6"/>"#

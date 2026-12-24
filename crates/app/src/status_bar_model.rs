@@ -44,7 +44,7 @@ pub enum Tone {
     Opus,
     Sonnet,
     Haiku,
-    /// Any other model, and the "+n" of those not named.
+    /// Any other model.
     OtherModel,
     /// Green, amber and red: context by its meter, the others when they warn.
     Level(Level),
@@ -148,8 +148,6 @@ impl SegmentKey {
 pub struct Part {
     pub text: String,
     pub tooltip: Option<String>,
-    /// The focused Session's model.
-    pub marked: bool,
     /// A model's family colour, over its segment's.
     pub model: Option<Tone>,
 }
@@ -158,7 +156,6 @@ fn part(text: impl Into<String>) -> Part {
     Part {
         text: text.into(),
         tooltip: None,
-        marked: false,
         model: None,
     }
 }
@@ -166,7 +163,7 @@ fn part(text: impl Into<String>) -> Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Segment {
     pub key: SegmentKey,
-    /// A box's label and value; the three token counts; the models.
+    /// A box's label and value; the three token counts; the focused Session's model.
     pub parts: Vec<Part>,
     /// Draw a meter filled this far (percent; over 100 is full), after a box's label.
     pub meter: Option<u32>,
@@ -194,8 +191,6 @@ impl Segment {
     }
 }
 
-/// Models named in the bar; the table has the rest.
-const MODELS_SHOWN: usize = 3;
 const EFFICIENCY_TOOLTIP: &str =
     "Cache reads as a share of all input tokens (input + cache write + cache read).";
 
@@ -229,79 +224,44 @@ pub fn percent_of(tokens: &Tokens) -> Option<String> {
 }
 
 fn token_parts(today: &Tokens) -> Vec<Part> {
-    let mut input = part(format!("in {}", format_tokens(today.input_all())));
+    let mut input = part(format!("\u{2191} in {}", format_tokens(today.input_all())));
     input.tooltip = Some(format!(
         "Input {} \u{b7} cache write {} \u{b7} cache read {}",
         format_tokens(today.input),
         format_tokens(today.cache_creation),
         format_tokens(today.cache_read)
     ));
-    let mut parts = vec![input, part(format!("out {}", format_tokens(today.output)))];
+    let output = part(format!("\u{2193} out {}", format_tokens(today.output)));
+    let mut parts = vec![input, output];
     if let Some(share) = percent_of(today) {
-        let mut eff = part(format!("eff {share}"));
-        eff.tooltip = Some(EFFICIENCY_TOOLTIP.to_owned());
-        parts.push(eff);
+        let mut cached = part(format!("{share} cached"));
+        cached.tooltip = Some(EFFICIENCY_TOOLTIP.to_owned());
+        parts.push(cached);
     }
     parts
 }
 
-/// The models used today, most tokens first, at most three, then "+n". The focused Session's
-/// model is marked, and takes the last place if it would not be named.
-///
-/// At `if focused.is_none()`: A reading without a model ID still names the model.
-fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Part> {
-    let mut used: Vec<(&str, u64)> = report
-        .models
-        .iter()
-        .map(|(id, p)| (id.as_str(), p.today.total()))
-        .filter(|(_, total)| *total > 0)
-        .collect();
-    used.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    let mut ids: Vec<&str> = used.iter().map(|(id, _)| *id).collect();
-    let focused = session.and_then(|s| s.model_id.as_deref());
-    if let Some(id) = focused {
-        let at = ids.iter().position(|other| *other == id);
-        if at.is_none_or(|at| at >= MODELS_SHOWN) {
-            if let Some(at) = at {
-                ids.remove(at);
-            }
-            ids.insert(ids.len().min(MODELS_SHOWN - 1), id);
-        }
-    }
-    let mut parts: Vec<Part> = ids
-        .iter()
-        .take(MODELS_SHOWN)
-        .map(|id| {
-            let marked = focused == Some(*id);
-            Part {
-                text: short_model(id),
-                tooltip: Some(if marked {
-                    format!("{id}: the focused Session's model")
-                } else {
-                    (*id).to_owned()
-                }),
-                marked,
-                model: Some(model_tone(id)),
-            }
-        })
-        .collect();
-    if focused.is_none()
-        && let Some(name) = session.and_then(|s| s.model.as_deref())
-    {
-        parts.truncate(MODELS_SHOWN - 1);
-        parts.push(Part {
-            text: name.to_owned(),
-            tooltip: Some("The focused Session's model".to_owned()),
-            marked: true,
-            model: Some(model_tone(name)),
-        });
-    }
-    let named = parts.iter().filter(|p| !p.marked).count()
-        + usize::from(focused.is_some_and(|id| used.iter().any(|(other, _)| *other == id)));
-    if used.len() > named {
-        parts.push(part(format!("+{}", used.len() - named)));
-    }
-    parts
+/// The focused Session's model, by its ID or else its name; `None` before it is known.
+fn model_part(session: Option<&SessionStatus>) -> Option<Part> {
+    let s = session?;
+    let (text, tooltip, tone) = match (&s.model_id, &s.model) {
+        (Some(id), _) => (
+            short_model(id),
+            format!("{id}: the focused Session's model"),
+            model_tone(id),
+        ),
+        (None, Some(name)) => (
+            name.clone(),
+            "The focused Session's model".to_owned(),
+            model_tone(name),
+        ),
+        (None, None) => return None,
+    };
+    Some(Part {
+        text,
+        tooltip: Some(tooltip),
+        model: Some(tone),
+    })
 }
 
 /// How close to going cold an hour-long prompt cache is warned about.
@@ -383,9 +343,8 @@ pub fn segments(
             token_parts(&report.total.today),
         ));
     }
-    let models = model_parts(report, session);
-    if !models.is_empty() {
-        out.push(Segment::new(SegmentKey::Models, models));
+    if let Some(model) = model_part(session) {
+        out.push(Segment::new(SegmentKey::Models, vec![model]));
     }
     let Some(s) = session else {
         return out;
@@ -577,7 +536,7 @@ mod tests {
                 "spend 50% ($5.00 of $10.00 daily)",
                 "~$3.10 today",
                 "session ~$1.25",
-                "in 1k out 1.2k eff 90%",
+                "\u{2191} in 1k \u{2193} out 1.2k 90% cached",
                 "Opus 5.6",
                 "context 42%",
                 "cache 42m",
@@ -625,58 +584,39 @@ mod tests {
         assert_eq!(short_model("claude-"), "claude-");
     }
 
-    /// At `assert_eq!`: Not used today: named all the same, and the others are counted without it.
     #[test]
-    fn three_models_are_named_and_the_focused_one_among_them() {
+    fn only_the_focused_sessions_model_is_named() {
         let report = UsageReport {
             models: [
                 ("claude-opus-5-6".to_owned(), periods(0, 50, 0)),
                 ("claude-sonnet-5-6".to_owned(), periods(0, 40, 0)),
-                ("claude-fable-5-2".to_owned(), periods(0, 30, 0)),
-                ("claude-haiku-5-5".to_owned(), periods(0, 20, 0)),
-                ("unknown".to_owned(), periods(0, 10, 0)),
-                ("claude-old-1".to_owned(), periods(0, 0, 0)),
             ]
             .into(),
             ..UsageReport::default()
         };
-        let named = |focused: Option<&str>| {
-            let session = SessionStatus {
-                model_id: focused.map(str::to_owned),
-                ..SessionStatus::default()
-            };
-            let parts = model_parts(&report, Some(&session));
-            let marked: Vec<String> = parts
-                .iter()
-                .filter(|p| p.marked)
-                .map(|p| p.text.clone())
-                .collect();
-            let all: Vec<String> = parts.into_iter().map(|p| p.text).collect();
-            (all.join(", "), marked.join(", "))
+        let named = |session: Option<SessionStatus>| {
+            segments(&report, session.as_ref(), at(0))
+                .into_iter()
+                .filter(|s| s.key == SegmentKey::Models)
+                .map(|s| s.text())
+                .collect::<Vec<_>>()
         };
-        let first = (
-            "Opus 5.6, Sonnet 5.6, Fable 5.2, +2".to_owned(),
-            String::new(),
+        assert!(named(None).is_empty(), "a shell");
+        assert!(
+            named(Some(SessionStatus::default())).is_empty(),
+            "not known"
         );
-        assert_eq!(named(None), first);
-        assert_eq!(
-            named(Some("claude-sonnet-5-6")),
-            (first.0.clone(), "Sonnet 5.6".to_owned())
-        );
-        assert_eq!(
-            named(Some("claude-haiku-5-5")),
-            (
-                "Opus 5.6, Sonnet 5.6, Haiku 5.5, +2".to_owned(),
-                "Haiku 5.5".to_owned()
-            )
-        );
-        assert_eq!(
-            named(Some("claude-new-9")),
-            (
-                "Opus 5.6, Sonnet 5.6, New 9, +3".to_owned(),
-                "New 9".to_owned()
-            )
-        );
+        let by_id = SessionStatus {
+            model_id: Some("claude-haiku-5-5".into()),
+            model: Some("Haiku".into()),
+            ..SessionStatus::default()
+        };
+        assert_eq!(named(Some(by_id)), ["Haiku 5.5"]);
+        let by_name = SessionStatus {
+            model: Some("Opus".into()),
+            ..SessionStatus::default()
+        };
+        assert_eq!(named(Some(by_name)), ["Opus"]);
     }
 
     #[test]

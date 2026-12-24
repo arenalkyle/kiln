@@ -11,6 +11,17 @@ Asked: the bar was not narrowed to its two buttons, the Claude button lacks Clau
 - Tests: `idle_prompt` alone, after a permission, and after a resumed Session with no message sent: no chip; a permission, a question, a card: one chip; model with a shell focused; token widths in `fit`.
 - Done when: a Session resumed and left alone for 2 minutes shows only its clock in the Session bar.
 
+Decisions (45.1):
+- The card button is an inbox icon before the chips, outside their scroll, never numbered; the decision and info chips keep the numbers. It opens the panel on all cards.
+- The bar is therefore always shown, also with no terminal and no usage.
+- The focused model is no longer bold: it is the only one.
+- A wait that only a status report knows of has no start time and sorts last in the "Needs you" list.
+- "Tickets awaiting" still counts decisions from the cards' Ticket field.
+
+Left for 49.1 (review findings of 45.1):
+- `ticker_model.rs` `wait_facts`: take the message and time only when the wait kind matches, and key on Session plus kind, so the chip does not pulse twice.
+- `ticker.rs` `render_cards_button`: after a tab or filter switch in the panel, a press jumps back to all cards instead of closing it.
+
 ## 45.2 Narrow Session bar and Claude's logo (builder)
 - Files: `crates/app/src/session_bar.rs`, `crates/app/src/assets.rs`, `crates/app/src/tokens.rs`, `e2e/bar.rs`, `docs/UI.md` ("Terminals").
 - **Width** 68 px, fixed, no expand control: the two 28 px buttons with 4 px between and 4 px around.
