@@ -27,6 +27,14 @@
 - The new name for a taken one is the `text` of the answer (`--text`).
 - Secrets are judged by the heuristic of Script candidates.
 - Undo is `proposals::undo`; the app calls it. The CLI has no undo.
+- Until 54.2 shows the draft, an open Skill or hook card offers no save in the app; "No" stays.
+- A proposal of the same name from another repository gets its own card. A "No" holds for the whole Workspace.
+- Secrets are looked for in a hook's decoded fields too, not only in the JSON text.
+- `{script}` in quotes, or touching one, is refused: Kiln quotes the path itself.
+- Saving and undo hold the lock of `kiln decide`.
+- Proposed Scripts do not count toward the 3 open cards of Script candidates.
+- A Session has at most 3 open proposals.
+- A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, as is any unindented frontmatter line that is not a plain `key:`.
 
 ## 54.2 In the app, and HTML mock-ups (builder)
 - Files: `crates/app/src/cards_panel/{card,evidence}.rs`, new `cards_panel/proposal.rs`, `crates/app/src/webview.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`.

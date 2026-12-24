@@ -393,7 +393,7 @@ pub fn raise(
         .cards
         .iter()
         .filter(ours)
-        .filter(|c| c.is_open())
+        .filter(|c| c.is_open() && c.meta["kind"] != PROPOSED)
         .count();
     if open >= MAX_OPEN {
         return Ok(Vec::new());

@@ -23,6 +23,9 @@ pub(super) fn parse(text: &str) -> std::result::Result<String, Vec<String>> {
     if !text.starts_with("---\n") || !text[4..].contains("\n---") {
         broken.push("a SKILL.md starts with a `---` frontmatter block".to_owned());
     }
+    if let Some(why) = risky_frontmatter(text) {
+        broken.push(why);
+    }
     let name = frontmatter_value(text, "name");
     match &name {
         None => broken.push("the frontmatter has no `name`".to_owned()),
@@ -38,6 +41,48 @@ pub(super) fn parse(text: &str) -> std::result::Result<String, Vec<String>> {
         Some(name) if broken.is_empty() => Ok(name),
         _ => Err(broken),
     }
+}
+
+/// Why the frontmatter may run or grant something without asking. YAML spells a key in many
+/// ways (quotes, escapes, `{...}`), so every unindented line must be a plain `key:`.
+fn risky_frontmatter(text: &str) -> Option<String> {
+    let mut first = true;
+    for line in text.lines().skip(1) {
+        if line.trim_end() == "---" {
+            break;
+        }
+        let bare = line.trim_start();
+        if bare.is_empty() || bare.starts_with('#') {
+            continue;
+        }
+        let indented = bare.len() < line.len();
+        if !first && (indented || line == "-" || line.starts_with("- ")) {
+            continue;
+        }
+        first = false;
+        let key = line
+            .split_once(':')
+            .filter(|(_, rest)| rest.is_empty() || rest.starts_with([' ', '\t']))
+            .map(|(key, _)| key)
+            .filter(|key| {
+                !key.is_empty()
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            });
+        let Some(key) = key else {
+            return Some("each frontmatter line must be a plain `key: value`".to_owned());
+        };
+        if ["hooks", "allowed-tools"]
+            .iter()
+            .any(|k| key.eq_ignore_ascii_case(k))
+        {
+            return Some(format!(
+                "the frontmatter has `{key}`, which runs or allows things without asking"
+            ));
+        }
+    }
+    None
 }
 
 /// `text` with the frontmatter's `name` line saying `name`.

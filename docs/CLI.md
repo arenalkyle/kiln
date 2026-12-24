@@ -109,7 +109,7 @@ kiln propose skill|hook|script --file <draft> --why "..." [--check] [--json]
 
 - The draft is a plain file (no link) of at most 8 KiB (8192 bytes), UTF-8. A BOM is dropped and CRLF read as LF. Control and invisible characters and what looks like a secret (the words Script candidates use, such as `token` or `password`) are refused. `--why` is one line of at most 25 words.
 - Exit 2: every broken rule is listed, nothing is written. It needs `KILN_SESSION`, as `decide` does.
-- The same proposal (a Skill's name, a hook's event, matcher, command and script, a Script's text) adds its sighting to the open card. After "No" it is refused.
+- The same proposal (a Skill's name, a hook's event, matcher, command and script, a Script's text) adds its sighting to the open card. After "No" it is refused. A Session has at most 3 open proposals. A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, and `{script}` in a hook's command must not be quoted.
 - The card holds the draft's path and SHA-256: the file must stay as it is until the card is answered. A changed or missing draft cannot be saved; proposing again replaces the card.
 - Only the user answers: with `KILN_SESSION` set `resolve` is refused. Skill and hook cards take `save_project`, `save_all` and `dismiss`; `resolve` prints everything it would write and asks `y/N` on an interactive terminal. `--text <name>` saves under a new name when the name is taken.
 - `--json` prints the `<card>` plus `"existing": true|false`; with `--check`, `{"ok": true}`.

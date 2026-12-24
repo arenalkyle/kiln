@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::scripts::card::visible;
+use crate::scripts::looks_secret;
 
 /// The hook events of Claude Code, with when each runs.
 const EVENTS: [(&str, &str); 9] = [
@@ -39,6 +40,36 @@ pub struct HookDraft {
     pub script: Option<HookScript>,
 }
 
+/// Whether a [`SCRIPT_MARK`] is inside quotes or touches one, so the quoted path put there would
+/// end up unquoted.
+fn quotes_mark(command: &str) -> bool {
+    let mut open = None;
+    let mut escaped = false;
+    let mut before = ' ';
+    for (at, c) in command.char_indices() {
+        if command[at..].starts_with(SCRIPT_MARK) {
+            let after = command[at + SCRIPT_MARK.len()..].chars().next();
+            if open.is_some()
+                || matches!(before, '"' | '\'' | '\\')
+                || matches!(after, Some('"' | '\''))
+            {
+                return true;
+            }
+        }
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && open != Some('\'') {
+            escaped = true;
+        } else if open == Some(c) {
+            open = None;
+        } else if open.is_none() && matches!(c, '"' | '\'') {
+            open = Some(c);
+        }
+        before = c;
+    }
+    false
+}
+
 /// The draft; `Err` lists every broken rule.
 pub fn parse(text: &str) -> std::result::Result<HookDraft, Vec<String>> {
     let draft: HookDraft = serde_json::from_str(text)
@@ -59,6 +90,18 @@ pub fn parse(text: &str) -> std::result::Result<HookDraft, Vec<String>> {
         broken.push(format!(
             "`command` names the script as {SCRIPT_MARK}, and only when there is a `script`"
         ));
+    }
+    if quotes_mark(&draft.command) {
+        broken.push(format!(
+            "leave {SCRIPT_MARK} unquoted in `command`: Kiln quotes the path"
+        ));
+    }
+    // The file's own text was checked, but JSON escapes hide from that.
+    let fields = [&draft.matcher, &draft.command]
+        .into_iter()
+        .chain(draft.script.iter().flat_map(|s| [&s.name, &s.content]));
+    if fields.into_iter().any(|f| looks_secret(f)) {
+        broken.push("the draft holds what looks like a secret".to_owned());
     }
     if let Some(s) = &draft.script {
         let safe = !s.name.is_empty()

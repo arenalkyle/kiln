@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 use crate::cards::{Card, CardKind, CardOption, CardStore, Label};
-use crate::decide::ANSWER_WORDS;
+use crate::decide::{ANSWER_WORDS, MAX_OPEN_PER_SESSION};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::format_ts;
@@ -372,6 +372,23 @@ pub fn propose(
             "this Script is saved already".to_owned(),
         ]));
     }
+    // A "No" holds for the Workspace; an open card only takes sightings of its own repository.
+    let open = same
+        .iter()
+        .find(|c| c.is_open() && c.meta["repo"] == proposed.card.meta["repo"]);
+    if open.is_none() {
+        let mine = log
+            .cards
+            .iter()
+            .filter(|c| c.is_open() && is_proposed(c) && c.session.as_ref() == Some(&id))
+            .count();
+        if mine >= MAX_OPEN_PER_SESSION {
+            return Ok(Outcome::Refused(vec![format!(
+                "this Session has {mine} open proposals, at most {MAX_OPEN_PER_SESSION}: \
+                 the user must answer one"
+            )]));
+        }
+    }
     if !write {
         return Ok(Outcome::Valid);
     }
@@ -382,7 +399,7 @@ pub fn propose(
     });
     let mut evidence = Vec::new();
     let mut stale = None;
-    if let Some(open) = same.iter().find(|c| c.is_open()) {
+    if let Some(open) = open {
         evidence = open.meta["evidence"]
             .as_array()
             .cloned()
@@ -593,7 +610,7 @@ fn replace_file(path: &Path, text: &str) -> Result<()> {
 
 /// Writes an approved card's Skill or hook. Call it only after the user has seen [`draft_of`].
 /// The result is the card's `meta.saved`, which [`undo`] reads.
-pub fn save(card: &Card, to: Destination, name: Option<&str>, user_dir: &Path) -> Result<Value> {
+fn save(card: &Card, to: Destination, name: Option<&str>, user_dir: &Path) -> Result<Value> {
     let plan = plan(card, to, name, user_dir)?;
     if let Some(path) = plan.taken.first() {
         return Err(refused(format!(
@@ -677,6 +694,8 @@ pub(crate) fn carry_out(
     };
     let user_dir = user_config(dirs, |k| std::env::var_os(k))
         .ok_or_else(|| refused("the home folder is unknown"))?;
+    // Two saves at once would each rewrite the same `settings.json` and one entry would be lost.
+    let _lock = crate::decide::lock(store)?;
     meta["saved"] = save(card, to, name, &user_dir)?;
     store.append_updated(&card.id, &card.title, &meta)?;
     Ok(meta)
@@ -685,6 +704,7 @@ pub(crate) fn carry_out(
 /// Takes back what saving the resolved card `id` added, only while every file is as it was left.
 /// For the user alone: the app calls it.
 pub fn undo(store: &CardStore, id: &str) -> Result<Vec<PathBuf>> {
+    let _lock = crate::decide::lock(store)?;
     let log = store.load()?;
     let card = log.find(id)?;
     let saved = &card.meta["saved"];

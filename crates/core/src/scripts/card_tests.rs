@@ -193,6 +193,20 @@ fn secret_hidden_and_oversized_commands_get_no_card() {
     }
 }
 
+/// Scripts that agents proposed have their own limit and leave the candidates' alone.
+#[test]
+fn proposed_script_cards_do_not_count_against_candidates() {
+    let mut env = Env::new();
+    let store = CardStore::new(env.dirs.cards_file());
+    for _ in 0..MAX_OPEN {
+        let mut card = Card::new(CardKind::Decision, "p", workspace_key_of(&env.ws));
+        card.meta = json!({"type": META_TYPE, "kind": PROPOSED});
+        store.append_created(&card).unwrap();
+    }
+    env.session(&[BUILD]);
+    assert_eq!(env.session(&[BUILD]).len(), 1);
+}
+
 /// At `let mut env = Env::new();`: A tampered card cannot name a path.
 #[test]
 fn names_cannot_leave_the_scripts_folder() {

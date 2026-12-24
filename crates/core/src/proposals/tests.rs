@@ -299,3 +299,113 @@ fn the_first_accounts_folder_is_never_a_further_accounts() {
     );
     assert_eq!(of(""), Some(Path::new("home").join(".claude")));
 }
+
+#[test]
+fn another_repository_gets_its_own_card_and_a_no_still_holds_for_both() {
+    let mut e = env();
+    let file = e.draft("SKILL.md", SKILL);
+    let first = e.raise(Kind::Skill, &file);
+    let other = e.tmp.path().join("other");
+    fs::create_dir(&other).unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&other)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let repo = std::mem::replace(&mut e.repo, other);
+    let text = format!("{SKILL}Only here.\n");
+    let second = e.raise(Kind::Skill, &e.draft("other.md", &text));
+    assert_ne!(second.meta["repo"], first.meta["repo"]);
+    assert_eq!(draft_of(&second).unwrap(), text);
+    e.repo = repo;
+    assert!(matches!(
+        e.propose_as("0000aaaaaaaa00000002", Kind::Skill, &file),
+        Outcome::Added(card) if card.id == first.id
+    ));
+
+    e.store
+        .append_resolved(&first.id, DISMISS, OffsetDateTime::now_utc())
+        .unwrap();
+    assert!(e.refusal(Kind::Skill, &file).contains("said no"));
+}
+
+#[test]
+fn what_json_escapes_or_quotes_would_hide_is_refused() {
+    let e = env();
+    let script = |command: &str, content: &str| {
+        json!({"event": "Stop", "command": command, "script": {"name": "a.sh", "content": content}})
+            .to_string()
+    };
+    let escaped = r#"{"event":"Stop","command":"export API\u005fKEY=abc"}"#;
+    let got = e.refusal(Kind::Hook, &e.draft("d", escaped));
+    assert!(got.contains("secret"), "{got}");
+    for command in [
+        "sh \"{script}\"",
+        "sh '{script}'",
+        "sh -c \"run {script}\"",
+        "sh \\{script}",
+    ] {
+        let got = e.refusal(Kind::Hook, &e.draft("d", &script(command, "true")));
+        assert!(got.contains("unquoted"), "{command}: {got}");
+    }
+    e.raise(
+        Kind::Hook,
+        &e.draft("d", &script("echo \"a\" && sh {script}", "true")),
+    );
+}
+
+#[test]
+fn a_skill_that_runs_or_allows_things_is_refused() {
+    let e = env();
+    for extra in [
+        "hooks:\n  Stop: []",
+        "allowed-tools: Bash",
+        "Allowed-Tools:\n- Bash",
+        "\"allowed-tools\": Bash",
+        "{allowed-tools: Bash}",
+        "allowed-tools : Bash",
+    ] {
+        let text = SKILL.replacen("\n---\n", &format!("\n{extra}\n---\n"), 1);
+        let got = e.refusal(Kind::Skill, &e.draft("d", &text));
+        assert!(got.contains("frontmatter"), "{extra}: {got}");
+    }
+    let fine = SKILL.replacen("\n---\n", "\nmetadata:\n  hooks: none\n---\n", 1);
+    e.raise(Kind::Skill, &e.draft("d", &fine));
+}
+
+#[test]
+fn a_session_has_at_most_three_open_proposals() {
+    let e = env();
+    let skill = |name: &str| e.draft(name, &SKILL.replace("run-tests", name));
+    let first = e.raise(Kind::Skill, &skill("one"));
+    e.raise(Kind::Skill, &skill("two"));
+    e.raise(Kind::Script, &e.draft("three.sh", "cargo test\n"));
+    let fourth = skill("four");
+    let got = e.refusal(Kind::Skill, &fourth);
+    assert!(got.contains("3 open proposals"), "{got}");
+    assert!(matches!(
+        e.propose_as("0000aaaaaaaa00000001", Kind::Skill, &skill("one")),
+        Outcome::Added(_)
+    ));
+    e.store
+        .append_resolved(&first.id, DISMISS, OffsetDateTime::now_utc())
+        .unwrap();
+    e.raise(Kind::Skill, &fourth);
+}
+
+#[test]
+fn a_save_waits_for_the_lock() {
+    let e = env();
+    let card = e.raise(Kind::Skill, &e.draft("SKILL.md", SKILL));
+    let saved = e.repo.join(".claude/skills/run-tests/SKILL.md");
+    let lock = crate::decide::lock(&e.store).unwrap();
+    std::thread::scope(|s| {
+        let save = s.spawn(|| carry_out(&e.store, &e.dirs, &card, SAVE_PROJECT, None));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!save.is_finished() && !saved.exists());
+        drop(lock);
+        save.join().unwrap().unwrap();
+    });
+    assert!(saved.exists());
+}
