@@ -195,9 +195,18 @@ pub fn user_config(dirs: &Dirs, env: impl Fn(&str) -> Option<OsString>) -> Optio
         .or_else(|| get(home).map(|h| h.join(".claude")))
 }
 
-/// The repository (the main checkout, not a linked worktree) a Session works in.
-fn repository(session: &SessionRecord) -> Option<PathBuf> {
-    let info = repo_info(Path::new(&session.cwd)).ok()??;
+/// The project of a folder: its repository, else the folder itself; `None` when it is gone.
+pub(crate) fn project_of(cwd: &str) -> Option<String> {
+    if cwd.is_empty() || !Path::new(cwd).is_dir() {
+        return None;
+    }
+    let project = repository(cwd).unwrap_or_else(|| PathBuf::from(cwd));
+    Some(project.to_string_lossy().into_owned())
+}
+
+/// The repository (the main checkout, not a linked worktree) of a Session's folder.
+fn repository(cwd: &str) -> Option<PathBuf> {
+    let info = repo_info(Path::new(cwd)).ok()??;
     match info.common_dir.parent() {
         Some(main) if info.common_dir.ends_with(".git") => Some(main.to_path_buf()),
         _ => Some(info.toplevel),
@@ -237,7 +246,7 @@ fn build(
         let (key, card) = script::proposed_card(path, &shown, draft, workspace)?;
         return Ok(Proposed { key, card });
     }
-    let repo = repository(session);
+    let repo = repository(&session.cwd);
     let mut meta = json!({
         "type": META_TYPE,
         "what": kind.as_str(),
@@ -376,7 +385,8 @@ pub fn propose(
     let open = same
         .iter()
         .find(|c| c.is_open() && c.meta["repo"] == proposed.card.meta["repo"]);
-    if open.is_none() {
+    let adds_none = open.is_some_and(|c| c.session.as_ref() == Some(&id) || draft_of(c).is_ok());
+    if !adds_none {
         let mine = log
             .cards
             .iter()
@@ -688,14 +698,19 @@ pub(crate) fn carry_out(
     option: &str,
     name: Option<&str>,
 ) -> Result<Value> {
-    let mut meta = card.meta.clone();
     let Some(to) = Destination::from_option(option) else {
-        return Ok(meta);
+        return Ok(card.meta.clone());
     };
     let user_dir = user_config(dirs, |k| std::env::var_os(k))
         .ok_or_else(|| refused("the home folder is unknown"))?;
     // Two saves at once would each rewrite the same `settings.json` and one entry would be lost.
     let _lock = crate::decide::lock(store)?;
+    let log = store.load()?;
+    let card = log.find(&card.id)?;
+    if !card.is_open() || card.meta["saved"].is_object() {
+        return Err(refused(format!("card {} is saved or answered", card.id)));
+    }
+    let mut meta = card.meta.clone();
     meta["saved"] = save(card, to, name, &user_dir)?;
     store.append_updated(&card.id, &card.title, &meta)?;
     Ok(meta)
@@ -708,7 +723,7 @@ pub fn undo(store: &CardStore, id: &str) -> Result<Vec<PathBuf>> {
     let log = store.load()?;
     let card = log.find(id)?;
     let saved = &card.meta["saved"];
-    if card.is_open() || !saved.is_object() {
+    if card.is_open() || !saved.is_object() || card.meta["undone"] == true {
         return Err(Error::Card(format!("card {id} saved nothing")));
     }
     let changed = |path: &str| {
@@ -755,6 +770,9 @@ pub fn undo(store: &CardStore, id: &str) -> Result<Vec<PathBuf>> {
             let _ = fs::remove_dir(folder);
         }
     }
+    let mut meta = card.meta.clone();
+    meta["undone"] = json!(true);
+    store.append_updated(&card.id, &card.title, &meta)?;
     Ok(done)
 }
 

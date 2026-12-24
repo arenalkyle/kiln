@@ -148,6 +148,14 @@ Written atomically. A file that does not parse reads as empty and is replaced at
 - Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is not read.
 - A Ticket's figures are added up from its Sessions' records and those of its sub-Tickets; nothing is stored for a Ticket.
 
+### Patterns and their cards
+
+Patterns are not stored; they are counted from the records each time. A pattern is a finding's `kind` and `pattern` (spaces collapsed). A record that shows it in its facts counts as a sighting, with a finding or without; `context`, `thinking`, a model and a sub-agent only count where a finding names them. The date is the Session's end, else `read`; the project is the Session's repository (else its folder), known only on the computer that ran it.
+
+A card raised for a pattern (in the card log) has in `meta`: `pattern` (`"<kind>:<pattern>"`), `times` (the count when last looked at, for "Later"), `again` (`true` for the one raised after a saved fix) and `evidence` (one sighting per Session). A `script` pattern is a Script card, `skill` and `hook` are Proposal cards, and the other kinds are Decision cards with `meta.type` `retro`, `what` the kind, and options `done` and `dismiss`. A resolved card with `dismiss` silences its pattern; one with `save`, `save_project`, `save_all` or `done` lets it be raised once more if it comes back. An open card that is put aside is brought back after three more sightings.
+
+Local app data: `<local app data>/retro-drafts/<16 hex>.md|json|txt` holds the text the model drafted for one pattern (Skill, hook, rule). An empty file is an answer that could not be used. Each pattern is drafted once; a Skill or hook card names its file, so it is needed until the card is resolved.
+
 ## .kiln/config.toml
 
 | Key | Type | Default | Notes |
@@ -415,7 +423,15 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 {"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}],"Stop":[{"hooks":[{"type":"command","command":"\"/path/to/kiln-hook\""}]}]}}
 ```
 
-It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
+It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`. With `trim_output` on it also gets `KILN_TRIM_OUTPUT_CHARS` (the value of `trim_output_chars`).
+
+### Saved outputs
+
+After a `Bash` or `PowerShell` call that succeeded with more than `KILN_TRIM_OUTPUT_CHARS` characters of `stdout` and `stderr`, `kiln-hook` writes the whole output to `<local app data>/output/<session>/<n>.txt` (`<n>` counts up from 1) and answers `PostToolUse` with `hookSpecificOutput.updatedToolOutput` (`stdout`, `stderr`, `interrupted`, `isImage`). The file is `stdout`; when `stderr` alone is over the limit, a line `[stderr]` and `stderr` follow. When Claude Code had already saved the output itself (`persistedOutputPath`), that file is the source. The event log keeps the response as received.
+
+Nothing is trimmed, and nothing said, for images, output with a NUL byte, a command that names a file under `output/`, or when the file cannot be written. A command that exits non-zero raises `PostToolUseFailure`, whose result Claude Code does not let a hook replace.
+
+Files may hold secrets; they have the same permissions as the event log. At each Session start those older than 7 days are removed, then the oldest until at most 500 MB are left.
 
 A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`.
 
@@ -569,11 +585,11 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 
 - `kind`: `decision` (needs a call) or `info`. `session` and `ticket` may be `null`. `meta` is opaque to the store (`null` when unused).
 - `label` (optional): `decision`, `pr`, `finding`, `script`, `skill`, `hook` or `result`, shown as the card's tag. A card without it gets one from what it is: `meta.type` `review_finding` is `finding`, `script` is `script`, `pull_request` is `pr`, any other Info card `result`, any other Decision card `decision`. An unknown value reads as `decision`.
-- `{"type":"card_updated","id":"...","title":"...","meta":{...}}` replaces the title and `meta` of an open card. An older Kiln skips it.
+- `{"type":"card_updated","id":"...","title":"...","meta":{...}}` replaces the title and `meta` of an open card; on a resolved card only a `meta` with `"undone":true` applies. An older Kiln skips it.
 - Pull request cards are Decision cards with `label` `pr`, options `merge`, `discard` and `chat`, and `meta` `{"type":"pull_request","repo":"owner/name","number":7,"base":"main","head":"<commit>","added":10,"removed":2,"files":3,"checks":{"passed":2,"failed":0,"pending":0}}`, plus `"unmergeable":true` when GitHub says it cannot be merged, `before` and `after` (picture paths, never contents) and `note` (why the last button did not finish). `answer` is the sentence saying what changed. `merge` and `discard` run `gh`; the card is resolved only once the pull request is merged (`option` `merge`, `text` `merged`) or closed (`discard`, `closed`), also when that happened elsewhere. `chat` writes nothing.
 - Drift cards (`meta.type` `drift`) offer `rebind` (append `session_rebound` to the Session's log with the other ticket), `keep` (no log line; no further drift cards for that ticket in that Session) and `discovered` (create a Ticket whose title is the first line of the prompt, at most 80 characters, with `discovered_from` the bound Ticket when it is a Workspace Ticket, then `session_rebound` to it). `meta.source` is `prompt`, `branch` or `command`; `hint` is the prompt's first line, the branch or the command. The side effect runs first and the `card_resolved` line is written after it, so a crash in between leaves the card open.
 
-- Agent Decision cards (`meta` `{"type":"agent_decision"}`, raised by `kiln decide`, ADR-0014) add optional keys, still `"v":1`; lines without them read as before and older Kiln ignores them. `title` is the question, `body_md` is empty (agent text is plain text, never Markdown) and `session` and `ticket` are the Session's. The card may carry `answer` (string), `urgent` (bool) and `evidence` (`{"files":[{"path":"/abs/a.rs","line":7}],"diff":true,"image":"/abs/p.png"}`; absolute paths, never contents). An option may carry `gives`, `gets`, `effect` (strings) and `recommended` (bool). Option keys are `1` to `3`.
+- Agent Decision cards (`meta` `{"type":"agent_decision"}`, raised by `kiln decide`, ADR-0014) add optional keys, still `"v":1`; lines without them read as before and older Kiln ignores them. `title` is the question, `body_md` is empty (agent text is plain text, never Markdown) and `session` and `ticket` are the Session's. The card may carry `answer` (string), `urgent` (bool) and `evidence` (`{"files":[{"path":"/abs/a.rs","line":7}],"diff":true,"image":"/abs/p.png","mock":{"path":"/abs/m.html","title":"New panel"}}`; `mock` is left out when there is none; absolute paths, never contents). An option may carry `gives`, `gets`, `effect` (strings) and `recommended` (bool). Option keys are `1` to `3`.
 - An agent Decision card is answered with one of its option keys, `other` (needs `text`) or `decline`. `card_resolved` then may carry `text` (the user's note or own answer, at most 1,000 characters). `{"type":"card_put_aside","id":"...","on":true}` (`false` takes it back) keeps a card open but marked for later; the last record wins. An older Kiln skips it.
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
@@ -603,7 +619,7 @@ A Script an agent proposed (`kiln propose script`) is a Script card with `meta` 
 
 Skill and hook proposals (ADR-0022) are Decision cards with `label` `skill` or `hook`, options `save_project` (only inside a repository), `save_all` and `dismiss`, `answer` the sentence saying what saving would spare, `body_md` Kiln's own words on when it is used, and `meta` `{"type":"proposal","what":"skill|hook","key":"skill:<name>|hook:<16 hex>","name":"...","draft":"/abs/file","sha256":"<of the file>","repo":"/abs/repo|null","evidence":[<sighting>]}`, plus `event`, `matcher` and `command` for a hook. A `<sighting>` is `{"session":"<id>","why":"...","ts":"<RFC 3339>"}`. A card whose draft no longer matches is resolved `replaced` when the proposal comes again.
 
-Saving writes `meta.saved` (a `card_updated` line before `card_resolved`): `{"to":"project|all","name":"...","created":[{"path":"...","sha256":"..."}],"settings":null|{"path":"...","sha256":"<after>","backup":"...|null","backup_sha256":"...|null"}}`. Taking it back needs every listed file unchanged.
+Saving writes `meta.saved` (a `card_updated` line before `card_resolved`): `{"to":"project|all","name":"...","created":[{"path":"...","sha256":"..."}],"settings":null|{"path":"...","sha256":"<after>","backup":"...|null","backup_sha256":"...|null"}}`. Taking it back needs every listed file unchanged, and sets `meta.undone` to `true`.
 
 - `project` is `<repository>/.claude/`, `all` the first account's config folder (`CLAUDE_CONFIG_DIR` unless Kiln made it, else `~/.claude`). A Skill goes to `skills/<name>/SKILL.md`, a hook's script to `hooks/<name>`, its entry to `settings.json`.
 - `settings.json` gains one entry under `hooks.<event>`; no other byte changes. The old file is kept beside it as `settings.json.kiln-backup-<card id>`. A file that is not strict JSON stops the save.

@@ -181,6 +181,21 @@ fn save(ws: &Workspace, record: &RetroRecord) -> Result<()> {
     write_atomic(&path(ws, &record.session), text.as_bytes())
 }
 
+/// Adds what a later call cost to the record of the first of `sessions` that has one.
+pub(super) fn spent<'a>(
+    ws: &Workspace,
+    sessions: impl Iterator<Item = &'a str>,
+    cost: &Spent,
+) -> Result<()> {
+    for session in sessions {
+        if let Some(mut record) = record(ws, session) {
+            record.spent.add(cost);
+            return save(ws, &record);
+        }
+    }
+    Ok(())
+}
+
 /// Whether a Session is to be read: it has ended and used more than `min_tokens` (a Ghost's
 /// whatever it used), and was not read before or has doubled since (`before` is what it had used).
 pub fn due(ended: bool, ghost: bool, used: u64, min_tokens: u64, before: Option<u64>) -> bool {

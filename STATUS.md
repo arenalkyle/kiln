@@ -15,10 +15,10 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress
 
-- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 48.1, 48.2, 50.1, 51.1, 51.2, 53.1, 53.2, 54.1, 57.1, 57.2, 61.1, 61.2, 63.1, plus new screenshot baselines and CI test fixes. No pull request yet.
+- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 48.1, 48.2, 50.1, 51.1, 51.2, 53.1, 53.2, 54.1, 54.2, 55.1, 57.1, 57.2, 61.1, 61.2, 63.1, plus new screenshot baselines and CI test fixes. No pull request yet.
 - CI run 51636643873 on e9327d6: smoke and lint green, tests red (9 screenshot mismatches on Linux and macOS; macOS `e2e::closing::a_working_claude_is_asked_about_and_idle_things_are_not`; Windows dubious ownership in the shared `C:/Users/Public/kiln-shots`). Green on all three only up to 44.2.
-- 20 of 42 sub-phases merged; the work since e9327d6 is local, not pushed.
-- Reviewed, waiting to be merged: 54.2, 55.1.
+- 22 of 42 sub-phases merged; the work since e9327d6 is local, not pushed.
+- Reviewed, waiting to be merged: 62.1.
 - CI fix 3 (macOS closing test, Windows fixture root) is merged and passes local checks; not yet run in CI.
 - Being built: 47.2, 49.1, 49.2, 50.2, 52.1, 52.2, 55.2, 56.1, 56.2, 58.1, 58.2, 59.1, 59.2, 60.1, 60.2, 62.1, 62.2, 63.2, 64.1, 64.2.
 
@@ -28,7 +28,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-- [Phases 44 to 64](docs/phases/README.md): finish 54.2, 55.1 and the sub-phases being built; get CI green (baselines from CI); then the pull request.
+- [Phases 44 to 64](docs/phases/README.md): merge 62.1, fix 58.1, finish the other sub-phases; get CI green (baselines from CI); then the pull request.
 
 ## User to do
 

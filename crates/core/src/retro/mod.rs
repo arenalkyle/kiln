@@ -6,6 +6,10 @@
 
 mod facts;
 mod normal;
+pub mod patterns;
+pub mod raise;
+#[cfg(test)]
+mod raise_tests;
 pub mod score;
 #[cfg(test)]
 mod score_tests;
