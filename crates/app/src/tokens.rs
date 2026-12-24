@@ -176,24 +176,28 @@ fn themes() -> ThemeSet {
 
 /// Makes the Kiln themes the ones `Theme::change` loads, and sets the component motion timings.
 /// Call after `gpui_component::init`.
+///
+/// At `let _ = cx.text_system().add_fonts(fonts());`: A font that fails to load leaves the system
+/// one in its place.
+///
+/// At `let syntax = if config.mode.is_dark()`: Without one the editor keeps the light syntax
+/// colours in the dark theme.
+///
+/// At `style.editor_active_line = …`: A grey wash, so that one value suits both themes.
 pub fn init(cx: &mut App) {
-    // A font that fails to load leaves the system one in its place.
     let _ = cx.text_system().add_fonts(fonts());
     let mode = Theme::global(cx).mode;
     Theme::update(cx, |theme| {
         for mut config in themes().themes {
-            // Without one the editor keeps the light syntax colours in the dark theme.
             let syntax = if config.mode.is_dark() {
                 HighlightTheme::default_dark()
             } else {
                 HighlightTheme::default_light()
             };
             let mut style = syntax.style.clone();
-            // Kiln's own.
             style.editor_background = None;
             style.editor_foreground = None;
             style.editor_gutter_background = None;
-            // A grey wash, so that one value suits both themes.
             style.editor_active_line = Some(gpui::rgba(0x8080_8018).into());
             config.highlight = Some(style);
             let config = Rc::new(config);
@@ -286,6 +290,8 @@ mod tests {
         d.min(360.0 - d)
     }
 
+    /// At `for (what, c) in [("high", high), ("medium", …`: The panel is painted in the sidebar
+    /// colour.
     #[gpui::test]
     fn priority_colours_are_readable_and_apart(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -300,7 +306,6 @@ mod tests {
                     priority_medium(dark),
                     priority_low(dark),
                 );
-                // The panel is painted in the sidebar colour.
                 for (what, c) in [("high", high), ("medium", medium), ("low", low)] {
                     let ratio = contrast(c, t.sidebar);
                     assert!(ratio >= 4.5, "{mode:?} {what}: {ratio:.2}");
@@ -317,6 +322,9 @@ mod tests {
         });
     }
 
+    /// At `for bg in [t.background, t.popover]`: The bar, and a chip on it.
+    ///
+    /// At `for tone in sections`: A washed-out colour does not read as a warning, whatever its hue.
     #[gpui::test]
     fn status_bar_colours_are_readable_and_no_alarm(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -345,13 +353,11 @@ mod tests {
                 ];
                 for tone in sections.into_iter().chain(models) {
                     let c = status_bar(tone, t);
-                    // The bar, and a chip on it.
                     for bg in [t.background, t.popover] {
                         let ratio = contrast(c, bg);
                         assert!(ratio >= 4.5, "{mode:?} {tone:?}: {ratio:.2}");
                     }
                 }
-                // A washed-out colour does not read as a warning, whatever its hue.
                 for tone in sections {
                     let c = status_bar(tone, t);
                     for alarm in [t.warning, t.danger, waiting(dark)] {
@@ -365,10 +371,10 @@ mod tests {
         });
     }
 
+    /// At `let colours = …`: All but ANSI black, which programs use as a background.
     #[test]
     fn terminal_colours_are_readable() {
         let c = |v: u32| Hsla::from(gpui::rgb(v));
-        // All but ANSI black, which programs use as a background.
         let colours = term::ANSI.iter().skip(1).chain([&term::FG]);
         for &fg in colours {
             let ratio = contrast(c(fg), c(term::BG));

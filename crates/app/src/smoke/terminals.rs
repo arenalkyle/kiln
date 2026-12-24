@@ -2,6 +2,9 @@ use super::*;
 use kiln_core::terminal::TerminalHandle;
 
 /// 5. Terminal area: shell echo, split, close all.
+///
+/// At `wait_for(cx, "both panes resized to their share", …`: Each pane is laid out side by side, so
+/// both grids were resized below the 100 default.
 pub(super) async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeEnv) {
     let area = view
         .read_with(cx, |v, _| v.terminals().cloned())
@@ -49,7 +52,6 @@ pub(super) async fn terminals(cx: &mut AsyncWindowContext, view: &Entity<AppView
     .await;
     let (t2, text) = marker(cx, &area, 1, "kiln-smoke-second");
     wait_for_line(cx, "marker in the split pane", &t2, &text).await;
-    // Each pane is laid out side by side, so both grids were resized below the 100 default.
     wait_for(cx, "both panes resized to their share", |_| {
         [&t1, &t2].iter().all(|t| {
             let cols = t.with_model(|m| m.size().cols);

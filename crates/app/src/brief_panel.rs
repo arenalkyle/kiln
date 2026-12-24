@@ -133,6 +133,8 @@ impl BriefPanel {
     }
 
     /// Reads the facts again; the panel calls it each time it shows this view.
+    ///
+    /// At `let _ = this.update(cx, |this, cx|`: The window may be gone by now.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.loaded = None;
@@ -154,7 +156,6 @@ impl BriefPanel {
         };
         cx.spawn(async move |this, cx| {
             let loaded = read.await;
-            // The window may be gone by now.
             let _ = this.update(cx, |this, cx| {
                 if this.generation != generation {
                     return;
@@ -385,7 +386,6 @@ impl BriefPanel {
                     ),
                 );
             }
-            // The first card leads.
             out.push(
                 staged(
                     div().flex_none().child(card),

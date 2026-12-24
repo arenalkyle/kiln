@@ -15,8 +15,21 @@ pub(super) fn os_windows(cx: &mut AsyncWindowContext) -> usize {
         .unwrap_or_else(|e| fail(&e.to_string()))
 }
 
-// 6. Multi-window: drag a streaming tab out of the window, check the scrolled-up viewport,
-// re-dock through the window-close path, then drag out again and drop it back on a pane.
+/// Multi-window: drag a streaming tab out of the window, check the scrolled-up viewport, re-dock
+/// through the window-close path, then drag out again and drop it back on a pane.
+/// At `let view = ||`: The viewport, for the failure message: it tells a resize (size) from
+/// scrolled input (offset alone) from a cleared scrollback (history).
+///
+/// At `let paints = …`: Dragged out (what releasing a tab outside the window runs): a second OS
+/// window appears, the pty is untouched.
+///
+/// At `t.write(CR.as_bytes());`: Output continues while detached; the scrolled-up viewport must not
+/// move.
+///
+/// At `let os = area`: Re-dock through the window-close path (what the title-bar X runs).
+///
+/// At `let other = area.update(cx, |a, cx|`: Out again, and dropped back on an edge of a main pane
+/// (what a drag back runs).
 pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<TerminalArea>) {
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let spec = TabSpec {
@@ -38,7 +51,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
         t.with_model(|m| m.has_line_anywhere("kiln-smoke-marker") && m.history_size() >= 150)
     })
     .await;
-    // Scroll up into history, as a user reading old output would.
     t.with_model(|m| m.scroll_lines(100));
     let (top, offset) = t.with_model(|m| (m.visible_top_line(), m.display_offset()));
     if !top.starts_with("stream ") || offset != 100 {
@@ -48,8 +60,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     }
     println!("smoke: stream program running, scrolled up to {top:?}");
 
-    // The viewport, for the failure message: it tells a resize (size) from scrolled input
-    // (offset alone) from a cleared scrollback (history).
     let view = || {
         t.with_model(|m| {
             format!(
@@ -64,8 +74,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     };
     let before = view();
 
-    // Dragged out (what releasing a tab outside the window runs): a second OS window appears,
-    // the pty is untouched.
     let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
     let wid = area
         .update(cx, |a, cx| a.drag_out(id, nowhere(), cx))
@@ -90,7 +98,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     }
     println!("smoke: detached to a second window (2 OS windows)");
 
-    // Output continues while detached; the scrolled-up viewport must not move.
     t.write(CR.as_bytes());
     let paints = PAINTS.load(std::sync::atomic::Ordering::Relaxed);
     let mut samples = 0u32;
@@ -120,7 +127,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     }
     println!("smoke: streamed while detached ({samples} samples, {frames} frames, history {hist})");
 
-    // Re-dock through the window-close path (what the title-bar X runs).
     let os = area
         .read_with(cx, |a, _| a.window_handle(wid))
         .unwrap_or_else(|| fail("detached window handle missing"));
@@ -146,7 +152,6 @@ pub(super) async fn detached_windows(cx: &mut AsyncWindowContext, area: &Entity<
     }
     println!("smoke: re-docked via window close, pty alive, scrollback intact");
 
-    // Out again, and dropped back on an edge of a main pane (what a drag back runs).
     let other = area.update(cx, |a, cx| {
         a.new_tab(MAIN_WINDOW, cx);
         a.active_terminal(MAIN_WINDOW)

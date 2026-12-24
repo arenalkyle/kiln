@@ -118,6 +118,9 @@ fn align_cursor(term: &mut Term<Listener>, size: GridSize, row: usize, col: usiz
 impl TermModel {
     /// Feeds output with what the scanner found in it, swapping screens where the markers
     /// stand. `claude` says Claude Code is known to run here; `query` answers `OSC 7501;?`.
+    ///
+    /// At `self.left |= mem::take(&mut self.left_by_list);`: From the Claude the list had wrongly
+    /// reported gone.
     pub(super) fn feed_scanned(
         &mut self,
         bytes: &[u8],
@@ -148,7 +151,6 @@ impl TermModel {
                 }
                 Found::RunStart => self.run_start(claude, now),
                 Found::RunEnd => {
-                    // From the Claude the list had wrongly reported gone.
                     self.left |= mem::take(&mut self.left_by_list);
                     self.run_end();
                 }
@@ -159,6 +161,10 @@ impl TermModel {
         self.feed_at(&bytes[fed..], now);
     }
 
+    /// At `if mode.contains(TermMode::ALT_SCREEN)`: A program inside tmux or an editor: the screen
+    /// is not the shell's.
+    ///
+    /// At `if mode.contains(TermMode::BRACKETED_PASTE)`: Claude sets these just before the marker.
     fn run_start(&mut self, claude: bool, now: Instant) {
         if !matches!(self.run, RunState::Shell | RunState::Paused { .. }) {
             return;
@@ -167,7 +173,6 @@ impl TermModel {
         self.left_by_list = false;
         self.flush_sync();
         let mode = *self.term.mode();
-        // A program inside tmux or an editor: the screen is not the shell's.
         if mode.contains(TermMode::ALT_SCREEN) {
             return;
         }
@@ -187,7 +192,6 @@ impl TermModel {
         let (row, col) = cursor(&self.term);
         let mut run = Box::new(new_term(self.size, self.scrollback, self.listener.clone()));
         move_to(&mut run, row, col);
-        // Claude sets these just before the marker.
         if mode.contains(TermMode::BRACKETED_PASTE) {
             inject(&mut run, "\x1b[?2004h");
         }
@@ -227,6 +231,8 @@ impl TermModel {
         self.drop_paused();
     }
 
+    /// At `let lead = match paused`: Claude back from a pause: what it wrote since belongs on its
+    /// own screen.
     pub(super) fn confirm_run(&mut self) {
         match mem::take(&mut self.run) {
             RunState::Unconfirmed {
@@ -236,7 +242,6 @@ impl TermModel {
                 output,
                 paused,
             } => {
-                // Claude back from a pause: what it wrote since belongs on its own screen.
                 let lead = match paused {
                     Some((run, kept)) => {
                         self.bring_front(run);
@@ -270,10 +275,14 @@ impl TermModel {
     }
 
     /// What the process list shows now and showed before.
+    ///
+    /// At `if !before && self.left_by_list`: Gone and back: Claude never left. A list that only
+    /// still shows it after the end marker does not come here.
+    ///
+    /// At `if before && matches!(self.run, RunState::Run { …`: The list lags behind the start of a
+    /// run: only Claude disappearing from it ends one.
     pub(super) fn claude_listed(&mut self, before: bool, seen: bool, now: Instant) {
         if seen {
-            // Gone and back: Claude never left. A list that only still shows it after the end
-            // marker does not come here.
             if !before && self.left_by_list {
                 self.left = false;
             }
@@ -281,7 +290,6 @@ impl TermModel {
             return;
         }
         self.buffer_unconfirmed(&[], now);
-        // The list lags behind the start of a run: only Claude disappearing from it ends one.
         if before && matches!(self.run, RunState::Run { .. }) {
             self.leave_run(true);
             self.left_by_list = true;
@@ -404,8 +412,10 @@ impl TermModel {
     }
 
     /// Feeds output already seen to the screen now in front.
+    ///
+    /// At `self.parser = Processor::new();`: The kept output starts between sequences; the parser
+    /// that read it may not be there.
     fn replay(&mut self, output: &[u8]) {
-        // The kept output starts between sequences; the parser that read it may not be there.
         self.parser = Processor::new();
         self.listener.muted.store(true, Ordering::Relaxed);
         self.parser.advance(&mut self.term, output);

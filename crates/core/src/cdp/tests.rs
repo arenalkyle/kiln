@@ -13,10 +13,10 @@ use crate::browser::{self, Browser};
 use crate::dirs::Dirs;
 use crate::page_shots::{self, test_png};
 
+/// At `assert!(start.elapsed() < …`: Generous for the real browser on a loaded runner.
 fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
-        // Generous for the real browser on a loaded runner.
         assert!(start.elapsed() < Duration::from_secs(60), "{what}");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -205,13 +205,13 @@ fn paste_is_capped_on_a_character_boundary() {
     assert!(InputState::insert_text("").is_empty());
 }
 
+/// At `assert_eq!`: A wide panel pillarboxes the 4:3 page: 400x300 drawn at x = 300.
 #[test]
 fn points_map_through_the_letterbox() {
     let meta = FrameMeta {
         device_width: 800.0,
         device_height: 600.0,
     };
-    // A wide panel pillarboxes the 4:3 page: 400x300 drawn at x = 300.
     assert_eq!(
         contain_rect(1000.0, 300.0, 800.0, 600.0),
         (300.0, 0.0, 400.0, 300.0)
@@ -227,6 +227,7 @@ fn points_map_through_the_letterbox() {
     assert_eq!(to_page(1.0, 1.0, 0.0, 300.0, &meta), None);
 }
 
+/// At `cast.send(vec![Command`: A change on screen guarantees a frame.
 #[test]
 fn an_installed_browser_streams_a_frame() {
     let Some(exe) = browser::find_browser() else {
@@ -240,7 +241,6 @@ fn an_installed_browser_streams_a_frame() {
     let chrome = Browser::launch(&exe, &tmp.path().join("browser"), false).unwrap();
     let cast = Screencast::connect(chrome.cdp_endpoint());
     wait_until("no page", || cast.status() == Status::Live);
-    // A change on screen guarantees a frame.
     cast.send(vec![Command {
         method: "Page.navigate",
         params: json!({ "url": "data:text/html,<body style='background:red'>hi" }),
@@ -323,10 +323,10 @@ fn a_page_loaded_edited_and_loaded_again_gives_one_pair() {
     }
 }
 
+/// At `let timing = Timing`: The page moves for longer than `quiet`, in steps far shorter than it,
+/// so a slow runner that stretches a sleep does not look like a page at rest.
 #[test]
 fn a_page_that_never_rests_is_not_taken_until_it_does() {
-    // The page moves for longer than `quiet`, in steps far shorter than it, so a slow runner
-    // that stretches a sleep does not look like a page at rest.
     let timing = Timing {
         quiet: Duration::from_secs(2),
         ..FAST

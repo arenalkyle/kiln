@@ -180,6 +180,11 @@ pub(crate) fn run_job_hidden(job: &Job) -> JobResult {
     run(job, |_| {}, |_| {}, true)
 }
 
+/// At `std::thread::spawn(move ||`: On its own thread: a reviewer that never reads must not stall
+/// the time limit.
+///
+/// At `for h in [out, err].into_iter().flatten()`: A grandchild may hold the pipes open; do not
+/// wait for it for long.
 fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> JobResult {
     let mut cmd = Command::new(resolve_program(&job.program));
     cmd.args(&job.args)
@@ -210,7 +215,6 @@ fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> Job
     };
     if let Some(mut stdin) = child.stdin.take() {
         let prompt = fs::read(&job.stdin_file).unwrap_or_default();
-        // On its own thread: a reviewer that never reads must not stall the time limit.
         std::thread::spawn(move || {
             let _ = stdin.write_all(&prompt);
         });
@@ -241,7 +245,6 @@ fn run(job: &Job, out_echo: fn(&[u8]), err_echo: fn(&[u8]), hidden: bool) -> Job
         }
     };
     if !timed_out {
-        // A grandchild may hold the pipes open; do not wait for it for long.
         for h in [out, err].into_iter().flatten() {
             let until = Instant::now() + Duration::from_secs(5);
             while !h.is_finished() && Instant::now() < until {

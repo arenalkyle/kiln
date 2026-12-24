@@ -62,6 +62,9 @@ pub struct Held {
 
 /// Becomes the data folder's Kiln, or asks the one that is to show itself. `before_show` gets
 /// that process's id before it is asked.
+///
+/// At `if let Some(info) = read_file(dirs)`: Missing, broken or stale while the holder is still
+/// starting or just leaving.
 pub fn claim(dirs: &Dirs, timeout: Duration, before_show: impl Fn(u32)) -> Claim {
     let lock = match open_lock(dirs) {
         Ok(f) => f,
@@ -85,7 +88,6 @@ pub fn claim(dirs: &Dirs, timeout: Duration, before_show: impl Fn(u32)) -> Claim
                 return Claim::Unavailable(format!("instance lock: {e}"));
             }
         }
-        // Missing, broken or stale while the holder is still starting or just leaving.
         if let Some(info) = read_file(dirs) {
             before_show(info.pid);
             if ask_to_show(&info, deadline).is_ok() {
@@ -117,9 +119,12 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
 }
 
 /// Binds the port and writes the file. Only the holder of the lock calls this.
+///
+/// At `remove_if_present(&path)?;`: The last holder's port means nothing now.
+///
+/// At `remove_if_present(&tmp)?;`: A leftover would keep its old permissions.
 fn listen(dirs: &Dirs) -> io::Result<(TcpListener, String)> {
     let path = dirs.instance_file();
-    // The last holder's port means nothing now.
     remove_if_present(&path)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let mut random = [0u8; 16];
@@ -132,11 +137,9 @@ fn listen(dirs: &Dirs) -> io::Result<(TcpListener, String)> {
         token: token.clone(),
     };
     let tmp = path.with_extension("json.tmp");
-    // A leftover would keep its old permissions.
     remove_if_present(&tmp)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
-    // On Windows the file takes the access list of the user's local app data.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(&tmp)?.write_all(&serde_json::to_vec(&info)?)?;
@@ -190,12 +193,16 @@ fn ask_to_show(info: &InstanceFile, deadline: Instant) -> io::Result<()> {
 }
 
 /// Answers `ok` to `show <token>` once `on_show` says the window is shown; closes on all else.
+///
+/// At `let same = line.len() == expected.len()`: Takes the same time wherever the first difference
+/// is.
+///
+/// At `let _ = stream.write_all(b"ok\n");`: The asker may have given up.
 fn answer(mut stream: TcpStream, token: &str, on_show: &dyn Fn() -> bool) {
     let Ok(line) = read_line(&mut stream, Instant::now() + REQUEST_TIMEOUT) else {
         return;
     };
     let expected = format!("show {token}");
-    // Takes the same time wherever the first difference is.
     let same = line.len() == expected.len()
         && line
             .iter()
@@ -203,7 +210,6 @@ fn answer(mut stream: TcpStream, token: &str, on_show: &dyn Fn() -> bool) {
             .fold(0, |diff, (a, b)| diff | (a ^ b))
             == 0;
     if same && on_show() {
-        // The asker may have given up.
         let _ = stream.write_all(b"ok\n");
     }
 }
@@ -211,6 +217,12 @@ fn answer(mut stream: TcpStream, token: &str, on_show: &dyn Fn() -> bool) {
 impl Primary {
     /// Listens on a thread of its own for as long as the process lives. `on_show` returns
     /// whether the window was shown, so a Kiln that hangs does not answer.
+    ///
+    /// At `let open = Arc::new(());`: One count for this loop and one for each connection still
+    /// being read.
+    ///
+    /// At `let _ = thread::Builder::new().spawn(move ||`: A silent connection must not keep others
+    /// waiting. A failed spawn drops it.
     pub fn serve(self, on_show: impl Fn() -> bool + Send + Sync + 'static) -> io::Result<Held> {
         let Self {
             _lock,
@@ -221,7 +233,6 @@ impl Primary {
         thread::Builder::new()
             .name("kiln-instance".to_owned())
             .spawn(move || {
-                // One count for this loop and one for each connection still being read.
                 let open = Arc::new(());
                 for stream in listener.incoming() {
                     let Ok(stream) = stream else {
@@ -232,7 +243,6 @@ impl Primary {
                         continue;
                     }
                     let (token, on_show, open) = (token.clone(), on_show.clone(), open.clone());
-                    // A silent connection must not keep others waiting. A failed spawn drops it.
                     let _ = thread::Builder::new().spawn(move || {
                         let _open = open;
                         answer(stream, &token, on_show.as_ref());
@@ -312,6 +322,7 @@ mod tests {
         assert_eq!(shown.load(Ordering::SeqCst), 1);
     }
 
+    /// At `let _ = stream.read_to_end(&mut reply);`: Closed: the end of the stream, or a reset.
     #[test]
     fn a_wrong_token_or_another_line_is_closed_unanswered() {
         let (_tmp, dirs) = scratch();
@@ -327,13 +338,14 @@ mod tests {
             stream.write_all(line.as_bytes()).unwrap();
             stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
             let mut reply = Vec::new();
-            // Closed: the end of the stream, or a reset.
             let _ = stream.read_to_end(&mut reply);
             assert!(reply.is_empty(), "{line}");
         }
         assert_eq!(shown.load(Ordering::SeqCst), 0);
     }
 
+    /// At `fs::write(dirs.instance_file(), "not …`: Broken under a holder: the second gives up and
+    /// starts.
     #[test]
     fn a_broken_file_is_replaced_by_a_new_holder() {
         let (_tmp, dirs) = scratch();
@@ -342,7 +354,6 @@ mod tests {
         fs::write(dirs.instance_file().with_extension("json.tmp"), "left over").unwrap();
         let _held = primary(&dirs);
         assert!(read_file(&dirs).is_some());
-        // Broken under a holder: the second gives up and starts.
         fs::write(dirs.instance_file(), "not json").unwrap();
         let second = claim(&dirs, SHORT, |_| {});
         assert!(matches!(second, Claim::Unavailable(_)), "{second:?}");
@@ -394,6 +405,9 @@ mod tests {
     }
 
     /// Not a test by itself: the process that `a_holder_that_died_blocks_nothing` kills.
+    ///
+    /// At `thread::sleep(Duration::from_secs(30));`: Ends by itself should the parent fail to kill
+    /// it.
     #[test]
     #[ignore = "started by another test"]
     fn hold_until_killed() {
@@ -402,10 +416,11 @@ mod tests {
         };
         let dirs = Dirs::new(&data, &data);
         let _primary = primary(&dirs);
-        // Ends by itself should the parent fail to kill it.
         thread::sleep(Duration::from_secs(30));
     }
 
+    /// At `let _primary = primary(&dirs);`: Its file is still there, naming a port nobody listens
+    /// on.
     #[test]
     fn a_holder_that_died_blocks_nothing() {
         let (_tmp, dirs) = scratch();
@@ -424,7 +439,6 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(ready, "the child never took the lock");
-        // Its file is still there, naming a port nobody listens on.
         let _primary = primary(&dirs);
         assert_eq!(read_file(&dirs).unwrap().pid, std::process::id());
     }

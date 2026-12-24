@@ -44,6 +44,7 @@ fn put_primer(data: &Path, session: &str, text: &str) {
 
 const START: &str = r#"{"session_id":"c1","hook_event_name":"SessionStart","source":"startup"}"#;
 
+/// At `let log = …`: The event is still recorded as before.
 #[test]
 fn session_start_prints_the_escaped_primer_as_additional_context() {
     let tmp = tempfile::tempdir().unwrap();
@@ -56,7 +57,6 @@ fn session_start_prints_the_escaped_primer_as_additional_context() {
     let v: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart");
     assert_eq!(v["hookSpecificOutput"]["additionalContext"], primer);
-    // The event is still recorded as before.
     let log = fs::read_to_string(tmp.path().join("events").join("s-1.jsonl")).unwrap();
     assert!(log.contains("\"SessionStart\""));
 }
@@ -77,6 +77,7 @@ fn only_session_start_prints() {
     }
 }
 
+/// At `put_primer(tmp.path(), "s-2", "other");`: Another Session's Primer is not printed.
 #[test]
 fn a_missing_or_empty_primer_prints_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -85,7 +86,6 @@ fn a_missing_or_empty_primer_prints_nothing() {
     put_primer(tmp.path(), "s-1", "  \n");
     let out = run(tmp.path(), "s-1", START);
     assert_eq!((out.code, out.stdout.as_str()), (0, ""));
-    // Another Session's Primer is not printed.
     put_primer(tmp.path(), "s-2", "other");
     let out = run(tmp.path(), "s-1", START);
     assert_eq!(out.stdout, "");

@@ -4,6 +4,31 @@ use gpui::AppContext as _;
 /// Step 9, header chips, Working Doc and External ticket stubs: a Ticket Session shows a chip; its
 /// Working Doc is created and shown; a checkbox toggle and a paragraph edit change only their
 /// bytes; the HTML helper loads a page and exits.
+///
+/// At `let ticket`: A Ticket Session whose agent stays alive: its chip appears in the header bar.
+///
+/// At `let chip = area`: Clicking the chip selects its tab; the header reads the folder and finds
+/// no Working Doc.
+///
+/// At `let target = DocTarget::Ticket(tid.clone());`: Open the Working Doc, creating it; the viewer
+/// renders its heading.
+///
+/// At `if !load_open_tabs(&env.dirs)`: The doc tab is remembered by path, and a fresh area (a
+/// restart) reopens it, with no terminal.
+///
+/// At `let body = "# Smoke chip ticket\n\nFirst …`: An agent writes the doc; the viewer reloads it.
+///
+/// At `let ok = doc_view.update(cx, |v, cx|`: Light edits: toggle one checkbox, replace one
+/// paragraph. Nothing else changes.
+///
+/// At `let html = env.root.join("smoke.html");`: HTML Working Docs: the helper process loads a page
+/// and is gone afterwards.
+///
+/// At `for source in`: Mermaid: the helper draws both kinds from the built-in library, without the
+/// network.
+///
+/// At `let dir = ws_root.join("tickets").join(&tid);`: HTML resolves to the helper, md wins when
+/// both exist.
 pub(super) async fn working_docs(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -16,7 +41,6 @@ pub(super) async fn working_docs(
 
     let ws = Workspace::open(ws_root).unwrap_or_else(|e| fail(&e.to_string()));
 
-    // A Ticket Session whose agent stays alive: its chip appears in the header bar.
     let ticket =
         create_ticket(&ws, "Smoke chip ticket", None).unwrap_or_else(|e| fail(&e.to_string()));
     let tid = ticket.id.to_string();
@@ -38,7 +62,6 @@ pub(super) async fn working_docs(
     .await;
     println!("smoke: header chip for {tid} appeared");
 
-    // Clicking the chip selects its tab; the header reads the folder and finds no Working Doc.
     let chip = area
         .read_with(cx, |a, _| a.chips().into_iter().next())
         .unwrap_or_else(|| fail("chip vanished"));
@@ -55,7 +78,6 @@ pub(super) async fn working_docs(
         fail("the header claims a Working Doc that does not exist");
     }
 
-    // Open the Working Doc, creating it; the viewer renders its heading.
     let target = DocTarget::Ticket(tid.clone());
     area.update(cx, |a, acx| {
         a.open_working_doc(MAIN_WINDOW, &target, true, acx)
@@ -85,8 +107,6 @@ pub(super) async fn working_docs(
     }
     println!("smoke: Working Doc created and rendered (heading shown)");
 
-    // The doc tab is remembered by path, and a fresh area (a restart) reopens it, with no
-    // terminal.
     if !load_open_tabs(&env.dirs)
         .iter()
         .any(|t| t.doc.as_deref() == Some(doc_path.as_path()))
@@ -106,7 +126,6 @@ pub(super) async fn working_docs(
     }
     restarted.update(cx, |a, acx| a.close_all(acx));
     println!("smoke: a restart reopens the doc tab and no terminal");
-    // Opening it again selects the same tab instead of adding one.
     let tabs = area.read_with(cx, |a, _| a.windows().terminal_ids().len());
     area.update(cx, |a, acx| {
         a.open_working_doc(MAIN_WINDOW, &target, false, acx)
@@ -116,7 +135,6 @@ pub(super) async fn working_docs(
         fail("opening the Working Doc twice added a tab");
     }
 
-    // An agent writes the doc; the viewer reloads it.
     let body = "# Smoke chip ticket\n\nFirst paragraph.\n\n- [ ] one\n- [ ] two\n\nTail.\n";
     fs::write(&doc_path, body).unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the viewer to reload", |cx| {
@@ -124,7 +142,6 @@ pub(super) async fn working_docs(
     })
     .await;
 
-    // Light edits: toggle one checkbox, replace one paragraph. Nothing else changes.
     let ok = doc_view.update(cx, |v, cx| {
         v.toggle(2, 1, cx) && v.edit_block_text(1, "Edited **paragraph**.", cx)
     });
@@ -139,7 +156,6 @@ pub(super) async fn working_docs(
     }
     println!("smoke: checkbox toggled and paragraph edited, other bytes untouched");
 
-    // HTML Working Docs: the helper process loads a page and is gone afterwards.
     let html = env.root.join("smoke.html");
     fs::write(&html, "<!doctype html><title>t</title><h1>Kiln</h1>")
         .unwrap_or_else(|e| fail(&e.to_string()));
@@ -157,7 +173,6 @@ pub(super) async fn working_docs(
     }
     println!("smoke: webview helper loaded the HTML doc and exited");
 
-    // Mermaid: the helper draws both kinds from the built-in library, without the network.
     for source in [
         "flowchart LR\n  app --> core\n  cli --> core\n  hook --> core\n",
         "sequenceDiagram\n  Agent->>Kiln: hook event\n  Kiln-->>User: card\n",
@@ -174,7 +189,6 @@ pub(super) async fn working_docs(
     }
     println!("smoke: webview helper drew a flowchart and a sequence diagram");
 
-    // HTML resolves to the helper, md wins when both exist.
     let dir = ws_root.join("tickets").join(&tid);
     fs::write(dir.join("doc.html"), "<p>x</p>").unwrap_or_else(|e| fail(&e.to_string()));
     let t = Ticket::read(&ws.tickets_dir().join(format!("{tid}.md")))

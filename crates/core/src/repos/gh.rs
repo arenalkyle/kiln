@@ -17,6 +17,10 @@ pub const PR_BASE_TTL: Duration = Duration::from_secs(300);
 /// The base branch of the open pull request of the branch checked out at `root`. `command` is
 /// `gh` and any arguments that go before its own. A repository without a remote has no pull
 /// request and `gh` is not run.
+///
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
+///
+/// At `loop`: The answer is one short line, so it cannot fill the pipe before the exit.
 pub fn pr_base(command: &[&str], root: &Path) -> Option<String> {
     let remotes = git(root, ["remote"], &[], SHORT).ok()?;
     if remotes.iter().all(u8::is_ascii_whitespace) {
@@ -35,11 +39,10 @@ pub fn pr_base(command: &[&str], root: &Path) -> Option<String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().ok()?;
     let start = Instant::now();
-    // The answer is one short line, so it cannot fill the pipe before the exit.
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,

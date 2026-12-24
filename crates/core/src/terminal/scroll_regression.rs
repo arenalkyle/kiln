@@ -46,11 +46,12 @@ fn scrolled_up_top_line_is_stable_across_20k_streamed_lines() {
         );
     }
     assert!(m.history_size() > 20_000);
-    // Scrolling back to the bottom shows the newest line.
     m.scroll_to_bottom();
     assert!(m.screen_has_line("line 20299"));
 }
 
+/// At `assert_ne!(m.visible_top_line(), top_before);`: The oldest lines were dropped: what the
+/// viewport shows is newer than before.
 #[test]
 fn at_the_cap_the_offset_clamps_without_panicking() {
     let cap = 500;
@@ -66,25 +67,25 @@ fn at_the_cap_the_offset_clamps_without_panicking() {
     }
     assert_eq!(m.history_size(), cap);
     assert_eq!(m.display_offset(), cap, "stays clamped at the oldest line");
-    // The oldest lines were dropped: what the viewport shows is newer than before.
     assert_ne!(m.visible_top_line(), top_before);
-    // Still scrollable in both directions afterwards.
     m.scroll_lines(-10_000);
     assert_eq!(m.display_offset(), 0);
     assert!(m.screen_has_line("line 5599"));
 }
 
+/// At `feed_lines(&mut m, 400..1_200);`: History grows from ~376 to the cap: the viewport must not
+/// move.
+///
+/// At `feed_lines(&mut m, 1_200..3_000);`: Past the cap the offset can no longer follow.
 #[test]
 fn below_the_cap_a_scrolled_viewport_tracks_growth_then_clamps() {
     let cap = 1_000;
     let mut m = model_with_lines(cap, 400);
     m.scroll_lines(50);
     let top = m.visible_top_line();
-    // History grows from ~376 to the cap: the viewport must not move.
     feed_lines(&mut m, 400..1_200);
     assert_eq!(m.visible_top_line(), top);
     assert!(m.display_offset() > 50);
-    // Past the cap the offset can no longer follow.
     feed_lines(&mut m, 1_200..3_000);
     assert!(m.display_offset() <= cap);
     assert_ne!(m.visible_top_line(), top);
@@ -116,13 +117,14 @@ fn trackpad_gesture(sign: f32) -> Vec<f32> {
     v
 }
 
+/// At `let max_step = deltas.iter().cloned().fold(0.0, …`: Every individual step is small: smooth,
+/// never a jump of more than the largest delta.
 #[test]
 fn trackpad_deltas_give_monotonic_offsets_and_exact_totals() {
     let deltas = trackpad_gesture(1.0);
     let total: f32 = deltas.iter().sum();
     let (px, offset) = run_deltas(&deltas, 0, 10_000);
     assert!(px.windows(2).all(|w| w[1] >= w[0] - 1e-3), "not monotonic");
-    // Every individual step is small: smooth, never a jump of more than the largest delta.
     let max_step = deltas.iter().cloned().fold(0.0, f32::max);
     assert!(px.windows(2).all(|w| w[1] - w[0] <= max_step + 1e-2));
     let last = *px.last().unwrap_or(&0.0);
@@ -139,6 +141,8 @@ fn many_tiny_deltas_lose_nothing() {
     assert_eq!(offset, (total / LH).floor() as usize);
 }
 
+/// At `assert!(px[..up.len()].windows(2).all(|w| w[1] >= …`: Up then the mirrored down returns to
+/// (almost) the start, monotonic on each leg.
 #[test]
 fn direction_reversal_retraces_the_same_pixels() {
     let up = trackpad_gesture(1.0);
@@ -148,16 +152,16 @@ fn direction_reversal_retraces_the_same_pixels() {
     let (px, offset) = run_deltas(&all, 0, 10_000);
     let peak = px[up.len() - 1];
     assert!(peak > 100.0);
-    // Up then the mirrored down returns to (almost) the start, monotonic on each leg.
     assert!(px[..up.len()].windows(2).all(|w| w[1] >= w[0] - 1e-3));
     assert!(px[up.len() - 1..].windows(2).all(|w| w[1] <= w[0] + 1e-3));
     assert!(px.last().unwrap().abs() < 0.1, "ended at {:?}", px.last());
     assert_eq!(offset, 0);
 }
 
+/// At `let (px, offset) = run_deltas(&[500.0, -20.0], 0, …`: Overshoot the top, then reverse: the
+/// offset must start falling at once.
 #[test]
 fn reversal_at_the_top_of_history_does_not_stick() {
-    // Overshoot the top, then reverse: the offset must start falling at once.
     let (px, offset) = run_deltas(&[500.0, -20.0], 0, 10);
     assert_eq!(px[0], 10.0 * LH);
     assert_eq!(offset, 9);
@@ -177,6 +181,8 @@ fn wheel_scrolls_scrollback_on_the_primary_screen() {
     assert_eq!(m.display_offset(), 3);
 }
 
+/// At `assert_eq!(m.history_size(), 0);`: The alternate screen has no scrollback of its own and the
+/// wheel did not scroll it.
 #[test]
 fn alt_screen_with_mouse_mode_gets_sgr_reports_not_scrollback_moves() {
     let mut m = model_with_lines(1_000, 200);
@@ -192,13 +198,10 @@ fn alt_screen_with_mouse_mode_gets_sgr_reports_not_scrollback_moves() {
     );
     let out = router_after(&mut m, &mut r, -LH);
     assert_eq!(out, WheelOutcome::Report(b"\x1b[<65;4;5M".to_vec()));
-    // Sub-step motion accumulates instead of reporting.
     assert_eq!(router_after(&mut m, &mut r, 7.0), WheelOutcome::None);
-    // The alternate screen has no scrollback of its own and the wheel did not scroll it.
     assert_eq!(m.history_size(), 0);
     assert_eq!(m.display_offset(), 0);
 
-    // Leaving the alternate screen restores the scrollback position and content.
     m.feed(b"\x1b[?1000l\x1b[?1006l\x1b[?1049l");
     assert_eq!(m.history_size(), hist);
     assert_eq!(m.display_offset(), 40);

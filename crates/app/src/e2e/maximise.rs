@@ -56,13 +56,11 @@ fn a_pane_fills_the_area_until_a_session_in_a_hidden_one_is_pressed() {
     let wide = size(&right);
     assert_eq!(size(&left), left_split, "a hidden terminal is not resized");
 
-    // The key again.
     h.press(KEY);
     assert_eq!(maximised(&mut h, &area), None);
     h.wait_for("the split", |_| size(&right) == right_split);
     assert_eq!(size(&left), left_split);
 
-    // The button at the top right of the pane.
     h.press(KEY);
     h.wait_for("the wide terminal", |_| size(&right) == wide);
     let bounds = area.read_with(&h.cx, |a, _| {
@@ -75,7 +73,6 @@ fn a_pane_fills_the_area_until_a_session_in_a_hidden_one_is_pressed() {
     assert_eq!(maximised(&mut h, &area), None);
     h.wait_for("the split", |_| size(&right) == right_split);
 
-    // The other Session, pressed in the bar.
     h.press(KEY);
     h.wait_for("the wide terminal", |_| size(&right) == wide);
     let row = rows::BOUNDS
@@ -89,6 +86,7 @@ fn a_pane_fills_the_area_until_a_session_in_a_hidden_one_is_pressed() {
     h.finish();
 }
 
+/// At `open(&mut h, "notes.md");`: In markdown the key switches Formatted and Raw, as before.
 #[test]
 fn a_file_pane_is_maximised_by_the_key_unless_it_has_a_preview() {
     let mut h = Harness::new("maximise-file");
@@ -111,7 +109,6 @@ fn a_file_pane_is_maximised_by_the_key_unless_it_has_a_preview() {
     h.press(KEY);
     assert_eq!(maximised(&mut h, &area), None);
 
-    // In markdown the key switches Formatted and Raw, as before.
     open(&mut h, "notes.md");
     h.press(KEY);
     assert_eq!(maximised(&mut h, &area), None);

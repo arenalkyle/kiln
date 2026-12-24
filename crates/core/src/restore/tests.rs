@@ -236,6 +236,9 @@ fn offered(start: Start) -> Option<Vec<SavedWindow>> {
     }
 }
 
+/// At `let third = RestoreStore::with_process(&dirs, …`: A run without terminals keeps the offer.
+///
+/// At `let reused = RestoreStore::with_process(&dirs, …`: A reused process ID is a dead run too.
 #[test]
 fn a_dead_runs_record_becomes_the_offer_and_stays_until_dismissed() {
     let (_tmp, dirs) = dirs();
@@ -244,11 +247,9 @@ fn a_dead_runs_record_becomes_the_offer_and_stays_until_dismissed() {
     assert!(first.save(one_shell("a"), now()).unwrap());
     let second = RestoreStore::with_process(&dirs, 200, nobody);
     assert_eq!(offered(second.start(now()).unwrap()), Some(one_shell("a")));
-    // A run without terminals keeps the offer.
     let third = RestoreStore::with_process(&dirs, 300, nobody);
     assert_eq!(offered(third.start(now()).unwrap()), Some(one_shell("a")));
     assert!(third.save(one_shell("b"), now()).unwrap());
-    // A reused process ID is a dead run too.
     let reused = RestoreStore::with_process(&dirs, 300, nobody);
     assert_eq!(offered(reused.start(now()).unwrap()), Some(one_shell("b")));
     reused.dismiss().unwrap();
@@ -256,6 +257,8 @@ fn a_dead_runs_record_becomes_the_offer_and_stays_until_dismissed() {
     assert_eq!(offered(reused.start(now()).unwrap()), None);
 }
 
+/// At `let second = RestoreStore::with_process(&dirs, …`: Once the first is gone its record is kept
+/// before the second writes.
 #[test]
 fn a_second_process_neither_writes_nor_offers_while_the_first_lives() {
     let (_tmp, dirs) = dirs();
@@ -266,7 +269,6 @@ fn a_second_process_neither_writes_nor_offers_while_the_first_lives() {
     assert_eq!(second.start(now()).unwrap(), Start::Held);
     assert!(!second.save(one_shell("b"), now()).unwrap());
     assert_eq!(read(&dirs.restore_file()).unwrap().windows, one_shell("a"));
-    // Once the first is gone its record is kept before the second writes.
     let second = RestoreStore::with_process(&dirs, 200, nobody);
     assert!(second.save(one_shell("b"), now()).unwrap());
     assert_eq!(
@@ -275,6 +277,7 @@ fn a_second_process_neither_writes_nor_offers_while_the_first_lives() {
     );
 }
 
+/// At `fs::write(dirs.restore_file(), …`: A newer version's file is still its living owner's.
 #[test]
 fn the_file_round_trips_and_unknown_or_broken_files_offer_nothing() {
     let (_tmp, dirs) = dirs();
@@ -291,7 +294,6 @@ fn the_file_round_trips_and_unknown_or_broken_files_offer_nothing() {
         let next = RestoreStore::with_process(&dirs, 200, nobody);
         assert_eq!(offered(next.start(now()).unwrap()), None, "{bad}");
     }
-    // A newer version's file is still its living owner's.
     fs::write(dirs.restore_file(), r#"{"version":2,"pid":100}"#).unwrap();
     let other = RestoreStore::with_process(&dirs, 200, alive_100);
     assert_eq!(other.start(now()).unwrap(), Start::Held);
@@ -358,6 +360,8 @@ fn turn(dirs: &Dirs, id: &str, ago: i64, conversation: &str, transcript: &Path) 
     );
 }
 
+/// At `let all = (0..offer.items.len()).collect();`: Items that cannot come back are left out even
+/// when chosen.
 #[test]
 fn the_offer_names_the_last_conversation_and_why_an_item_cannot_come_back() {
     let (tmp, dirs) = dirs();
@@ -433,7 +437,6 @@ fn the_offer_names_the_last_conversation_and_why_an_item_cannot_come_back() {
     assert_eq!(first.cache, Some(CacheState::Expired));
     assert_eq!(offer.items[1].cache, Some(CacheState::Unknown));
     assert_eq!(offer.items[8].age, Some(Duration::hours(2)));
-    // Items that cannot come back are left out even when chosen.
     let all = (0..offer.items.len()).collect();
     let placed: Vec<usize> = plan(&offer, &all).iter().map(|s| s.item).collect();
     assert_eq!(placed, [0, 8]);

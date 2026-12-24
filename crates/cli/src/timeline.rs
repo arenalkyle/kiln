@@ -21,6 +21,8 @@ pub struct TimelineArgs {
     json: bool,
 }
 
+/// At `let found = s.index.resolve(&text);`: An External ticket without a stub is only known by its
+/// Sessions.
 pub fn run(s: &mut Session, dirs: &Dirs, args: TimelineArgs) -> Result<()> {
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let one = match &args.session {
@@ -29,7 +31,6 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: TimelineArgs) -> Result<()> {
     };
     let (ticket, sessions) = match args.ticket {
         Some(text) => {
-            // An External ticket without a stub is only known by its Sessions.
             let found = s.index.resolve(&text);
             let id = found
                 .as_ref()

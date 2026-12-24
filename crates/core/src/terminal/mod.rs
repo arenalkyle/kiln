@@ -264,6 +264,9 @@ impl Inner {
 /// Changes the front screen when no output will: an unconfirmed run that stays silent, and a
 /// run killed before the process list ever showed it, in a shell that reports no prompt. Ends
 /// once no run is in front or the process list has shown Claude, which then ends the run.
+///
+/// At `idle = if !table.has_claude(pid) && …`: Twice in a row: a single reading can miss a process
+/// that is just starting.
 fn watch_run(weak: &Weak<Inner>) {
     let mut next_read = Instant::now();
     let mut idle = 0;
@@ -301,7 +304,6 @@ fn watch_run(weak: &Weak<Inner>) {
         }
         next_read = now + IDLE_CHECK_EVERY;
         let table = ProcessTable::read(&[pid]);
-        // Twice in a row: a single reading can miss a process that is just starting.
         idle = if !table.has_claude(pid) && table.children(pid).is_empty() {
             idle + 1
         } else {
@@ -325,11 +327,12 @@ fn pty_size(size: GridSize) -> PtySize {
 
 impl Inner {
     /// Stops the child.
+    ///
+    /// At `if cfg!(windows)`: A starting ConPTY waits for the answer to its cursor query, and spins
+    /// forever if its input closes first (a close, or Kiln quitting, right after a spawn). Answer
+    /// it now; a running one passes this to a child that is already dead.
     fn hang_up(&self) {
         let _ = self.killer.lock().kill();
-        // A starting ConPTY waits for the answer to its cursor query, and spins forever if its
-        // input closes first (a close, or Kiln quitting, right after a spawn). Answer it now; a
-        // running one passes this to a child that is already dead.
         if cfg!(windows)
             && let Some(mut writer) = self.writer.try_lock()
             && let Some(w) = writer.as_mut()
@@ -347,17 +350,19 @@ impl Inner {
 }
 
 impl Drop for Inner {
+    /// At `if let Some(master) = self.master.get_mut().take()`: Closing a ConPTY blocks until
+    /// conhost has exited, which on Windows 10 can take forever while it is still starting. Never
+    /// make the caller (the UI thread) wait for it.
+    ///
+    /// At `drop(writer);`: The input stays open until the ConPTY is gone.
     fn drop(&mut self) {
         self.hang_up();
-        // Closing a ConPTY blocks until conhost has exited, which on Windows 10 can take forever
-        // while it is still starting. Never make the caller (the UI thread) wait for it.
         if let Some(master) = self.master.get_mut().take() {
             let writer = Arc::clone(&self.writer);
             let _ = std::thread::Builder::new()
                 .name(format!("pty-close-{}", self.id.0))
                 .spawn(move || {
                     drop(master);
-                    // The input stays open until the ConPTY is gone.
                     drop(writer);
                 });
         }
@@ -369,6 +374,18 @@ impl Drop for Inner {
 pub struct TerminalHandle(Arc<Inner>);
 
 impl TerminalHandle {
+    /// At `let args = powershell_args(&program, …`: PowerShell is asked to report its folder from
+    /// its prompt (see [`crate::folders`]).
+    ///
+    /// At `let mut resend_size = cfg!(windows);`: ConPTY (seen on Windows 10) drops a resize sent
+    /// while it is still starting and keeps the old width. Its first output shows it is up: send
+    /// the size again.
+    ///
+    /// At `if cfg!(windows)`: A ConPTY being closed waits for its output to be read.
+    ///
+    /// At `let weak = Arc::downgrade(&inner);`: Waiting on its own thread (not polling `try_wait`)
+    /// keeps the child out of the lock path, so `kill` never blocks and ConPTY's late EOF cannot
+    /// hide an exit.
     fn spawn(id: TerminalId, spec: SpawnSpec, scrollback: usize) -> Result<Self> {
         let err = |what: &str, e: &dyn std::fmt::Display| Error::Terminal(format!("{what}: {e}"));
         let size = spec.size;
@@ -388,7 +405,6 @@ impl TerminalHandle {
             }
         };
         let plain_shell = is_plain_shell(&program, &args);
-        // PowerShell is asked to report its folder from its prompt (see [`crate::folders`]).
         let args = powershell_args(&program, &args).unwrap_or(args);
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
@@ -459,8 +475,6 @@ impl TerminalHandle {
             .name(format!("pty-reader-{}", id.0))
             .spawn(move || {
                 let mut buf = vec![0u8; 64 * 1024];
-                // ConPTY (seen on Windows 10) drops a resize sent while it is still starting and
-                // keeps the old width. Its first output shows it is up: send the size again.
                 let mut resend_size = cfg!(windows);
                 let mut reports = ReportScanner::default();
                 let mut status = StatusScanner::default();
@@ -470,7 +484,6 @@ impl TerminalHandle {
                         Ok(n) => n,
                     };
                     let Some(inner) = weak.upgrade() else {
-                        // A ConPTY being closed waits for its output to be read.
                         if cfg!(windows) {
                             continue;
                         }
@@ -495,8 +508,6 @@ impl TerminalHandle {
             })
             .map_err(|e| err("cannot start the reader thread", &e))?;
 
-        // Waiting on its own thread (not polling `try_wait`) keeps the child out of the lock
-        // path, so `kill` never blocks and ConPTY's late EOF cannot hide an exit.
         let weak = Arc::downgrade(&inner);
         std::thread::Builder::new()
             .name(format!("pty-wait-{}", id.0))
@@ -687,6 +698,9 @@ impl TerminalHandle {
     /// Tells the terminal's foreground processes to read its size again. A shell that was still
     /// starting when the size changed can miss the signal and keep wrapping at the old width.
     /// Nothing to do on Windows, where the size is not announced by a signal.
+    ///
+    /// At `let _ = kill_process_group(group, Signal::WINCH);`: Best effort: the group may be gone
+    /// already.
     pub(crate) fn announce_size(&self) {
         #[cfg(unix)]
         {
@@ -699,7 +713,6 @@ impl TerminalHandle {
                 .and_then(|master| master.process_group_leader())
                 .and_then(Pid::from_raw);
             if let Some(group) = group {
-                // Best effort: the group may be gone already.
                 let _ = kill_process_group(group, Signal::WINCH);
             }
         }
@@ -737,10 +750,12 @@ impl TerminalHandle {
 
     /// Receiver that gets a unit message (coalesced) when output arrives, the title changes
     /// or the child exits. Call [`TerminalHandle::ack_wake`] after handling one.
+    ///
+    /// At `self.0.pending_wake.store(false, …`: A new subscriber must not be starved by a wake-up
+    /// nobody acknowledged.
     pub fn subscribe(&self) -> flume::Receiver<()> {
         let (tx, rx) = flume::unbounded();
         self.0.subscribers.lock().push(tx);
-        // A new subscriber must not be starved by a wake-up nobody acknowledged.
         self.0.pending_wake.store(false, Ordering::Release);
         rx
     }

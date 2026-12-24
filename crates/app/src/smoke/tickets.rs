@@ -24,6 +24,16 @@ pub(super) fn lines_only_in<'a>(a: &'a str, b: &str) -> Vec<&'a str> {
 
 /// Step 6.1, ticket sidebar: grouping, quick-create, detail edits that touch only their own
 /// lines, external edit refresh, and the running-Session dot.
+///
+/// At `let path = ws.tickets_dir().join(format!("{}.md", …`: An unknown frontmatter key that must
+/// survive the edits below.
+///
+/// At `view.update(cx, |v, cx| v.toggle_sidebar(cx));`: The toggle persists to ui.json (and back).
+///
+/// At `let id = blocker.id.to_string();`: Detail: comment and state change touch only their own
+/// lines.
+///
+/// At `let renamed = "Smoke blocker renamed";`: An external edit refreshes the open detail.
 pub(super) async fn tickets_sidebar(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -44,7 +54,6 @@ pub(super) async fn tickets_sidebar(
         t.close_reason = Some("done in smoke".into());
     })
     .unwrap_or_else(|e| fail_e(e));
-    // An unknown frontmatter key that must survive the edits below.
     let path = ws.tickets_dir().join(format!("{}.md", blocker.id));
     let text = fs::read_to_string(&path).unwrap_or_else(|e| fail(&e.to_string()));
     let close = text
@@ -53,7 +62,6 @@ pub(super) async fn tickets_sidebar(
     let with_key = format!("{}\nx_custom: keep{}", &text[..close], &text[close..]);
     fs::write(&path, &with_key).unwrap_or_else(|e| fail(&e.to_string()));
 
-    // The toggle persists to ui.json (and back).
     view.update(cx, |v, cx| v.toggle_sidebar(cx));
     if !view.read_with(cx, |v, _| v.sidebar_collapsed())
         || !kiln_core::ui_state::SidebarState::load(&env.dirs).collapsed
@@ -77,7 +85,6 @@ pub(super) async fn tickets_sidebar(
     .await;
     let (ready, blocked_by) = sb.read_with(cx, |s, _| {
         (
-            // Ready Tickets come before blocked ones.
             s.groups().todo[0].id.clone(),
             s.groups().todo[1].blocked_by.clone(),
         )
@@ -89,7 +96,6 @@ pub(super) async fn tickets_sidebar(
     }
     println!("smoke: sidebar groups Todo 2 (1 blocked by {ready}), Done 1");
 
-    // Quick-create with tokens, then a child of the selected ticket.
     let before = sb.read_with(cx, |s, _| s.selected().map(str::to_owned));
     sb.update(cx, |s, cx| {
         s.quick_create("Fix login #auth !high", false, cx)
@@ -135,7 +141,6 @@ pub(super) async fn tickets_sidebar(
     .await;
     println!("smoke: quick-create wrote {fixed} (label auth, high) and child {child}");
 
-    // Detail: comment and state change touch only their own lines.
     let id = blocker.id.to_string();
     sb.update(cx, |s, cx| s.open_detail(&id, cx));
     wait_for(cx, "the detail view", |cx| {
@@ -173,7 +178,6 @@ pub(super) async fn tickets_sidebar(
     }
     println!("smoke: detail edits changed only state, updated and the comment");
 
-    // An external edit refreshes the open detail.
     let renamed = "Smoke blocker renamed";
     edit_ticket(&ws, &path, |t| {
         t.title = renamed.to_owned();
@@ -188,7 +192,6 @@ pub(super) async fn tickets_sidebar(
     .await;
     println!("smoke: an external edit refreshed the open detail");
 
-    // Start a Session from the detail; its row shows the running dot.
     let area = view
         .read_with(cx, |v, _| v.terminals().cloned())
         .unwrap_or_else(|| fail("terminal area missing"));

@@ -88,6 +88,10 @@ impl ReportScanner {
     }
 }
 
+/// At `let local = gethostname::gethostname();`: Another host's path (a shell over ssh) says
+/// nothing about this machine.
+///
+/// At `match path.strip_prefix('/')`: `/C:/dir` on Windows.
 fn parse(osc: &[u8]) -> Option<PathBuf> {
     let text = std::str::from_utf8(osc).ok()?;
     if let Some(path) = text.strip_prefix("9;9;") {
@@ -95,7 +99,6 @@ fn parse(osc: &[u8]) -> Option<PathBuf> {
     }
     let url = text.strip_prefix("7;file://")?;
     let (host, path) = url.split_at(url.find('/')?);
-    // Another host's path (a shell over ssh) says nothing about this machine.
     let local = gethostname::gethostname();
     let local = local.to_string_lossy();
     if !(host.is_empty()
@@ -105,7 +108,6 @@ fn parse(osc: &[u8]) -> Option<PathBuf> {
         return None;
     }
     let path = percent_decode(path)?;
-    // `/C:/dir` on Windows.
     match path.strip_prefix('/') {
         Some(rest) if cfg!(windows) && rest.as_bytes().get(1) == Some(&b':') => usable(rest),
         _ => usable(&path),

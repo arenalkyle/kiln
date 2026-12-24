@@ -411,6 +411,10 @@ mod tests {
         assert_eq!(fs::read_to_string(d.ui_state_file()).unwrap(), newer);
     }
 
+    /// At `assert_eq!(DiffSidebarState::load(&d), …`: No diff sidebar in a version 1 file: its
+    /// defaults (collapsed).
+    ///
+    /// At `assert_eq!(v["sidebar"]["width"], 410.0);`: The sidebar entry survives the upgrade.
     #[test]
     fn version_1_files_still_read_and_upgrade_on_save() {
         let (_t, d) = dirs();
@@ -423,7 +427,6 @@ mod tests {
         let s = SidebarState::load(&d);
         assert!(s.collapsed);
         assert_eq!(s.width, 410.0);
-        // No diff sidebar in a version 1 file: its defaults (collapsed).
         assert_eq!(DiffSidebarState::load(&d), DiffSidebarState::default());
         assert!(DiffSidebarState::default().collapsed);
         DiffSidebarState {
@@ -435,7 +438,6 @@ mod tests {
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
         assert_eq!(v["version"], UI_STATE_VERSION);
-        // The sidebar entry survives the upgrade.
         assert_eq!(v["sidebar"]["width"], 410.0);
         assert_eq!(SidebarState::load(&d).width, 410.0);
         let p = DiffSidebarState::load(&d);
@@ -462,6 +464,10 @@ mod tests {
         assert_eq!(SidebarState::load(&d).width, 250.0);
     }
 
+    /// At `SidebarState::default().save(&d).unwrap();`: The panels' entries and the tabs do not
+    /// disturb each other.
+    ///
+    /// At `fs::write`: Bad entries are skipped one by one.
     #[test]
     fn only_document_diff_and_file_tabs_are_remembered() {
         let (_t, d) = dirs();
@@ -476,10 +482,8 @@ mod tests {
         assert_eq!(file.title, "main.rs");
         save_open_tabs(&d, [&shell, &doc, &diff, &file]).unwrap();
         assert_eq!(load_open_tabs(&d), [doc.clone(), diff, file]);
-        // The panels' entries and the tabs do not disturb each other.
         SidebarState::default().save(&d).unwrap();
         assert_eq!(load_open_tabs(&d).len(), 3);
-        // Bad entries are skipped one by one.
         fs::write(
             d.ui_state_file(),
             r#"{"version":3,"tabs":[5,{"title":"sh"},{"title":"doc","doc":"/ws/doc.md"}]}"#,
@@ -503,6 +507,8 @@ mod tests {
         assert_eq!(SidebarState::load(&d).width, 250.0);
     }
 
+    /// At `SidebarState::default().save(&d).unwrap();`: Any save upgrades the file and renames the
+    /// key.
     #[test]
     fn version_4_diff_panel_becomes_the_diff_sidebar() {
         let (_t, d) = dirs();
@@ -514,7 +520,6 @@ mod tests {
         .unwrap();
         let s = DiffSidebarState::load(&d);
         assert_eq!((s.collapsed, s.width), (false, 480.0));
-        // Any save upgrades the file and renames the key.
         SidebarState::default().save(&d).unwrap();
         let v: Value =
             serde_json::from_str(&fs::read_to_string(d.ui_state_file()).unwrap()).unwrap();
@@ -573,21 +578,26 @@ mod tests {
         assert_eq!(w.display.as_deref(), Some("b"));
     }
 
+    /// At `let (w, _) = window(1500.0, 800.0, 900.0, …`: Hanging off the right and bottom: moved
+    /// inside.
+    ///
+    /// At `let (w, at) = window(5000.0, 100.0, 900.0, …`: On an unplugged monitor: centred on the
+    /// primary one.
+    ///
+    /// At `let (w, _) = window(-10.0, -10.0, 4000.0, …`: Larger than the display, and too small.
+    ///
+    /// At `assert_eq!`: No display is known: only the size is checked.
     #[test]
     fn a_window_partly_or_wholly_off_screen_is_brought_back() {
         let screens = [display("a", 0.0, 1920.0, 1040.0)];
-        // Hanging off the right and bottom: moved inside.
         let (w, _) = window(1500.0, 800.0, 900.0, 600.0).fit(&screens, Coordinates::Global);
         assert_eq!(rect(&w), (1020.0, 440.0, 900.0, 600.0));
-        // On an unplugged monitor: centred on the primary one.
         let (w, at) = window(5000.0, 100.0, 900.0, 600.0).fit(&screens, Coordinates::Global);
         assert_eq!((rect(&w), at), ((510.0, 220.0, 900.0, 600.0), Some(0)));
-        // Larger than the display, and too small.
         let (w, _) = window(-10.0, -10.0, 4000.0, 3000.0).fit(&screens, Coordinates::Global);
         assert_eq!(rect(&w), (0.0, 32.0, 1920.0, 1008.0));
         let (w, _) = window(100.0, 100.0, 1.0, 1.0).fit(&screens, Coordinates::Global);
         assert_eq!((w.width, w.height), WINDOW_MIN_SIZE);
-        // No display is known: only the size is checked.
         assert_eq!(
             window(5.0, 5.0, 900.0, 600.0)
                 .fit(&[], Coordinates::Global)
@@ -596,9 +606,16 @@ mod tests {
         );
     }
 
+    /// At `let screens =`: As macOS reports them: every display starts at its own top left.
+    ///
+    /// At `assert_eq!`: On the second display, past the first one's width: left alone.
+    ///
+    /// At `assert_eq!`: Its display shrank: centred there, not moved to a display where x happens
+    /// to fit.
+    ///
+    /// At `assert_eq!`: Unplugged: the primary display, at the same place or centred.
     #[test]
     fn per_display_coordinates_keep_the_window_on_its_own_display() {
-        // As macOS reports them: every display starts at its own top left.
         let screens = [
             display("a", 0.0, 1440.0, 875.0),
             display("b", 0.0, 2560.0, 1415.0),
@@ -611,17 +628,14 @@ mod tests {
             let (w, at) = w.fit(screens, Coordinates::PerDisplay);
             (rect(&w), at)
         };
-        // On the second display, past the first one's width: left alone.
         assert_eq!(
             fit(on("b", 1600.0), &screens),
             ((1600.0, 100.0, 900.0, 600.0), Some(1))
         );
-        // Its display shrank: centred there, not moved to a display where x happens to fit.
         assert_eq!(
             fit(on("a", 1600.0), &screens),
             ((270.0, 137.5, 900.0, 600.0), Some(0))
         );
-        // Unplugged: the primary display, at the same place or centred.
         assert_eq!(
             fit(on("gone", 100.0), &screens),
             ((100.0, 100.0, 900.0, 600.0), Some(0))

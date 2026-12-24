@@ -217,7 +217,6 @@ fn codex_findings_become_two_decision_cards_and_the_log_records_the_run() {
     );
     assert_eq!(f.source.as_deref(), Some("jsonl"));
 
-    // The same findings again are not raised twice.
     let out = review(&renv, &req).unwrap();
     assert_eq!(out.findings, 2);
     assert!(out.cards.is_empty());
@@ -301,6 +300,7 @@ fn invalid_output_zero_findings_and_failures_raise_info_cards() {
     assert!(invalid.body_md.contains("could not produce the JSON"));
 }
 
+/// At `let terminal = …`: The terminal is dead.
 #[test]
 fn a_reviewer_that_takes_too_long_is_killed_and_recorded_as_failed() {
     let mut w = world();
@@ -316,7 +316,6 @@ fn a_reviewer_that_takes_too_long_is_killed_and_recorded_as_failed() {
     let f = runs[0].finished.as_ref().unwrap();
     assert_eq!(f.status, Status::Timeout);
     assert!(f.error.as_deref().unwrap().contains("timed out"));
-    // The terminal is dead.
     let terminal = renv.service.get(out.terminal.unwrap()).unwrap();
     assert!(terminal.wait_exit(Duration::from_secs(10)).is_some());
 }
@@ -369,8 +368,8 @@ fn ticket_requests_cover_each_repository_and_empty_diffs_are_refused() {
     assert!(ticket_requests(&w.index, &w.env.ws, "kiln-99").is_err());
 }
 
-// ---- process cleanup ----
-
+/// At `let out = Command::new("ps")`: `ps` prints nothing for a gone process; a zombie (unreaped,
+/// e.g. no init) is dead too.
 fn process_alive(pid: u32) -> bool {
     #[cfg(windows)]
     {
@@ -382,7 +381,6 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(not(windows))]
     {
-        // `ps` prints nothing for a gone process; a zombie (unreaped, e.g. no init) is dead too.
         let out = Command::new("ps")
             .args(["-o", "stat=", "-p", &pid.to_string()])
             .output()

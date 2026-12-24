@@ -90,6 +90,10 @@ pub fn refresh(ws: &Workspace) -> Result<bool> {
 mod tests {
     use super::*;
 
+    /// At `fs::write(&path, text.replace('\n', …`: Kiln's own file is brought up to date, also
+    /// after a CRLF checkout.
+    ///
+    /// At `for mine in`: Edited, or never Kiln's: left alone.
     #[test]
     fn the_skill_lists_scripts_and_never_clobbers_edits() {
         let dir = tempfile::tempdir().unwrap();
@@ -109,13 +113,11 @@ mod tests {
         assert!(!text.contains("secret body"));
         assert!(!refresh(&ws).unwrap(), "nothing changed");
 
-        // Kiln's own file is brought up to date, also after a CRLF checkout.
         fs::write(&path, text.replace('\n', "\r\n")).unwrap();
         fs::write(ws.root().join("scripts/two.md"), "x").unwrap();
         assert!(refresh(&ws).unwrap());
         assert!(fs::read_to_string(&path).unwrap().contains("- two\n"));
 
-        // Edited, or never Kiln's: left alone.
         for mine in [
             format!("{}my notes\n", fs::read_to_string(&path).unwrap()),
             fs::read_to_string(&path).unwrap().replace("two", "2"),

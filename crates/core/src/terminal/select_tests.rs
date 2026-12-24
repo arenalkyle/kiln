@@ -74,6 +74,7 @@ fn a_later_drag_step_takes_the_text_again() {
     assert_eq!(m.selection_text().as_deref(), Some("abcd"));
 }
 
+/// At `m.scroll_to_bottom();`: A scroll region moving under the program's hand is a move as well.
 #[test]
 fn scrolling_is_not_a_change() {
     let mut m = model(COLS, "one\r\ntwo\r\nthree");
@@ -82,16 +83,15 @@ fn scrolling_is_not_a_change() {
     assert_eq!(m.selection_text().as_deref(), Some("one"));
     m.scroll_lines(2);
     assert_eq!(m.selection_text().as_deref(), Some("one"));
-    // A scroll region moving under the program's hand is a move as well.
     m.scroll_to_bottom();
     assert_eq!(drag(&mut m, (2, 0), (2, 3)).as_deref(), Some("five"));
     m.feed(b"\x1b[1;4r\x1b[S\x1b[r");
     assert_eq!(m.selection_text().as_deref(), Some("five"));
 }
 
+/// At `type Row =`: (what, fed, from, to, copied)
 #[test]
 fn every_row_of_the_table_copies_exactly() {
-    // (what, fed, from, to, copied)
     type Row = (
         &'static str,
         &'static str,
@@ -191,21 +191,23 @@ fn every_row_of_the_table_copies_exactly() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// At `assert_eq!(copied((1, false), (3, …`: Begins on it: whole from any half but the very last
+/// one.
+///
+/// At `assert_eq!(copied((0, false), (1, …`: Ends on it: whole from any half but the very first
+/// one.
 #[test]
 fn half_of_a_wide_character() {
-    // `a漢b`: the wide one is columns 1 and 2.
     let mut m = model(COLS, "a漢b");
     let mut copied = |from: (usize, bool), to: (usize, bool)| {
         m.start_selection(at(0, from.0, from.1), SelectBy::Character);
         m.extend_selection(at(0, to.0, to.1));
         m.selection_text()
     };
-    // Begins on it: whole from any half but the very last one.
     assert_eq!(copied((1, false), (3, true)).as_deref(), Some("漢b"));
     assert_eq!(copied((1, true), (3, true)).as_deref(), Some("漢b"));
     assert_eq!(copied((2, false), (3, true)).as_deref(), Some("漢b"));
     assert_eq!(copied((2, true), (3, true)).as_deref(), Some("b"));
-    // Ends on it: whole from any half but the very first one.
     assert_eq!(copied((0, false), (1, false)).as_deref(), Some("a"));
     assert_eq!(copied((0, false), (1, true)).as_deref(), Some("a漢"));
     assert_eq!(copied((0, false), (2, false)).as_deref(), Some("a漢"));
@@ -234,6 +236,7 @@ fn across_scrollback() {
     );
 }
 
+/// At `m.resize(GridSize { cols: 20, lines: 2 });`: Fewer or more rows only move the text.
 #[test]
 fn after_a_resize() {
     let mut m = model(COLS, "abcdefghijklm\r\nnext");
@@ -252,7 +255,6 @@ fn after_a_resize() {
         drag(&mut m, (0, 0), (1, 3)).as_deref(),
         Some("abcdefghijklm\nnext")
     );
-    // Fewer or more rows only move the text.
     m.resize(GridSize { cols: 20, lines: 2 });
     assert_eq!(m.selection_text().as_deref(), Some("abcdefghijklm\nnext"));
     m.resize(GridSize { cols: 20, lines: 4 });

@@ -5,6 +5,21 @@ use std::cell::Cell;
 /// first as "needs you" and the chip's panel lists it; completing the call clears it. Two
 /// transcript messages (one written twice) give the usage item, an open Decision card gives the
 /// "1 decision" chip, and that chip opens the card panel on the Decisions.
+///
+/// At `let usage: Vec<String> = area.read_with(cx, |a, _|`: 100 + 20 + 1000 for msg_1 once, 50 + 30
+/// for msg_2.
+///
+/// At `if area.read_with(cx, |a, _| a.cards_open())`: Nothing opened by itself.
+///
+/// At `fs::write(dir.join("proceed"), …`: Completing the tool call clears the wait; running
+/// Sessions have no chip.
+///
+/// At `let feed = window.read_with(cx, |w, _| …`: The log is closed until asked for.
+///
+/// At `let opened = Instant::now();`: A log closed before it painted says when: after its idle
+/// time, no frame was drawn.
+///
+/// At `let now = items(cx);`: The Decisions chip opens the panel on the Decisions.
 pub(super) async fn ticker_step(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -65,7 +80,6 @@ pub(super) async fn ticker_step(
     if texts != want {
         fail(&format!("unexpected Ticker items: {texts:?}"));
     }
-    // 100 + 20 + 1000 for msg_1 once, 50 + 30 for msg_2.
     let usage: Vec<String> = area.read_with(cx, |a, _| {
         let now = kiln_core::time::OffsetDateTime::now_utc();
         crate::status_bar_model::segments(a.usage(), None, now)
@@ -83,7 +97,6 @@ pub(super) async fn ticker_step(
     println!(
         "smoke: Ticker shows the Session first as needing you, 1 decision, and tokens in 1.1k out 50"
     );
-    // Nothing opened by itself.
     if area.read_with(cx, |a, _| a.cards_open()) {
         fail("the card panel opened by itself");
     }
@@ -104,13 +117,11 @@ pub(super) async fn ticker_step(
     }
     area.update(cx, |a, acx| a.set_cards_open(false, acx));
 
-    // Completing the tool call clears the wait; running Sessions have no chip.
     fs::write(dir.join("proceed"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the wait to clear", |cx| {
         !items(cx).iter().any(|i| i.kind == TickerKind::NeedsYou)
     })
     .await;
-    // The log is closed until asked for.
     let feed = window.read_with(cx, |w, _| w.feed().clone());
     wait_for(cx, "a step to open the activity log on", |cx| {
         feed.read_with(cx, |f, cx| f.has_steps(cx))
@@ -118,7 +129,6 @@ pub(super) async fn ticker_step(
     .await;
     cx.update(|w, app| feed.update(app, |f, fcx| f.toggle(w, fcx)))
         .unwrap_or_else(|e| fail(&e.to_string()));
-    // A log closed before it painted says when: after its idle time, no frame was drawn.
     let opened = Instant::now();
     let closed = Cell::new(None);
     wait_for_or(
@@ -137,7 +147,6 @@ pub(super) async fn ticker_step(
     .await;
     println!("smoke: Ticker cleared the wait after PostToolUse");
 
-    // The Decisions chip opens the panel on the Decisions.
     let now = items(cx);
     let badge = now
         .iter()

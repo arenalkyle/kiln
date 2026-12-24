@@ -388,6 +388,8 @@ impl CardStore {
     }
 
     /// Replays the file. A missing file is empty. The first resolution of a card wins.
+    ///
+    /// At `continue;`: An unfinished last line is left for the next read.
     pub fn load(&self) -> Result<CardLog> {
         let bytes = match fs::read(&self.path) {
             Ok(b) => b,
@@ -402,7 +404,6 @@ impl CardStore {
             let last = i + 1 == lines.len();
             let line = raw.trim_end_matches('\r');
             if line.trim().is_empty() || (last && !complete) {
-                // An unfinished last line is left for the next read.
                 continue;
             }
             if !log.apply_line(line) {
@@ -424,6 +425,8 @@ impl CardStore {
 }
 
 impl CardLog {
+    /// At `Some(card) if card.meta["type"] == …`: Cards of the removed worktree feature stay in the
+    /// file but are not shown.
     fn apply_line(&mut self, line: &str) -> bool {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return false;
@@ -433,7 +436,6 @@ impl CardLog {
         }
         match v.get("type").and_then(Value::as_str) {
             Some("card_created") => match v.get("card").and_then(Card::from_json) {
-                // Cards of the removed worktree feature stay in the file but are not shown.
                 Some(card) if card.meta["type"] == "shared_checkout" => true,
                 Some(card) => {
                     if !self.cards.iter().any(|c| c.id == card.id) {
@@ -522,6 +524,8 @@ mod tests {
         c
     }
 
+    /// At `store.append_resolved(&card.id, "a", at).unwrap();`: A second resolution of the same
+    /// card is ignored.
     #[test]
     fn cards_round_trip_and_resolve() {
         let (_d, store) = store();
@@ -534,7 +538,6 @@ mod tests {
 
         let at = OffsetDateTime::from_unix_timestamp(1_800_000_100).unwrap();
         store.append_resolved(&card.id, "b", at).unwrap();
-        // A second resolution of the same card is ignored.
         store.append_resolved(&card.id, "a", at).unwrap();
         let log = store.load().unwrap();
         assert_eq!(log.open().count(), 0);
@@ -561,6 +564,9 @@ mod tests {
         assert_eq!(log.skipped, 0);
     }
 
+    /// At `assert_eq!(log.skipped, 3);`: The bad line, the other version and the unknown type; a
+    /// resolution of an unknown card is harmless and not an error; the unfinished last line is not
+    /// counted.
     #[test]
     fn reader_is_tolerant() {
         let (_d, store) = store();
@@ -575,8 +581,6 @@ mod tests {
         fs::write(store.path(), text).unwrap();
         let log = store.load().unwrap();
         assert_eq!(log.cards.len(), 1);
-        // The bad line, the other version and the unknown type; a resolution of an unknown
-        // card is harmless and not an error; the unfinished last line is not counted.
         assert_eq!(log.skipped, 3);
         assert_eq!(store.open_for("/w").unwrap().len(), 1);
         assert!(store.open_for("/other").unwrap().is_empty());

@@ -32,6 +32,13 @@ fn on_path(exe: &str) -> bool {
 }
 
 /// Starts `program` in a folder, changes folder by typing `cd`, and waits for Kiln to see it.
+///
+/// At `let cd: &[u8] = if program.starts_with("cmd")`: cmd does not understand single quotes.
+///
+/// At `if kiln_core::folders::is_powershell(program)`: Wait for PowerShell's first prompt report,
+/// then for the terminal to go quiet. pwsh sends the folder report from its prompt function, before
+/// PSReadLine takes over the tty. Keys typed then are echoed in cooked mode and Enter is lost, so
+/// type only once output stops.
 fn follows_cd(program: &str, args: &[&str]) -> TerminalHandle {
     let tmp = tempfile::tempdir().unwrap();
     let target = tmp.path().join("moved here");
@@ -46,15 +53,11 @@ fn follows_cd(program: &str, args: &[&str]) -> TerminalHandle {
         })
         .unwrap();
     let term = service.get(id).unwrap();
-    // cmd does not understand single quotes.
     let cd: &[u8] = if program.starts_with("cmd") {
         b"cd moved here\r"
     } else {
         b"cd 'moved here'\r"
     };
-    // Wait for PowerShell's first prompt report, then for the terminal to go quiet. pwsh sends
-    // the folder report from its prompt function, before PSReadLine takes over the tty. Keys
-    // typed then are echoed in cooked mode and Enter is lost, so type only once output stops.
     if kiln_core::folders::is_powershell(program) {
         let start = Instant::now();
         while term.reported_cwd().is_none() && start.elapsed() < Duration::from_secs(20) {

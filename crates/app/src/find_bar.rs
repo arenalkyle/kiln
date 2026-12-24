@@ -115,10 +115,12 @@ impl TerminalView {
     }
 
     /// Other text starts over at its newest match.
+    ///
+    /// At `if text == bar.text && !text.is_empty()`: An input may report a change that left its
+    /// text alone.
     fn find_changed(&mut self, cx: &mut Context<Self>) {
         let Some(bar) = &mut self.find else { return };
         let text = bar.input.read(cx).value().to_string();
-        // An input may report a change that left its text alone.
         if text == bar.text && !text.is_empty() {
             return;
         }
@@ -156,11 +158,16 @@ impl TerminalView {
     }
 
     /// New output: searches again off the UI thread, keeping the current match and the view.
+    ///
+    /// At `bar.counts.screen_only = handle.with_model(|m| …`: Nothing to search: only "this screen
+    /// only" can change.
+    ///
+    /// At `if Arc::strong_count(&finder) > 1`: Other text took its place: its mark must not cover
+    /// the newer one.
     pub(crate) fn find_output(&mut self, cx: &mut Context<Self>) {
         let handle = self.handle().clone();
         let Some(bar) = &mut self.find else { return };
         if bar.text.is_empty() {
-            // Nothing to search: only "this screen only" can change.
             bar.counts.screen_only = handle.with_model(|m| m.mode().contains(TermMode::ALT_SCREEN));
             return;
         }
@@ -176,7 +183,6 @@ impl TerminalView {
             cx.background_spawn(async move {
                 let mut guard = lock(&finder);
                 handle.with_model(|m| {
-                    // Other text took its place: its mark must not cover the newer one.
                     if Arc::strong_count(&finder) > 1 {
                         guard.search(m);
                     }
@@ -195,12 +201,15 @@ impl TerminalView {
         }));
     }
 
+    /// At `if self`: The tab went to another window: the input belongs to the old one.
+    ///
+    /// At `.on_mouse_down(MouseButton::Left, |_, _, cx| …`: The pane's own press would take the
+    /// keyboard back to the terminal.
     pub(crate) fn render_find(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        // The tab went to another window: the input belongs to the old one.
         if self
             .find
             .as_ref()
@@ -258,7 +267,6 @@ impl TerminalView {
                 .top(space::XS)
                 .right(px(GUTTER))
                 .occlude()
-                // The pane's own press would take the keyboard back to the terminal.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|v, _: &Escape, w, cx| v.close_find(w, cx)))
                 .child(motion::wipe_in("find-bar", row)),

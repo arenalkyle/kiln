@@ -72,6 +72,7 @@ pub fn indexed(i: u8, p: &Palette) -> Rgb {
     }
 }
 
+/// At `dim(indexed((i - 259) as u8, p))`: Dim variants follow Foreground/Background/Cursor at 259+.
 pub fn resolve(color: Color, p: &Palette) -> Rgb {
     match color {
         Color::Spec(rgb) => rgb,
@@ -85,7 +86,6 @@ pub fn resolve(color: Color, p: &Palette) -> Rgb {
                 if i < 16 {
                     indexed(i as u8, p)
                 } else {
-                    // Dim variants follow Foreground/Background/Cursor at 259+.
                     dim(indexed((i - 259) as u8, p))
                 }
             }

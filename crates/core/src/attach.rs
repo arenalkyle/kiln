@@ -365,7 +365,6 @@ mod tests {
                     .trim_start_matches(['\r', '\n'])
                     .starts_with("## Result: Session")
             );
-            // Exactly one blank line before the heading.
             let joined = format!("{original}{added}");
             assert!(
                 joined.contains(&format!("{eol}{eol}## Result")),
@@ -375,7 +374,6 @@ mod tests {
                 !joined.contains(&format!("{eol}{eol}{eol}## Result")),
                 "{joined:?}"
             );
-            // Attaching again changes nothing.
             let again = attach_result(&ws, &b, SID, when(), "Result", "facts").unwrap();
             assert!(again.already);
             assert_eq!(fs::read(&doc).unwrap(), after);
@@ -402,7 +400,6 @@ mod tests {
         assert!(text.starts_with("# Results: Spec\n\n## Result: Session"));
         assert!(!dir.join("doc.md").exists());
 
-        // A URL override, on another Ticket.
         let t2 = create_ticket(&ws, "Linked", None).unwrap();
         crate::ticket::edit_ticket(&ws, &ws.tickets_dir().join(format!("{}.md", t2.id)), |t| {
             t.working_doc = Some("https://example.test/doc".into());

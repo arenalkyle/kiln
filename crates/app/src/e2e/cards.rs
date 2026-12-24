@@ -13,10 +13,11 @@ use super::sessions::area;
 use crate::cards_model::open_counts;
 
 /// An agent's question with two options, raised `minutes` ago.
+///
+/// At `card.created`: Half a minute past, so that the age shown holds while the test runs.
 pub(super) fn agent_card(ws: &Workspace, id: &str, question: &str, minutes: i64) -> Card {
     let mut card = Card::new(CardKind::Decision, question, workspace_key_of(ws));
     card.id = id.to_owned();
-    // Half a minute past, so that the age shown holds while the test runs.
     card.created =
         OffsetDateTime::now_utc() - kiln_core::time::Duration::seconds(minutes * 60 + 30);
     card.session = Some(SessionId::parse("sample-session-1").expect("Session ID"));
@@ -68,6 +69,9 @@ fn stored(h: &Harness, id: &str) -> Card {
     log.find(id).expect("card").clone()
 }
 
+/// At `h.press("enter");`: The first card has the focus. Nothing is chosen, so Enter sends nothing.
+///
+/// At `h.press("2");`: 2 chooses, Enter sends the choice with the typed note.
 #[test]
 fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     let mut h = Harness::new("card-answer");
@@ -83,12 +87,9 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
         "ctrl-enter"
     };
 
-    // The first card has the focus. Nothing is chosen, so Enter sends nothing.
     h.press("enter");
     assert!(stored(&h, "card-first").is_open());
 
-    // Tab goes over the two rows to the text box, where card keys are just text and Esc
-    // comes back.
     for _ in 0..3 {
         h.press("tab");
     }
@@ -97,13 +98,11 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     assert!(stored(&h, "card-first").is_open() && !stored(&h, "card-first").put_aside);
     assert_eq!(counts(&h), (2, 0));
 
-    // Closing the panel keeps what was typed.
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(false, cx)));
     h.settle();
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
     h.settle();
 
-    // 2 chooses, Enter sends the choice with the typed note.
     h.press("2");
     assert!(stored(&h, "card-first").is_open(), "choosing sends nothing");
     h.press("enter");
@@ -117,7 +116,6 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     h.wait_for("the delivery state", |h| {
         area.read_with(&h.cx, |a, _| a.delivery_view("card-first").is_some())
     });
-    // The notice says what the card says: here there is no Session to send to.
     let (notice, label) = area.read_with(&h.cx, |a, _| {
         let view = a.delivery_view("card-first").expect("delivery");
         (a.notice().map(str::to_owned), view.label)
@@ -126,7 +124,6 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     assert_eq!(notice, Some(format!("Answered. {label}.")));
     assert_eq!(counts(&h), (1, 0));
 
-    // The answered card stays; the next one is reached by closing and opening again.
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(false, cx)));
     h.settle();
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
@@ -137,7 +134,6 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     });
     h.wait_for("the count", |h| counts(h) == (0, 0));
 
-    // Ctrl+Enter in the box with nothing chosen is the user's own answer.
     let third = agent_card(&ws, "card-third", "Say when to try again?", 1);
     CardStore::new(h.dirs.cards_file())
         .append_created(&third)

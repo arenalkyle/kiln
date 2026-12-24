@@ -38,7 +38,7 @@ pub enum Signal {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Status {
-    // In order of precedence over the other records.
+    /// In order of precedence over the other records.
     Idle,
     Done,
     Error,
@@ -95,6 +95,10 @@ impl StatusScanner {
     }
 
     /// Everything found in `bytes`, each with the offset just past the byte that completed it.
+    ///
+    /// At `(State::Csi, 0x07) =>`: Controls act inside a CSI too.
+    ///
+    /// At `(State::Escape, b'c') =>`: RIS removes every record.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<(usize, Found)> {
         let mut out = Vec::new();
         for (i, &b) in bytes.iter().enumerate() {
@@ -120,7 +124,6 @@ impl StatusScanner {
                     self.too_long = false;
                     State::Csi
                 }
-                // Controls act inside a CSI too.
                 (State::Csi, 0x07) => {
                     found = Some(Found::Signal(Signal::Bell));
                     State::Csi
@@ -143,7 +146,6 @@ impl StatusScanner {
                 }
                 (State::Csi, 0x80..) => State::Text,
                 (State::Csi, _) => State::Csi,
-                // RIS removes every record.
                 (State::Escape, b'c') => {
                     self.records.clear();
                     self.last = None;
@@ -207,6 +209,11 @@ impl StatusScanner {
         }
     }
 
+    /// At `"9" if !rest.is_empty()`: `9;<number>;...` is ConEmu's family (progress, current
+    /// folder), not a notification.
+    ///
+    /// At `"133" if rest == "A" || rest.starts_with("A;") =>`: A new shell prompt: whatever worked
+    /// or waited is gone.
     fn osc(&mut self) -> Option<Found> {
         let text = std::str::from_utf8(&self.buf).ok()?;
         let (code, rest) = text.split_once(';').unwrap_or((text, ""));
@@ -216,7 +223,6 @@ impl StatusScanner {
                 let report = rest.to_owned();
                 self.report(&report).map(Found::Signal)
             }
-            // `9;<number>;...` is ConEmu's family (progress, current folder), not a notification.
             "9" if !rest.is_empty()
                 && !rest
                     .split(';')
@@ -227,7 +233,6 @@ impl StatusScanner {
             }
             "777" if rest.starts_with("notify;") => Some(Found::Signal(Signal::Bell)),
             "99" if !rest.is_empty() => Some(Found::Signal(Signal::Bell)),
-            // A new shell prompt: whatever worked or waited is gone.
             "133" if rest == "A" || rest.starts_with("A;") => {
                 self.records
                     .retain(|_, s| matches!(s, Status::Done | Status::Error));
@@ -237,6 +242,8 @@ impl StatusScanner {
         }
     }
 
+    /// At `self.last = self.records.values().max().copied();`: Cleared is not finished: a program
+    /// clears its status when it quits.
     fn report(&mut self, body: &str) -> Option<Signal> {
         let (mut state, mut kind, mut id) = (None, None, "");
         for pair in body.split(':') {
@@ -263,7 +270,6 @@ impl StatusScanner {
                         .retain(|k, _| k != id && !k.starts_with(&below));
                 }
                 self.reports = true;
-                // Cleared is not finished: a program clears its status when it quits.
                 self.last = self.records.values().max().copied();
                 return None;
             }
@@ -277,6 +283,9 @@ impl StatusScanner {
     }
 
     /// The signal for a change of the most pressing status.
+    ///
+    /// At `Status::Idle => (before == …`: At rest after work is a finished turn; at rest from the
+    /// start is nothing.
     fn changed(&mut self) -> Option<Signal> {
         let now = self.records.values().max().copied();
         let before = std::mem::replace(&mut self.last, now);
@@ -289,7 +298,6 @@ impl StatusScanner {
             Status::Working => Some(Signal::Busy),
             Status::Error => Some(Signal::Failed),
             Status::Done => Some(Signal::Finished),
-            // At rest after work is a finished turn; at rest from the start is nothing.
             Status::Idle => (before == Some(Status::Working)).then_some(Signal::Finished),
         }
     }

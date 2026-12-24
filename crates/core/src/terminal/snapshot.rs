@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub history: usize,
 }
 
+/// At `snap.segs.retain(|s| s.text.chars().any(|c| c != …`: Blank-only default-style segments need
+/// no glyph painting.
 pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapshot {
     let size = model.size();
     let grid = model.term().grid();
@@ -163,7 +165,6 @@ pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapsh
         if let Some(s) = cur.take() {
             snap.segs.push(s);
         }
-        // Blank-only default-style segments need no glyph painting.
         snap.segs.retain(|s| s.text.chars().any(|c| c != ' '));
         rows.push(snap);
     }

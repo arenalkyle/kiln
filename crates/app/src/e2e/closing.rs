@@ -90,13 +90,14 @@ pub(super) fn start_command(
     (id, t)
 }
 
+/// At `h.cx.update(|cx|`: What reading the processes finds while the shell still runs its startup
+/// files.
 #[test]
 fn a_shell_nothing_was_entered_in_closes_at_once() {
     let mut h = Harness::new("closing-startup");
     h.open_workspace();
     let area = area(&mut h);
     let (id, _) = new_tab(&mut h, &area);
-    // What reading the processes finds while the shell still runs its startup files.
     h.cx.update(|cx| {
         area.update(cx, |a, cx| {
             a.found_commands(vec![(id, Some("path_helper -s".to_owned()))]);
@@ -108,6 +109,7 @@ fn a_shell_nothing_was_entered_in_closes_at_once() {
     h.wait_for("the shell to close", |h| !alive(h, &area, id));
 }
 
+/// At `close(&mut h, shell);`: Neither an empty shell nor an idle Claude asks.
 #[test]
 fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     let mut h = Harness::new("closing-claude");
@@ -121,7 +123,6 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
         h.settle();
     };
 
-    // Neither an empty shell nor an idle Claude asks.
     close(&mut h, shell);
     close(&mut h, idle);
     h.wait_for("both to close", |h| {
@@ -129,7 +130,6 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     });
     assert!(area.read_with(&h.cx, |a, _| a.closing.is_none()));
 
-    // The bar's `x` brings the tab to the front and asks; Esc keeps it.
     close(&mut h, id);
     let number = area.read_with(&h.cx, |a, _| a.numbers().get(id).expect("number"));
     assert_eq!(
@@ -140,7 +140,6 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     assert_eq!(question(&h, &area, id), None);
     assert!(alive(&h, &area, id));
 
-    // The shortcut asks too, a second one does not close, and Enter keeps it.
     h.press(CLOSE_TAB);
     assert!(
         question(&h, &area, id).is_some(),
@@ -152,7 +151,6 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     assert_eq!(question(&h, &area, id), None);
     assert!(alive(&h, &area, id));
 
-    // Close, by the keyboard.
     h.press(CLOSE_TAB);
     h.press("tab");
     h.press("enter");
@@ -160,6 +158,7 @@ fn a_working_claude_is_asked_about_and_idle_things_are_not() {
     assert_eq!(question(&h, &area, id), None);
 }
 
+/// At `h.wait_for("one left", |h|`: The command ends by itself.
 #[test]
 fn a_pane_names_all_and_the_question_goes_when_the_work_ends() {
     let mut h = Harness::new("closing-pane");
@@ -181,7 +180,6 @@ fn a_pane_names_all_and_the_question_goes_when_the_work_ends() {
         "{asked}"
     );
 
-    // The command ends by itself.
     h.wait_for("one left", |h| {
         question(h, &area, claude).is_some_and(|q| q.ends_with("Close it?"))
     });
@@ -260,13 +258,13 @@ fn a_command_younger_than_the_poll_is_still_asked_about() {
     assert!(!area.read_with(&h.cx, |a, _| a.quit_confirmed));
 }
 
+/// At `t.write(b"\r");`: Only a shell that was used is looked at.
 #[test]
 fn quitting_with_empty_shells_quits_after_looking() {
     let mut h = Harness::new("closing-empty");
     h.open_workspace();
     let area = area(&mut h);
     let (_, t) = new_tab(&mut h, &area);
-    // Only a shell that was used is looked at.
     t.write(b"\r");
     let quit =
         h.cx.update(|cx| area.update(cx, |a, cx| a.confirm_quit(cx)));
@@ -276,6 +274,7 @@ fn quitting_with_empty_shells_quits_after_looking() {
     });
 }
 
+/// At `let elsewhere = h.update(|window, cx|`: The user goes on to type somewhere else.
 #[test]
 fn work_ending_leaves_the_keyboard_where_it_is() {
     let mut h = Harness::new("closing-focus");
@@ -286,7 +285,6 @@ fn work_ending_leaves_the_keyboard_where_it_is() {
     h.settle();
     assert!(question(&h, &area, id).is_some());
 
-    // The user goes on to type somewhere else.
     let elsewhere = h.update(|window, cx| {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);

@@ -100,6 +100,9 @@ fn strip_ab(path: &str) -> Option<String> {
 
 /// Parses the patch of one file (what `git diff -- <path>` prints). Anything after a second
 /// `diff --git` header is ignored.
+///
+/// At `if let Some((a, b)) = rest.split_once(" b/")`: `a/old b/new`: both halves are repeated by
+/// the `---`/`+++` lines when they matter.
 pub fn parse(text: &str) -> FilePatch {
     let mut patch = FilePatch::default();
     let mut lines = text.lines().peekable();
@@ -110,7 +113,6 @@ pub fn parse(text: &str) -> FilePatch {
                 break;
             }
             seen_header = true;
-            // `a/old b/new`: both halves are repeated by the `---`/`+++` lines when they matter.
             if let Some((a, b)) = rest.split_once(" b/") {
                 patch.old_path = strip_ab(a);
                 patch.new_path = Some(b.to_owned());
@@ -211,6 +213,9 @@ pub type GapId = (usize, usize);
 
 /// The rows to paint: hunk headers, changed lines with their context, and a [`Row::Gap`] for each
 /// run of unchanged lines longer than the context kept on either side, unless it is in `expanded`.
+///
+/// At `let keep_head = if lead { 0 } else { KEEP_CONTEXT …`: Lines kept next to a change on the way
+/// in and out of the run.
 pub fn rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<Row> {
     let mut out = Vec::new();
     for (h, hunk) in patch.hunks.iter().enumerate() {
@@ -230,7 +235,6 @@ pub fn rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<Row> {
             let end = i;
             let lead = start == 0;
             let trail = end == lines.len();
-            // Lines kept next to a change on the way in and out of the run.
             let keep_head = if lead { 0 } else { KEEP_CONTEXT };
             let keep_tail = if trail { 0 } else { KEEP_CONTEXT };
             let len = end - start;
@@ -280,6 +284,8 @@ pub enum SplitRow {
 /// [`rows`] in two columns: removed lines left, added ones right, a run of removals paired with
 /// the additions after it by position, unchanged lines on both sides. A "no newline" marker stays
 /// on the side of the line before it.
+///
+/// At `if !marker && !right.is_empty()`: A removal after additions starts the next block.
 pub fn split_rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<SplitRow> {
     fn flush(out: &mut Vec<SplitRow>, hunk: usize, left: &mut Vec<usize>, right: &mut Vec<usize>) {
         out.extend((0..left.len().max(right.len())).map(|i| SplitRow::Pair {
@@ -311,7 +317,6 @@ pub fn split_rows(patch: &FilePatch, expanded: &HashSet<GapId>) -> Vec<SplitRow>
         };
         match kind {
             LineKind::Removed => {
-                // A removal after additions starts the next block.
                 if !marker && !right.is_empty() {
                     flush(&mut out, hunk, &mut left, &mut right);
                 }
@@ -489,6 +494,7 @@ mod tests {
         assert_eq!(p.hunks[0].lines[0].text, "a");
     }
 
+    /// At `parse(&t)`: The counts above include the changed line once per side.
     fn big(context_before: usize, context_after: usize) -> FilePatch {
         let mut t = format!(
             "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,{} +1,{} @@\n",
@@ -502,7 +508,6 @@ mod tests {
         for i in 0..context_after {
             t.push_str(&format!(" d{i}\n"));
         }
-        // The counts above include the changed line once per side.
         parse(&t)
     }
 
@@ -515,7 +520,6 @@ mod tests {
             .filter(|r| matches!(r, Row::Gap { .. }))
             .collect();
         assert_eq!(gaps.len(), 2);
-        // header + gap + 3 + change(2) + 3 + gap
         assert_eq!(collapsed.len(), 1 + 1 + 3 + 2 + 3 + 1);
         assert_eq!(
             collapsed[1],
@@ -534,10 +538,10 @@ mod tests {
         assert_eq!(all.len(), 1 + p.hunks[0].lines.len());
     }
 
+    /// At `assert!`: Leading 5 lines keep 3 and hide 2 (< MIN_HIDDEN): shown whole.
     #[test]
     fn short_context_is_never_collapsed() {
         let p = big(5, 5);
-        // Leading 5 lines keep 3 and hide 2 (< MIN_HIDDEN): shown whole.
         assert!(
             !rows(&p, &HashSet::new())
                 .iter()

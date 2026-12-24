@@ -52,6 +52,10 @@ fn listed(files: &[ChangedFile]) -> Vec<(char, &str, bool, Option<u64>)> {
         .collect()
 }
 
+/// At `assert_eq!(base_ref(root, Some("gone")).unwrap(), …`: A base this repository does not have
+/// falls back to the default branch.
+///
+/// At `let first = git(root, &["rev-list", …`: The first commit of the repository has no parent.
 #[test]
 fn the_commit_list_and_ranges_follow_the_base() {
     let tmp = tempfile::tempdir().unwrap();
@@ -61,7 +65,6 @@ fn the_commit_list_and_ranges_follow_the_base() {
     fs::write(root.join("new.txt"), "a\nb").unwrap();
 
     assert_eq!(default_branch(root).unwrap(), "refs/heads/main");
-    // A base this repository does not have falls back to the default branch.
     assert_eq!(base_ref(root, Some("gone")).unwrap(), "refs/heads/main");
     assert_eq!(base_ref(root, Some("work")).unwrap(), "refs/heads/work");
     let base = base_ref(root, None).unwrap();
@@ -105,7 +108,6 @@ fn the_commit_list_and_ranges_follow_the_base() {
         oldest: one.clone(),
     });
     assert_eq!(both.len(), 2);
-    // The first commit of the repository has no parent.
     let first = git(root, &["rev-list", "--max-parents=0", "HEAD"]);
     let (initial, _) = show(&single(&first));
     assert_eq!(listed(&initial), [('A', "base.txt", false, Some(1))]);

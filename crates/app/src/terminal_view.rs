@@ -1,5 +1,7 @@
 //! GPUI view onto a terminal in `kiln-core`'s service. Owns only view state (sub-line scroll,
 //! focus, layout metrics); the pty and emulator live in core.
+//!
+//! Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
 
 use std::cell::Cell;
 use std::io::Cursor;
@@ -39,7 +41,6 @@ use crate::find_bar::{Find, FindBar};
 use crate::motion;
 use crate::tokens::{HIT_TARGET, radius, space, term, text};
 
-// Tab and Shift+Tab are bound so that the window's focus navigation does not take them.
 actions!(kiln_terminal, [Paste, SendTab, SendBackTab]);
 
 /// Emitted when something a tab bar shows (title, exit state) changed.
@@ -415,6 +416,8 @@ impl TerminalView {
         }
     }
 
+    /// At `let bytes = if m.control && m.alt && …`: AltGr on Windows reports ctrl+alt with the
+    /// composed character.
     fn on_key(&mut self, ev: &KeyDownEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let m = ks.modifiers;
@@ -435,7 +438,6 @@ impl TerminalView {
             return;
         }
         let key_char = ks.key_char.as_deref();
-        // AltGr on Windows reports ctrl+alt with the composed character.
         let bytes = if m.control && m.alt && key_char.is_some_and(|s| !s.is_empty()) {
             key_char.map(|s| s.as_bytes().to_vec())
         } else {
@@ -759,6 +761,9 @@ impl TerminalView {
     }
 
     /// A press in the gutter: take hold of the thumb, or page towards the press on the track.
+    ///
+    /// At `let notches = i32::try_from(m.rows / …`: A press on the track turns a few notches that
+    /// way.
     fn press_scrollbar(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) {
         let m = self.metrics.get();
         let y = (pos.y - m.origin.y).as_f32();
@@ -770,7 +775,6 @@ impl TerminalView {
                 self.drag = Some(Drag::Relative(RelativeDrag::new(y)));
                 cx.notify();
             } else {
-                // A press on the track turns a few notches that way.
                 let notches = i32::try_from(m.rows / 4).unwrap_or(0).max(3);
                 self.turn_wheel(if y < thumb.top { notches } else { -notches });
             }
@@ -790,8 +794,11 @@ impl TerminalView {
         }
     }
 
+    /// At `self.sync_screen();`: A move can arrive before the wake that reports a screen swap.
+    ///
+    /// At `if self.relative_thumb().is_none()`: The program may have left the full screen while the
+    /// thumb was held.
     fn drag_scrollbar(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
-        // A move can arrive before the wake that reports a screen swap.
         self.sync_screen();
         let Some(drag) = self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -807,7 +814,6 @@ impl TerminalView {
                 self.scroll_to_offset(thumb.offset_at(y - grab), cx);
             }
             Drag::Relative(mut d) => {
-                // The program may have left the full screen while the thumb was held.
                 if self.relative_thumb().is_none() {
                     return self.release_scrollbar(cx);
                 }
@@ -826,11 +832,18 @@ impl TerminalView {
         }
     }
 
+    /// At `let dy = if ev.modifiers.shift && delta.y == …`: Windows reports Shift+wheel on the
+    /// horizontal axis; here Shift means "Kiln's scrollback".
+    ///
+    /// At `if let Some(Drag::Select) = self.drag`: The wheel during a drag selects on into the
+    /// scrollback.
+    ///
+    /// At `WheelOutcome::None if self.router.pixel.frac != …`: Motion below one line moves the
+    /// picture too.
     fn on_scroll(&mut self, ev: &ScrollEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let m = self.metrics.get();
         let lh = m.cell_h.max(1.0);
         let delta = ev.delta.pixel_delta(px(lh));
-        // Windows reports Shift+wheel on the horizontal axis; here Shift means "Kiln's scrollback".
         let dy = if ev.modifiers.shift && delta.y == px(0.0) {
             delta.x.as_f32()
         } else {
@@ -851,14 +864,12 @@ impl TerminalView {
         match outcome {
             WheelOutcome::Report(bytes) | WheelOutcome::Keys(bytes) => self.handle.write(&bytes),
             WheelOutcome::Scrolled(_) => {
-                // The wheel during a drag selects on into the scrollback.
                 if let Some(Drag::Select) = self.drag {
                     self.drag_selection(ev.position, cx);
                 }
                 self.check_hover();
                 cx.notify();
             }
-            // Motion below one line moves the picture too.
             WheelOutcome::None if self.router.pixel.frac != frac => cx.notify(),
             WheelOutcome::None => {}
         }
@@ -881,6 +892,8 @@ impl TerminalView {
         }
     }
 
+    /// At `self.handle.with_model(|t| t.clear_selection());`: The program has the mouse now; Kiln's
+    /// selection would only be stale.
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some(button) = Self::button_kind(ev.button) else {
@@ -910,7 +923,6 @@ impl TerminalView {
             _ => {}
         }
         if mouse_mode {
-            // The program has the mouse now; Kiln's selection would only be stale.
             self.handle.with_model(|t| t.clear_selection());
             cx.notify();
             let cell = self.cell_at(ev.position);
@@ -940,13 +952,13 @@ impl TerminalView {
         }
     }
 
+    /// At `if self.drag.is_some()`: The drag itself is followed window-wide (see `render`).
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _w: &mut Window, cx: &mut Context<Self>) {
         let over_bar = ev.position.x >= self.gutter().origin.x;
         if self.over_bar != over_bar {
             self.over_bar = over_bar;
             cx.notify();
         }
-        // The drag itself is followed window-wide (see `render`).
         if self.drag.is_some() {
             return;
         }
@@ -988,6 +1000,8 @@ struct Prepared {
 }
 
 impl Render for TerminalView {
+    /// At `div()`: The bar lies beside the terminal, not in it: its keys must not reach the
+    /// program.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.want_focus {
             self.want_focus = false;
@@ -1129,7 +1143,6 @@ impl Render for TerminalView {
             )
             .children(self.handle.with_model(|m| m.held()).then(|| held_chip(cx)))
             .children(self.menu.map(|pos| self.render_menu(pos, cx)));
-        // The bar lies beside the terminal, not in it: its keys must not reach the program.
         div()
             .relative()
             .size_full()
@@ -1286,7 +1299,6 @@ fn paint_snapshot(
                 }
                 (true, _) => window.paint_quad(fill(b, Hsla { a: 0.7, ..c })),
                 (false, _) => {
-                    // Hollow cursor when unfocused.
                     for edge in [
                         Bounds::new(b.origin, size(cw, px(1.0))),
                         Bounds::new(
@@ -1353,6 +1365,8 @@ fn paint_snapshot(
 mod tests {
     use super::{GUTTER, grid_size};
 
+    /// At `let g = grid_size(0.0, 0.0, 10.0, 25.0);`: A view too small for one cell still gets a
+    /// usable grid.
     #[test]
     fn a_larger_cell_gives_fewer_rows_and_columns() {
         let at = |w, h| {
@@ -1361,7 +1375,6 @@ mod tests {
         };
         assert_eq!(at(8.0, 20.0), (100, 30));
         assert_eq!(at(10.0, 25.0), (80, 24));
-        // A view too small for one cell still gets a usable grid.
         let g = grid_size(0.0, 0.0, 10.0, 25.0);
         assert_eq!((g.cols, g.lines), (2, 1));
     }

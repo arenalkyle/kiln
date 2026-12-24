@@ -36,10 +36,11 @@ fn fixtures() -> Vec<String> {
 }
 
 /// Runs only inside a Kiln-started terminal (it is the "agent").
+///
+/// At `let ours = std::env::var_os("KILN_DATA_DIR")`: The tests may themselves run inside Kiln: act
+/// only on the data of this file's Session, which is in a temp dir.
 #[test]
 fn fake_agent() {
-    // The tests may themselves run inside Kiln: act only on the data of this file's Session,
-    // which is in a temp dir.
     let ours = std::env::var_os("KILN_DATA_DIR")
         .is_some_and(|d| std::path::Path::new(&d).starts_with(std::env::temp_dir()));
     if std::env::var_os("KILN_SESSION").is_none() || !ours {
@@ -61,6 +62,10 @@ fn fake_agent() {
     }
 }
 
+/// At `if s.state == SessionState::Ended && …`: Ended once both the SessionEnd hook and the
+/// terminal exit are recorded.
+///
+/// At `assert!(!dirs.agent_dir().exists());`: A non-claude agent command gets no --settings file.
 #[test]
 fn a_session_runs_from_start_to_end() {
     let tmp = tempfile::tempdir().unwrap();
@@ -94,7 +99,6 @@ fn a_session_runs_from_start_to_end() {
             .sync_sessions(&dirs, &settings.external_prefixes)
             .unwrap();
         let s = index.session(started.id.as_str()).unwrap();
-        // Ended once both the SessionEnd hook and the terminal exit are recorded.
         if s.state == SessionState::Ended && s.exit_code.is_some() {
             break s;
         }
@@ -157,6 +161,5 @@ fn a_session_runs_from_start_to_end() {
         }),
         Some(HookKind::SessionStart { .. })
     ));
-    // A non-claude agent command gets no --settings file.
     assert!(!dirs.agent_dir().exists());
 }

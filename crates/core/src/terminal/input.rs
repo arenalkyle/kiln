@@ -35,8 +35,8 @@ pub(crate) struct WeakInput(Weak<Mutex<State>>);
 pub(crate) struct InputHold(mpsc::Sender<Vec<u8>>);
 
 impl InputHold {
+    /// At `let _ = self.0.send(bytes);`: The receiver is gone only when the program is.
     pub(crate) fn fill(self, bytes: Vec<u8>) {
-        // The receiver is gone only when the program is.
         let _ = self.0.send(bytes);
     }
 }
@@ -65,12 +65,16 @@ impl PtyInput {
 }
 
 /// Queues `slot`, starting the thread that writes the queue unless it runs already.
+///
+/// At `let (hand_over, handed) = mpsc::channel();`: Started before it gets the pty, so that a
+/// failed start does not lose it.
+///
+/// At `let _ = hand_over.send(pty);`: The thread waits for exactly this.
 fn push(shared: &Arc<Mutex<State>>, state: &mut State, slot: Slot) -> io::Result<()> {
     if state.pty.is_none() {
         state.queue.push_back(slot);
         return Ok(());
     }
-    // Started before it gets the pty, so that a failed start does not lose it.
     let (hand_over, handed) = mpsc::channel();
     let shared = Arc::clone(shared);
     std::thread::Builder::new()
@@ -82,7 +86,6 @@ fn push(shared: &Arc<Mutex<State>>, state: &mut State, slot: Slot) -> io::Result
         })?;
     state.queue.push_back(slot);
     if let Some(pty) = state.pty.take() {
-        // The thread waits for exactly this.
         let _ = hand_over.send(pty);
     }
     Ok(())
@@ -108,6 +111,8 @@ impl Write for PtyInput {
 }
 
 /// Writes the queue in order, then gives the pty back.
+///
+/// At `shared.lock().queue.clear();`: The program is gone, and what was typed for it goes with it.
 fn drain(shared: &Mutex<State>, mut pty: Pty) {
     loop {
         let next = {
@@ -126,7 +131,6 @@ fn drain(shared: &Mutex<State>, mut pty: Pty) {
         while !rest.is_empty() {
             let (chunk, after) = rest.split_at(chunk_len(rest));
             if pty.write_all(chunk).and_then(|()| pty.flush()).is_err() {
-                // The program is gone, and what was typed for it goes with it.
                 shared.lock().queue.clear();
                 break;
             }
@@ -136,11 +140,12 @@ fn drain(shared: &Mutex<State>, mut pty: Pty) {
 }
 
 /// At most [`CHUNK`] bytes of UTF-8 that end with a whole character.
+///
+/// At `(1..=CHUNK)`: A byte of the form 10xxxxxx continues a character.
 fn chunk_len(bytes: &[u8]) -> usize {
     if bytes.len() <= CHUNK {
         return bytes.len();
     }
-    // A byte of the form 10xxxxxx continues a character.
     (1..=CHUNK)
         .rev()
         .find(|&at| bytes[at] & 0xC0 != 0x80)
@@ -177,6 +182,8 @@ mod tests {
         }
     }
 
+    /// At `let paste = format!("a{}", …`: One byte of padding, so that the chunk limit falls inside
+    /// a character.
     #[test]
     fn a_large_write_leaves_the_caller_and_keeps_its_place() {
         let (open, opened) = mpsc::channel();
@@ -185,7 +192,6 @@ mod tests {
             open: Some(opened),
             got,
         }));
-        // One byte of padding, so that the chunk limit falls inside a character.
         let paste = format!("a{}", "漢".repeat(DIRECT_MAX));
         input.write_all(paste.as_bytes()).unwrap();
         input.write_all(b"typed").unwrap();

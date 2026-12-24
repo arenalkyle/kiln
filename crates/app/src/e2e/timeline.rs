@@ -20,6 +20,21 @@ fn at(secs: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(START + secs).expect("a time")
 }
 
+/// At `h.cx.update(|cx| timeline.update(cx, |t, cx| …`: Closed and opened again, it reads afresh
+/// instead of showing an empty list.
+///
+/// At `let view = h.view.clone();`: Nothing is read while the sidebar is collapsed.
+///
+/// At `h.cx.advance_clock(std::time::Duration::from_secs( …`: Past the read that was already
+/// waiting.
+///
+/// At `prompt(B, 2 * DAY + 50, "One more");`: A line that comes in later is read while the section
+/// stays open.
+///
+/// At `let area = area(&mut h);`: A Session without a terminal leads to its card.
+///
+/// At `let shell = h.fake_shell(&repo, &["ready"]);`: An ended Session whose terminal is still open
+/// (a newer one may be in it) leads to its card too.
 #[test]
 fn two_sessions_of_one_ticket_read_as_its_story() {
     let mut h = Harness::sized("timeline", 900.0);
@@ -118,7 +133,6 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
     });
     h.screenshot_pending("ticket-timeline");
 
-    // Closed and opened again, it reads afresh instead of showing an empty list.
     h.cx.update(|cx| timeline.update(cx, |t, cx| t.set_open(false, cx)));
     timeline.read_with(&h.cx, |t, _| {
         assert_eq!(t.lines(), story, "kept to collapse")
@@ -133,14 +147,11 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
         timeline.read_with(&h.cx, |t, _| t.lines() == story)
     });
 
-    // Nothing is read while the sidebar is collapsed.
     let view = h.view.clone();
     h.cx.update(|cx| view.update(cx, |v, cx| v.set_sidebar_collapsed(true, cx)));
-    // Past the read that was already waiting.
     h.cx.advance_clock(std::time::Duration::from_secs(5));
     h.settle();
 
-    // A line that comes in later is read while the section stays open.
     prompt(B, 2 * DAY + 50, "One more");
     for _ in 0..3 {
         h.cx.advance_clock(std::time::Duration::from_secs(5));
@@ -155,7 +166,6 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
         })
     });
 
-    // A Session without a terminal leads to its card.
     let area = area(&mut h);
     h.wait_for("the Sessions in the index", |h| {
         area.read_with(&h.cx, |a, _| a.sessions().iter().any(|s| s.id == A))
@@ -172,8 +182,6 @@ fn two_sessions_of_one_ticket_read_as_its_story() {
             p.showing(PanelTarget::Sessions, cx) && p.live().read(cx).opened(cx) == Some(id.clone())
         })
     });
-    // An ended Session whose terminal is still open (a newer one may be in it) leads to its
-    // card too.
     let shell = h.fake_shell(&repo, &["ready"]);
     let own = KilnEvent::SessionStarted {
         binding: Binding::Ticket("kiln-99".into()),

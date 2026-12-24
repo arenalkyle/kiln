@@ -262,11 +262,13 @@ impl RestoreStore {
     }
 
     /// Call once when the app starts, before the first [`Self::save`].
+    ///
+    /// At `_ => self.keep_as_last()?`: A file with this process's ID at start is a dead run's: the
+    /// ID was reused.
     pub fn start(&self, now: OffsetDateTime) -> Result<Start> {
         let _lock = self.lock()?;
         match owner(&self.current) {
             Some(pid) if pid != self.pid && (self.alive)(pid) => return Ok(Start::Held),
-            // A file with this process's ID at start is a dead run's: the ID was reused.
             _ => self.keep_as_last()?,
         }
         self.write(Vec::new(), now)?;

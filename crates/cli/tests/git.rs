@@ -112,6 +112,11 @@ fn session(e: &Env, binding: Binding, cwd: &Path, work: impl FnOnce()) -> String
     id
 }
 
+/// At `let v = json(&kiln(&e, &["diff", &id, "--json"]));`: The CLI takes the end snapshot of the
+/// ended Session itself.
+///
+/// At `let kept = json(&kiln(&e, &["git", "prune", …`: Prune: nothing is old enough at 30 days,
+/// everything at 0.
 #[test]
 fn diff_stat_patch_and_ticket() {
     let e = env();
@@ -119,7 +124,6 @@ fn diff_stat_patch_and_ticket() {
         fs::write(e.repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         fs::write(e.repo.join("new.txt"), "n\n").unwrap();
     });
-    // The CLI takes the end snapshot of the ended Session itself.
     let v = json(&kiln(&e, &["diff", &id, "--json"]));
     assert_eq!(v["status"], "ok");
     assert_eq!(v["session"], id);
@@ -151,7 +155,6 @@ fn diff_stat_patch_and_ticket() {
     assert_eq!(kiln(&e, &["diff", "ffff"]).status.code(), Some(2));
     assert_eq!(kiln(&e, &["diff"]).status.code(), Some(1));
 
-    // Prune: nothing is old enough at 30 days, everything at 0.
     let kept = json(&kiln(&e, &["git", "prune", "--older-than", "30", "--json"]));
     assert_eq!(kept["refs"], 0);
     let gone = json(&kiln(&e, &["git", "prune", "--older-than", "0", "--json"]));

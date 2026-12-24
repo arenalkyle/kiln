@@ -30,9 +30,10 @@ const MAX_PRIMER: u64 = 64 * 1024;
 /// Spool line format version.
 const VERSION: u32 = 1;
 
+/// At `std::thread::spawn(move ||`: Detached: if stdin never closes we give up and exit without
+/// joining.
 fn read_stdin() -> Vec<u8> {
     let (tx, rx) = mpsc::channel();
-    // Detached: if stdin never closes we give up and exit without joining.
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = std::io::stdin()
@@ -45,12 +46,13 @@ fn read_stdin() -> Vec<u8> {
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` for `millis` since the Unix epoch (proleptic Gregorian, UTC).
+///
+/// At `let z = days + 719_468;`: Days since 1970-01-01 to civil date (Howard Hinnant's algorithm).
 fn rfc3339_utc(millis: u128) -> String {
     let secs = u64::try_from(millis / 1000).unwrap_or(0);
     let ms = u64::try_from(millis % 1000).unwrap_or(0);
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let rem = secs % 86_400;
-    // Days since 1970-01-01 to civil date (Howard Hinnant's algorithm).
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -159,6 +161,8 @@ fn valid_session(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+/// At `file.write_all(line.as_bytes())`: One write of one whole line: appends from concurrent hooks
+/// do not interleave.
 fn append(dir: &Path, session: &str, line: &str) -> std::io::Result<()> {
     let events = dir.join("events");
     fs::create_dir_all(&events)?;
@@ -166,7 +170,6 @@ fn append(dir: &Path, session: &str, line: &str) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(events.join(format!("{session}.jsonl")))?;
-    // One write of one whole line: appends from concurrent hooks do not interleave.
     file.write_all(line.as_bytes())
 }
 
@@ -176,13 +179,13 @@ fn now_millis() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+/// At `let _ = append_error(dir, "could not append to …`: Best effort only; the hook never fails.
 fn record(dir: &Path, session: &str, input: &[u8]) {
     if input.is_empty() {
         return;
     }
     let line = spool_line(session, now_millis(), input);
     if append(dir, session, &line).is_err() {
-        // Best effort only; the hook never fails.
         let _ = append_error(dir, "could not append to the event log");
     }
 }

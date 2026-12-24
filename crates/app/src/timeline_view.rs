@@ -214,12 +214,12 @@ impl TimelineView {
         }
     }
 
+    /// At `if open`: Closing keeps the lines, for the collapse; opening reads afresh.
     pub fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.open == open {
             return;
         }
         self.open = open;
-        // Closing keeps the lines, for the collapse; opening reads afresh.
         if open {
             self.known.clear();
             self.data = None;
@@ -250,12 +250,12 @@ impl TimelineView {
         self.data.is_some() && self.lines().is_empty()
     }
 
+    /// At `match this.update(cx, |this, cx| …`: Nothing is read for a sidebar that is collapsed.
     fn reading_loop(&self, cx: &mut Context<Self>) -> Task<()> {
         let (ws, dirs, ticket) = (self.ws.clone(), self.dirs.clone(), self.ticket.clone());
         cx.spawn(async move |this, cx| {
             let mut reader = Reader::default();
             loop {
-                // Nothing is read for a sidebar that is collapsed.
                 match this.update(cx, |this, cx| this.area.read(cx).sidebar_hidden()) {
                     Ok(false) => {}
                     Ok(true) => {
@@ -395,6 +395,8 @@ impl TimelineView {
     }
 
     /// A file of an edits line: its name opens the file, "Diff" the Session's diff of it.
+    ///
+    /// At `let diff = …`: A file outside the repository is not in its diff.
     fn file_row(
         &self,
         i: usize,
@@ -404,7 +406,6 @@ impl TimelineView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let path = Path::new(root).join(file);
-        // A file outside the repository is not in its diff.
         let diff = (!Path::new(file).is_absolute()).then(|| {
             let target = DiffTarget::session(session, file);
             Button::new(("timeline-diff", i))
@@ -446,6 +447,8 @@ impl TimelineView {
 }
 
 impl Render for TimelineView {
+    /// At `.children((self.open && waiting > 0).then(||`: In the header, so that it takes no line
+    /// of its own.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let quiet = |s: String| {
@@ -499,7 +502,6 @@ impl Render for TimelineView {
                         this.set_open(!this.open, cx);
                     })),
             )
-            // In the header, so that it takes no line of its own.
             .children((self.open && waiting > 0).then(|| {
                 Button::new("timeline-new")
                     .ghost()
@@ -606,13 +608,13 @@ mod tests {
         assert_eq!(some.older, 1);
     }
 
+    /// At `entries.insert(1, entry("b", 10));`: One line at the top, and one between two that are
+    /// shown.
     #[test]
     fn what_is_being_read_holds_its_place() {
         let mut entries = vec![entry("a", 0), entry("c", 20)];
         let mut known = HashSet::new();
-        // The first read shows everything, wherever the pointer is.
         take_in(&mut known, &entries, true);
-        // One line at the top, and one between two that are shown.
         entries.insert(1, entry("b", 10));
         entries.push(entry("d", 30));
         take_in(&mut known, &entries, true);

@@ -118,7 +118,6 @@ fn create_prints_the_id_and_show_json_has_the_documented_shape() {
     assert_eq!(v["comments"], serde_json::json!([]));
     assert!(v["created"].as_str().unwrap().ends_with('Z'));
     assert!(v["path"].as_str().unwrap().ends_with("kiln-2.md"));
-    // kiln-1 is blocked by kiln-2 now.
     let one = e.json(&["show", "kiln-1"]);
     assert_eq!(one["blocked_by"], serde_json::json!(["kiln-2"]));
     assert_eq!(one["ready"], false);
@@ -135,6 +134,8 @@ fn create_json_and_children() {
     assert_eq!(p["children"], serde_json::json!(["kiln-1.1"]));
 }
 
+/// At `let old = "---\nid: kiln-9\ntitle: Old\nstate: …`: An old Done Ticket is hidden by default,
+/// shown with --all, never deleted.
 #[test]
 fn list_filters_and_done_retention() {
     let e = Env::new();
@@ -154,7 +155,6 @@ fn list_filters_and_done_retention() {
     );
     assert_eq!(e.code(&["list", "--state", "bogus"]), 1);
 
-    // An old Done Ticket is hidden by default, shown with --all, never deleted.
     let old = "---\nid: kiln-9\ntitle: Old\nstate: Done\ncreated: 2020-01-01T00:00:00Z\nupdated: 2020-01-02T00:00:00Z\nclosed: 2020-01-02T00:00:00Z\n---\n";
     fs::write(e.ws().join("tickets").join("kiln-9.md"), old).unwrap();
     assert_eq!(ids(&e.json(&["list"])), ["kiln-1", "kiln-2"]);
@@ -170,7 +170,7 @@ fn list_filters_and_done_retention() {
 #[test]
 fn ready_excludes_blocked_and_started_tickets() {
     let e = Env::new();
-    assert_eq!(e.code(&["create", "Blocker", "--blocks", "kiln-1"]), 2); // target must exist
+    assert_eq!(e.code(&["create", "Blocker", "--blocks", "kiln-1"]), 2);
     e.ok(&["create", "Target"]);
     e.ok(&["create", "Blocker", "--blocks", "kiln-1"]);
     e.ok(&["create", "Other"]);
@@ -259,9 +259,8 @@ fn close_sets_done_closed_and_reason() {
     assert_eq!(v["close_reason"], "shipped");
     assert!(v["closed"].as_str().unwrap().ends_with('Z'));
     assert_eq!(e.json(&["show", "kiln-1"])["state"], "Done");
-    assert_eq!(e.code(&["close", "kiln-1"]), 1); // --reason is required
+    assert_eq!(e.code(&["close", "kiln-1"]), 1);
     assert_eq!(e.code(&["close", "kiln-5", "--reason", "x"]), 2);
-    // Reopening clears closed and the reason.
     let v = e.json(&["update", "kiln-1", "--state", "not-started"]);
     assert_eq!(v["closed"], Value::Null);
     assert_eq!(v["close_reason"], Value::Null);
@@ -276,10 +275,10 @@ fn show_resolves_prefixes_and_reports_exit_codes() {
     }
     assert_eq!(e.json(&["show", "KILN-10"])["id"], "kiln-10");
     assert_eq!(e.json(&["show", "kiln-1"])["id"], "kiln-1");
-    assert_eq!(e.code(&["show", "kiln-"]), 1); // ambiguous
+    assert_eq!(e.code(&["show", "kiln-"]), 1);
     assert_eq!(e.code(&["show", "kiln-99"]), 2);
     assert_eq!(e.code(&["show", "kiln-99", "--json"]), 2);
-    assert_eq!(e.code(&["show"]), 1); // usage error
+    assert_eq!(e.code(&["show"]), 1);
     let human = e.ok(&["show", "kiln-1"]);
     assert!(human.contains("kiln-1") && human.contains("Not Started"));
 }
@@ -288,18 +287,15 @@ fn show_resolves_prefixes_and_reports_exit_codes() {
 fn workspace_resolution_order() {
     let e = Env::new();
     e.ok(&["create", "Via env"]);
-    // --workspace beats everything.
     let out = e.run_in(
         e.tmp.path(),
         &["--workspace", e.ws().to_str().unwrap(), "show", "kiln-1"],
         false,
     );
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // Upward search from a subfolder.
     let sub = e.ws().join("scripts");
     let out = e.run_in(&sub, &["show", "kiln-1"], false);
     assert!(out.status.success(), "{}", text(&out.stderr));
-    // Settings workspace path as the last resort.
     let out = e.run_in(e.tmp.path(), &["show", "kiln-1"], false);
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("no Workspace found"));
@@ -327,6 +323,8 @@ fn edits_made_outside_the_cli_are_picked_up() {
 }
 
 /// `cargo test -p kiln-cli --release -- --ignored bench` prints the timing.
+///
+/// At `std::thread::sleep(std::time::Duration::from_milli …`: leave the racy-timestamp window
 #[test]
 #[ignore = "benchmark: 2,000 tickets"]
 fn bench_ready_json_on_2000_tickets() {
@@ -347,7 +345,7 @@ fn bench_ready_json_on_2000_tickets() {
     let cold = Instant::now();
     e.ok(&["ready", "--json"]);
     let cold = cold.elapsed();
-    std::thread::sleep(std::time::Duration::from_millis(2200)); // leave the racy-timestamp window
+    std::thread::sleep(std::time::Duration::from_millis(2200));
     e.ok(&["ready", "--json"]);
     let mut best = u128::MAX;
     for _ in 0..5 {

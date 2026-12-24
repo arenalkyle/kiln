@@ -114,11 +114,12 @@ fn fingerprint(dir: &Path) -> Fingerprint {
     )
 }
 
+/// At `fs::write(dir.join("b.txt"), …`: A stash, a staged change, and then unstaged edits of every
+/// kind.
 #[test]
 fn snapshot_captures_every_kind_of_change_and_touches_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = repo(tmp.path(), "r");
-    // A stash, a staged change, and then unstaged edits of every kind.
     fs::write(dir.join("b.txt"), "stashed\n").unwrap();
     g(&dir, &["stash", "-q"]);
     fs::write(dir.join("e.txt"), "staged\n").unwrap();
@@ -251,13 +252,24 @@ impl World {
     }
 }
 
+/// At `let common = canon(&dir).join(".git");`: The start snapshot is logged and referenced before
+/// the agent exists.
+///
+/// At `index.sync_sessions(&w.env.dirs, &[]).unwrap();`: While running, the diff is start -> a live
+/// snapshot (not kept by a ref).
+///
+/// At `index.sync_sessions(&w.env.dirs, &[]).unwrap();`: Ending again changes nothing (one end
+/// snapshot per Session).
+///
+/// At `let mut fresh = w.index();`: A rebuilt index finds the same snapshots in the log.
+///
+/// At `let kept = …`: Prune: a recent Session stays, an old enough one loses refs and rows.
 #[test]
 fn session_start_and_end_snapshots_give_a_diff_and_refs_are_pruned() {
     let w = world();
     let dir = repo(w.tmp.path(), "proj");
     let mut index = w.index();
     let id = w.start(Binding::Scratch, &dir);
-    // The start snapshot is logged and referenced before the agent exists.
     let common = canon(&dir).join(".git");
     let refs = snapshot::list_refs(&common).unwrap();
     assert_eq!(refs, [format!("refs/kiln/sessions/{id}/start")]);
@@ -268,7 +280,6 @@ fn session_start_and_end_snapshots_give_a_diff_and_refs_are_pruned() {
 
     fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
     fs::write(dir.join("fresh.txt"), "fresh\n").unwrap();
-    // While running, the diff is start -> a live snapshot (not kept by a ref).
     index.sync_sessions(&w.env.dirs, &[]).unwrap();
     let running = index.session(&id).unwrap();
     let SessionDiff::Diff(live) = session_diff(&index, &running).unwrap() else {
@@ -320,16 +331,13 @@ fn session_start_and_end_snapshots_give_a_diff_and_refs_are_pruned() {
     assert!(!cache.is_due(&id, true, now + Duration::from_secs(60)));
     assert!(d.patch("nothing.txt").unwrap().is_none());
     assert_eq!(snapshot::list_refs(&common).unwrap().len(), 2);
-    // Ending again changes nothing (one end snapshot per Session).
     index.sync_sessions(&w.env.dirs, &[]).unwrap();
     assert_eq!(snapshot::list_refs(&common).unwrap().len(), 2);
 
-    // A rebuilt index finds the same snapshots in the log.
     let mut fresh = w.index();
     fresh.rebuild_sessions(&w.env.dirs, &[]).unwrap();
     assert_eq!(fresh.snapshots(&id).unwrap(), index.snapshots(&id).unwrap());
 
-    // Prune: a recent Session stays, an old enough one loses refs and rows.
     let kept = index.prune_snapshots(Duration::from_secs(3600)).unwrap();
     assert_eq!((kept.sessions, kept.refs), (0, 0));
     let pruned = index.prune_snapshots(Duration::ZERO).unwrap();
@@ -362,6 +370,10 @@ fn an_unchanged_session_has_an_empty_diff_and_non_repos_say_so() {
     }
 }
 
+/// At `let s2 = w.start(ticket.clone(), &one);`: Work between Sessions is outside both of them but
+/// inside the Ticket's span.
+///
+/// At `let other = …`: Another Ticket's Session is left out.
 #[test]
 fn a_ticket_diff_spans_its_sessions_per_repo() {
     let w = world();
@@ -373,14 +385,12 @@ fn a_ticket_diff_spans_its_sessions_per_repo() {
     let s1 = w.start(ticket.clone(), &one);
     fs::write(one.join("a.txt"), "changed\n").unwrap();
     w.end(&mut index, &s1);
-    // Work between Sessions is outside both of them but inside the Ticket's span.
     let s2 = w.start(ticket.clone(), &one);
     fs::write(one.join("second.txt"), "second\n").unwrap();
     w.end(&mut index, &s2);
     let s3 = w.start(ticket.clone(), &two);
     fs::remove_file(two.join("b.txt")).unwrap();
     w.end(&mut index, &s3);
-    // Another Ticket's Session is left out.
     let other = w.start(Binding::Ticket("kiln-8".into()), &one);
     w.end(&mut index, &other);
 
@@ -451,6 +461,13 @@ fn snapshot_time_of_a_real_repository() {
     }
 }
 
+/// At `assert_eq!(o.sessions[0].file_count(), Some(0));`: The empty diff is normal: zero files, not
+/// "no diff".
+///
+/// At `let reuse: kiln_core::git::overview::Reuse = o`: Reused diffs of ended Sessions are not
+/// asked from git again.
+///
+/// At `fs::write`: A running Session's patch is "so far" and comes with the whole file as context.
 #[test]
 fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context() {
     use kiln_core::git::overview::{PatchLoad, load_patch, session_overview, ticket_overview};
@@ -471,13 +488,11 @@ fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context(
     let o = ticket_overview(&index, "KILN-5", &Default::default()).unwrap();
     let ids: Vec<&str> = o.sessions.iter().map(|r| r.record.id.as_str()).collect();
     assert_eq!(ids, [second.as_str(), first.as_str()]);
-    // The empty diff is normal: zero files, not "no diff".
     assert_eq!(o.sessions[0].file_count(), Some(0));
     assert_eq!(o.sessions[1].file_count(), Some(1));
     assert_eq!(o.whole.len(), 1);
     assert_eq!(o.whole[0].files.len(), 1);
 
-    // Reused diffs of ended Sessions are not asked from git again.
     let reuse: kiln_core::git::overview::Reuse = o
         .sessions
         .iter()
@@ -494,7 +509,6 @@ fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context(
     .unwrap();
     assert_eq!((s.ticket, s.sessions.len(), s.whole.len()), (None, 1, 0));
 
-    // A running Session's patch is "so far" and comes with the whole file as context.
     fs::write(
         dir.join("c.txt"),
         "a long enough file\nso that rename detection\nsees the same content\nline four\nfive\nsix\nseven\neight\nnine\nten\nLIVE\n",
@@ -532,6 +546,7 @@ fn the_overview_lists_sessions_newest_first_and_loads_patches_with_full_context(
     assert!(matches!(missing, PatchLoad::Unavailable(_)));
 }
 
+/// At `let quiet = …`: A Session that changed nothing says so.
 #[test]
 fn a_result_card_says_how_many_files_the_session_changed() {
     let w = world();
@@ -565,7 +580,6 @@ fn a_result_card_says_how_many_files_the_session_changed() {
     assert!(facts.ends_with("exit 0"), "{facts}");
     assert_eq!(card.body_md, "Edited two files.");
 
-    // A Session that changed nothing says so.
     let quiet = w.start(Binding::Ticket("kiln-1".into()), &dir);
     let qlog = w.env.dirs.events_dir().join(format!("{quiet}.jsonl"));
     append_line(
@@ -627,18 +641,21 @@ fn the_seeded_index_copy_keeps_the_real_indexes_mtime() {
     ));
 }
 
+/// At `g(&dir, &["config", "core.checkStat", "minimal"]);`: Make git trust only mtime and size,
+/// like a filesystem whose ctime tick is coarse.
+///
+/// At `fs::write(&a, "one\nTWO\nthree\n").unwrap();`: Same-size edit with the same mtime, and an
+/// index file as old as the entry.
 #[test]
 fn a_same_size_edit_in_the_index_timestamp_tick_is_in_the_snapshot() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = repo(tmp.path(), "proj");
-    // Make git trust only mtime and size, like a filesystem whose ctime tick is coarse.
     g(&dir, &["config", "core.checkStat", "minimal"]);
     g(&dir, &["config", "core.trustctime", "false"]);
     let past = std::time::SystemTime::now() - Duration::from_secs(3600);
     let a = dir.join("a.txt");
     set_mtime(&a, past);
     g(&dir, &["update-index", "--refresh"]);
-    // Same-size edit with the same mtime, and an index file as old as the entry.
     fs::write(&a, "one\nTWO\nthree\n").unwrap();
     set_mtime(&a, past);
     set_mtime(&dir.join(".git").join("index"), past);

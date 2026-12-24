@@ -312,6 +312,13 @@ impl SessionBar {
         }
     }
 
+    /// At `.on_click(cx.listener(move |this, _, _, cx|`: Enter and Space reach the focused button
+    /// only; it stops the click so the box does not start twice.
+    ///
+    /// At `let button = match launch`: One primary action.
+    ///
+    /// At `hit_box()`: The whole 28 px box starts a Session on click; the button inside is only
+    /// drawn.
     fn render_button(&self, launch: Launch, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let name = launch.name();
@@ -320,12 +327,10 @@ impl SessionBar {
             .h(BUTTON_HEIGHT)
             .w(BUTTON_WIDTH)
             .accessibility_label(name)
-            // Enter and Space reach the focused button only; it stops the click so the box does not start twice.
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.start(launch, None, cx);
             }));
-        // One primary action.
         let button = match launch {
             Launch::Claude => button
                 .child(Icon::new(IconName::Asterisk).size(SPARK_ICON))
@@ -334,7 +339,6 @@ impl SessionBar {
                 .child(Icon::new(IconName::SquareTerminal).size(SHELL_ICON))
                 .outline(),
         };
-        // The whole 28 px box starts a Session on click; the button inside is only drawn.
         hit_box()
             .id(SharedString::from(format!("bar-hit-{name}")))
             .relative()
@@ -432,6 +436,9 @@ impl SessionBar {
     }
 
     /// The tabs of every window: terminals by number, then the other tabs as they opened.
+    ///
+    /// At `Mark::Terminal(kind) =>`: A terminal's entry shows only its mark and number; the rest is
+    /// in the tip.
     fn entries(&self, cx: &Context<Self>) -> Vec<Entry> {
         let area = self.area.read(cx);
         let windows = area.windows();
@@ -464,7 +471,6 @@ impl SessionBar {
                 let handle = area.terminal(terminal);
                 let exit = handle.as_ref().and_then(|h| h.exit_status());
                 let (label, mut tip) = match mark {
-                    // A terminal's entry shows only its mark and number; the rest is in the tip.
                     Mark::Terminal(kind) => {
                         let folder = area
                             .header(terminal)
@@ -549,6 +555,26 @@ impl SessionBar {
 
     /// One tab. A click shows it, the `x` on hover or a middle click closes it, and it drags
     /// onto a pane or out of the window.
+    ///
+    /// At `.map(|d| match mark`: Claude is round, a shell square: told apart without colour too.
+    ///
+    /// At `.border_1()`: Focused: the accent. In front of another pane: outlined. Hidden: bare.
+    ///
+    /// At `.tooltip(move |window, cx|`: Worded when it shows, so the time is current.
+    ///
+    /// At `.on_drag(drag, DragTab::ghost)`: Onto a pane to split or move, or out of the window.
+    ///
+    /// At `.on_mouse_down(MouseButton::Left, |_: …`: The click must not move the focus to the bar.
+    ///
+    /// At `.on_click(cx.listener(move |this, _, _, cx|`: On release, so that dragging an entry does
+    /// not first move its tab.
+    ///
+    /// At `a.show_numbered(id, terminal, acx);`: The panel is beside its terminal: bring that into
+    /// view first.
+    ///
+    /// At `if !open || shown`: An open panel closes only if it was in view.
+    ///
+    /// At `hit_box()`: Closing ends the program: shown only under the pointer, and apart.
     fn render_entry(&self, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
         let Entry {
             terminal,
@@ -627,13 +653,11 @@ impl SessionBar {
             .h(HIT_TARGET)
             .gap(space::XS)
             .pl(space::SM)
-            // Claude is round, a shell square: told apart without colour too.
             .map(|d| match mark {
                 Mark::Terminal(Launch::Claude) => d.rounded_full(),
                 Mark::Terminal(Launch::Shell) => d.rounded(radius::SM),
                 _ => d.rounded(radius::MD),
             })
-            // Focused: the accent. In front of another pane: outlined. Hidden: bare.
             .border_1()
             .border_color(if focused {
                 theme.primary
@@ -650,7 +674,6 @@ impl SessionBar {
             .text_size(text::SMALL)
             .cursor_pointer()
             .hover(move |d| d.bg(hover))
-            // Worded when it shows, so the time is current.
             .tooltip(move |window, cx| {
                 let (clock, context) = vitals;
                 let tip = match vitals_line(clock, context, OffsetDateTime::now_utc()) {
@@ -659,9 +682,7 @@ impl SessionBar {
                 };
                 Tooltip::new(tip).build(window, cx)
             })
-            // Onto a pane to split or move, or out of the window.
             .on_drag(drag, DragTab::ghost)
-            // The click must not move the focus to the bar.
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();
@@ -674,7 +695,6 @@ impl SessionBar {
                     area.update(cx, |a, acx| a.close_tab(terminal, acx));
                 }
             })
-            // On release, so that dragging an entry does not first move its tab.
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pulses.fire(key.clone());
                 this.area
@@ -704,7 +724,6 @@ impl SessionBar {
                         .text_color(crate::tokens::waiting(theme.is_dark())),
                 )
             }))
-            // The idle alert: quiet and steady.
             .children(idle.then(|| {
                 div().flex_none().child(
                     Icon::empty()
@@ -746,9 +765,7 @@ impl SessionBar {
                     .on_click(move |_, _, cx| {
                         cx.stop_propagation();
                         area.update(cx, |a, acx| {
-                            // The panel is beside its terminal: bring that into view first.
                             a.show_numbered(id, terminal, acx);
-                            // An open panel closes only if it was in view.
                             if !open || shown {
                                 a.toggle_browser_panel(terminal, acx);
                             }
@@ -756,7 +773,6 @@ impl SessionBar {
                     })
             }))
             .child(
-                // Closing ends the program: shown only under the pointer, and apart.
                 hit_box()
                     .id(SharedString::from(format!("bar-close-{}", terminal.0)))
                     .flex_none()
@@ -851,19 +867,22 @@ mod tests {
         assert_eq!(n.list(), [(1, a), (3, c)]);
     }
 
+    /// At `assert_eq!(kind_of(true, shell, false), …`: `claude` typed into a shell, and gone again.
+    ///
+    /// At `assert_eq!(kind_of(true, Starting, false), …`: Started by Kiln: marked at once, a shell
+    /// when it exits, Claude when typed again.
+    ///
+    /// At `assert_eq!(kind_of(false, Running, true), …`: A dead terminal runs nothing.
     #[test]
     fn a_terminal_is_claude_only_while_claude_runs_or_is_being_typed() {
         use AgentPhase::{Exited, Running, Starting};
         let shell = AgentPhase::None;
-        // `claude` typed into a shell, and gone again.
         assert_eq!(kind_of(true, shell, false), Launch::Shell);
         assert_eq!(kind_of(true, shell, true), Launch::Claude);
-        // Started by Kiln: marked at once, a shell when it exits, Claude when typed again.
         assert_eq!(kind_of(true, Starting, false), Launch::Claude);
         assert_eq!(kind_of(true, Running, false), Launch::Claude);
         assert_eq!(kind_of(true, Exited, false), Launch::Shell);
         assert_eq!(kind_of(true, Exited, true), Launch::Claude);
-        // A dead terminal runs nothing.
         assert_eq!(kind_of(false, Running, true), Launch::Shell);
     }
 

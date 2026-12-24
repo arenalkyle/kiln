@@ -31,6 +31,8 @@ pub(super) fn scratch_repo(env: &SmokeEnv) -> Option<PathBuf> {
 
 /// Step 10, git: a Ticket Session in a repository gets start and end snapshots and its diff shows
 /// the agent's modified and new file.
+///
+/// At `let id = area`: 1. A Ticket Session whose agent edits one file and creates another.
 pub(super) async fn git_snapshots(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -52,7 +54,6 @@ pub(super) async fn git_snapshots(
     area.update(cx, |a, _| a.set_cwd(repo.clone()));
     let mut index = Index::open(&ws, &env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
 
-    // 1. A Ticket Session whose agent edits one file and creates another.
     let id = area
         .update(cx, |a, acx| {
             a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.clone()), acx)

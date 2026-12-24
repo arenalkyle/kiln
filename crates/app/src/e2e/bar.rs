@@ -41,12 +41,18 @@ fn tabs(h: &mut Harness, area: &Entity<TerminalArea>) -> Vec<TerminalId> {
     area.read_with(&h.cx, |a, _| a.windows().terminal_ids())
 }
 
+/// At `let cwd = h.neutral().to_path_buf();`: The header shows the shell's folder and branch: under
+/// the checkout both differ per run.
+///
+/// At `h.wait_for("the prompt", |_|`: A prompt still on its way would change the terminal between
+/// the screenshot's two captures.
+///
+/// At `let position = row(shell).center();`: A middle click closes too.
 #[test]
 fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
     let mut h = Harness::new("session-bar");
     h.open_workspace();
     let area = area(&mut h);
-    // The header shows the shell's folder and branch: under the checkout both differ per run.
     let cwd = h.neutral().to_path_buf();
     h.cx.update(|cx| {
         area.update(cx, |a, cx| {
@@ -56,7 +62,6 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
     });
     h.settle();
     let (shell, t) = active(&mut h, &area);
-    // A prompt still on its way would change the terminal between the screenshot's two captures.
     h.wait_for("the prompt", |_| {
         t.with_model(|m| {
             (0..m.size().lines).any(|l| m.line_text(l as i32).ends_with(['>', '$', '#', '%']))
@@ -76,14 +81,12 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
         "terminals come before other tabs"
     );
 
-    // A hidden tab is shown by a click.
     click(&mut h, row(shell).center());
     assert_eq!(
         area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW)),
         Some(shell)
     );
 
-    // Dragged onto the right edge of the pane: a split.
     let pane = area.read_with(&h.cx, |a, _| {
         let pane = a.layout().focus();
         a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
@@ -113,13 +116,11 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
     );
     assert_eq!(area.read_with(&h.cx, |a, _| a.summary().panes), 2);
 
-    // The `x`, under the pointer.
     move_to(&mut h, close_of(file), None);
     click(&mut h, close_of(file));
     assert_eq!(tabs(&mut h, &area), [shell]);
     assert_eq!(area.read_with(&h.cx, |a, _| a.summary().panes), 1);
 
-    // A middle click closes too.
     let position = row(shell).center();
     send(
         &mut h,

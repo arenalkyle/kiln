@@ -4,6 +4,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+/// At `.arg("--detached")`: `console::DETACHED_FLAG`.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn main() -> std::io::Result<()> {
@@ -12,7 +13,6 @@ fn main() -> std::io::Result<()> {
 
     let app = std::env::current_exe()?.with_file_name("kiln-desktop.exe");
     let child = std::process::Command::new(app)
-        // `console::DETACHED_FLAG`.
         .arg("--detached")
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()?;

@@ -8,6 +8,7 @@ use std::{env, fs, io};
 
 const FILES: [&str; 2] = ["conpty.dll", "OpenConsole.exe"];
 
+/// At `let profile = out`: `OUT_DIR` is somewhere under `<target>/<profile>/build/`.
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../vendor/conpty");
@@ -26,7 +27,6 @@ fn main() -> io::Result<()> {
     copy_to(&vendor, &linked)?;
     println!("cargo:rustc-link-search=native={}", linked.display());
 
-    // `OUT_DIR` is somewhere under `<target>/<profile>/build/`.
     let profile = out
         .ancestors()
         .find(|p| p.file_name().is_some_and(|n| n == "build"))

@@ -45,6 +45,8 @@ struct Source {
 }
 
 /// "Edited src/a.rs ×3".
+///
+/// At `let what = …`: A command can have several lines.
 fn line(e: &ActivityEntry) -> String {
     let verb = match e.kind {
         ActivityKind::Read => "Read",
@@ -55,7 +57,6 @@ fn line(e: &ActivityEntry) -> String {
         ActivityKind::Command => "Ran",
     };
     let what = e.path.as_deref().or(e.detail.as_deref()).unwrap_or(&e.tool);
-    // A command can have several lines.
     let what = what.lines().next().unwrap_or_default();
     match e.count {
         0 | 1 => format!("{verb} {what}"),
@@ -87,10 +88,13 @@ pub struct ActivityFeed {
 }
 
 impl ActivityFeed {
+    /// At `if this.open`: Never open together with the card panel.
+    ///
+    /// At `if changed || session != this.session`: Another Session took the focus: its steps are
+    /// not these.
     pub fn new(area: Entity<TerminalArea>, window: WindowId, cx: &mut Context<Self>) -> Self {
         cx.observe(&area, |this, _, cx| {
             let area = this.area.read(cx);
-            // Never open together with the card panel.
             if this.open
                 && (area.active_terminal(this.window) != this.opened_on
                     || (area.cards_open() && area.cards_window() == this.window))
@@ -107,7 +111,6 @@ impl ActivityFeed {
                 .collect();
             let changed = warned != this.warned;
             this.warned = warned;
-            // Another Session took the focus: its steps are not these.
             if changed || session != this.session {
                 cx.notify();
             }
@@ -198,9 +201,10 @@ impl ActivityFeed {
     }
 
     /// Closes without a window at hand; the next draw gives the keyboard back if it is here.
+    ///
+    /// At `self.hovered = false;`: A card that goes away never hears the pointer leave.
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
-        // A card that goes away never hears the pointer leave.
         self.hovered = false;
         cx.notify();
     }
@@ -234,6 +238,7 @@ impl ActivityFeed {
         })
     }
 
+    /// At `let live: HashSet<&str> = self`: Only the Sessions of open terminals are worth keeping.
     fn apply(&mut self, read: Option<(String, Vec<ActivityEntry>)>, cx: &mut Context<Self>) {
         let (session, entries) = read.unwrap_or_default();
         let now = cx.background_executor().now();
@@ -241,7 +246,6 @@ impl ActivityFeed {
             if session != self.session {
                 self.open = false;
                 self.logged = false;
-                // Only the Sessions of open terminals are worth keeping.
                 let live: HashSet<&str> = self
                     .area
                     .read(cx)
@@ -270,8 +274,24 @@ impl ActivityFeed {
 }
 
 impl Render for ActivityFeed {
+    /// At `if !self.open`: Closed by time or by another terminal, with the keyboard still here.
+    ///
+    /// At `let entries: &[ActivityEntry] = if …`: The steps read may still be those of the Session
+    /// focused before.
+    ///
+    /// At `let row_id = …`: By warning, so a row's state never passes to the one that moves up.
+    ///
+    /// At `cx.stop_propagation();`: Not also a click on the card, which opens it.
+    ///
+    /// At `if let Some(t) = terminal`: The last button is gone: typing goes to the terminal.
+    ///
+    /// At `let steps = if warned || !self.logged`: With warnings up the card stays, so the steps
+    /// grow inside it; alone they are the card. Steps that were never opened stay collapsed, also
+    /// while the warnings card leaves.
+    ///
+    /// At `let card = grow("activity-grow", show, true, …`: Called on every draw, so that the log
+    /// also leaves behind its mask.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Closed by time or by another terminal, with the keyboard still here.
         if !self.open
             && let Some(prior) = self.prior.take()
             && self.focus.is_focused(window)
@@ -286,7 +306,6 @@ impl Render for ActivityFeed {
         } else if warned {
             self.logged = false;
         }
-        // The steps read may still be those of the Session focused before.
         let entries: &[ActivityEntry] = if current.as_ref() == Some(&self.session) {
             &self.entries
         } else {
@@ -337,7 +356,6 @@ impl Render for ActivityFeed {
             .map(|(id, words)| {
                 let area = self.area.clone();
                 let session = current.clone().unwrap_or_default();
-                // By warning, so a row's state never passes to the one that moves up.
                 let row_id = SharedString::from(format!("warning-{id}"));
                 let seen_id = SharedString::from(format!("warning-seen-{id}"));
                 let words = SharedString::from(words);
@@ -365,11 +383,9 @@ impl Render for ActivityFeed {
                             .h(HIT_TARGET)
                             .label("Seen")
                             .on_click(move |_, _, cx| {
-                                // Not also a click on the card, which opens it.
                                 cx.stop_propagation();
                                 area.update(cx, |a, acx| {
                                     a.mark_warning_seen(&id, acx);
-                                    // The last button is gone: typing goes to the terminal.
                                     if let Some(t) = terminal
                                         && a.unseen_warnings(&session).is_empty()
                                     {
@@ -380,8 +396,6 @@ impl Render for ActivityFeed {
                     )
             })
             .collect();
-        // With warnings up the card stays, so the steps grow inside it; alone they are the card.
-        // Steps that were never opened stay collapsed, also while the warnings card leaves.
         let steps = if warned || !self.logged {
             expand("activity-expand", self.open, steps, window, cx).into_any_element()
         } else {
@@ -421,7 +435,6 @@ impl Render for ActivityFeed {
             }))
             .child(steps)
             .child(paint_probe("activity-feed"));
-        // Called on every draw, so that the log also leaves behind its mask.
         let card = grow("activity-grow", show, true, card, window, cx);
         div()
             .absolute()

@@ -99,11 +99,12 @@ fn later_main_agent_events_clear_the_wait() {
         assert!(t.state().waiting.is_some());
         t.push(&next);
         assert!(t.state().waiting.is_none(), "{next:?}");
-        // The blocked call stays counted.
         assert_eq!(t.state().blocked_calls, 1);
     }
 }
 
+/// At `let mut t = AttentionTracker::default();`: And a sub-agent's permission prompt makes no
+/// item.
 #[test]
 fn sub_agent_events_neither_wait_nor_clear() {
     let cmd = json!({"command": "ls"});
@@ -125,7 +126,6 @@ fn sub_agent_events_neither_wait_nor_clear() {
         t.state().waiting.is_some(),
         "a sub-agent event cleared the wait"
     );
-    // And a sub-agent's permission prompt makes no item.
     let mut t = AttentionTracker::default();
     t.push(&rec(
         1,
@@ -138,6 +138,7 @@ fn sub_agent_events_neither_wait_nor_clear() {
     assert_eq!(t.state().blocked_calls, 0);
 }
 
+/// At `let old = rec`: Older Claude Code: no notification_type, the message tells.
 #[test]
 fn idle_and_unrelated_notifications() {
     let idle = rec(
@@ -151,7 +152,6 @@ fn idle_and_unrelated_notifications() {
     assert_eq!(t.state().waiting.as_ref().unwrap().kind, WaitKind::Input);
     assert_eq!(t.state().blocked_calls, 0);
 
-    // Older Claude Code: no notification_type, the message tells.
     let old = rec(
         1,
         with(
@@ -163,7 +163,6 @@ fn idle_and_unrelated_notifications() {
         track(&[old]).state().waiting.as_ref().map(|w| w.kind),
         Some(WaitKind::Permission)
     );
-    // Neither: ignored, and it clears nothing.
     let other = rec(
         2,
         with(
@@ -199,6 +198,8 @@ fn an_idle_prompt_leaves_an_open_wait_as_it_is() {
     }
 }
 
+/// At `let t = track(&[permission(1)]);`: A permission prompt with no tool call pending counts
+/// nothing.
 #[test]
 fn blocked_calls_count_once_per_call() {
     let a = json!({"command": "a"});
@@ -209,12 +210,12 @@ fn blocked_calls_count_once_per_call() {
     t.push(&pre(5, "Bash", b.clone()));
     t.push(&permission(6));
     assert_eq!(t.state().blocked_calls, 2);
-    // A permission prompt with no tool call pending counts nothing.
     let t = track(&[permission(1)]);
     assert_eq!(t.state().blocked_calls, 0);
     assert!(t.state().waiting.is_some());
 }
 
+/// At `let t = track(&`: Already counted through its prompt: not twice.
 #[test]
 fn a_rejected_call_counts_when_it_was_not_counted() {
     let c = json!({"file_path": "/w/b.txt"});
@@ -225,7 +226,6 @@ fn a_rejected_call_counts_when_it_was_not_counted() {
         post(2, "Edit", c.clone(), denied.clone()),
     ]);
     assert_eq!(t.state().blocked_calls, 1);
-    // Already counted through its prompt: not twice.
     let t = track(&[
         pre(1, "Edit", c.clone()),
         permission(2),
@@ -305,11 +305,12 @@ fn open_tools_count_calls_without_a_result_and_parallel_calls_are_independent() 
     assert_eq!(t.state().open_tools, 1);
     t.push(&post(4, "Bash", a, json!({})));
     assert_eq!(t.state().open_tools, 0);
-    // A result for a call never seen changes nothing.
     t.push(&post(5, "Bash", json!({"command": "z"}), json!({})));
     assert_eq!(t.state().open_tools, 0);
 }
 
+/// At `let t = track(&[pre(1, "Bash", json!({"command": …`: A permission notification does not
+/// close the call.
 #[test]
 fn a_call_that_never_reports_back_is_forgotten_by_the_turn_ending_or_a_new_prompt() {
     let cmd = json!({"command": "rm x"});
@@ -331,7 +332,6 @@ fn a_call_that_never_reports_back_is_forgotten_by_the_turn_ending_or_a_new_promp
         t.push(&next);
         assert_eq!(t.state().open_tools, 0, "{next:?}");
     }
-    // A permission notification does not close the call.
     let t = track(&[pre(1, "Bash", json!({"command": "x"})), permission(2)]);
     assert_eq!(t.state().open_tools, 1);
 }
@@ -447,6 +447,8 @@ fn the_idle_reminder_after_stop_stays_done() {
     assert_eq!(phase(&t), Some((Phase::Done, at(5))));
 }
 
+/// At `let t = track(&[prompt(0), idle_prompt(50)]);`: Without a tool call no hook is sent; the
+/// reminder is the first sign.
 #[test]
 fn an_interrupt_ends_the_turn() {
     let failed = rec(
@@ -460,7 +462,6 @@ fn an_interrupt_ends_the_turn() {
     let t = track(&[prompt(0), pre(5, "Bash", json!({"command": "ls"})), failed]);
     assert_eq!(phase(&t), Some((Phase::Done, at(7))));
     assert_eq!(t.state().open_tools, 0);
-    // Without a tool call no hook is sent; the reminder is the first sign.
     let t = track(&[prompt(0), idle_prompt(50)]);
     assert_eq!(phase(&t), Some((Phase::Done, at(50))));
 }

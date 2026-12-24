@@ -295,13 +295,14 @@ impl Ticker {
     }
 
     /// The focused pane's terminal; `None` when its tab is a document, diff or file.
+    ///
+    /// At `let header = …`: Until the first poll, the folder the shell was started in.
     fn focused(&self, cx: &gpui::App) -> Option<Focused> {
         let area = self.area.read(cx);
         let layout = area.windows().layout(self.window)?;
         let pane = layout.pane(layout.focus())?;
         let id = pane.tabs.get(pane.active)?.terminal;
         let handle = area.view(id)?.read(cx).handle();
-        // Until the first poll, the folder the shell was started in.
         let header = area.header(id).cloned().unwrap_or_else(|| Header {
             folder: handle.spec().cwd.clone(),
             ..Header::default()
@@ -327,6 +328,9 @@ impl Ticker {
     }
 
     /// The usage section's parts now, for the focused terminal of this window.
+    ///
+    /// At `let attention = self.area.read(cx).attention();`: A cleared conversation's last reading
+    /// is the old one's.
     pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
         let focused = self.focused(cx);
         let report = self.area.read(cx).usage();
@@ -336,7 +340,6 @@ impl Ticker {
             .and_then(|f| f.session.as_ref())
             .map(|(session, ..)| session);
         let mut status = session.and_then(|s| report.statuses.get(s)).cloned();
-        // A cleared conversation's last reading is the old one's.
         let attention = self.area.read(cx).attention();
         if session
             .and_then(|s| attention.get(s))
@@ -610,6 +613,8 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
         .child(div().h_full().w(px(filled)).rounded_full().bg(color))
 }
 
+/// At `let at = if boxed { 1 } else { parts.len() };`: In a box the meter is between the label and
+/// the percentage.
 fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
     let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
@@ -634,7 +639,6 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         })
         .collect();
     if let Some(p) = segment.meter {
-        // In a box the meter is between the label and the percentage.
         let at = if boxed { 1 } else { parts.len() };
         parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
     }
@@ -665,13 +669,14 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
 }
 
 /// The width a segment takes without its reset time, its gap included.
+///
+/// At `SegmentKey::TokensToday | SegmentKey::Models => …`: The button round the group.
 fn segment_width(s: &Segment) -> f32 {
     let inner = space::XS.as_f32();
     let parts: f32 = s.parts.iter().map(|p| text_width(&p.text) + inner).sum();
     let meter = s.meter.map_or(0.0, |_| METER_WIDTH + inner);
     let frame = match s.key {
         k if k.boxed() => 2.0 * inner + 2.0,
-        // The button round the group.
         SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner + 2.0,
         _ => 0.0,
     };
@@ -731,7 +736,6 @@ impl Ticker {
                     })
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover))
-                    // A tab stop: Enter and Space click it.
                     .tab_index(0)
                     .focus_visible(|d| d.border_color(theme.ring))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -924,6 +928,19 @@ fn chip_id(kind: TickerKind) -> Option<&'static str> {
 }
 
 impl Render for Ticker {
+    /// At `let mut places: Vec<(Place, String)> = …`: What fits beside the chips, from the width
+    /// the bar had when last painted.
+    ///
+    /// At `let log_left = self.anchor_of(CHECKS, …`: Where the log hangs, from the last paint.
+    ///
+    /// At `let left_of = self.anchor_of(self.opener, …`: Where the table hangs, from the last
+    /// paint.
+    ///
+    /// At `for key in [TOKENS, MODELS]`: A group that is not painted any more must not be found
+    /// where it was.
+    ///
+    /// At `if old.is_none_or(|o| o.size.width != …`: What fits was decided with the old width: draw
+    /// again.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(keys) = self.area.read(cx).chip_keys() {
             for chip in self.arrivals.update(keys) {
@@ -1010,7 +1027,6 @@ impl Render for Ticker {
         #[cfg(test)]
         let row = row.child(measure(&self.bounds, "chips".into()));
 
-        // What fits beside the chips, from the width the bar had when last painted.
         let mut places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
             [
                 Place::Session,
@@ -1089,7 +1105,6 @@ impl Render for Ticker {
                 None => {}
             }
         }
-        // Where the log hangs, from the last paint.
         let log_left = self.anchor_of(CHECKS, CHECKS_WIDTH);
         self.bounds.borrow_mut().remove(CHECKS);
         if let (Some((label, session)), [true, scope, changed]) = (check, check_shown) {
@@ -1110,9 +1125,7 @@ impl Render for Ticker {
             .filter(|(_, (shown, _))| **shown)
             .map(|(s, (_, reset))| (s, *reset))
             .collect();
-        // Where the table hangs, from the last paint.
         let left_of = self.anchor_of(self.opener, USAGE_WIDTH);
-        // A group that is not painted any more must not be found where it was.
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
         }
@@ -1162,7 +1175,6 @@ impl Render for Ticker {
         let measure_strip = canvas(
             move |b, window, _| {
                 let old = strip_bounds.borrow_mut().insert(STRIP.into(), b);
-                // What fits was decided with the old width: draw again.
                 if old.is_none_or(|o| o.size.width != b.size.width) {
                     window.on_next_frame(move |_, cx| {
                         let _ = view.update(cx, |_, cx| cx.notify());
@@ -1217,6 +1229,8 @@ impl Render for Ticker {
 mod tests {
     use super::*;
 
+    /// At `assert_eq!(panel_left(250.0, 200.0, 300.0, …`: A strip narrower than the panel keeps the
+    /// margin.
     #[test]
     fn the_panel_starts_under_its_chip_and_stays_inside_the_strip() {
         assert_eq!(panel_left(300.0, 200.0, 1000.0, PANEL_WIDTH), 100.0);
@@ -1225,7 +1239,6 @@ mod tests {
             panel_left(1100.0, 200.0, 1000.0, PANEL_WIDTH),
             1000.0 - PANEL_WIDTH - PANEL_MARGIN
         );
-        // A strip narrower than the panel keeps the margin.
         assert_eq!(panel_left(250.0, 200.0, 300.0, PANEL_WIDTH), PANEL_MARGIN);
     }
 }

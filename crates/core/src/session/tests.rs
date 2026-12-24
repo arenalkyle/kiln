@@ -23,6 +23,7 @@ fn external(id: &str, template: &str) -> Binding {
     }
 }
 
+/// At `assert_eq!`: Earliest match wins across prefixes.
 #[test]
 fn detects_ids_with_word_boundaries() {
     let d = Detector::new(&prefixes());
@@ -36,7 +37,6 @@ fn detects_ids_with_word_boundaries() {
         d.detect("OPS-5"),
         Some(external("Ops-5", "https://ops.test/{id}"))
     );
-    // Earliest match wins across prefixes.
     assert_eq!(
         d.detect("ops-2 then UX-1"),
         Some(external("Ops-2", "https://ops.test/{id}"))
@@ -91,8 +91,6 @@ fn bindings_round_trip_json() {
     assert_eq!(Binding::Ticket("kiln-1".into()).label(), "kiln-1");
 }
 
-// -- lifecycle ------------------------------------------------------------------------------
-
 fn kiln_rec(event: KilnEvent, sec: i64) -> Record {
     let ts = OffsetDateTime::from_unix_timestamp(1_800_000_000 + sec).unwrap();
     parse_line(crate::events::kiln_line("s1", ts, &event).trim_end()).unwrap()
@@ -130,6 +128,7 @@ fn prompt(text: &str, sec: i64) -> Record {
     )
 }
 
+/// At `assert_eq!(s.end_reason.as_deref(), …`: The first end wins.
 #[test]
 fn lifecycle_starting_running_ended() {
     let d = Detector::new(&prefixes());
@@ -162,7 +161,6 @@ fn lifecycle_starting_running_ended() {
         &d,
     );
     assert_eq!((s.state, s.exit_code), (SessionState::Ended, Some(0)));
-    // The first end wins.
     assert_eq!(s.end_reason.as_deref(), Some("logout"));
     assert_eq!(s.ended_at.unwrap().unix_timestamp(), 1_800_000_004);
     assert_eq!(s.events, 3);
@@ -270,8 +268,7 @@ fn subagent_session_end_does_not_end_the_session() {
     assert_eq!(s.state, SessionState::Running);
 }
 
-// -- binding --------------------------------------------------------------------------------
-
+/// At `s.apply(&prompt("also UX-99", 2), &d);`: Later prompts never rebind.
 #[test]
 fn scratch_binds_to_an_external_ticket_from_the_first_prompt() {
     let d = Detector::new(&prefixes());
@@ -281,7 +278,6 @@ fn scratch_binds_to_an_external_ticket_from_the_first_prompt() {
         s.binding,
         external("UX-12", "https://linear.test/issue/{id}")
     );
-    // Later prompts never rebind.
     s.apply(&prompt("also UX-99", 2), &d);
     assert_eq!(s.binding.id(), Some("UX-12"));
 }

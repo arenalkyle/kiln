@@ -158,10 +158,11 @@ struct Swap {
 }
 
 impl RenderOnce for IconSwap {
+    /// At `let (previous, changes) = state.update(cx, |swap, …`: No notify: this is the frame that
+    /// draws the change.
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| Swap::default());
         let icon = self.icon;
-        // No notify: this is the frame that draws the change.
         let (previous, changes) = state.update(cx, |swap, _| {
             let changed = swap
                 .current
@@ -305,6 +306,8 @@ impl Element for Wipe {
         (self.child.request_layout(window, cx), ())
     }
 
+    /// At `window.with_content_mask(self.mask(bounds), …`: Masked here too, so that what is still
+    /// covered cannot be clicked.
     fn prepaint(
         &mut self,
         _: Option<&GlobalElementId>,
@@ -314,7 +317,6 @@ impl Element for Wipe {
         window: &mut Window,
         cx: &mut App,
     ) {
-        // Masked here too, so that what is still covered cannot be clicked.
         window.with_content_mask(self.mask(bounds), |window| {
             self.child.prepaint(window, cx);
         });
@@ -381,23 +383,25 @@ mod tests {
         assert_eq!(pulse_strength(1.0), 0.0);
     }
 
+    /// At `let at = |rank| 0.060 / …`: 60 ms in, the primary element is under way and the next has
+    /// not started.
     #[test]
     fn staged_elements_follow_the_primary_one() {
         for rank in 0..4 {
             assert_eq!(stage_progress(rank, 1.0), 1.0);
         }
-        // 60 ms in, the primary element is under way and the next has not started.
         let at = |rank| 0.060 / stage_duration(rank).as_secs_f32();
         assert!(stage_progress(0, at(0)) > 0.5);
         assert!(stage_progress(1, at(1)) < 1e-3);
     }
 
+    /// At `assert!(far > near && far - near < near);`: Resistance grows: the second 10 px move less
+    /// than the first.
     #[test]
     fn rubber_band_resists_and_never_passes_the_extent() {
         assert_eq!(rubber_band(0.0, 100.0), 0.0);
         let (near, far) = (rubber_band(10.0, 100.0), rubber_band(20.0, 100.0));
         assert!(near > 0.0 && near < 10.0);
-        // Resistance grows: the second 10 px move less than the first.
         assert!(far > near && far - near < near);
         assert!(rubber_band(1e9, 100.0) <= 100.0);
         assert_eq!(rubber_band(-10.0, 100.0), -near);

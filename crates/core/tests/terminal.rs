@@ -18,6 +18,7 @@ fn spec(cwd: &std::path::Path) -> SpawnSpec {
     }
 }
 
+/// At `assert!(t.with_model(|m| …`: Exited terminals stay readable and listed until closed.
 #[test]
 fn shell_spawns_echoes_resizes_and_is_killed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -54,7 +55,6 @@ fn shell_spawns_echoes_resizes_and_is_killed() {
     t.kill();
     assert!(t.wait_exit(WAIT).is_some(), "kill did not end the child");
     assert!(!t.is_alive());
-    // Exited terminals stay readable and listed until closed.
     assert!(t.with_model(|m| m.screen_has_line("kiln-ok")));
     assert_eq!(svc.ids(), vec![id]);
     assert!(svc.close(id));
@@ -62,6 +62,7 @@ fn shell_spawns_echoes_resizes_and_is_killed() {
     assert!(!svc.close(id));
 }
 
+/// At `t.write(b"echo ignored\r");`: Writing to a dead terminal must not panic or hang.
 #[test]
 fn exited_terminal_stays_readable_with_its_scrollback() {
     let tmp = tempfile::tempdir().unwrap();
@@ -75,7 +76,6 @@ fn exited_terminal_stays_readable_with_its_scrollback() {
     assert_eq!(code, Some(0), "shell should exit cleanly");
     assert!(!t.is_alive());
     assert!(t.with_model(|m| m.has_line_anywhere("before-exit")));
-    // Writing to a dead terminal must not panic or hang.
     t.write(b"echo ignored\r");
     assert_eq!(svc.len(), 1);
     svc.close_all();
@@ -86,11 +86,13 @@ fn exited_terminal_stays_readable_with_its_scrollback() {
 /// as an argument, not as keystrokes: typing into an interactive shell right after spawn races
 /// the shell's own start-up (job control and line editor set-up can reset or discard typed-ahead
 /// input), which made the earlier form of this test time out now and then on Linux.
+///
+/// At `let (program, args): (&str, &[&str]) = if …`: The program stays alive after printing, so its
+/// output is never lost to a fast exit.
 #[test]
 fn explicit_program_and_env_are_used() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::new();
-    // The program stays alive after printing, so its output is never lost to a fast exit.
     let (program, args): (&str, &[&str]) = if cfg!(windows) {
         ("cmd.exe", &["/k", "echo %KILN_TEST_VAR%"])
     } else {
@@ -127,13 +129,14 @@ fn spawning_a_missing_program_is_an_error() {
     assert!(svc.is_empty());
 }
 
+/// At `let mut with_env = spec(tmp.path());`: A shell run with the Session's env but no program is
+/// still a shell.
 #[test]
 fn delivery_facts_tell_a_session_agent_from_a_plain_shell() {
     use kiln_core::review::deliver::Terminals;
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::with_scrollback(100);
     let shell = svc.spawn(spec(tmp.path())).unwrap();
-    // A shell run with the Session's env but no program is still a shell.
     let mut with_env = spec(tmp.path());
     with_env.env = vec![("KILN_SESSION".into(), "s1".into())];
     let shell_env = svc.spawn(with_env).unwrap();
@@ -146,13 +149,13 @@ fn delivery_facts_tell_a_session_agent_from_a_plain_shell() {
     assert!(svc.facts(shell.0, "s1").is_none());
 }
 
+/// At `for bytes in`: Mouse and focus reports, Kiln's own writes, and keys that cannot make text.
 #[test]
 fn only_text_keys_and_pastes_count_as_the_user_typing() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::with_scrollback(100);
     let t = svc.get(svc.spawn(spec(tmp.path())).unwrap()).unwrap();
     assert!(t.text_inputs().is_empty());
-    // Mouse and focus reports, Kiln's own writes, and keys that cannot make text.
     for bytes in [
         &b"\x1b[I"[..],
         b"\x1b[<0;1;1M",
@@ -238,12 +241,13 @@ fn a_resize_right_after_spawn_reaches_the_program() {
 
 /// Closing a terminal returns even while its program is still starting. Windows 10's
 /// `ClosePseudoConsole` can block forever then, so it must not run on the caller's thread.
+///
+/// At `for w in 0..4`: Four workers: pty spawns dominate, and each spawn/close pair is independent.
 #[test]
 fn closing_a_terminal_that_is_still_starting_returns() {
     let tmp = tempfile::tempdir().unwrap();
     let svc = TerminalService::with_scrollback(100);
     let (done, closed) = std::sync::mpsc::channel();
-    // Four workers: pty spawns dominate, and each spawn/close pair is independent.
     for w in 0..4 {
         let (closer, cwd, done) = (svc.clone(), tmp.path().to_path_buf(), done.clone());
         std::thread::spawn(move || {

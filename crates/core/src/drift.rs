@@ -173,6 +173,9 @@ pub fn branch_drift(bound: &Binding, branch: &str, env: &DriftEnv<'_>) -> Option
 
 /// The Ticket IDs a shell command passes to `kiln update`, `kiln comment` or `kiln close`.
 /// Commands are split at `;`, `&`, `|`, parentheses and line breaks; `kiln` must start one.
+///
+/// At `let mut positional = Vec::new();`: Skip flags (`--workspace <path>` takes a value); the
+/// first two words are the subcommand and the ID.
 pub fn kiln_targets(command: &str) -> Vec<String> {
     let mut out = Vec::new();
     for segment in command.split([';', '&', '|', '(', ')', '\n']) {
@@ -187,8 +190,6 @@ pub fn kiln_targets(command: &str) -> Vec<String> {
         if !(base.eq_ignore_ascii_case("kiln") || base.eq_ignore_ascii_case("kiln.exe")) {
             continue;
         }
-        // Skip flags (`--workspace <path>` takes a value); the first two words are the
-        // subcommand and the ID.
         let mut positional = Vec::new();
         let mut j = 1;
         while j < tokens.len() && positional.len() < 2 {
@@ -231,6 +232,9 @@ pub fn short_id(id: &str) -> &str {
 }
 
 /// The Decision card for `drift` on `session`.
+///
+/// At `let (why, switch) = match drift.source`: A branch or a `kiln` command shows work; a mention
+/// in a prompt may be only that.
 pub fn drift_card(session: &SessionRecord, drift: &Drift) -> Card {
     let (a, b) = (session.binding.label(), drift.other.label());
     let mut card = Card::new(
@@ -238,7 +242,6 @@ pub fn drift_card(session: &SessionRecord, drift: &Drift) -> Card {
         format!("Is Session {} now working on {b}?", short_id(&session.id)),
         session.workspace.clone(),
     );
-    // A branch or a `kiln` command shows work; a mention in a prompt may be only that.
     let (why, switch) = match drift.source {
         DriftSource::Prompt => ("The latest prompt mentions", false),
         DriftSource::Branch => ("The git branch now names", true),
@@ -352,6 +355,15 @@ pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Resu
 
 /// [`resolve_card`] with the user's text. Only agent Decision cards (ADR-0014) take text; they
 /// also take [`OTHER`] (text needed) and [`DECLINE`], and their answer is queued for the Session.
+///
+/// At `crate::scripts::card::save(ws, dirs, &card)?;`: Saved before the card is resolved: a refusal
+/// (the command changed) leaves it open.
+///
+/// At `crate::review::deliver::DeliveryStore::for_dirs(di …`: Queued before the card is resolved: a
+/// failure leaves the card open, a retry queues once.
+///
+/// At `crate::review::deliver::DeliveryStore::for_dirs(di …`: Queued before the card is resolved,
+/// as findings are.
 pub fn answer_card(
     ws: &Workspace,
     dirs: &Dirs,
@@ -396,11 +408,9 @@ pub fn answer_card(
         crate::attach::attach_card(ws, dirs, &card)?;
     }
     if crate::scripts::card::is_script(&card) && option == crate::scripts::card::SAVE {
-        // Saved before the card is resolved: a refusal (the command changed) leaves it open.
         crate::scripts::card::save(ws, dirs, &card)?;
     }
     if crate::review::cards::is_finding(&card) && option == "accept" {
-        // Queued before the card is resolved: a failure leaves the card open, a retry queues once.
         crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&card)?;
     }
     if is_drift(&card) {
@@ -445,7 +455,6 @@ pub fn answer_card(
         text: text.map(str::to_owned),
     });
     if decision {
-        // Queued before the card is resolved, as findings are.
         crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&done)?;
     }
     store.append_answered(&done.id, option, text, at)?;
@@ -489,6 +498,10 @@ mod tests {
         assert!(find_ticket_ids("kiln-1", "").is_empty());
     }
 
+    /// At `assert!(matches!`: External IDs count too.
+    ///
+    /// At `assert_eq!(prompt_drift(&a, "kiln-2 and KILN-1 …`: The bound Ticket among the mentions,
+    /// unknown IDs, no IDs: no drift.
     #[test]
     fn prompt_signal() {
         let (known, detector) = env_parts();
@@ -504,16 +517,13 @@ mod tests {
             (d.source, d.hint.as_str()),
             (DriftSource::Prompt, "Please do kiln-2 now")
         );
-        // External IDs count too.
         assert!(matches!(
             prompt_drift(&a, "fix UX-9", &env).unwrap().other,
             Binding::External { ref id, .. } if id == "UX-9"
         ));
-        // The bound Ticket among the mentions, unknown IDs, no IDs: no drift.
         assert_eq!(prompt_drift(&a, "kiln-2 and KILN-1 together", &env), None);
         assert_eq!(prompt_drift(&a, "kiln-99 does not exist", &env), None);
         assert_eq!(prompt_drift(&a, "just continue", &env), None);
-        // Scratch never drifts; an External binding drifts to a Ticket.
         assert_eq!(prompt_drift(&Binding::Scratch, "kiln-2", &env), None);
         let ext = detector.detect("UX-1").unwrap();
         assert_eq!(
@@ -538,6 +548,8 @@ mod tests {
         assert_eq!(branch_drift(&a, "main", &env), None);
     }
 
+    /// At `for cmd in`: Own Ticket, read-only commands, unknown Tickets and other programs: no
+    /// drift.
     #[test]
     fn command_signal() {
         let (known, detector) = env_parts();
@@ -559,7 +571,6 @@ mod tests {
                 (ticket("kiln-2"), DriftSource::Command)
             );
         }
-        // Own Ticket, read-only commands, unknown Tickets and other programs: no drift.
         for cmd in [
             "kiln update kiln-1 --state done",
             "kiln show kiln-2",

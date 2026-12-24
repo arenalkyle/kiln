@@ -88,11 +88,11 @@ fn catchup_reads_and_marks_viewed_only_when_asked() {
     assert!(!bad.status.success());
 }
 
+/// At `let settings = kiln_core::Settings`: No agent is run in tests: the command does not exist.
 #[test]
 fn summarize_adds_cards_and_a_failed_summary_keeps_the_facts() {
     let e = env();
     assert!(kiln(&e, &["create", "Fix the thing"]).status.success());
-    // No agent is run in tests: the command does not exist.
     let settings = kiln_core::Settings {
         summary_command: Some("definitely-not-a-program-kiln".into()),
         ..kiln_core::Settings::default()

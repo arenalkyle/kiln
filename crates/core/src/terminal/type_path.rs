@@ -29,6 +29,12 @@ impl PathReader {
 
 /// `path` quoted so that `reader` takes it as one path. `None` when it cannot be typed: a line
 /// break or other control character, or a quote for `cmd`.
+///
+/// At `if matches!(c, '\'' | '\u{2018}'..='\u{201b}')`: PowerShell ends a single-quoted string at
+/// the typographic quotes too.
+///
+/// At `PathReader::Cmd if path.contains('"') => return …`: `%NAME%` is expanded inside quotes; a
+/// caret outside them stops it.
 pub fn type_path(path: &str, reader: PathReader) -> Option<String> {
     if path
         .chars()
@@ -48,7 +54,6 @@ pub fn type_path(path: &str, reader: PathReader) -> Option<String> {
         PathReader::PowerShell => {
             let mut out = String::from("'");
             for c in path.chars() {
-                // PowerShell ends a single-quoted string at the typographic quotes too.
                 if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
                     out.push(c);
                 }
@@ -57,7 +62,6 @@ pub fn type_path(path: &str, reader: PathReader) -> Option<String> {
             out.push('\'');
             out
         }
-        // `%NAME%` is expanded inside quotes; a caret outside them stops it.
         PathReader::Cmd if path.contains('"') => return None,
         PathReader::Cmd => format!("\"{}\"", path.replace('%', "\"^%\"")),
         PathReader::Posix => posix_quoted(path),

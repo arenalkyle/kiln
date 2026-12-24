@@ -125,6 +125,9 @@ fn fail(message: impl Into<String>) -> Error {
 
 /// Asks the summary command about `cards`. Blocks for up to 90 s: keep it off the UI thread.
 /// Returns one slot per card.
+///
+/// At `let dir = …`: Its own empty folder: no project instructions are picked up from the working
+/// directory.
 pub fn summarize(
     settings: &Settings,
     dirs: &Dirs,
@@ -136,7 +139,6 @@ pub fn summarize(
     }
     let (program, args) = command(settings).ok_or_else(|| fail("turned off in Settings"))?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    // Its own empty folder: no project instructions are picked up from the working directory.
     let dir = dirs.data_dir().join("catchup-summary").join(format!(
         "{}-{}",
         std::process::id(),

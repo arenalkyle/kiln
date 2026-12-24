@@ -14,6 +14,17 @@ fn assistant(ts: OffsetDateTime, id: &str, out: u64) -> String {
     )
 }
 
+/// At `let midnight = now.replace_time(Time::MIDNIGHT);`: "Today" starts at midnight UTC: a run
+/// just after it must not date a message yesterday.
+///
+/// At `let transcript = root.join("t.jsonl");`: A transcript with one message streamed twice and
+/// one more.
+///
+/// At `assert_eq!(run()["total"]["week"]["total"], 2212);`: A second run reads the cache and does
+/// not count again.
+///
+/// At `std::fs::create_dir_all(dirs.statusline_dir()).unw …`: What Claude Code reported to the
+/// statusline wins, as in the Ticker.
 #[test]
 fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     let tmp = tempfile::tempdir().unwrap();
@@ -22,9 +33,7 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     let dirs = Dirs::new(root.join("config"), root.join("data"));
     let now = OffsetDateTime::now_utc();
 
-    // "Today" starts at midnight UTC: a run just after it must not date a message yesterday.
     let midnight = now.replace_time(Time::MIDNIGHT);
-    // A transcript with one message streamed twice and one more.
     let transcript = root.join("t.jsonl");
     let lines = [
         assistant((now - Duration::minutes(10)).max(midnight), "m1", 5),
@@ -71,7 +80,6 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
     let v = run();
-    // m1 once (100 + 5 + 1000) and m2 once (100 + 7 + 1000).
     assert_eq!(v["total"]["week"]["total"], 2212);
     assert_eq!(v["total"]["window"]["output"], 12);
     assert_eq!(v["total"]["window"]["cache_read"], 2000);
@@ -82,11 +90,9 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     assert!(v["total"]["week"]["efficiency"].as_f64().unwrap() > 0.9);
     assert!(v["window"]["start"].is_string());
     assert!(dirs.usage_file().is_file());
-    // A second run reads the cache and does not count again.
     assert_eq!(run()["total"]["week"]["total"], 2212);
     assert_eq!(run()["summary"], "today 2.2k \u{b7} 7d 2.2k");
 
-    // What Claude Code reported to the statusline wins, as in the Ticker.
     std::fs::create_dir_all(dirs.statusline_dir()).unwrap();
     let snapshot = format!(
         r#"{{"v":1,"ts":"{}","session":"{id}","payload":{{"rate_limits":{{"seven_day":{{"used_percentage":41.2}}}}}}}}"#,
@@ -169,13 +175,13 @@ fn a_cleared_conversation_shows_no_clock_or_context_until_a_prompt() {
     assert!(!v["clock"].is_null(), "{v}");
 }
 
+/// At `let id = "0000aaaaaaaa00000001";`: A record from another computer.
 #[test]
 fn usage_of_a_ticket_and_of_a_session() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
     std::fs::create_dir_all(ws.usage_dir()).unwrap();
-    // A record from another computer.
     let id = "0000aaaaaaaa00000001";
     std::fs::write(
         ws.usage_dir().join(format!("{id}.json")),

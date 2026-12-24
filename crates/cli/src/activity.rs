@@ -46,13 +46,14 @@ fn file_json(f: &FileActivity) -> Result<Value> {
     }))
 }
 
+/// At `if let Ok(SessionDiff::Diff(d)) = …`: The diff tells a created file from an edited one; no
+/// diff leaves the entries as logged.
 pub fn run(s: &mut Session, dirs: &Dirs, args: ActivityArgs) -> Result<()> {
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let record = s.index.session(&args.session)?;
     let mut tracker = ActivityTracker::new(context_for(&s.index, &record));
     tracker.refresh(&dirs.events_dir().join(format!("{}.jsonl", record.id)))?;
     let mut entries = tracker.entries().to_vec();
-    // The diff tells a created file from an edited one; no diff leaves the entries as logged.
     if let Ok(SessionDiff::Diff(d)) = session_diff(&s.index, &record) {
         apply_diff(&mut entries, &d.files);
     }

@@ -79,7 +79,7 @@ fn is_gpui(name: &str) -> bool {
     name.starts_with("gpui")
 }
 
-// One test: nextest runs each test in its own process, and `cargo metadata` is slow.
+/// One test: nextest runs each test in its own process, and `cargo metadata` is slow.
 #[test]
 fn dependency_direction() {
     let g = Graph::read();

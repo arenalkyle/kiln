@@ -19,11 +19,20 @@ fn has_keys(h: &mut Harness, view: &Entity<TerminalView>) -> bool {
     h.update(|window, cx| view.focus_handle(cx).is_focused(window))
 }
 
+/// At `let cwd = h.neutral().to_path_buf();`: The header draws the folder and its branch: neither
+/// may be the checkout's.
+///
+/// At `let print = if cfg!(windows)`: The typed line must not hold the word looked for.
+///
+/// At `h.press(FIND);`: Output while the bar is open is counted, and the current match stays.
+///
+/// At `if cfg!(unix)`: Typed before the prompt, the line would be echoed twice.
+///
+/// At `h.screenshot_pending("find");`: Last: a screenshot takes the focus away.
 #[test]
 fn find_steps_through_matches_and_closes() {
     let mut h = Harness::new("find");
     h.open_workspace();
-    // The header draws the folder and its branch: neither may be the checkout's.
     let cwd = h.neutral().to_path_buf();
     let area = super::sessions::area(&mut h);
     h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
@@ -38,7 +47,6 @@ fn find_steps_through_matches_and_closes() {
             a.terminal(id).expect("terminal"),
         )
     });
-    // The typed line must not hold the word looked for.
     let print = if cfg!(windows) {
         "1..200 | % { \"nee\" + \"dle $_\" }; $null = Read-Host done\r"
     } else {
@@ -75,12 +83,10 @@ fn find_steps_through_matches_and_closes() {
     assert!(has_keys(&mut h, &view));
     assert_eq!(t.with_model(|m| m.display_offset()), offset);
 
-    // Output while the bar is open is counted, and the current match stays.
     h.press(FIND);
     h.type_text("needle");
     h.press("enter");
     t.write(b"\r");
-    // Typed before the prompt, the line would be echoed twice.
     if cfg!(unix) {
         h.wait_for("the prompt again", |_| {
             t.with_model(|m| m.has_line_anywhere("$"))
@@ -95,7 +101,6 @@ fn find_steps_through_matches_and_closes() {
     h.wait_for("the new match", |h| {
         says(h, &view).as_deref() == Some("199 of 201")
     });
-    // Last: a screenshot takes the focus away.
     h.screenshot_pending("find");
     h.finish();
 }

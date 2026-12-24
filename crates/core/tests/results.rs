@@ -117,6 +117,8 @@ fn assistant(parts: serde_json::Value, sidechain: bool) -> String {
     }))
 }
 
+/// At `text += &assistant(json!([{"type": "text", …`: A sub-agent's message and a system line after
+/// it must not win.
 fn transcript(dir: &Path) -> PathBuf {
     let path = dir.join("transcript.jsonl");
     let mut text = String::new();
@@ -137,7 +139,6 @@ fn transcript(dir: &Path) -> PathBuf {
                {"type": "text", "text": "Final answer.\n\n- one\n- two"}]),
         false,
     );
-    // A sub-agent's message and a system line after it must not win.
     text += &assistant(json!([{"type": "text", "text": "from a sub-agent"}]), true);
     text += &line(json!({"type": "system", "content": "done"}));
     fs::write(&path, text).unwrap();
@@ -192,6 +193,7 @@ fn sub_agent_stops_never_give_a_result() {
     assert_eq!(extract_from_log(&log(&env, S)).unwrap().text, "main");
 }
 
+/// At `let s2 = "0000aaaaaaaa00000009";`: The path may only arrive with SessionEnd.
 #[test]
 fn the_transcript_is_used_when_the_payload_has_no_message() {
     let env = Env::new();
@@ -206,7 +208,6 @@ fn the_transcript_is_used_when_the_payload_has_no_message() {
     let r = extract_from_log(&log(&env, S)).unwrap();
     assert_eq!(r.source, ResultSource::Transcript);
     assert_eq!(r.text, "Final answer.\n\n- one\n- two");
-    // The path may only arrive with SessionEnd.
     let s2 = "0000aaaaaaaa00000009";
     start(&env, s2, Binding::Scratch);
     hook(&env, s2, 1, json!({"hook_event_name": "Stop"}));
@@ -222,12 +223,12 @@ fn the_transcript_is_used_when_the_payload_has_no_message() {
     );
 }
 
+/// At `text = …`: Drop the sub-agent and system lines, add garbage and a half-written line.
 #[test]
 fn a_transcript_with_a_truncated_last_line_or_garbage_is_tolerated() {
     let tmp = tempfile::tempdir().unwrap();
     let path = transcript(tmp.path());
     let mut text = fs::read_to_string(&path).unwrap();
-    // Drop the sub-agent and system lines, add garbage and a half-written line.
     text = text.lines().take(6).collect::<Vec<_>>().join("\n");
     text.push_str("\nnot json at all\n{\"type\":\"assistant\",\"message\":{\"role\":\"assist");
     fs::write(&path, text).unwrap();
@@ -240,11 +241,15 @@ fn a_transcript_with_a_truncated_last_line_or_garbage_is_tolerated() {
     assert_eq!(last_assistant_text(&path), None);
 }
 
+/// At `let mut text = assistant(json!([{"type": "text", …`: An early message, then more than 1 MiB
+/// of tool noise, then the final message.
+///
+/// At `let mut only_early = assistant(json!([{"type": …`: With no message in the tail, the early
+/// one is out of reach.
 #[test]
 fn only_the_last_mebibyte_of_a_big_transcript_is_read() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("big.jsonl");
-    // An early message, then more than 1 MiB of tool noise, then the final message.
     let mut text = assistant(json!([{"type": "text", "text": "ancient"}]), false);
     let noise = line(json!({"type": "user", "message": {"role": "user",
         "content": [{"type": "tool_result", "tool_use_id": "t", "content": "x".repeat(4000)}]}}));
@@ -255,7 +260,6 @@ fn only_the_last_mebibyte_of_a_big_transcript_is_read() {
     fs::write(&path, &text).unwrap();
     assert_eq!(last_assistant_text(&path).unwrap(), "recent");
 
-    // With no message in the tail, the early one is out of reach.
     let mut only_early = assistant(json!([{"type": "text", "text": "ancient"}]), false);
     while (only_early.len() as u64) < TRANSCRIPT_TAIL * 2 {
         only_early += &noise;
@@ -324,6 +328,10 @@ fn result_text_is_capped_deterministically() {
     );
 }
 
+/// At `assert!(results(&sync(&env, &mut …`: Re-syncing, rebuilding and a second process syncing add
+/// nothing.
+///
+/// At `resolve_card(&env.ws, &env.dirs, &c.id, …`: Dismissed cards stay dismissed.
 #[test]
 fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
     let (env, mut index, id) = setup();
@@ -333,7 +341,6 @@ fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
         Binding::Ticket(id.clone()),
         Some("All **done**.\n\nSecond paragraph."),
     );
-    // Off by default.
     assert!(results(&sync(&env, &mut index)).is_empty());
     assert!(
         CardStore::new(env.dirs.cards_file())
@@ -360,7 +367,6 @@ fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
     assert!(facts.contains("changes unknown"), "{facts}");
     assert!(facts.ends_with("ended (other)"), "{facts}");
 
-    // Re-syncing, rebuilding and a second process syncing add nothing.
     assert!(results(&sync(&env, &mut index)).is_empty());
     index.rebuild_sessions(&env.dirs, &[]).unwrap();
     assert!(results(&sync(&env, &mut index)).is_empty());
@@ -369,11 +375,13 @@ fn a_card_is_raised_only_when_the_toggle_is_on_and_never_twice() {
     let log = CardStore::new(env.dirs.cards_file()).load().unwrap();
     assert_eq!(log.cards.iter().filter(|c| result::is_result(c)).count(), 1);
 
-    // Dismissed cards stay dismissed.
     resolve_card(&env.ws, &env.dirs, &c.id, "dismiss").unwrap();
     assert!(results(&sync(&env, &mut index)).is_empty());
 }
 
+/// At `Settings`: Scratch follows the global Setting.
+///
+/// At `let keys: Vec<&str> = …`: Scratch cards have nothing to attach to.
 #[test]
 fn toggles_are_per_ticket_and_scratch_uses_the_setting() {
     let (env, mut index, id) = setup();
@@ -387,7 +395,6 @@ fn toggles_are_per_ticket_and_scratch_uses_the_setting() {
     run_session(&env, S2, Binding::Scratch, Some("b"));
     assert!(results(&sync(&env, &mut index)).is_empty());
 
-    // Scratch follows the global Setting.
     Settings {
         scratch_result_cards: true,
         ..Settings::default()
@@ -398,7 +405,6 @@ fn toggles_are_per_ticket_and_scratch_uses_the_setting() {
     let made = results(&cards);
     assert_eq!(made.len(), 1);
     assert_eq!(made[0].ticket, None);
-    // Scratch cards have nothing to attach to.
     let keys: Vec<&str> = made[0].options.iter().map(|o| o.key.as_str()).collect();
     assert_eq!(keys, ["dismiss"]);
 }
@@ -416,11 +422,19 @@ fn external_tickets_toggle_by_id() {
     assert_eq!(results(&sync(&env, &mut index)).len(), 1);
 }
 
+/// At `start(&env, S2, Binding::Ticket(id.clone()));`: Never ran: the agent failed to start.
+///
+/// At `let s3 = "0000aaaaaaaa00000003";`: Only a sub-agent spoke before the session ended.
+///
+/// At `assert_eq!(made.len(), 1);`: The sub-agent's text never reaches a card; the Session has no
+/// main-agent message.
+///
+/// At `let old = "0000aaaaaaaa00000004";`: A Session that ended long ago is not dug up by switching
+/// the toggle on later.
 #[test]
 fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
     let (env, mut index, id) = setup();
     set_result_cards(&env.dirs, &env.ws, &id, true).unwrap();
-    // Still running.
     start(&env, S, Binding::Ticket(id.clone()));
     hook(
         &env,
@@ -428,7 +442,6 @@ fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
         1,
         json!({"hook_event_name": "Stop", "last_assistant_message": "mid"}),
     );
-    // Never ran: the agent failed to start.
     start(&env, S2, Binding::Ticket(id.clone()));
     append_line(
         &log(&env, S2),
@@ -441,7 +454,6 @@ fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
         ),
     )
     .unwrap();
-    // Only a sub-agent spoke before the session ended.
     let s3 = "0000aaaaaaaa00000003";
     start(&env, s3, Binding::Ticket(id.clone()));
     hook(
@@ -454,7 +466,6 @@ fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
     hook(&env, s3, 2, json!({"hook_event_name": "SessionEnd"}));
     let cards = sync(&env, &mut index);
     let made = results(&cards);
-    // The sub-agent's text never reaches a card; the Session has no main-agent message.
     assert_eq!(made.len(), 1);
     assert_eq!(made[0].session.as_ref().unwrap().as_str(), s3);
     assert_eq!(made[0].body_md, "The agent left no final message.");
@@ -462,7 +473,6 @@ fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
     let keys: Vec<&str> = made[0].options.iter().map(|o| o.key.as_str()).collect();
     assert_eq!(keys, ["dismiss"]);
 
-    // A Session that ended long ago is not dug up by switching the toggle on later.
     let old = "0000aaaaaaaa00000004";
     run_session(&env, old, Binding::Ticket(id), Some("old"));
     let late = SyncOptions {
@@ -476,6 +486,7 @@ fn running_failed_and_old_sessions_get_no_card_and_sub_agents_never_do() {
     assert!(results(&cards).is_empty());
 }
 
+/// At `assert!(resolve_card(&env.ws, &env.dirs, …`: Resolved cards cannot be attached again.
 #[test]
 fn attaching_from_the_card_appends_to_doc_md_and_resolves_it() {
     let (env, mut index, id) = setup();
@@ -499,7 +510,6 @@ fn attaching_from_the_card_appends_to_doc_md_and_resolves_it() {
     assert!(after[original.len()..].starts_with("\r\n\r\n## Result: Session 0000aaaaaaaa ("));
     assert!(after.contains("The full result."));
     assert!(after.contains("Duration 1m 01s"));
-    // Resolved cards cannot be attached again.
     assert!(resolve_card(&env.ws, &env.dirs, &card.id, "attach").is_err());
 }
 
@@ -519,10 +529,8 @@ fn attach_session_creates_the_doc_and_resolves_the_open_card() {
     );
     let log = CardStore::new(env.dirs.cards_file()).load().unwrap();
     assert_eq!(log.cards[0].resolved.as_ref().unwrap().option_key, "attach");
-    // Idempotent.
     let (again, _) = kiln_core::attach::attach_session(&index, &env.dirs, S).unwrap();
     assert!(again.already);
-    // A running Session is refused.
     start(&env, S2, Binding::Ticket(id));
     index.sync_sessions(&env.dirs, &[]).unwrap();
     assert!(kiln_core::attach::attach_session(&index, &env.dirs, S2).is_err());

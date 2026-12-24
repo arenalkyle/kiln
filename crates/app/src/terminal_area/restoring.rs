@@ -199,8 +199,10 @@ impl TerminalArea {
     }
 
     /// `None` ends the saving task: there is nothing new to write.
+    ///
+    /// At `let due = std::mem::take(&mut self.restore.dirty)`: A half-restored layout is not saved:
+    /// the record stays whole until the restore ends.
     fn restore_next_save(&mut self) -> Option<(crate::writes::Turn, Vec<SavedWindow>)> {
-        // A half-restored layout is not saved: the record stays whole until the restore ends.
         let due = std::mem::take(&mut self.restore.dirty)
             && !self.restore.quitting
             && self.restore.progress.is_none();

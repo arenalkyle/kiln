@@ -205,6 +205,8 @@ fn another_kilns_running_session_is_not_written() {
     assert!(!record_path(&w.ws, A).exists());
 }
 
+/// At `assert_eq!(w.total("kiln-1").sessions, 0);`: The log's binding wins before the record is
+/// rewritten.
 #[test]
 fn a_rebind_moves_the_whole_session() {
     let mut w = World::new();
@@ -217,7 +219,6 @@ fn a_rebind_moves_the_whole_session() {
     w.end(A, 12);
     w.record(&mut counter, 13);
     w.sessions[0].binding = Binding::Ticket("kiln-2".into());
-    // The log's binding wins before the record is rewritten.
     assert_eq!(w.total("kiln-1").sessions, 0);
     assert_eq!(out(&w.total("kiln-2")), 1);
     fs::remove_file(&t).unwrap();
@@ -296,12 +297,12 @@ fn a_broken_record_is_left_alone_and_not_recorded() {
     }
 }
 
+/// At `w.session(A, 0, "kiln-1");`: A shell Session is not a Claude Session.
 #[test]
 fn an_older_workspace_and_another_computers_record() {
     let mut w = World::new();
     assert!(!w.ws.usage_dir().exists());
     assert_eq!(w.total("kiln-1"), TicketTotal::default());
-    // A shell Session is not a Claude Session.
     w.session(A, 0, "kiln-1");
     assert_eq!(w.total("kiln-1"), TicketTotal::default());
     write_record(&w.ws, B, Some("kiln-1"), Some(&ModelTokens::new()), at(1)).unwrap();

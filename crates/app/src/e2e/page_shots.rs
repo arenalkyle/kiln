@@ -33,6 +33,12 @@ fn shots(h: &mut Harness, name: &str) {
     h.settle();
 }
 
+/// At `h.settle();`: The pictures are decoded off the UI thread.
+///
+/// At `let pages: Vec<_> = (0..7)`: Past five pages the rest are folded, and their pictures are not
+/// decoded until unfolded.
+///
+/// At `h.cx.update(|cx| live.update(cx, |l, cx| …`: Leaving the view gives the pictures back.
 #[test]
 fn a_session_card_shows_its_pages_before_and_after() {
     hook_beside_this_test();
@@ -111,7 +117,6 @@ fn a_session_card_shows_its_pages_before_and_after() {
     h.wait_for("the pages", |h| {
         live.read_with(&h.cx, |l, _| l.page_keys(&session).len() == 2)
     });
-    // The pictures are decoded off the UI thread.
     h.settle();
     shots(&mut h, "page-shots-small");
 
@@ -120,7 +125,6 @@ fn a_session_card_shows_its_pages_before_and_after() {
     h.settle();
     shots(&mut h, "page-shots-grown");
 
-    // Past five pages the rest are folded, and their pictures are not decoded until unfolded.
     let pages: Vec<_> = (0..7)
         .map(|n| {
             let file = format!("fold-{n}.png");
@@ -146,7 +150,6 @@ fn a_session_card_shows_its_pages_before_and_after() {
     h.cx.update(|cx| live.update(cx, |l, cx| l.toggle_pages_fold(&session, cx)));
     h.settle();
     assert!(cached(&mut h, 6));
-    // Leaving the view gives the pictures back.
     h.cx.update(|cx| live.update(cx, |l, cx| l.set_active(false, cx)));
     assert!(!cached(&mut h, 4) && !cached(&mut h, 6));
     h.finish();

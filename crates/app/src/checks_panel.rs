@@ -88,6 +88,8 @@ impl Label {
     }
 }
 
+/// At `Outcome::Fail => match counts.filter(|c| c.failed …`: A later step can fail although every
+/// counted test passed.
 pub(crate) fn result_text(run: &CheckRun) -> String {
     let noun = match run.kind {
         CheckKind::Test => "tests",
@@ -102,7 +104,6 @@ pub(crate) fn result_text(run: &CheckRun) -> String {
             Some(c) => format!("{}/{} pass", c.passed, c.total()),
             None => format!("{noun} pass"),
         },
-        // A later step can fail although every counted test passed.
         Outcome::Fail => match counts.filter(|c| c.failed > 0) {
             Some(c) => format!("{}/{} failed", c.failed, c.total()),
             None => format!("{noun} failed"),

@@ -65,6 +65,8 @@ pub struct ResultText {
 /// Only the last [`TRANSCRIPT_TAIL`] bytes are read; lines that do not parse (including a
 /// partial first or last line) are skipped, as are sub-agent (`isSidechain`) messages, thinking
 /// and tool calls.
+///
+/// At `let cut = body`: The first line is probably cut in half.
 pub fn last_assistant_text(path: &Path) -> Option<String> {
     let mut file = fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
@@ -74,7 +76,6 @@ pub fn last_assistant_text(path: &Path) -> Option<String> {
     file.take(TRANSCRIPT_TAIL).read_to_end(&mut bytes).ok()?;
     let mut body: &[u8] = &bytes;
     if start > 0 {
-        // The first line is probably cut in half.
         let cut = body
             .iter()
             .position(|b| *b == b'\n')

@@ -26,6 +26,9 @@ fn console_processes() -> u32 {
 
 /// Exits this process after starting its hidden twin. Returns when no restart is wanted, or when
 /// it failed (then Kiln runs on with its console window).
+///
+/// At `allow_foreground(twin.id());`: So that it may in turn hand the foreground to a Kiln that
+/// already runs.
 #[cfg(windows)]
 pub fn leave_own_console(args: &[String]) {
     use std::os::windows::process::CommandExt;
@@ -45,7 +48,6 @@ pub fn leave_own_console(args: &[String]) {
             .spawn()
     });
     if let Ok(twin) = started {
-        // So that it may in turn hand the foreground to a Kiln that already runs.
         allow_foreground(twin.id());
         std::process::exit(0);
     }
@@ -77,11 +79,12 @@ pub fn adopt_app_id(id: &str) {
 mod tests {
     use super::*;
 
+    /// At `assert!(!should_relaunch(&plain, 2));`: Started from a shell or `cargo run`, or without
+    /// a console.
     #[test]
     fn only_a_plain_start_that_owns_its_console_restarts() {
         let plain = vec!["kiln-desktop".to_owned()];
         assert!(should_relaunch(&plain, 1));
-        // Started from a shell or `cargo run`, or without a console.
         assert!(!should_relaunch(&plain, 2));
         assert!(!should_relaunch(&plain, 0));
         for flag in [DETACHED_FLAG, "--smoke"] {

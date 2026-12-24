@@ -70,8 +70,10 @@ pub struct Checked {
 }
 
 /// One line of safe text; records a broken rule when it is empty or spans lines.
+///
+/// At `let out = clean(text, text.len().max(1));`: The cap is the byte length, so `clean` removes
+/// but never cuts.
 fn line(name: &str, text: &str, broken: &mut Vec<String>) -> String {
-    // The cap is the byte length, so `clean` removes but never cuts.
     let out = clean(text, text.len().max(1));
     if out.is_empty() {
         broken.push(format!("{name} is missing"));
@@ -282,9 +284,11 @@ pub enum Outcome {
 }
 
 /// The canonical folders evidence may come from.
+///
+/// At `let repo = repo_info(cwd)?.map_or_else(|| …`: A Session outside git has its own folder
+/// instead of a repository.
 fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
     let cwd = Path::new(&session.cwd);
-    // A Session outside git has its own folder instead of a repository.
     let repo = repo_info(cwd)?.map_or_else(|| cwd.to_path_buf(), |r| r.toplevel);
     Ok([repo, PathBuf::from(&session.workspace)]
         .iter()
@@ -313,6 +317,9 @@ fn lock(store: &CardStore) -> Result<fs::File> {
 
 /// Checks `draft` for `session` and, when `write` is set, raises its card. Without `write`, and
 /// for a refused draft, nothing is written, the lock file included.
+///
+/// At `let _lock = lock(store)?;`: Decided again under the lock: another agent may have raised in
+/// between.
 pub fn raise(
     store: &CardStore,
     session: &SessionRecord,
@@ -326,12 +333,19 @@ pub fn raise(
     if !write || !pending {
         return Ok(outcome);
     }
-    // Decided again under the lock: another agent may have raised in between.
     let _lock = lock(store)?;
     Ok(decide(store, session, &id, draft, checked, true)?.0)
 }
 
 /// The outcome against the log as it is, and whether writing would change it.
+///
+/// At `Ok(old)`: A retry of a --replaces that already went through: its card is returned.
+///
+/// At `if write && let Some(old) = replaced`: Another open card asks this already: the replaced one
+/// still goes.
+///
+/// At `let nanos = u32::from(card.created.millisecond()) …`: The log keeps milliseconds: the
+/// returned card says what `cards show` will.
 fn decide(
     store: &CardStore,
     session: &SessionRecord,
@@ -352,7 +366,6 @@ fn decide(
     if let Some(text) = &draft.replaces {
         match log.find(text) {
             Ok(old) if open.iter().any(|c| c.id == old.id) => replaced = Some(old),
-            // A retry of a --replaces that already went through: its card is returned.
             Ok(old)
                 if old.session.as_ref() == Some(id)
                     && old
@@ -384,7 +397,6 @@ fn decide(
         }
     };
     if let Some(card) = same {
-        // Another open card asks this already: the replaced one still goes.
         if write && let Some(old) = replaced {
             store.append_resolved(&old.id, REPLACED, OffsetDateTime::now_utc())?;
         }
@@ -410,7 +422,6 @@ fn decide(
     if let Some(old) = replaced {
         card.created = old.created;
     }
-    // The log keeps milliseconds: the returned card says what `cards show` will.
     let nanos = u32::from(card.created.millisecond()) * 1_000_000;
     card.created = card
         .created

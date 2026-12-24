@@ -442,6 +442,9 @@ fn canonical(path: &str) -> Option<String> {
 }
 
 /// The path context of a Session: its repository root (from the start snapshot) or its folder.
+///
+/// At `match real`: The agent names paths the way the Session's folder was given; git names them
+/// canonically.
 pub fn context_for(index: &Index, session: &SessionRecord) -> PathCtx {
     let real = canonical(&session.cwd);
     let root = index
@@ -455,7 +458,6 @@ pub fn context_for(index: &Index, session: &SessionRecord) -> PathCtx {
         .or_else(|| real.clone())
         .unwrap_or_else(|| session.cwd.clone());
     let ctx = PathCtx::new(&root, &session.cwd);
-    // The agent names paths the way the Session's folder was given; git names them canonically.
     match real {
         Some(real) => ctx.with_alias(&session.cwd, &real),
         None => ctx,

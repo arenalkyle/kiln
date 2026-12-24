@@ -43,6 +43,9 @@ pub fn capture(
 }
 
 /// The pages of a Session's card. Reads files: call it off the UI thread.
+///
+/// At `let _ = activity.refresh(&log);`: Without the log there are no edit times, so no pair and no
+/// section.
 pub fn read(index: &Index, dirs: &Dirs, record: &SessionRecord) -> Vec<Comparison> {
     let folder = dirs.page_shots_dir(&record.id);
     if !folder.is_dir() {
@@ -50,7 +53,6 @@ pub fn read(index: &Index, dirs: &Dirs, record: &SessionRecord) -> Vec<Compariso
     }
     let mut activity = ActivityTracker::new(context_for(index, record));
     let log = dirs.events_dir().join(format!("{}.jsonl", record.id));
-    // Without the log there are no edit times, so no pair and no section.
     let _ = activity.refresh(&log);
     listed(page_shots::compare(
         &folder,

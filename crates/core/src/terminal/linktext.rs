@@ -28,6 +28,8 @@ pub struct LineAt {
 }
 
 /// The logical line through the cell at viewport `row` and `col`.
+///
+/// At `out.text`: Tabs and empty cells separate words like spaces.
 pub fn line_at(model: &TermModel, row: usize, col: usize) -> Option<LineAt> {
     let size = model.size();
     if row >= size.lines || col >= size.cols {
@@ -72,7 +74,6 @@ pub fn line_at(model: &TermModel, row: usize, col: usize) -> Option<LineAt> {
             if line == at.0 && c <= col {
                 out.index = out.cells.len();
             }
-            // Tabs and empty cells separate words like spaces.
             out.text
                 .push(if cell.c.is_control() { ' ' } else { cell.c });
             out.cells.push(CharCell {

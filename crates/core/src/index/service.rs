@@ -24,6 +24,9 @@ fn lock(index: &Mutex<Index>) -> MutexGuard<'_, Index> {
 impl IndexService {
     /// Syncs once, then watches. `on_sync` runs on the watcher thread after each sync that
     /// changed something (including renumbering).
+    ///
+    /// At `let report = lock(&shared).sync();`: Any event (or watcher error) is a reason to
+    /// re-scan; sync is cheap when idle.
     pub fn start(mut index: Index, on_sync: impl Fn(&SyncReport) + Send + 'static) -> Result<Self> {
         let dir = index.workspace().tickets_dir();
         std::fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
@@ -31,7 +34,6 @@ impl IndexService {
         let index = Arc::new(Mutex::new(index));
         let shared = Arc::clone(&index);
         let mut debouncer = new_debouncer(DEBOUNCE, move |_events| {
-            // Any event (or watcher error) is a reason to re-scan; sync is cheap when idle.
             let report = lock(&shared).sync();
             if let Ok(report) = report
                 && report.changed()

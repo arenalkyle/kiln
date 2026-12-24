@@ -99,6 +99,8 @@ fn ticket_session(env: &Env) {
     );
 }
 
+/// At `prompt(&env, S, 3, "and kiln-2 once more");`: The same other ticket again, while the card is
+/// open: no second card.
 #[test]
 fn a_prompt_about_another_ticket_raises_one_decision_card() {
     let (env, mut index) = setup();
@@ -134,22 +136,20 @@ fn a_prompt_about_another_ticket_raises_one_decision_card() {
         1
     );
 
-    // The same other ticket again, while the card is open: no second card.
     prompt(&env, S, 3, "and kiln-2 once more");
     assert!(sync(&env, &mut index).is_empty());
-    // An External ticket is another ticket.
     prompt(&env, S, 4, "see UX-7");
     let cards = sync(&env, &mut index);
     assert_eq!(cards.len(), 1);
     assert!(cards[0].title.contains("UX-7"));
 }
 
+/// At `hook`: Sub-agent events never produce cards.
 #[test]
 fn nothing_for_sub_agents_scratch_unknown_tickets_or_reads() {
     let (env, mut index) = setup();
     ticket_session(&env);
     start(&env, "scratch1", Binding::Scratch, env.ws.root(), None);
-    // Sub-agent events never produce cards.
     hook(
         &env,
         S,
@@ -196,6 +196,7 @@ fn a_kiln_command_on_another_ticket_raises_a_card() {
     assert_eq!(cards[0].meta["other"]["id"], "kiln-2");
 }
 
+/// At `hook(&env, S, 2, r#"{"hook_event_name":"Stop"}"#);`: Another Stop: still one card.
 #[test]
 fn a_branch_naming_another_ticket_is_seen_at_stop() {
     if Command::new("git")
@@ -237,11 +238,15 @@ fn a_branch_naming_another_ticket_is_seen_at_stop() {
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0].meta["source"], "branch");
     assert_eq!(cards[0].meta["hint"], "feature/kiln-2-other");
-    // Another Stop: still one card.
     hook(&env, S, 2, r#"{"hook_event_name":"Stop"}"#);
     assert!(sync(&env, &mut index).is_empty());
 }
 
+/// At `assert!(resolve_card(&env.ws, &env.dirs, …`: A resolved card cannot be resolved again;
+/// unknown options are refused.
+///
+/// At `assert_eq!(store(&env).load().unwrap().cards.len() …`: A rebuild raises no cards from
+/// history.
 #[test]
 fn keep_suppresses_and_rebind_survives_a_rebuild() {
     let (env, mut index) = setup();
@@ -255,14 +260,12 @@ fn keep_suppresses_and_rebind_survives_a_rebuild() {
         sync(&env, &mut index).is_empty(),
         "keep suppresses further cards"
     );
-    // A resolved card cannot be resolved again; unknown options are refused.
     assert!(resolve_card(&env.ws, &env.dirs, &card.id, "rebind").is_err());
     assert_eq!(
         index.session(S).unwrap().binding,
         Binding::Ticket("kiln-1".into())
     );
 
-    // Another ticket: rebind.
     prompt(&env, S, 3, "switch to UX-5");
     let card = sync(&env, &mut index).remove(0);
     assert!(resolve_card(&env.ws, &env.dirs, &card.id, "nope").is_err());
@@ -275,7 +278,6 @@ fn keep_suppresses_and_rebind_survives_a_rebuild() {
     assert_eq!(index.session(S).unwrap().binding, want);
     index.rebuild_sessions(&env.dirs, &prefixes()).unwrap();
     assert_eq!(index.session(S).unwrap().binding, want);
-    // A rebuild raises no cards from history.
     assert_eq!(store(&env).load().unwrap().cards.len(), 2);
     let text = std::fs::read_to_string(log(&env, S)).unwrap();
     assert!(text.contains("\"type\":\"session_rebound\""));
@@ -352,6 +354,9 @@ fn opts(live: Option<HashSet<u64>>, alive: fn(u32) -> bool, minutes: u64) -> Syn
     }
 }
 
+/// At `index.rebuild_sessions(&env.dirs, …`: Rebuilding from the logs gives the same answer.
+///
+/// At `let own = std::process::id();`: Own process: never stale by pid.
 #[test]
 fn sessions_of_a_dead_kiln_process_end_as_stale() {
     let env = Env::new();
@@ -369,13 +374,11 @@ fn sessions_of_a_dead_kiln_process_end_as_stale() {
         index.session("live1").unwrap().state,
         SessionState::Starting
     );
-    // Rebuilding from the logs gives the same answer.
     index.rebuild_sessions(&env.dirs, &prefixes()).unwrap();
     assert_eq!(
         index.session("dead1").unwrap().end_reason.as_deref(),
         Some("stale")
     );
-    // Own process: never stale by pid.
     let own = std::process::id();
     pid_start(&env, "own1", Some(own), None);
     index
@@ -384,6 +387,12 @@ fn sessions_of_a_dead_kiln_process_end_as_stale() {
     assert_eq!(index.session("own1").unwrap().state, SessionState::Starting);
 }
 
+/// At `index`: Not quiet long enough yet.
+///
+/// At `index`: Quiet for over ten minutes: the Session without its terminal ends, the other stays.
+///
+/// At `pid_start(&env, "t3", Some(own), Some(9));`: Without a live-terminal list (the CLI) the
+/// terminal rule does not apply.
 #[test]
 fn a_missing_terminal_ends_a_quiet_session_only() {
     let env = Env::new();
@@ -392,12 +401,10 @@ fn a_missing_terminal_ends_a_quiet_session_only() {
     pid_start(&env, "t1", Some(own), Some(7));
     pid_start(&env, "t2", Some(own), Some(8));
     let live: HashSet<u64> = [8].into();
-    // Not quiet long enough yet.
     index
         .sync_sessions_and_cards(&env.dirs, &prefixes(), &opts(Some(live.clone()), alive, 1))
         .unwrap();
     assert_eq!(index.session("t1").unwrap().state, SessionState::Starting);
-    // Quiet for over ten minutes: the Session without its terminal ends, the other stays.
     index
         .sync_sessions_and_cards(&env.dirs, &prefixes(), &opts(Some(live), alive, 11))
         .unwrap();
@@ -406,7 +413,6 @@ fn a_missing_terminal_ends_a_quiet_session_only() {
         Some("stale")
     );
     assert_eq!(index.session("t2").unwrap().state, SessionState::Starting);
-    // Without a live-terminal list (the CLI) the terminal rule does not apply.
     pid_start(&env, "t3", Some(own), Some(9));
     index
         .sync_sessions_and_cards(&env.dirs, &prefixes(), &opts(None, alive, 11))

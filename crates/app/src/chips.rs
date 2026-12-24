@@ -169,7 +169,7 @@ mod tests {
         let mut other_pid = record("f", Binding::Scratch, Some(3), SessionState::Running);
         other_pid.pid = Some(8);
         let sessions = vec![
-            record("d", Binding::Scratch, Some(99), SessionState::Running), // no such terminal
+            record("d", Binding::Scratch, Some(99), SessionState::Running),
             other_ws,
             other_pid,
             record(
@@ -201,7 +201,6 @@ mod tests {
             .iter()
             .map(|c| (c.session.as_str(), c.label.as_str(), c.title.as_str()))
             .collect();
-        // Oldest first: the list is newest first.
         assert_eq!(
             got,
             [

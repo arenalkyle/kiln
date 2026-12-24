@@ -18,12 +18,10 @@ macro_rules! icon {
 }
 
 const ICONS: &[(&str, &str)] = &[
-    // The Session kinds: a spark for Claude, a prompt in a window for a shell.
     (
         "icons/asterisk.svg",
         icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
     ),
-    // The bar's other tabs (file, diff, document) and a Session's browser.
     (
         "icons/file.svg",
         icon!(
@@ -64,7 +62,6 @@ const ICONS: &[(&str, &str)] = &[
             r#"<path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect x="3" y="3" width="18" height="18" rx="2"/>"#
         ),
     ),
-    // The title bar.
     (
         "icons/search.svg",
         icon!(r#"<circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/>"#),
@@ -99,7 +96,6 @@ const ICONS: &[(&str, &str)] = &[
             r#"<path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/>"#
         ),
     ),
-    // The title bar's mute button.
     (
         "icons/bell.svg",
         icon!(
@@ -112,14 +108,12 @@ const ICONS: &[(&str, &str)] = &[
             r#"<path d="M10.27 21a2 2 0 0 0 3.46 0"/><path d="M17 17H4a1 1 0 0 1-.74-1.67C4.59 13.96 6 12.5 6 8a6 6 0 0 1 .26-1.74"/><path d="m2 2 20 20"/><path d="M8.67 3.01A6 6 0 0 1 18 8c0 2.69.77 4.65 1.71 6.05"/>"#
         ),
     ),
-    // A Session that waits on the user, in the Session bar.
     (
         "icons/hand.svg",
         icon!(
             r#"<path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/>"#
         ),
     ),
-    // The Todo panel's rows.
     (
         "icons/send.svg",
         icon!(r#"<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>"#),
@@ -135,7 +129,6 @@ const ICONS: &[(&str, &str)] = &[
         "icons/chevron-up.svg",
         icon!(r#"<path d="m18 15-6-6-6 6"/>"#),
     ),
-    // The check button's cross and clock.
     (
         "icons/close.svg",
         icon!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),

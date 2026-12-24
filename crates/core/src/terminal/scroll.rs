@@ -270,6 +270,7 @@ mod tests {
 
     const LH: f32 = 20.0;
 
+    /// At `assert_eq!(off, 1);`: 21px total: one line plus 1px of sub-line offset.
     #[test]
     fn fractional_deltas_accumulate_into_lines() {
         let mut s = PixelScroll::default();
@@ -278,7 +279,6 @@ mod tests {
             let d = s.apply(7.0, LH, off, 100);
             off = (off as i32 + d) as usize;
         }
-        // 21px total: one line plus 1px of sub-line offset.
         assert_eq!(off, 1);
         assert!((s.frac - 1.0).abs() < 1e-3);
     }
@@ -333,6 +333,8 @@ mod tests {
         assert_eq!(at(0).offset_at(900.0), 0, "dragged past the bottom");
     }
 
+    /// At `let t = Thumb::new(10, 1, 0, 20.0, …`: A track shorter than the minimum: the thumb fills
+    /// it and dragging does nothing.
     #[test]
     fn thumb_keeps_a_usable_height_and_needs_history() {
         let t = Thumb::new(20_000, 30, 0, 600.0, 28.0).expect("thumb");
@@ -340,7 +342,6 @@ mod tests {
         assert_eq!(t.offset_at(0.0), 20_000);
         assert_eq!(Thumb::new(0, 30, 0, 600.0, 28.0), None);
         assert_eq!(Thumb::new(10, 30, 0, 0.0, 28.0), None);
-        // A track shorter than the minimum: the thumb fills it and dragging does nothing.
         let t = Thumb::new(10, 1, 0, 20.0, 28.0).expect("thumb");
         assert_eq!((t.height, t.offset_at(5.0)), (20.0, 0));
     }

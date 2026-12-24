@@ -99,6 +99,9 @@ read x"#
 }
 
 /// The shell comes back although the program writes nothing more.
+///
+/// At `let runs: Vec<_> = [false, true]`: Unconfirmed (undone on time), and confirmed but never in
+/// the process list.
 #[cfg_attr(
     all(windows, not(target_arch = "x86_64")),
     ignore = "no vendored ConPTY"
@@ -106,7 +109,6 @@ read x"#
 #[test]
 fn a_silent_run_gives_the_shell_back() {
     let svc = TerminalService::new();
-    // Unconfirmed (undone on time), and confirmed but never in the process list.
     let runs: Vec<_> = [false, true]
         .map(|report| {
             let tmp = tempfile::tempdir().unwrap();
@@ -123,6 +125,8 @@ fn a_silent_run_gives_the_shell_back() {
     }
 }
 
+/// At `let agent = || svc.facts(t.id().0, …`: What review delivery sees: whether this terminal may
+/// be pasted into.
 #[cfg_attr(
     all(windows, not(target_arch = "x86_64")),
     ignore = "no vendored ConPTY"
@@ -134,7 +138,6 @@ fn a_run_has_its_own_scrollback() {
     let mut spec = fake_claude(tmp.path());
     spec.env.push(("KILN_SESSION".into(), "s1".into()));
     let t = svc.get(svc.spawn(spec).unwrap()).unwrap();
-    // What review delivery sees: whether this terminal may be pasted into.
     let agent = || svc.facts(t.id().0, "s1").unwrap().agent;
     assert!(t.wait_for(WAIT, |m| m.has_line_anywhere("run 100")));
     t.with_model(|m| {

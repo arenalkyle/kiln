@@ -169,6 +169,8 @@ impl EventEmitter<SearchEvent> for SearchPanel {}
 
 impl SearchPanel {
     /// `source` is where the Sessions of `area` are kept.
+    ///
+    /// At `InputEvent::PressEnter { .. } if …`: Not the hit of the words before these.
     pub fn new(
         area: Entity<TerminalArea>,
         source: (Workspace, Dirs),
@@ -178,7 +180,6 @@ impl SearchPanel {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search past Sessions"));
         let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| match ev {
             InputEvent::Change => this.changed(cx),
-            // Not the hit of the words before these.
             InputEvent::PressEnter { .. } if !this.found.stale() => {
                 this.accept(this.found.selected, cx);
             }
@@ -200,6 +201,7 @@ impl SearchPanel {
         panel
     }
 
+    /// At `if !this.words(cx).trim().is_empty()`: What came in since the last answer is shown.
     fn read_older(&self, stop: Arc<AtomicBool>, cx: &mut Context<Self>) {
         let (ws, dirs) = self.source.clone();
         cx.spawn(async move |this, cx| {
@@ -218,7 +220,6 @@ impl SearchPanel {
                     cx.notify();
                     return;
                 }
-                // What came in since the last answer is shown.
                 if !this.words(cx).trim().is_empty() {
                     this.search(Duration::ZERO, true, cx);
                 }

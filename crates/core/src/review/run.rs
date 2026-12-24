@@ -235,6 +235,9 @@ fn collect_files(diff: &RepoDiff) -> Vec<DiffFile> {
 
 /// Runs one review to the end, blocking the calling thread (keep it off the UI thread). Refuses
 /// when a review of the same Ticket is already running.
+///
+/// At `let handle = env.service.get(terminal);`: The runner enforces the limit itself; the terminal
+/// is killed only if the runner hangs.
 pub fn review(env: &Env, req: &Request) -> Result<Outcome> {
     let reviewer = env.settings.reviewer_cli;
     let Some(template) = effective_template(&env.settings) else {
@@ -329,7 +332,6 @@ pub fn review(env: &Env, req: &Request) -> Result<Outcome> {
     };
     store.append_started(&started)?;
 
-    // The runner enforces the limit itself; the terminal is killed only if the runner hangs.
     let handle = env.service.get(terminal);
     let exited = handle
         .as_ref()

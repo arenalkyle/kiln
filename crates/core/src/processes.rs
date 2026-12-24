@@ -92,12 +92,14 @@ fn is_interactive_shell(p: &Proc) -> bool {
 
 /// The role of every process of `tree` (parents first). `top` is that of its first process:
 /// `Shell` for a terminal's program, `Left` for a remembered process.
+///
+/// At `let mut holds = is_agent.clone();`: Whether the agent is at or under each process: ending
+/// such a process would end it.
 fn roles(tree: &[Proc], top: Role, agent: Option<&str>) -> Vec<Role> {
     let is_agent: Vec<bool> = tree
         .iter()
         .map(|p| p.claude || agent.is_some_and(|a| runs_program(&p.name, &p.cmd, a)))
         .collect();
-    // Whether the agent is at or under each process: ending such a process would end it.
     let mut holds = is_agent.clone();
     for i in (1..tree.len()).rev() {
         if let Some(parent) = tree[i].parent
@@ -194,13 +196,19 @@ impl ProcessWatch {
         self.observe(shells, |root| table.tree(root), SystemTime::now())
     }
 
+    /// At `self.seen`: Forget what has ended (or whose ID now names another process).
+    ///
+    /// At `let mut found: HashMap<Key, (&Proc, Option<u32>)> …`: Every listed process still
+    /// running, with its listed parent's ID.
+    ///
+    /// At `let mut dropped: HashSet<Key> = HashSet::new();`: Remembered processes that are not to
+    /// be listed after all (they started the agent).
     fn observe<'a>(
         &mut self,
         shells: &[(TerminalId, u32)],
         tree: impl Fn(u32) -> &'a [Proc],
         now: SystemTime,
     ) -> Vec<Left> {
-        // Forget what has ended (or whose ID now names another process).
         self.seen
             .retain(|(pid, start), _| tree(*pid).first().is_some_and(|p| p.start == *start));
 
@@ -213,9 +221,7 @@ impl ProcessWatch {
                     .map(|((pid, _), id)| (*id, *pid, Role::Left)),
             )
             .collect();
-        // Every listed process still running, with its listed parent's ID.
         let mut found: HashMap<Key, (&Proc, Option<u32>)> = HashMap::new();
-        // Remembered processes that are not to be listed after all (they started the agent).
         let mut dropped: HashSet<Key> = HashSet::new();
         for (terminal, root, top) in trees {
             let list = tree(root);
@@ -336,6 +342,10 @@ fn ask_to_end(keys: &[Key]) {
 /// `taskkill` without `/F`: windows are asked to close. Console programs cannot be asked and
 /// are ended hard after the grace time. No `/T`: it follows parent IDs itself, and a reused one
 /// leads it to strangers. `keys` already names every process of the tree.
+///
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
+///
+/// At `let _ = cmd.output();`: It fails for console programs; the hard end follows.
 #[cfg(windows)]
 fn ask_to_end(keys: &[Key]) {
     use std::os::windows::process::CommandExt;
@@ -343,8 +353,7 @@ fn ask_to_end(keys: &[Key]) {
     for (pid, _) in keys {
         cmd.args(["/PID", &pid.to_string()]);
     }
-    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    // It fails for console programs; the hard end follows.
+    cmd.creation_flags(0x0800_0000);
     let _ = cmd.output();
 }
 

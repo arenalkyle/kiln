@@ -84,7 +84,6 @@ fn sessions_follow_the_log_incrementally() {
         (SessionState::Running, Some(2), 1)
     );
 
-    // Nothing new: nothing updated.
     assert!(
         !index
             .sync_sessions(&env.dirs, &prefixes())
@@ -114,6 +113,9 @@ fn sessions_follow_the_log_incrementally() {
     assert_eq!(s.agent_session.as_deref(), Some("c1"));
 }
 
+/// At `append_line(&log(&env, "b2"), …`: A garbage line is counted, not fatal.
+///
+/// At `drop(index);`: Deleting the database loses nothing either.
 #[test]
 fn rebuild_from_logs_gives_the_same_sessions() {
     let env = Env::new();
@@ -131,7 +133,6 @@ fn rebuild_from_logs_gives_the_same_sessions() {
         1,
         r#"{"hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
     );
-    // A garbage line is counted, not fatal.
     append_line(&log(&env, "b2"), "garbage\n").unwrap();
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();
     index.sync_sessions(&env.dirs, &prefixes()).unwrap();
@@ -144,7 +145,6 @@ fn rebuild_from_logs_gives_the_same_sessions() {
     index.rebuild_sessions(&env.dirs, &prefixes()).unwrap();
     assert_eq!(index.sessions().unwrap(), before);
 
-    // Deleting the database loses nothing either.
     drop(index);
     for entry in fs::read_dir(env.dirs.data_dir().join("index")).unwrap() {
         fs::remove_file(entry.unwrap().path()).unwrap();
@@ -155,6 +155,7 @@ fn rebuild_from_logs_gives_the_same_sessions() {
     assert_eq!(fresh.sessions().unwrap(), before);
 }
 
+/// At `hook(&env, "c2", 0, …`: No started line first: not ours either.
 #[test]
 fn other_workspaces_and_foreign_logs_are_ignored() {
     let env = Env::new();
@@ -174,7 +175,6 @@ fn other_workspaces_and_foreign_logs_are_ignored() {
             resumed_from: None,
         },
     );
-    // No started line first: not ours either.
     hook(&env, "c2", 0, r#"{"hook_event_name":"Stop"}"#);
     start(&env, "c3", Binding::Scratch, None);
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();

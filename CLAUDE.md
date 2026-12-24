@@ -67,6 +67,7 @@ Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyl
 
 - One sub-phase at a time: `docs/PHASES.md` N.1 / N.2.
 - Before hand-off: build, test, clippy (`-D warnings`) and fmt all pass.
+- Write no code comments; say why in your reply. Still allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads (a comment that keeps a clippy lint quiet counts).
 - Conventional commits, e.g. `feat(core): ...`, `fix(app): ...`, `chore(deps): ...`.
 - `STATUS.md` is current state only: overwrite in place, keep a last-updated date, no changelog.
 - Artifact: <https://claude.ai/artifact/AY7RkVyYG3LSpHb2KkwbHG> (slug `4d3a43f2-84c5-45cf-8d90-84fe7aa3db17`, file `project/Main.dc.html`) shows people what Kiln is and looks like, drawn with the app's own colours and icons. No progress or plan in it: that is `STATUS.md`. Update it when the look or the features change, always republishing to this artifact, never a new one.

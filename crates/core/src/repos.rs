@@ -66,6 +66,8 @@ impl RepoTracker {
         }
     }
 
+    /// At `let root = repo_info(dir).ok().flatten().map(|i| …`: A git error (unreadable or
+    /// untrusted repository) leaves the folder out.
     fn root_of(&mut self, dir: &Path) -> Option<PathBuf> {
         if let Some((at, root)) = self.folders.get(dir) {
             let keep = if root.is_some() {
@@ -77,7 +79,6 @@ impl RepoTracker {
                 return root.clone();
             }
         }
-        // A git error (unreadable or untrusted repository) leaves the folder out.
         let root = repo_info(dir).ok().flatten().map(|i| i.toplevel);
         self.folders
             .insert(dir.to_path_buf(), (Instant::now(), root.clone()));

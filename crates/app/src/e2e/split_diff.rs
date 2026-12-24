@@ -9,13 +9,13 @@ use super::Harness;
 use super::shots::{fixture, sample_repo};
 use crate::diff_view::{DiffView, ViewState};
 
+/// At `let file = repo.join("src/main.rs");`: A line with no partner, so that one side is hatched.
 #[test]
 fn two_columns_are_kept_and_select_on_either_side() {
     let mut h = Harness::sized("split-diff", 1300.0);
     h.open_workspace();
     let repo = fixture("split-diff").join("shop");
     sample_repo(&repo);
-    // A line with no partner, so that one side is hatched.
     let file = repo.join("src/main.rs");
     let text = std::fs::read_to_string(&file).expect("main.rs");
     let added = text.replace("return;", "println!(\"signed in\");\n            return;");
@@ -44,7 +44,6 @@ fn two_columns_are_kept_and_select_on_either_side() {
     assert!(h.cx.update(|cx| view.read(cx).two_columns(cx)));
     h.screenshot_pending("split-diff");
 
-    // Rows: the header, three lines of context, then the first replaced line.
     let select = |h: &mut Harness, side| {
         h.cx.update(|cx| view.update(cx, |v, cx| v.select_line(Some(side), 4, false, cx)));
         view.read_with(&h.cx, |v, _| v.selected_text())

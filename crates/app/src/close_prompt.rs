@@ -145,6 +145,9 @@ pub(crate) fn look_for_commands(
 
 impl TerminalArea {
     /// The terminals of `target` that are asked about.
+    ///
+    /// At `Work::Command if !self.at_startup(id) => Some`: A shell still starting runs only its own
+    /// startup files.
     fn running(&self, target: Target) -> Vec<(TerminalId, Running)> {
         let ids = match target {
             Target::Tab(id) => vec![id],
@@ -160,7 +163,6 @@ impl TerminalArea {
             .filter(|&id| self.service().get(id).is_some_and(|t| t.is_alive()))
             .filter_map(|id| match self.work(id, true) {
                 Work::Working => Some((id, Running::Session(self.numbers().get(id)))),
-                // A shell still starting runs only its own startup files.
                 Work::Command if !self.at_startup(id) => Some((
                     id,
                     Running::Command(self.header(id).and_then(|h| h.command.clone())),
@@ -196,6 +198,9 @@ impl TerminalArea {
 
     /// Takes over closing `target` when it has to be asked about, or looked at first; false
     /// when the caller may close it now.
+    ///
+    /// At `if !self.checking.contains(&target)`: A repeated click or shortcut while the processes
+    /// are read changes nothing.
     pub(crate) fn ask_close_running(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
         if self.ask(target, cx) {
             return true;
@@ -204,7 +209,6 @@ impl TerminalArea {
         if shells.is_empty() {
             return false;
         }
-        // A repeated click or shortcut while the processes are read changes nothing.
         if !self.checking.contains(&target) {
             self.checking.push(target);
             self.check_then_close(target, shells, cx);
@@ -235,6 +239,7 @@ impl TerminalArea {
         .detach();
     }
 
+    /// At `if self.ask_all_unsaved(cx)`: An edit may have begun while the processes were read.
     fn close_now(&mut self, target: Target, cx: &mut Context<Self>) {
         match target {
             Target::Tab(id) => self.close_tab_now(id, cx),
@@ -244,7 +249,6 @@ impl TerminalArea {
                 }
             }
             Target::Quit => {
-                // An edit may have begun while the processes were read.
                 if self.ask_all_unsaved(cx) {
                     return;
                 }
@@ -258,6 +262,8 @@ impl TerminalArea {
     }
 
     /// Puts up the question when `target` has work running; false when it has none.
+    ///
+    /// At `match target`: What was asked about comes to the front.
     fn ask(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
         let running = self.running(target);
         let Some(&(first, _)) = running.first() else {
@@ -271,7 +277,6 @@ impl TerminalArea {
             take_focus: Cell::new(true),
             had_focus: Cell::new(false),
         });
-        // What was asked about comes to the front.
         match target {
             Target::Tab(id) => {
                 self.activate(id, cx);
@@ -317,11 +322,13 @@ impl TerminalArea {
     }
 
     /// **Close**.
+    ///
+    /// At `let ended = self.running(target).is_empty();`: Work that ended since the question was
+    /// drawn closes nothing.
     pub fn close_anyway(&mut self, cx: &mut Context<Self>) {
         let Some(target) = self.closing.as_ref().map(|p| p.target) else {
             return;
         };
-        // Work that ended since the question was drawn closes nothing.
         let ended = self.running(target).is_empty();
         self.closing = None;
         cx.notify();
@@ -414,6 +421,8 @@ impl TerminalArea {
 }
 
 /// The banner, when this window and pane are where the question belongs.
+///
+/// At `let ringed = |button: Button, on: bool|`: The ring says where the keyboard is.
 pub fn banner(
     area: &Entity<TerminalArea>,
     window: WindowId,
@@ -424,7 +433,6 @@ pub fn banner(
     let message = state.close_prompt_text(window, pane)?;
     let prompt = state.closing.as_ref()?;
     let theme = cx.theme().clone();
-    // The ring says where the keyboard is.
     let ringed = |button: Button, on: bool| {
         div()
             .rounded(theme.radius)

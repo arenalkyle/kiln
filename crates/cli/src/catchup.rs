@@ -93,6 +93,8 @@ fn cards_json(cards: &[BriefCard], summaries: &[Option<String>]) -> Value {
 
 /// `now` must be from before the Workspace was opened, so that nothing arriving while the facts
 /// are read is marked as seen.
+///
+/// At `let cards = args.summarize.then(|| brief.cards());`: A failed summary never hides the facts.
 pub fn run(s: &mut Session, dirs: &Dirs, args: CatchupArgs, now: OffsetDateTime) -> Result<()> {
     let since = match &args.since {
         None if args.end_of_day => Some(end_of_day_since(now)),
@@ -104,7 +106,6 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: CatchupArgs, now: OffsetDateTime)
     };
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let brief = gather(&s.index, dirs, since, now)?;
-    // A failed summary never hides the facts.
     let cards = args.summarize.then(|| brief.cards());
     let (summaries, summary_error) = match &cards {
         Some(cards) => {

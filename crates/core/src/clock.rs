@@ -37,9 +37,11 @@ pub struct Clock {
 /// `/clear`) or its phase has no start time.
 ///
 /// Working counts from the last prompt, or from the end of the last wait when that is later.
+///
+/// At `let waiting = state`: Claude Code's reminder that it waits for input follows a finished
+/// turn: that is done.
 pub fn of(state: &SessionAttention) -> Option<Clock> {
     let prompt = state.last_prompt.filter(|_| !state.cleared)?;
-    // Claude Code's reminder that it waits for input follows a finished turn: that is done.
     let waiting = state
         .waiting
         .as_ref()
@@ -199,6 +201,8 @@ mod tests {
         assert_eq!(of(&done_without_end), None);
     }
 
+    /// At `assert_eq!(text(c(Phase::Working, 100), at(0)), …`: A clock ahead of now (clocks that go
+    /// backwards) never goes negative.
     #[test]
     fn wording_at_the_edges() {
         let c = |phase, sec| Clock {
@@ -213,7 +217,6 @@ mod tests {
         assert_eq!(text(c(Phase::Done, 0), at(60 * 60)), "done 1 h ago");
         assert_eq!(text(c(Phase::Done, 0), at(2 * 3600 + 59)), "done 2 h ago");
         assert_eq!(text(c(Phase::Done, 0), at(0)), "done just now");
-        // A clock ahead of now (clocks that go backwards) never goes negative.
         assert_eq!(text(c(Phase::Working, 100), at(0)), "working just now");
     }
 }

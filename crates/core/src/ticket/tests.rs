@@ -435,6 +435,8 @@ fn concurrent_child_creation_yields_unique_ids_and_files() {
     }
 }
 
+/// At `let plain = text.replace("working_doc: 'https:`: Setting it on a file without the key
+/// appends one line at the end of the frontmatter.
 #[test]
 fn working_doc_key_round_trips_and_is_written_through_the_field_path() {
     let text = "---\nid: kiln-1\ntitle: T\nstate: Not Started\nlabels: []\nblocks: []\nparent: null\ndiscovered_from: []\ncreated: 2026-12-21T10:00:00Z\nupdated: 2026-12-21T10:00:00Z\nworking_doc: 'https://docs.test/x'\nowner: kyle\n---\nBody\n";
@@ -456,7 +458,6 @@ fn working_doc_key_round_trips_and_is_written_through_the_field_path() {
         t.render().unwrap(),
         text.replace("working_doc: 'https://docs.test/x'\n", "")
     );
-    // Setting it on a file without the key appends one line at the end of the frontmatter.
     let plain = text.replace("working_doc: 'https://docs.test/x'\n", "");
     let mut p = Ticket::parse(&plain, path).unwrap();
     assert_eq!(p.working_doc, None);

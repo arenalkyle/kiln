@@ -196,6 +196,8 @@ fn every_kind_is_found_and_tool_output_and_thinking_are_not() {
     }
 }
 
+/// At `assert_eq!(find(&index, "caf menu"), []);`: Only the last word is a beginning, and a closed
+/// phrase is not.
 #[test]
 fn phrases_beginnings_accents_and_fts_syntax() {
     let mut f = Fix::new();
@@ -214,7 +216,6 @@ fn phrases_beginnings_accents_and_fts_syntax() {
         let hits = find(&index, found);
         assert_eq!(hits.len(), usize::from(found != "menu AND"), "{found}");
     }
-    // Only the last word is a beginning, and a closed phrase is not.
     assert_eq!(find(&index, "caf menu"), []);
     assert_eq!(find(&index, "\"menu cafe\""), []);
     assert_eq!(find(&index, "\"cafe men\""), []);
@@ -284,6 +285,7 @@ fn a_shared_transcript_gives_each_session_its_own_lines() {
     }
 }
 
+/// At `let order: Vec<String> = find(&index, "shared")`: Equal matches: the newer Session first.
 #[test]
 fn other_workspaces_are_left_out_and_filters_narrow() {
     let mut f = Fix::new();
@@ -294,7 +296,6 @@ fn other_workspaces_are_left_out_and_filters_narrow() {
     f.start_in("x", "/elsewhere".into(), None);
     f.prompt("x", "shared words here");
     let index = f.synced();
-    // Equal matches: the newer Session first.
     let order: Vec<String> = find(&index, "shared")
         .into_iter()
         .map(|h| h.session)

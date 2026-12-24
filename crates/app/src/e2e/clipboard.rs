@@ -9,6 +9,10 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 
+/// At `let row = t.with_model(|m|`: Double-click the word on the output line.
+///
+/// At `let at = point(px(0.0), gutter.top() + cell_h * …`: The height holds a little more than the
+/// rows, so aim high in the row.
 #[test]
 fn double_click_copy_paste_and_tab() {
     let mut h = Harness::new("clipboard");
@@ -33,7 +37,6 @@ fn double_click_copy_paste_and_tab() {
     });
     h.settle();
 
-    // Double-click the word on the output line.
     let row = t.with_model(|m| {
         (0..m.size().lines)
             .find(|l| m.line_text(*l as i32) == "copyme")
@@ -42,7 +45,6 @@ fn double_click_copy_paste_and_tab() {
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
     let rows = t.with_model(|m| m.size().lines);
     let cell_h = gutter.size.height / rows as f32;
-    // The height holds a little more than the rows, so aim high in the row.
     let at = point(px(0.0), gutter.top() + cell_h * (row as f32 + 0.4));
     let left = view.read_with(&h.cx, |v, _| v.origin_x());
     let at = point(left + px(12.0), at.y);
@@ -76,7 +78,6 @@ fn double_click_copy_paste_and_tab() {
     assert_eq!(clipboard.as_deref(), Some("copyme"));
     assert_eq!(view.read_with(&h.cx, |v, _| v.selection_text()), None);
 
-    // Paste at the prompt, then complete a file name with Tab.
     h.cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("ls zzzu".into())));
     h.press(if mac { "cmd-v" } else { "ctrl-v" });
     h.wait_for("the pasted text", |_| {

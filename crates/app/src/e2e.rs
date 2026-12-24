@@ -60,6 +60,8 @@ mod warnings;
 
 /// The shell of the e2e terminals: no profile, so that no screenshot shows who or where the
 /// tests ran.
+///
+/// At `ShellSpec`: Not `sh`: Ubuntu's is dash, which has no Tab completion.
 pub(crate) fn neutral_shell() -> ShellSpec {
     if cfg!(windows) {
         let mut shell = default_shell();
@@ -69,7 +71,6 @@ pub(crate) fn neutral_shell() -> ShellSpec {
         };
         shell
     } else if cfg!(target_os = "linux") {
-        // Not `sh`: Ubuntu's is dash, which has no Tab completion.
         ShellSpec {
             program: "/bin/bash".into(),
             args: vec!["--noprofile".into(), "--norc".into(), "-i".into()],
@@ -156,6 +157,8 @@ impl Harness {
         Self::sized(name, 1000.0)
     }
 
+    /// At `cx.update(|cx| cx.set_reduce_motion(true));`: Screenshots show end states, never an
+    /// animation in flight.
     fn sized(name: &str, width: f32) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
@@ -169,7 +172,6 @@ impl Harness {
         );
         cx.allow_parking();
         cx.update(crate::init_app);
-        // Screenshots show end states, never an animation in flight.
         cx.update(|cx| cx.set_reduce_motion(true));
         let slot = Rc::new(RefCell::new(None));
         let (out, app_dirs) = (slot.clone(), dirs.clone());
@@ -222,6 +224,9 @@ impl Harness {
     }
 
     /// [`Self::wait_for`], with what to say beside `what` when the time is up.
+    ///
+    /// At `eprintln!("e2e: {what} after {:?}", …`: Shown for a test that fails or is killed: where
+    /// its time went.
     fn wait_for_or(
         &mut self,
         what: &str,
@@ -233,7 +238,6 @@ impl Harness {
         loop {
             self.settle();
             if ok(self) {
-                // Shown for a test that fails or is killed: where its time went.
                 eprintln!("e2e: {what} after {:?}", start.elapsed());
                 return;
             }
@@ -332,12 +336,12 @@ impl Harness {
         self.capture(name, true);
     }
 
+    /// At `self.cx.advance_clock(Duration::from_secs(2));`: Let transitions finish.
     fn capture(&mut self, name: &str, pending: bool) {
         self.update(|window, cx| {
             window.blur(cx);
             window.refresh();
         });
-        // Let transitions finish.
         self.cx.advance_clock(Duration::from_secs(2));
         self.settle();
         let first = match self.cx.capture_screenshot(self.window) {
@@ -555,6 +559,8 @@ fn browser_button_follows_the_pages_of_the_browser() {
     h.wait_for("no button", |h| !shown(h));
 }
 
+/// At `assert_eq!(drag(&mut h, None), None);`: Where window positions are unknown the window stays
+/// as it is.
 #[test]
 fn a_lone_detached_tab_let_go_on_the_desktop_takes_its_window_there() {
     use kiln_core::windows::MAIN_WINDOW;
@@ -583,7 +589,6 @@ fn a_lone_detached_tab_let_go_on_the_desktop_takes_its_window_there() {
         let source = DragSource { window, screen };
         h.cx.update(|cx| area.update(cx, |a, cx| a.drag_out(terminal, source, cx)))
     };
-    // Where window positions are unknown the window stays as it is.
     assert_eq!(drag(&mut h, None), None);
     assert_eq!(
         drag(&mut h, Some(gpui::point(5000.0, 4000.0))),

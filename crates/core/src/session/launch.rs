@@ -177,8 +177,9 @@ pub fn current_branch(cwd: &Path) -> Option<String> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
+/// At `let file = program.rsplit(['/', …`: Both separators: a Windows path in Settings must be
+/// understood on any OS.
 pub(crate) fn is_claude(program: &str) -> bool {
-    // Both separators: a Windows path in Settings must be understood on any OS.
     let file = program.rsplit(['/', '\\']).next().unwrap_or(program);
     let stem = file.split('.').next().unwrap_or(file);
     stem.eq_ignore_ascii_case("claude")
@@ -283,6 +284,20 @@ pub fn prepare_session(
 /// started from), and builds the terminal spec. Spawn the terminal next, then call
 /// [`PreparedSession::attached`] (or [`PreparedSession::failed`]). `hook` is the `kiln-hook`
 /// binary ([`default_hook_path`]).
+///
+/// At `words.push("--mcp-config".into());`: Variadic flag: another flag has to follow it.
+///
+/// At `let name = if keys.is_empty()`: One file per distinct content: Sessions in different folders
+/// must not overwrite each other's.
+///
+/// At `let (program, words, typed) = match &opts.shell`: Before anything is written, so that a
+/// command that cannot be typed leaves no record.
+///
+/// At `crate::primer::write_primer_for(ws, dirs, &id, …`: Best effort: a Session still starts
+/// without a Primer.
+///
+/// At `if let Some(path) = path_with_cli(hook, …`: Agents run `kiln` by name (see the Primer), and
+/// an installed Kiln is not on PATH everywhere.
 pub fn prepare_session_opts(
     ws: &Workspace,
     dirs: &Dirs,
@@ -314,7 +329,6 @@ pub fn prepare_session_opts(
         if !mcp.is_empty() {
             match start_browser(dirs, &id, &mcp) {
                 Ok((b, config)) => {
-                    // Variadic flag: another flag has to follow it.
                     words.push("--mcp-config".into());
                     words.push(config.to_string_lossy().into_owned());
                     browser = Some(b);
@@ -323,8 +337,6 @@ pub fn prepare_session_opts(
             }
         }
         let keys = statusline::user_keys(cwd, |k| std::env::var_os(k));
-        // One file per distinct content: Sessions in different folders must not overwrite each
-        // other's.
         let name = if keys.is_empty() {
             "claude-settings.json".to_owned()
         } else {
@@ -344,7 +356,6 @@ pub fn prepare_session_opts(
         words.push("--resume".into());
         words.push(conversation.clone());
     }
-    // Before anything is written, so that a command that cannot be typed leaves no record.
     let (program, words, typed) = match &opts.shell {
         Some(shell) => {
             let line = command_line(&shell.program, &program, &words)?;
@@ -362,7 +373,6 @@ pub fn prepare_session_opts(
         pid: Some(std::process::id()),
         resumed_from: opts.resume.clone(),
     };
-    // Best effort: a Session still starts without a Primer.
     crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
     append_line(
@@ -390,7 +400,6 @@ pub fn prepare_session_opts(
     if let Binding::Ticket(ticket) = &binding {
         env.push(("KILN_TICKET".to_owned(), ticket.clone()));
     }
-    // Agents run `kiln` by name (see the Primer), and an installed Kiln is not on PATH everywhere.
     if let Some(path) = path_with_cli(hook, std::env::var_os("PATH")) {
         env.push(("PATH".to_owned(), path));
     }
@@ -414,8 +423,9 @@ pub fn prepare_session_opts(
 }
 
 impl PreparedSession {
+    /// At `let _ = append_line`: Best effort: a Session still works when its log cannot be appended
+    /// to.
     fn record(&self, event: &KilnEvent) {
-        // Best effort: a Session still works when its log cannot be appended to.
         let _ = append_line(
             &self.log,
             &kiln_line(self.id.as_str(), OffsetDateTime::now_utc(), event),
@@ -424,11 +434,25 @@ impl PreparedSession {
 
     /// Records the terminal, types [`Self::typed`] and watches, in the background, the typed
     /// agent and the terminal's exit.
+    ///
+    /// At `let closing = self.clone();`: Written before the kill, on the closing thread: it is on
+    /// disk even when Kiln is quitting.
+    ///
+    /// At `let mut watch = this.typed.as_ref().map(|_| …`: Polling: waiting on the handle would
+    /// need a lock path of its own.
+    ///
+    /// At `if (ticks.is_multiple_of(5) || …`: The process list: once a second, and on every tick
+    /// until the agent is seen, so that one that exits right away is noticed too.
+    ///
+    /// At `Seen::NotYet =>`: Typed, and nothing ever ran (not found, or gone at once): the shell
+    /// must not look like an agent forever.
+    ///
+    /// At `let code = (this.typed.is_none() && …`: The status of a process Kiln killed is not the
+    /// Session's outcome. Nor is a shell's status that of the agent typed into it.
     pub fn attached(&self, terminal: &TerminalHandle) {
         self.record(&KilnEvent::TerminalAttached {
             terminal: terminal.id().0,
         });
-        // Written before the kill, on the closing thread: it is on disk even when Kiln is quitting.
         let closing = self.clone();
         terminal.on_kill(move || closing.record(&KilnEvent::TerminalClosed));
         if let Some(line) = &self.typed {
@@ -440,7 +464,6 @@ impl PreparedSession {
         let _ = std::thread::Builder::new()
             .name(format!("session-exit-{}", self.id))
             .spawn(move || {
-                // Polling: waiting on the handle would need a lock path of its own.
                 let mut watch = this.typed.as_ref().map(|_| AgentWatch::new(claude));
                 let started = Instant::now();
                 let mut ticks = 0u32;
@@ -450,8 +473,6 @@ impl PreparedSession {
                     }
                     std::thread::sleep(Duration::from_millis(200));
                     ticks = ticks.wrapping_add(1);
-                    // The process list: once a second, and on every tick until the agent is seen,
-                    // so that one that exits right away is noticed too.
                     if (ticks.is_multiple_of(5) || terminal.agent_phase() == AgentPhase::Starting)
                         && let Some(w) = &mut watch
                         && let Some(pid) = terminal.live_pid()
@@ -459,8 +480,6 @@ impl PreparedSession {
                         let table = ProcessTable::read(&[pid]);
                         let children = table.children(pid);
                         match w.observe(&children, table.has_claude(pid), Instant::now()) {
-                            // Typed, and nothing ever ran (not found, or gone at once): the
-                            // shell must not look like an agent forever.
                             Seen::NotYet => {
                                 if children.is_empty() && started.elapsed() > NEVER_STARTED {
                                     terminal.set_agent_phase(AgentPhase::Exited);
@@ -477,8 +496,6 @@ impl PreparedSession {
                 if let Some(browser) = &this.browser {
                     browser.kill();
                 }
-                // The status of a process Kiln killed is not the Session's outcome.
-                // Nor is a shell's status that of the agent typed into it.
                 let code = (this.typed.is_none() && !terminal.killed_by_kiln()).then_some(code);
                 this.record(&KilnEvent::TerminalExited { code });
             });
@@ -508,6 +525,12 @@ impl PreparedSession {
 /// then resized is redrawn over itself by some shells (macOS `sh`), and so is one typed into a
 /// shell that missed the resize while starting: the size is announced again first.
 /// Not [`TerminalHandle::write_user`]: it is not the user's draft.
+///
+/// At `if now != (seen, sized)`: The size counts as a change too: the shell gets quiet time to take
+/// it.
+///
+/// At `terminal.announce_size();`: The shell has printed its prompt, so it listens by now; it
+/// handles the signal before it reads the line.
 fn type_line(terminal: TerminalHandle, line: String) {
     let _ = std::thread::Builder::new()
         .name("session-type".into())
@@ -516,7 +539,6 @@ fn type_line(terminal: TerminalHandle, line: String) {
             let (mut seen, mut sized, mut since) = (0, false, start);
             while start.elapsed() < Duration::from_secs(5) && terminal.is_alive() {
                 let now = (terminal.generation(), terminal.is_sized());
-                // The size counts as a change too: the shell gets quiet time to take it.
                 if now != (seen, sized) {
                     ((seen, sized), since) = (now, Instant::now());
                 } else if sized && seen > 0 && since.elapsed() >= Duration::from_millis(300) {
@@ -524,8 +546,6 @@ fn type_line(terminal: TerminalHandle, line: String) {
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            // The shell has printed its prompt, so it listens by now; it handles the signal
-            // before it reads the line.
             terminal.announce_size();
             terminal.write(format!("{line}\r").as_bytes());
         });
@@ -567,6 +587,8 @@ pub fn start_session(
 
 #[cfg(test)]
 mod tests {
+    /// At `assert!(!typed(std::time::Duration::from_secs(3)), …`: No view has sized it: a prompt
+    /// that has long gone quiet is not enough.
     #[test]
     fn a_session_line_waits_for_the_terminal_to_get_its_size() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -580,7 +602,6 @@ mod tests {
         let terminal = service.get(id).expect("terminal");
         super::type_line(terminal.clone(), "echo kiln-typed".into());
         let typed = |wait| terminal.wait_for(wait, |m| m.screen_has_line("kiln-typed"));
-        // No view has sized it: a prompt that has long gone quiet is not enough.
         assert!(!typed(std::time::Duration::from_secs(3)), "typed unsized");
         terminal.resize(crate::terminal::GridSize {
             cols: 81,
@@ -589,10 +610,11 @@ mod tests {
         assert!(typed(std::time::Duration::from_secs(30)), "never typed");
     }
 
+    /// At `const SHELL: &str = r#"size=$(stty size); echo …`: Stands in for a starting shell: it
+    /// reads the size, and only later listens for changes.
     #[cfg(unix)]
     #[test]
     fn a_shell_that_missed_the_resize_learns_the_size_before_its_line() {
-        // Stands in for a starting shell: it reads the size, and only later listens for changes.
         const SHELL: &str = r#"size=$(stty size); echo start; read go
             trap 'size=$(stty size)' WINCH; echo ready; read line; echo "believes $size""#;
         let service = crate::terminal::TerminalService::new();

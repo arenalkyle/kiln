@@ -21,6 +21,13 @@ pub struct PathRef {
 }
 
 /// The ways to read a path around character `index` of `line`, most specific first.
+///
+/// At `for (open, close) in quoted(&chars)`: Quoted: may hold spaces.
+///
+/// At `let word = |stop: &dyn Fn(char) -> bool|`: The word, then the narrower piece of it between
+/// brackets, `=` and the like.
+///
+/// At `if r.line.is_none()`: `file.ts(12,5)` when the word stopped at the bracket.
 pub fn candidates_at(line: &str, index: usize) -> Vec<PathRef> {
     let chars: Vec<char> = line.chars().collect();
     let mut out: Vec<PathRef> = Vec::new();
@@ -36,7 +43,6 @@ pub fn candidates_at(line: &str, index: usize) -> Vec<PathRef> {
             out.push(r);
         }
     };
-    // Quoted: may hold spaces.
     for (open, close) in quoted(&chars) {
         if open < index && index <= close {
             let mut r = reference(&chars, open + 1, close);
@@ -49,7 +55,6 @@ pub fn candidates_at(line: &str, index: usize) -> Vec<PathRef> {
             push(r);
         }
     }
-    // The word, then the narrower piece of it between brackets, `=` and the like.
     let word = |stop: &dyn Fn(char) -> bool| {
         if stop(chars[index]) {
             return None;
@@ -66,7 +71,6 @@ pub fn candidates_at(line: &str, index: usize) -> Vec<PathRef> {
     for stop in [&space as &dyn Fn(char) -> bool, &part] {
         if let Some((start, end)) = word(stop) {
             let r = reference(&chars, start, end).map(|mut r| {
-                // `file.ts(12,5)` when the word stopped at the bracket.
                 if r.line.is_none()
                     && let Some((l, c, end)) = trailing_position(&chars, r.end)
                 {
@@ -113,6 +117,8 @@ fn number(chars: &[char], mut at: usize) -> Option<(u32, usize)> {
 }
 
 /// `:12`, `:12:5`, `(12)`, `(12,5)` or `, line 12` starting at `at`.
+///
+/// At `let word: String = …`: Python tracebacks.
 fn trailing_position(chars: &[char], at: usize) -> Option<(u32, Option<u32>, usize)> {
     match chars.get(at)? {
         ':' => {
@@ -137,7 +143,6 @@ fn trailing_position(chars: &[char], at: usize) -> Option<(u32, Option<u32>, usi
             }
         }
         ',' => {
-            // Python tracebacks.
             let word: String = chars[at..].iter().take(7).collect();
             let (line, end) = (word == ", line ")
                 .then(|| number(chars, at + 7))
@@ -149,6 +154,14 @@ fn trailing_position(chars: &[char], at: usize) -> Option<(u32, Option<u32>, usi
 }
 
 /// Reads `chars[start..end]` as a path, with punctuation trimmed and a position split off.
+///
+/// At `let mut path_end = end;`: A position: the first `:digits` (not a drive letter's colon) or a
+/// closing `(l,c)`.
+///
+/// At `while position.is_none()`: Unbalanced closing bracket, as in `(see a.rs)`.
+///
+/// At `let whole: String = …`: A URL's scheme is cut off at its colon, so look at the whole word
+/// too.
 fn reference(chars: &[char], mut start: usize, mut end: usize) -> Option<PathRef> {
     while start < end && "([{<\"'`".contains(chars[start]) {
         start += 1;
@@ -159,7 +172,6 @@ fn reference(chars: &[char], mut start: usize, mut end: usize) -> Option<PathRef
         }
     };
     trim(chars, start, &mut end);
-    // A position: the first `:digits` (not a drive letter's colon) or a closing `(l,c)`.
     let mut path_end = end;
     let mut position = None;
     for at in start + 2..end {
@@ -177,7 +189,6 @@ fn reference(chars: &[char], mut start: usize, mut end: usize) -> Option<PathRef
             }
         }
     }
-    // Unbalanced closing bracket, as in `(see a.rs)`.
     while position.is_none()
         && path_end > start
         && chars[path_end - 1] == ')'
@@ -191,7 +202,6 @@ fn reference(chars: &[char], mut start: usize, mut end: usize) -> Option<PathRef
     }
     let path: String = chars[start..path_end].iter().collect();
     let url = path.contains("://") || path.starts_with("mailto:");
-    // A URL's scheme is cut off at its colon, so look at the whole word too.
     let whole: String = chars[start..end].iter().collect();
     if url || whole.contains("://") || matches!(path.trim(), "" | "." | "..") {
         return None;
@@ -295,10 +305,12 @@ fn percent_decode(s: &str) -> String {
 
 /// A markdown link that points at a file: `notes.md`, `src/a.rs#L12`, `a.rs:12`, `file:///x`.
 /// `base` is the folder of the document. `None` for web links and missing files.
+///
+/// At `Some(rest) if cfg!(windows) => …`: `file:///C:/x` keeps no leading slash; `file:///x` keeps
+/// it.
 pub fn resolve_link(url: &str, base: &Path) -> Option<(PathBuf, Option<u32>)> {
     let url = url.trim();
     let url = match url.strip_prefix("file://") {
-        // `file:///C:/x` keeps no leading slash; `file:///x` keeps it.
         Some(rest) if cfg!(windows) => rest.trim_start_matches('/'),
         Some(rest) => rest,
         None => url,
@@ -377,6 +389,7 @@ mod tests {
         }
     }
 
+    /// At `assert_eq!(first("it's in a.rs isn't it", …`: An apostrophe is not a quote.
     #[test]
     fn quoted_paths_keep_spaces() {
         let line = r#"Saved "C:\My Files\a note.txt":4 ok"#;
@@ -384,7 +397,6 @@ mod tests {
             first(line, "note"),
             Some((r"C:\My Files\a note.txt".to_owned(), Some(4), None))
         );
-        // An apostrophe is not a quote.
         assert_eq!(first("it's in a.rs isn't it", "a.rs").unwrap().0, "a.rs");
     }
 
@@ -396,14 +408,16 @@ mod tests {
         assert!(candidates_at("short", 99).is_empty());
     }
 
+    /// At `assert!(candidates_at("é src/a.rs:12:5: x", …`: Pointing at the trailing colon is
+    /// pointing at nothing.
     #[test]
     fn the_span_covers_the_path_and_its_position() {
         let r = &candidates_at("é src/a.rs:12:5: x", 4)[0];
         assert_eq!((r.start, r.end), (2, 15));
-        // Pointing at the trailing colon is pointing at nothing.
         assert!(candidates_at("é src/a.rs:12:5: x", 15).is_empty());
     }
 
+    /// At `let abs = format!("{}:7", …`: Absolute, with no base at all.
     #[test]
     fn only_existing_files_are_found() {
         let dir = tempfile::tempdir().unwrap();
@@ -417,7 +431,6 @@ mod tests {
         assert_eq!((p, r.line), (b.join("y.rs"), Some(2)));
         let (_, p) = find(r#"in "sub dir/x.txt""#, 9, &bases).unwrap();
         assert_eq!(p, a.join("x.txt"));
-        // Absolute, with no base at all.
         let abs = format!("{}:7", b.join("y.rs").display());
         let quoted = format!("\"{abs}\"");
         assert!(find(&quoted, 3, &[]).is_some());
@@ -425,6 +438,7 @@ mod tests {
         assert!(find("src", 1, &bases).is_none(), "folders are not files");
     }
 
+    /// At `let near = …`: The current folder wins over the root.
     #[test]
     fn repo_root_relative_paths_are_found_from_a_subfolder() {
         let dir = tempfile::tempdir().unwrap();
@@ -436,7 +450,6 @@ mod tests {
         let line = "--> crates/core/src/x.rs:12";
         let (r, p) = find(line, 5, std::slice::from_ref(&sub)).unwrap();
         assert_eq!((p, r.line), (sub.join("src").join("x.rs"), Some(12)));
-        // The current folder wins over the root.
         let near = sub.join("crates").join("core").join("src");
         std::fs::create_dir_all(&near).unwrap();
         std::fs::write(near.join("x.rs"), "").unwrap();

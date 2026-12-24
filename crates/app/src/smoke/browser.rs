@@ -8,6 +8,8 @@ use super::*;
 /// The screencast panel (12.2) against a fake browser, so no Chromium is needed: a frame is
 /// painted and acked, keys reach the page only after take-over, and closing the panel stops the
 /// screencast.
+///
+/// At `cx.update(|window, cx|`: Focused but not taken over: nothing typed reaches the page.
 pub(super) async fn browser_panel(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -56,7 +58,6 @@ pub(super) async fn browser_panel(
     .await;
     println!("smoke: screencast frame painted and acked");
 
-    // Focused but not taken over: nothing typed reaches the page.
     cx.update(|window, cx| {
         let focus = panel.focus_handle(cx);
         window.focus(&focus, cx);

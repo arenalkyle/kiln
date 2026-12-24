@@ -230,7 +230,6 @@ impl DiffSidebar {
             state: Some(PollState::default()),
             again: false,
             generation: 0,
-            // Long ago, so the first tick polls.
             polled_at: Instant::now()
                 .checked_sub(CLOSED_EVERY)
                 .unwrap_or_else(Instant::now),
@@ -272,8 +271,6 @@ impl DiffSidebar {
         this
     }
 
-    // ---- view model (app, smoke) ----
-
     /// "also Session 2" for a changed file another live Session edited too.
     pub fn also(&self, repo: &RepoView, path: &str, cx: &gpui::App) -> Option<String> {
         let editors = repo.editors.get(path)?;
@@ -308,8 +305,6 @@ impl DiffSidebar {
             }
         }
     }
-
-    // ---- loading ----
 
     /// Loads again now, or as soon as the running poll is done.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -411,13 +406,10 @@ impl DiffSidebar {
         cx.notify();
     }
 
-    // ---- clicks ----
-
     pub fn select(&mut self, root: &Path, selection: Selection, cx: &mut Context<Self>) {
         self.notes.remove(root);
         self.selections
             .insert(root.to_path_buf(), selection.clone());
-        // The highlight moves at once; the files follow with the poll.
         if let Some(r) = self.repos.iter_mut().find(|r| r.root == root) {
             r.selection = selection;
         }
@@ -468,8 +460,6 @@ impl DiffSidebar {
         });
         true
     }
-
-    // ---- review ----
 
     fn reviewer_chosen(&self, cx: &gpui::App) -> bool {
         self.area
@@ -547,8 +537,6 @@ impl DiffSidebar {
             a.show_terminal(TerminalId(terminal), "Review", cx);
         });
     }
-
-    // ---- rendering ----
 
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();

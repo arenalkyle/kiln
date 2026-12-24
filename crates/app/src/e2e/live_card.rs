@@ -34,6 +34,7 @@ fn shots(h: &mut Harness, name: &str) {
     h.settle();
 }
 
+/// At `let own = …`: The usage line comes with a later poll than the card.
 #[test]
 fn the_card_follows_a_session_and_a_shell_has_none() {
     hook_beside_this_test();
@@ -161,7 +162,6 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         live.read_with(&h.cx, |l, cx| l.headers(cx)),
         ["Session 2 \u{b7} Working"]
     );
-    // The usage line comes with a later poll than the card.
     let own = crate::usage_line::Subject::Session(session.clone());
     h.wait_for("its usage", |h| {
         area.read_with(&h.cx, |a, _| a.usage_totals().contains_key(&own))
@@ -172,7 +172,6 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         serde_json::json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash",
         "tool_input": {"command": "cargo test"}}),
     );
-    // Claude Code follows the request with a notification; the clock counts the wait from it.
     hook(serde_json::json!({"hook_event_name": "Notification",
         "notification_type": "permission_prompt", "message": "needs permission"}));
     h.wait_for("the permission", |h| {

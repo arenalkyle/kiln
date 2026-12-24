@@ -99,6 +99,12 @@ pub struct PollInput {
 }
 
 /// Feeds the folders named by each Session's new hook events to the tracker.
+///
+/// At `if s.pid != Some(own) || !ids.contains(&terminal)`: Terminal numbers of another Kiln process
+/// mean other terminals.
+///
+/// At `let Ok(tail) = events::read_from(&log, offset) …`: An unreadable log is tried again from the
+/// same place next time.
 fn read_hooks(
     state: &mut PollState,
     sessions: &[SessionRecord],
@@ -110,13 +116,11 @@ fn read_hooks(
         let Some(terminal) = s.terminal.map(TerminalId) else {
             continue;
         };
-        // Terminal numbers of another Kiln process mean other terminals.
         if s.pid != Some(own) || !ids.contains(&terminal) {
             continue;
         }
         let offset = state.offsets.get(&s.id).copied().unwrap_or(0);
         let log = events_dir.join(format!("{}.jsonl", s.id));
-        // An unreadable log is tried again from the same place next time.
         let Ok(tail) = events::read_from(&log, offset) else {
             continue;
         };
@@ -138,6 +142,8 @@ fn read_hooks(
 
 /// Those of `shared_files` inside `root`, by path in it. Both sides are resolved, as git and a
 /// Session can name one folder differently (links, short names).
+///
+/// At `let file = …`: The folder, not the file: a deleted file still has its row.
 fn editors_in(root: &Path, shared_files: &[(String, Vec<String>)]) -> HashMap<String, Vec<String>> {
     if shared_files.is_empty() {
         return HashMap::new();
@@ -148,7 +154,6 @@ fn editors_in(root: &Path, shared_files: &[(String, Vec<String>)]) -> HashMap<St
         .iter()
         .filter_map(|(file, sessions)| {
             let file = Path::new(file);
-            // The folder, not the file: a deleted file still has its row.
             let file = real(file.parent()?).join(file.file_name()?);
             let inside = file.strip_prefix(&root).ok()?;
             let inside = inside.to_string_lossy().replace('\\', "/");
@@ -213,12 +218,16 @@ fn repo_view(input: &PollInput, root: PathBuf, shared: bool) -> kiln_core::Resul
 }
 
 /// One run. The repositories are `None` while the sidebar is closed.
+///
+/// At `let reviewers: HashSet<u64> = runs`: A reviewer's terminal is not a Session, even when its
+/// output is opened as a tab.
+///
+/// At `.filter_map(|(root, shared)|`: A repository git cannot read is left out.
 pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<RepoView>>) {
     let runs = ReviewStore::new(&input.reviews_file)
         .load()
         .unwrap_or_default();
     let own = std::process::id();
-    // A reviewer's terminal is not a Session, even when its output is opened as a tab.
     let reviewers: HashSet<u64> = runs
         .iter()
         .filter(|r| r.started.pid == own)
@@ -241,7 +250,6 @@ pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<R
         .tracker
         .repos(None)
         .into_iter()
-        // A repository git cannot read is left out.
         .filter_map(|(root, shared)| {
             let mut view = repo_view(input, root, shared).ok()?;
             view.users = state.tracker.users(&view.root);
@@ -259,6 +267,9 @@ pub fn poll(mut state: PollState, input: &PollInput) -> (PollState, Option<Vec<R
 
 /// The Session a review of a repository belongs to: of those running in a terminal that worked
 /// there, the focused one, else the most recently started.
+///
+/// At `let latest = |it: &mut dyn Iterator<Item = &'a …`: A terminal can have had several agents;
+/// the latest one is the one in it now.
 pub fn review_session<'a>(
     sessions: &'a [SessionRecord],
     users: &[TerminalId],
@@ -270,7 +281,6 @@ pub fn review_session<'a>(
             s.pid == Some(own_pid) && s.terminal.is_some_and(|t| users.contains(&TerminalId(t)))
         })
     };
-    // A terminal can have had several agents; the latest one is the one in it now.
     let latest = |it: &mut dyn Iterator<Item = &'a SessionRecord>| it.max_by_key(|s| s.started_at);
     latest(&mut candidates().filter(|s| s.terminal.map(TerminalId) == focused))
         .or_else(|| latest(&mut candidates()))
@@ -291,6 +301,9 @@ pub fn review_label(view: &RepoView) -> String {
 
 /// The background part of "Review": runs the reviewer on `view`'s range to the end and says what
 /// came of it.
+///
+/// At `let session = session.filter(|s| …`: A Session the index does not have yet still gets its
+/// review.
 pub fn run_review(
     ws: &kiln_core::Workspace,
     env: review::Env,
@@ -301,7 +314,6 @@ pub fn run_review(
     let e = |e: kiln_core::Error| e.to_string();
     let index = kiln_core::index::Index::open(ws, &env.dirs).map_err(e)?;
     let diff = repos::review_diff(&view.root, &view.ends).map_err(e)?;
-    // A Session the index does not have yet still gets its review.
     let session = session.filter(|s| index.session(s).is_ok());
     let req = review::range_request(&index, ws, diff, review_label(view), session.as_deref())
         .map_err(e)?;

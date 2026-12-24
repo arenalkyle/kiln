@@ -18,6 +18,7 @@ pub struct GitInfo {
 
 const LIMIT: Duration = Duration::from_secs(2);
 
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
 fn git_lines(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     let mut cmd = Command::new("git");
     cmd.args(args)
@@ -28,7 +29,7 @@ fn git_lines(cwd: &Path, args: &[&str]) -> Option<Vec<String>> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().ok()?;
     let start = Instant::now();
@@ -63,6 +64,9 @@ fn name_of(p: &Path) -> Option<String> {
 
 /// Probes `cwd`. Returns the empty [`GitInfo`] when git is missing, `cwd` is not in a
 /// repository, or git takes longer than two seconds.
+///
+/// At `return match lines.as_slice()`: An unborn branch prints no HEAD line; the layout is still
+/// known.
 pub fn probe(cwd: &Path) -> GitInfo {
     let Some(lines) = git_lines(
         cwd,
@@ -78,7 +82,6 @@ pub fn probe(cwd: &Path) -> GitInfo {
         return GitInfo::default();
     };
     let [top, git_dir, common, head] = lines.as_slice() else {
-        // An unborn branch prints no HEAD line; the layout is still known.
         return match lines.as_slice() {
             [top, git_dir, common] => describe(cwd, top, git_dir, common, None),
             _ => GitInfo::default(),
@@ -87,12 +90,13 @@ pub fn probe(cwd: &Path) -> GitInfo {
     describe(cwd, top, git_dir, common, Some(head))
 }
 
+/// At `common.parent().and_then(name_of).or_else(|| …`: `<main checkout>/.git` is the common dir of
+/// every linked worktree.
 fn describe(cwd: &Path, top: &str, git_dir: &str, common: &str, head: Option<&str>) -> GitInfo {
     let top = absolute(cwd, top);
     let (git_dir, common) = (absolute(cwd, git_dir), absolute(cwd, common));
     let linked = git_dir != common;
     let repo = if linked {
-        // `<main checkout>/.git` is the common dir of every linked worktree.
         common.parent().and_then(name_of).or_else(|| name_of(&top))
     } else {
         name_of(&top)
@@ -132,6 +136,7 @@ mod tests {
             .is_ok_and(|s| s.success())
     }
 
+    /// At `git(&wt, &["checkout", "--detach"]);`: Detached HEAD has no branch.
     #[test]
     fn repo_branch_and_linked_worktree() {
         if !have_git() {
@@ -167,16 +172,16 @@ mod tests {
                 worktree: Some("feature-wt".into())
             }
         );
-        // Detached HEAD has no branch.
         git(&wt, &["checkout", "--detach"]);
         assert_eq!(probe(&wt).branch, None);
         assert_eq!(probe(&wt).worktree.as_deref(), Some("feature-wt"));
     }
 
+    /// At `if probe(tmp.path()) != GitInfo::default()`: A temp dir is not inside a repository on CI
+    /// runners; skip if the host disagrees.
     #[test]
     fn outside_a_repository_is_empty() {
         let tmp = tempfile::tempdir().unwrap();
-        // A temp dir is not inside a repository on CI runners; skip if the host disagrees.
         if probe(tmp.path()) != GitInfo::default() {
             eprintln!("skipped: the temp dir is inside a repository");
         }

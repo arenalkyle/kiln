@@ -307,6 +307,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
     }
 }
 
+/// At `Some(act) => m`: A taller target than the line, without moving the lines.
 fn render_list(
     start: Option<u64>,
     items: &[Item],
@@ -334,7 +335,6 @@ fn render_list(
                     .text_color(theme.primary)
                     .child(label);
                 match r.on_action.clone() {
-                    // A taller target than the line, without moving the lines.
                     Some(act) => m
                         .flex()
                         .items_center()

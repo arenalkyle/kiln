@@ -115,11 +115,13 @@ pub fn finding_card(run: &Started, f: &Finding) -> Card {
 /// (then it counts as new). Without a Ticket the Session stands in for it. An accepted finding does
 /// not count: it was handed to the agent, and a later review that still finds it should say so.
 /// Titles compare case-insensitively.
+///
+/// At `(None, None) if c.session.is_none() && …`: With neither a Ticket nor a Session, the
+/// repository tells findings apart.
 fn duplicate(cards: &[Card], run: &Started, f: &Finding) -> bool {
     cards.iter().filter(|c| is_finding(c)).any(|c| {
         let text = |k: &str| c.meta.get(k).and_then(Value::as_str).unwrap_or("");
         let same_scope = match (&c.ticket, &run.ticket) {
-            // With neither a Ticket nor a Session, the repository tells findings apart.
             (None, None) if c.session.is_none() && run.session.is_none() => {
                 text("repo") == run.repo
             }
@@ -275,6 +277,7 @@ mod tests {
         }
     }
 
+    /// At `let f = findings(vec![finding("h", "a.rs", …`: Another Ticket is another finding.
     #[test]
     fn duplicates_of_open_cards_and_within_a_review_are_skipped() {
         let r = run(Some("kiln-3"));
@@ -291,7 +294,6 @@ mod tests {
         );
         let titles: Vec<&str> = again.iter().filter_map(|c| c.answer.as_deref()).collect();
         assert_eq!(titles, ["Other", "Bug"]);
-        // Another Ticket is another finding.
         let f = findings(vec![finding("h", "a.rs", "Bug")]);
         assert_eq!(cards_for(&run(Some("kiln-4")), &f, &first).len(), 1);
     }
@@ -308,6 +310,13 @@ mod tests {
         out
     }
 
+    /// At `let mut same = finding("g1", "a.rs", "BUG");`: Same finding again (title case differs,
+    /// severity same or lower): not raised.
+    ///
+    /// At `let worse = finding("g3", "a.rs", "Bug");`: It got worse: new. Another file or Ticket:
+    /// new.
+    ///
+    /// At `let worse = finding("g3", "a.rs", "Bug");`: high
     #[test]
     fn a_dismissed_finding_stays_gone_unless_it_is_more_severe() {
         let r = run(Some("kiln-3"));
@@ -315,14 +324,12 @@ mod tests {
         low.severity = Severity::Medium;
         let first = cards_for(&r, &findings(vec![low]), &[]);
         let dismissed = resolve(&first, "dismiss");
-        // Same finding again (title case differs, severity same or lower): not raised.
         let mut same = finding("g1", "a.rs", "BUG");
         same.severity = Severity::Medium;
         let mut lower = finding("g2", "a.rs", "Bug");
         lower.severity = Severity::Low;
         assert!(cards_for(&r, &findings(vec![same, lower]), &dismissed).is_empty());
-        // It got worse: new. Another file or Ticket: new.
-        let worse = finding("g3", "a.rs", "Bug"); // high
+        let worse = finding("g3", "a.rs", "Bug");
         assert_eq!(cards_for(&r, &findings(vec![worse]), &dismissed).len(), 1);
         let other_file = finding("g4", "b.rs", "Bug");
         assert_eq!(

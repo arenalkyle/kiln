@@ -16,6 +16,20 @@ use super::sessions::area;
 
 const SESSION: &str = "5ea7c4ed-0000-4000-8000-000000000001";
 
+/// At `let then = OffsetDateTime::now_utc() - …`: Older than the day the Sessions view keeps.
+///
+/// At `let taken = |kind| match record(&log, SESSION, …`: Claude Code's own events, with the
+/// snapshots Kiln takes around the change.
+///
+/// At `h.update(|window, cx| window.blur(cx));`: With nothing focused the terminal area takes the
+/// keyboard, as at launch.
+///
+/// At `h.update(|window_, cx| window.update(cx, |w, cx| …`: The screenshots take the keyboard away,
+/// so the box is closed and opened by its key.
+///
+/// At `h.press("tab");`: Tab from the card to its file, Enter for the diff.
+///
+/// At `let key = …`: A button is pressed when the key comes up.
 #[test]
 fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     let mut h = Harness::sized("search", 900.0);
@@ -31,7 +45,6 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     assert!(done.status.success(), "{done:?}");
     let folder = repo.display().to_string().replace('\\', "/");
 
-    // Older than the day the Sessions view keeps.
     let then = OffsetDateTime::now_utc() - Duration::days(8);
     std::fs::create_dir_all(h.dirs.events_dir()).expect("events");
     let log = h.dirs.events_dir().join(format!("{SESSION}.jsonl"));
@@ -53,7 +66,6 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
         pid: None,
         resumed_from: None,
     });
-    // Claude Code's own events, with the snapshots Kiln takes around the change.
     let taken = |kind| match record(&log, SESSION, kind, &repo) {
         Recorded::Taken(_) => {}
         other => panic!("no snapshot: {other:?}"),
@@ -87,7 +99,6 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     } else {
         "ctrl-shift-s"
     };
-    // With nothing focused the terminal area takes the keyboard, as at launch.
     h.update(|window, cx| window.blur(cx));
     h.settle();
     let before = h.update(|window, cx| window.focused(cx));
@@ -111,7 +122,6 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     h.screenshot_pending("search-box-light");
     h.update(|window, cx| Theme::change(ThemeMode::Dark, Some(window), cx));
 
-    // The screenshots take the keyboard away, so the box is closed and opened by its key.
     h.update(|window_, cx| window.update(cx, |w, cx| w.toggle_search(window_, cx)));
     h.settle();
     h.press(shortcut);
@@ -129,10 +139,8 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
             .is_some_and(|c| c.session == SESSION && !c.changed.is_empty())
     });
 
-    // Tab from the card to its file, Enter for the diff.
     h.press("tab");
     h.press("enter");
-    // A button is pressed when the key comes up.
     let key = Keystroke::parse("enter").expect("keystroke");
     h.update(|window, cx| {
         let up = PlatformInput::KeyUp(KeyUpEvent { keystroke: key });

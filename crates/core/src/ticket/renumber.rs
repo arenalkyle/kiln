@@ -71,6 +71,8 @@ fn next_top(known: &mut HashSet<TicketId>, ws: &Workspace) -> Result<TicketId> {
 /// records the change. A renumbered Ticket whose parent was itself renumbered follows it: its ID
 /// is allocated under the new parent and its `parent` key is rewritten. No other Ticket is
 /// touched; references to the duplicated ID elsewhere keep pointing at the Ticket that kept it.
+///
+/// At `dups.sort_by(|a, b|`: Shallow IDs first so a child can follow its renumbered parent.
 pub fn renumber_duplicates(ws: &Workspace) -> Result<Vec<Renumbered>> {
     let _lock = ws.lock(LOCK_TIMEOUT)?;
     let dir = ws.tickets_dir();
@@ -97,7 +99,6 @@ pub fn renumber_duplicates(ws: &Workspace) -> Result<Vec<Renumbered>> {
     }
     let mut dups: Vec<(TicketId, Vec<usize>)> =
         groups.into_iter().filter(|(_, g)| g.len() > 1).collect();
-    // Shallow IDs first so a child can follow its renumbered parent.
     dups.sort_by(|a, b| {
         a.0.numbers()
             .len()

@@ -46,7 +46,6 @@ fn accept_queues_one_delivery_and_resolves_the_card() {
     let c = finding(&env, "Bug");
     let done = resolve_card(&env.ws, &env.dirs, &c.id, "accept").unwrap();
     assert_eq!(done.resolved.unwrap().option_key, "accept");
-    // A second click (or CLI call) fails and does not queue again.
     assert!(resolve_card(&env.ws, &env.dirs, &c.id, "accept").is_err());
     assert!(resolve_card(&env.ws, &env.dirs, &c.id, "dismiss").is_err());
     let all = DeliveryStore::for_dirs(&env.dirs).load().unwrap();
@@ -74,9 +73,10 @@ fn dismiss_queues_nothing_and_is_recorded() {
     );
 }
 
+/// At `let env = Env::new();`: The queue write succeeded, the resolution did not: the retry must
+/// not queue twice.
 #[test]
 fn a_queued_but_unresolved_card_can_be_accepted_again() {
-    // The queue write succeeded, the resolution did not: the retry must not queue twice.
     let env = Env::new();
     let c = finding(&env, "Bug");
     DeliveryStore::for_dirs(&env.dirs).queue(&c).unwrap();
@@ -214,11 +214,11 @@ fn each_kind_of_answer_reaches_the_session_as_one_message() {
     }
 }
 
+/// At `let mut f = f;`: The finding was accepted by a Session with the same terminal.
 #[test]
 fn answers_go_before_findings_in_one_paste() {
     let env = Env::new();
     let f = finding(&env, "Bug");
-    // The finding was accepted by a Session with the same terminal.
     let mut f = f;
     f.session = Some(SessionId::parse(SID).unwrap());
     DeliveryStore::for_dirs(&env.dirs).queue(&f).unwrap();

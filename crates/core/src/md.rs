@@ -171,6 +171,12 @@ struct ListCtx {
 
 impl Doc {
     /// Parses markdown into blocks.
+    ///
+    /// At `if let Some(d) = l.stack.last().and_then(|i| …`: Loose item: the paragraph text belongs
+    /// to the item.
+    ///
+    /// At `if let Some(d) = l.stack.last().and_then(|i| …`: The parent item's own text ends where
+    /// its nested list starts.
     pub fn parse(src: &str) -> Self {
         let opts = Options::ENABLE_TABLES
             | Options::ENABLE_TASKLISTS
@@ -222,7 +228,6 @@ impl Doc {
                 }
                 Event::End(TagEnd::Paragraph) => {
                     if let Some(l) = list.as_mut() {
-                        // Loose item: the paragraph text belongs to the item.
                         if let Some(d) = l.stack.last().and_then(|i| l.drafts.get_mut(*i)) {
                             if !d.item.spans.is_empty() {
                                 d.item.spans.push(Span {
@@ -244,7 +249,6 @@ impl Doc {
                 }
                 Event::Start(Tag::List(start)) => {
                     if let Some(l) = list.as_mut() {
-                        // The parent item's own text ends where its nested list starts.
                         if let Some(d) = l.stack.last().and_then(|i| l.drafts.get_mut(*i)) {
                             d.item.spans.append(&mut spans);
                         }
@@ -495,11 +499,12 @@ impl Doc {
     }
 
     /// The source with the checkbox of list item `item` of list `block` flipped.
+    ///
+    /// At `let mid = r.start + …`: `[ ]` or `[x]`: the middle byte is the mark.
     pub fn toggle_item(&self, block: usize, item: usize) -> Option<String> {
         let it = self.item(block, item)?;
         let r = it.check.clone()?;
         let mark = if it.checked? { " " } else { "x" };
-        // `[ ]` or `[x]`: the middle byte is the mark.
         let mid = r.start + 1..r.end.saturating_sub(1).max(r.start + 1);
         let mut out = String::with_capacity(self.src.len() + 1);
         out.push_str(&self.src[..mid.start]);
@@ -630,7 +635,6 @@ mod tests {
         let out = d.replace_block(0, "## New title").unwrap();
         assert_eq!(&out[..13], "## New title\n");
         assert_eq!(out[out.len() - 28..], src[src.len() - 28..]);
-        // Lists, code and rules are not block-editable.
         assert!(d.replace_block(2, "x").is_none());
         assert!(d.replace_block(3, "x").is_none());
     }
@@ -753,7 +757,6 @@ mod tests {
         };
         assert_eq!(s[0].text, "[image: alt text]");
         assert_eq!(s[0].link.as_deref(), Some("http://i/x.png"));
-        // Block 1 (the heading after the frontmatter) edits cleanly.
         assert!(
             d.replace_block(1, "# Other")
                 .unwrap()

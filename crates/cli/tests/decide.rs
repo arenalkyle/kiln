@@ -49,6 +49,7 @@ fn env() -> Env {
     }
 }
 
+/// At `let _ = …`: A command that refuses before reading closes the pipe.
 fn kiln_as(e: &Env, session: Option<&str>, args: &[&str], stdin: &[u8]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln"));
     cmd.args(args)
@@ -65,7 +66,6 @@ fn kiln_as(e: &Env, session: Option<&str>, args: &[&str], stdin: &[u8]) -> Outpu
         cmd.env("KILN_SESSION", s);
     }
     let mut child = cmd.spawn().unwrap();
-    // A command that refuses before reading closes the pipe.
     let _ = child.stdin.take().unwrap().write_all(stdin);
     child.wait_with_output().unwrap()
 }
@@ -186,7 +186,6 @@ fn json_input_takes_stdin_and_the_files_windows_writes() {
     let out = kiln_as(&e, Some(S), &args, br#"{"questoin": "?"}"#);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("questoin"));
-    // The flags cannot be mixed in.
     let out = kiln(&e, &["decide", "--json-input", "-", "--urgent"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(cards(&e).len(), 2);
@@ -249,6 +248,8 @@ fn check_writes_nothing_and_a_session_is_required() {
     assert!(!e.dirs.cards_file().exists());
 }
 
+/// At `assert_eq!(value(&kiln(&e, &flags("Two?", …`: At the limit a duplicate still answers, and a
+/// replacement still fits.
 #[test]
 fn duplicates_the_limit_and_replacing() {
     let e = env();
@@ -262,7 +263,6 @@ fn duplicates_the_limit_and_replacing() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("3 open cards"));
     assert_eq!(cards(&e).len(), 3);
-    // At the limit a duplicate still answers, and a replacement still fits.
     assert_eq!(value(&kiln(&e, &flags("Two?", &[])))["existing"], true);
 
     let old = first["id"].as_str().unwrap();
@@ -272,10 +272,8 @@ fn duplicates_the_limit_and_replacing() {
     assert_eq!(all.len(), 4);
     assert_eq!(all[0]["resolved"]["option"], "replaced");
     assert_eq!(all.iter().filter(|c| c["resolved"].is_null()).count(), 3);
-    // A replaced card cannot be replaced again.
     let out = kiln(&e, &flags("Once more?", &["--replaces", old]));
     assert_eq!(out.status.code(), Some(2));
-    // Once resolved, the same question may be asked again.
     assert_eq!(
         value(&kiln(
             &e,
@@ -339,6 +337,8 @@ fn the_user_answers_and_the_agent_cannot_answer_its_own_card() {
 }
 
 /// The command the Primer shows as an example is one `kiln decide` accepts.
+///
+/// Every value is either a bare number or double-quoted.
 #[test]
 fn the_primer_example_is_a_valid_card() {
     let e = env();
@@ -347,7 +347,6 @@ fn the_primer_example_is_a_valid_card() {
         .lines()
         .find(|l| l.starts_with("- `kiln decide "))
         .unwrap();
-    // Every value is either a bare number or double-quoted.
     let command = line.trim_start_matches("- `kiln ").trim_end_matches('`');
     let mut args = Vec::new();
     for (i, part) in command.split('"').enumerate() {

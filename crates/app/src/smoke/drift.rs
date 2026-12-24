@@ -2,6 +2,9 @@ use super::*;
 
 /// Step 8, Primer and drift: a Ticket Session's agent gets the Primer at `SessionStart`, then
 /// prompts about another Ticket: one open drift card, and resolving `rebind` rebinds the Session.
+///
+/// At `if s.exit_code != Some(0)`: Exit code 3: the hook did not print the Primer with the Ticket
+/// ID; 4: it printed too much.
 pub(super) async fn drift(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -39,7 +42,6 @@ pub(super) async fn drift(
     let s = index
         .session(id.as_str())
         .unwrap_or_else(|e| fail(&e.to_string()));
-    // Exit code 3: the hook did not print the Primer with the Ticket ID; 4: it printed too much.
     if s.exit_code != Some(0) {
         fail(&format!(
             "the fake agent saw a bad Primer (exit {:?})",

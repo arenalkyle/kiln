@@ -148,6 +148,7 @@ fn commands_are_cut_at_80_characters() {
     );
 }
 
+/// At `assert_eq!(t.entries()[1].kind, …`: A call with no Post yet (still running) still shows.
 #[test]
 fn pre_and_post_of_one_call_are_one_entry() {
     let input = r#"{"file_path":"/repo/a.txt"}"#;
@@ -161,7 +162,6 @@ fn pre_and_post_of_one_call_are_one_entry() {
     );
     assert_eq!(t.entries().len(), 2);
     assert_eq!(t.entries()[0].count, 1);
-    // A call with no Post yet (still running) still shows.
     assert_eq!(t.entries()[1].kind, ActivityKind::Edited);
 }
 
@@ -220,9 +220,17 @@ fn sub_agent_steps_are_flagged_and_not_merged_with_the_main_agent() {
     assert!(!files[0].subagent_only);
 }
 
+/// At `let win = PathCtx::new(r"C:\Dev\repo", …`: Windows paths, both separator styles, any
+/// drive-letter case.
+///
+/// At `assert_eq!(win.normalize(r"C:\Other\f.txt"), …`: Outside the repository: absolute, forward
+/// slashes.
+///
+/// At `let u = PathCtx::new("/home/u/repo", …`: Unix.
+///
+/// At `assert_eq!(u.normalize("/HOME/u/repo/a"), …`: Unix paths are case-sensitive.
 #[test]
 fn paths_normalise_across_separator_styles_and_roots() {
-    // Windows paths, both separator styles, any drive-letter case.
     let win = PathCtx::new(r"C:\Dev\repo", r"C:\Dev\repo\sub");
     assert_eq!(win.normalize(r"C:\Dev\repo\src\a.rs"), "src/a.rs");
     assert_eq!(win.normalize("c:/dev/repo/src/a.rs"), "src/a.rs");
@@ -230,10 +238,8 @@ fn paths_normalise_across_separator_styles_and_roots() {
     assert_eq!(win.normalize("x.txt"), "sub/x.txt");
     assert_eq!(win.normalize(r"C:\Dev\repo"), ".");
     assert_eq!(win.normalize(r"\\?\C:\Dev\repo\z.txt"), "z.txt");
-    // Outside the repository: absolute, forward slashes.
     assert_eq!(win.normalize(r"C:\Other\f.txt"), "C:/Other/f.txt");
     assert_eq!(win.normalize(r"C:\Dev\repo2\f.txt"), "C:/Dev/repo2/f.txt");
-    // Unix.
     let u = PathCtx::new("/home/u/repo", "/home/u/repo");
     assert_eq!(u.normalize("/home/u/repo/a/./b/../c.rs"), "a/c.rs");
     assert_eq!(
@@ -242,10 +248,11 @@ fn paths_normalise_across_separator_styles_and_roots() {
     );
     assert_eq!(u.normalize("/etc/hosts"), "/etc/hosts");
     assert_eq!(u.normalize("rel/p.rs"), "rel/p.rs");
-    // Unix paths are case-sensitive.
     assert_eq!(u.normalize("/HOME/u/repo/a"), "/HOME/u/repo/a");
 }
 
+/// At `assert_eq!(kinds, [Created, Edited, Edited, …`: An Edit tool call never becomes Created; a
+/// Read stays a Read.
 #[test]
 fn created_and_deleted_come_from_the_diff() {
     let at = OffsetDateTime::UNIX_EPOCH;
@@ -284,7 +291,6 @@ fn created_and_deleted_come_from_the_diff() {
     );
     let kinds: Vec<ActivityKind> = entries.iter().map(|e| e.kind).collect();
     use ActivityKind::*;
-    // An Edit tool call never becomes Created; a Read stays a Read.
     assert_eq!(kinds, [Created, Edited, Edited, Deleted, Read]);
 }
 
@@ -309,6 +315,10 @@ fn grouping_counts_reads_and_edits_and_orders_by_last_touch() {
     assert_eq!((files[1].reads, files[1].edits), (1, 0));
 }
 
+/// At `let more = line(2, &post("Edit", …`: Append a whole line and half of another: only the whole
+/// one counts.
+///
+/// At `fs::write`: A log that shrank (rebuilt) starts over.
 #[test]
 fn the_cache_reads_only_new_lines() {
     let dir = tempfile::tempdir().unwrap();
@@ -327,7 +337,6 @@ fn the_cache_reads_only_new_lines() {
     let first_offset = cache.refreshed("s1", &log, &ctx).unwrap().offset();
     assert_eq!(first_offset, fs::metadata(&log).unwrap().len());
 
-    // Append a whole line and half of another: only the whole one counts.
     let more = line(2, &post("Edit", r#"{"file_path":"/repo/b.txt"}"#, "{}"));
     let half = line(3, &post("Read", r#"{"file_path":"/repo/c.txt"}"#, "{}"));
     let mut f = fs::OpenOptions::new().append(true).open(&log).unwrap();
@@ -341,7 +350,6 @@ fn the_cache_reads_only_new_lines() {
     let t = cache.refreshed("s1", &log, &ctx).unwrap();
     assert_eq!(t.entries().len(), 3);
 
-    // A log that shrank (rebuilt) starts over.
     fs::write(
         &log,
         line(1, &post("Read", r#"{"file_path":"/repo/z.txt"}"#, "{}")),
@@ -352,6 +360,10 @@ fn the_cache_reads_only_new_lines() {
     assert_eq!(t.entries()[0].path.as_deref(), Some("z.txt"));
 }
 
+/// At `assert!(group.as_millis() < 1000, "grouping took …`: Generous: it takes a few ms locally; 1
+/// s still catches quadratic blow-ups but not a busy CI machine (parallel tests).
+///
+/// At `let started = Instant::now();`: A refresh with nothing new is free.
 #[test]
 fn fifty_thousand_events_group_quickly() {
     let dir = tempfile::tempdir().unwrap();
@@ -376,24 +388,22 @@ fn fifty_thousand_events_group_quickly() {
         files.len()
     );
     assert!(!files.is_empty());
-    // Generous: it takes a few ms locally; 1 s still catches quadratic blow-ups but not a busy CI machine (parallel tests).
     assert!(group.as_millis() < 1000, "grouping took {group:?}");
-    // A refresh with nothing new is free.
     let started = Instant::now();
     t.refresh(&log).unwrap();
     assert!(started.elapsed().as_millis() < 1000);
 }
 
+/// At `let ctx = PathCtx::new("/real/repo", …`: The agent was started through a link (or a short
+/// Windows name); git reports the real path.
 #[test]
 fn an_aliased_session_folder_still_normalises_against_the_git_root() {
-    // The agent was started through a link (or a short Windows name); git reports the real path.
     let ctx = PathCtx::new("/real/repo", "/link/repo/sub").with_alias("/link/repo", "/real/repo");
     assert_eq!(ctx.normalize("/link/repo/src/a.rs"), "src/a.rs");
     assert_eq!(ctx.normalize("/link/repo"), ".");
     assert_eq!(ctx.normalize("x.rs"), "sub/x.rs");
     assert_eq!(ctx.normalize("/real/repo/b.rs"), "b.rs");
     assert_eq!(ctx.normalize("/link/other/c.rs"), "/link/other/c.rs");
-    // An alias equal to its target is dropped.
     assert!(
         PathCtx::new("/r", "/r")
             .with_alias("/r", "/r")

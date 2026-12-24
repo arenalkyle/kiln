@@ -144,10 +144,11 @@ fn a_config_dir_replaces_the_home_folder() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "moved");
 }
 
+/// At `let dir = env.home.join("my scripts");`: A script in a folder with a space and a quote,
+/// named the way users quote it.
 #[test]
 fn the_user_command_gets_the_same_stdin_and_keeps_its_quoting() {
     let env = Env::new();
-    // A script in a folder with a space and a quote, named the way users quote it.
     let dir = env.home.join("my scripts");
     fs::create_dir_all(&dir).expect("dir");
     let copy = dir.join("seen.json");
@@ -163,6 +164,11 @@ fn the_user_command_gets_the_same_stdin_and_keeps_its_quoting() {
     assert_eq!(seen.trim(), env.payload());
 }
 
+/// At `set(&env.home, "settings.json", &say("user"));`: An unreadable higher file does not hide the
+/// user's.
+///
+/// At `let out = env.run_with("not json");`: Garbage on stdin is not kept and does not stop the
+/// wrapper.
 #[test]
 fn a_failing_or_broken_user_statusline_prints_nothing() {
     let env = Env::new();
@@ -170,7 +176,6 @@ fn a_failing_or_broken_user_statusline_prints_nothing() {
     assert_eq!(env.stdout(), "");
     set(&env.home, "settings.json", "kiln-no-such-command-zz");
     assert_eq!(env.stdout(), "");
-    // An unreadable higher file does not hide the user's.
     set(&env.home, "settings.json", &say("user"));
     fs::create_dir_all(env.project.join(".claude")).expect("dir");
     fs::write(
@@ -179,17 +184,17 @@ fn a_failing_or_broken_user_statusline_prints_nothing() {
     )
     .expect("write");
     assert_eq!(env.stdout().trim(), "user");
-    // Garbage on stdin is not kept and does not stop the wrapper.
     let out = env.run_with("not json");
     assert!(out.status.success());
 }
 
+/// At `assert_eq!(env.stdout(), "");`: Returns, pipes closed, long before the command would have
+/// ended.
 #[test]
 fn a_slow_user_statusline_is_cut_off() {
     let env = Env::new();
     set(&env.home, "settings.json", "sleep 60; echo late");
     let start = Instant::now();
-    // Returns, pipes closed, long before the command would have ended.
     assert_eq!(env.stdout(), "");
     let took = start.elapsed();
     assert!(took >= Duration::from_secs(4), "{took:?}");

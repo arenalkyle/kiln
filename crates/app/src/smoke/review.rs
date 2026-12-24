@@ -2,6 +2,9 @@ use super::*;
 
 /// The `review` scenario: a Ticket in a fresh repository, then [`diff_panel_step`], which goes on
 /// to review and accept.
+///
+/// At `let branched = git::git_ok(&repo, &["checkout", …`: A branch with one commit, so the sidebar
+/// has a commit list.
 pub(super) async fn diff_and_review(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -16,7 +19,6 @@ pub(super) async fn diff_and_review(
     let ticket =
         create_ticket(&ws, "Smoke git ticket", None).unwrap_or_else(|e| fail(&e.to_string()));
     let settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
-    // A branch with one commit, so the sidebar has a commit list.
     let branched = git::git_ok(&repo, &["checkout", "-q", "-b", "smoke-work"])
         && fs::write(repo.join("committed.txt"), "on the branch\n").is_ok()
         && git::git_ok(&repo, &["add", "-A"])
@@ -35,6 +37,8 @@ pub(super) async fn diff_and_review(
 /// c.txt in a repository. The sidebar lists that repository with both files, the branch's commit
 /// can be selected, unfolding b.txt shows the edit in place and "open as tab" opens a diff tab
 /// that is remembered.
+///
+/// At `if !panel.update(cx, |p, pcx| p.open_tab(&root, …`: Open as a tab: the same change.
 pub(super) async fn diff_panel_step(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -141,7 +145,6 @@ pub(super) async fn diff_panel_step(
     .await;
     println!("smoke: b.txt unfolds in place with its edit");
 
-    // Open as a tab: the same change.
     if !panel.update(cx, |p, pcx| p.open_tab(&root, "b.txt", pcx)) {
         fail("the sidebar would not open b.txt in a tab");
     }
@@ -166,7 +169,6 @@ pub(super) async fn diff_panel_step(
     println!("smoke: the diff tab for b.txt has 1 hunk with the edit");
     panel.update(cx, |p, pcx| p.toggle_file(&root, "b.txt", pcx));
 
-    // The open diff tab is remembered.
     if !load_open_tabs(&env.dirs).iter().any(|t| t.diff.is_some()) {
         fail("the diff tab is not remembered");
     }
@@ -191,6 +193,9 @@ pub(super) async fn diff_panel_step(
 /// Session's diff. Codex format: two finding Decision cards (accept / dismiss) and the run listed
 /// under the Session, its output openable as a tab. Copilot format: the same findings, no
 /// duplicate cards. Then invalid output: one Info card.
+///
+/// At `configure(cx, ReviewerCli::Copilot, "canned=two");`: Copilot format: the same findings are
+/// not raised twice.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn review_step(
     cx: &mut AsyncWindowContext,
@@ -227,14 +232,12 @@ pub(super) async fn review_step(
         area.update(cx, |a, _| a.set_context(ws, s));
     };
 
-    // Not configured: there is no button, and a review is refused.
     area.update(cx, |a, _| a.set_context(ws.clone(), settings.clone()));
     let blocked = panel.read_with(cx, |p, app| p.review_blocked(app));
     if !blocked.is_some_and(|b| b.contains("Reviewer CLI")) {
         fail("Review is offered while no reviewer is chosen");
     }
 
-    // Codex format, with an output file.
     let out_file = env.root.join("review-last-message.txt");
     configure(
         cx,
@@ -282,7 +285,6 @@ pub(super) async fn review_step(
     .await;
     println!("smoke: review (codex format) raised {titles:?}");
 
-    // "Show reviewer output" opens the background terminal as a tab.
     let terminal = panel
         .read_with(cx, |p, _| run(p).and_then(|r| r.terminal))
         .unwrap_or_else(|| fail("the review run lost its terminal"));
@@ -298,7 +300,6 @@ pub(super) async fn review_step(
     }
     println!("smoke: the reviewer's output opens as a tab");
 
-    // Copilot format: the same findings are not raised twice.
     configure(cx, ReviewerCli::Copilot, "canned=two");
     panel.update(cx, |p, pcx| p.start_review(root, pcx));
     wait_for(cx, "the copilot-format review", |cx| {
@@ -316,7 +317,6 @@ pub(super) async fn review_step(
     }
     println!("smoke: review (copilot format) found the same 2, no duplicate cards");
 
-    // Invalid output: one Info card.
     configure(cx, ReviewerCli::Codex, "canned=invalid");
     panel.update(cx, |p, pcx| p.start_review(root, pcx));
     wait_for(cx, "the invalid-output card", |_| {
@@ -339,6 +339,30 @@ pub(super) async fn review_step(
 /// Then on a live fake agent in a real terminal: accepting at a permission prompt writes nothing
 /// and shows why, the answer lets it through once, two accepts go out as one paste, a double
 /// accept queues once, and an ended Session is never written to.
+///
+/// At `let found = open_findings();`: Dismiss one real finding, accept the other (its Session
+/// ended).
+///
+/// At `area.update(cx, |a, acx| …`: Cancelling gives up the delivery.
+///
+/// At `let exe = …`: A repeated review brings back the accepted finding (still there) but not the
+/// dismissed one.
+///
+/// At `detail: format!("{title} detail\u{1b}[31m")`: An escape sequence in the model's text must
+/// not reach the terminal.
+///
+/// At `fs::write(dir.join("prompt"), …`: At a permission prompt nothing is typed.
+///
+/// At `polls_without_sending(cx, area, env, …`: Two more polls with the prompt open: still nothing
+/// typed.
+///
+/// At `fs::write(dir.join("proceed"), …`: The prompt is answered: delivered once, as the agent's
+/// input.
+///
+/// At `let terminal = area`: The user has typed a draft in the terminal: accepted findings wait for
+/// it.
+///
+/// At `fs::write(dir.join("quit"), …`: The Session ends: a later accept is never written.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn accept_step(
     cx: &mut AsyncWindowContext,
@@ -373,7 +397,6 @@ pub(super) async fn accept_step(
         area.read_with(cx, |a, _| a.delivery_view(id).map(|d| d.label))
     };
 
-    // Dismiss one real finding, accept the other (its Session ended).
     let found = open_findings();
     let find = |part: &str| {
         found
@@ -422,13 +445,11 @@ pub(super) async fn accept_step(
         "smoke: accepted finding for an ended Session stays pending (\"the Session has ended\"); dismiss sent nothing"
     );
 
-    // Cancelling gives up the delivery.
     area.update(cx, |a, acx| a.cancel_delivery(&accepted.id, acx));
     if label(cx, &accepted.id).as_deref() != Some("Not sent (cancelled)") {
         fail("cancelling did not show");
     }
 
-    // A repeated review brings back the accepted finding (still there) but not the dismissed one.
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let finished = || {
         kiln_core::review::ReviewStore::new(env.dirs.reviews_file())
@@ -469,7 +490,6 @@ pub(super) async fn accept_step(
     .await;
     println!("smoke: a repeated review did not bring back the dismissed finding");
 
-    // A live agent.
     let dir = env.root.join("smoke-echo");
     fs::create_dir_all(&dir).unwrap_or_else(|e| fail(&e.to_string()));
     let received = || fs::read_to_string(dir.join("received.txt")).unwrap_or_default();
@@ -512,7 +532,6 @@ pub(super) async fn accept_step(
             file: "a.rs".into(),
             line: Some(1),
             title: title.into(),
-            // An escape sequence in the model's text must not reach the terminal.
             detail: format!("{title} detail\u{1b}[31m"),
             suggestion: None,
         };
@@ -538,7 +557,6 @@ pub(super) async fn accept_step(
     })
     .await;
 
-    // At a permission prompt nothing is typed.
     fs::write(dir.join("prompt"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the agent's permission prompt", |cx| {
         area.read_with(cx, |a, _| {
@@ -553,7 +571,6 @@ pub(super) async fn accept_step(
         label(cx, &ca).is_some_and(|l| l.contains("permission prompt"))
     })
     .await;
-    // Two more polls with the prompt open: still nothing typed.
     polls_without_sending(cx, area, env, &[&ca]).await;
     if !received().is_empty() {
         fail(&format!(
@@ -568,7 +585,6 @@ pub(super) async fn accept_step(
     }
     println!("smoke: an accepted finding is not typed at a permission prompt and says why");
 
-    // The prompt is answered: delivered once, as the agent's input.
     fs::write(dir.join("proceed"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the delivery after the prompt", |cx| {
         label(cx, &ca).as_deref() == Some("Sent to the agent")
@@ -585,12 +601,10 @@ pub(super) async fn accept_step(
     }
     println!("smoke: the finding reached the agent's terminal once, after the prompt");
 
-    // Two accepts together are one paste; a double click queues once.
     wait_for(cx, "the agent to be idle again", |cx| {
         area.read_with(cx, |a, _| a.needs_you().is_empty())
     })
     .await;
-    // The user has typed a draft in the terminal: accepted findings wait for it.
     let terminal = area
         .read_with(cx, |a, _| {
             a.sessions()
@@ -649,7 +663,6 @@ pub(super) async fn accept_step(
     }
     println!("smoke: two accepted findings arrived together, in order, once each");
 
-    // The Session ends: a later accept is never written.
     fs::write(dir.join("quit"), "").unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "the echo Session to end", |cx| {
         area.read_with(cx, |a, _| {

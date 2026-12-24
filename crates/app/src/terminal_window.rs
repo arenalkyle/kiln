@@ -149,6 +149,7 @@ pub struct TerminalWindow {
 }
 
 impl TerminalWindow {
+    /// At `if window.is_window_active()`: A window that opens with the keyboard sees no change.
     pub fn new(
         area: Entity<TerminalArea>,
         id: WindowId,
@@ -167,7 +168,6 @@ impl TerminalWindow {
                 });
             }),
         );
-        // A window that opens with the keyboard sees no change.
         if window.is_window_active() {
             area.update(cx, |a, _| a.set_window_active(id, true));
         }
@@ -238,6 +238,9 @@ impl TerminalWindow {
 
     /// Opens quick-open for the tab in front. Unless `anywhere`, a full-screen program that
     /// has the keyboard keeps the key. A second press while it is open sends Ctrl+P on.
+    ///
+    /// At `let fallback = tab`: Not a terminal in front: the folder of the file or document shown,
+    /// else Kiln's.
     fn quick_open(&mut self, anywhere: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((panel, ..)) = &self.quick_open {
             let terminal = panel.read(cx).terminal.clone();
@@ -266,7 +269,6 @@ impl TerminalWindow {
             cx.propagate();
             return;
         }
-        // Not a terminal in front: the folder of the file or document shown, else Kiln's.
         let fallback = tab
             .as_ref()
             .and_then(|t| t.spec.file.as_ref().or(t.spec.doc.as_ref()))
@@ -350,6 +352,9 @@ impl TerminalWindow {
     }
 
     /// Opens the search box, or closes it when it is open.
+    ///
+    /// At `this.close_search(at.y <= TITLE_BAR_HEIGHT, …`: A press on the title bar takes no focus
+    /// of its own.
     pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_some() {
             self.close_search(true, window, cx);
@@ -373,7 +378,6 @@ impl TerminalWindow {
             SearchEvent::Dismiss(refocus) => this.close_search(*refocus, window, cx),
             SearchEvent::Outside(at) => {
                 this.search_closed_at = Some(*at);
-                // A press on the title bar takes no focus of its own.
                 this.close_search(at.y <= TITLE_BAR_HEIGHT, window, cx);
             }
         };
@@ -465,8 +469,6 @@ impl TerminalWindow {
         }
     }
 
-    // ---- divider dragging ----
-
     fn drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -496,8 +498,6 @@ impl TerminalWindow {
             cx.notify();
         }
     }
-
-    // ---- tab dragging ----
 
     fn tab_drag_move(
         &mut self,
@@ -535,8 +535,6 @@ impl TerminalWindow {
             self.with_area(cx, |a, _, acx| a.set_drop_preview(None, acx));
         }
     }
-
-    // ---- rendering ----
 
     /// The status bar and the card panel: `(bar, under_button)`. A panel opened from a chip is
     /// part of the bar and grows up out of that chip; one opened by the Catch up button is
@@ -586,6 +584,7 @@ impl TerminalWindow {
         (bar.into_any_element(), under_button)
     }
 
+    /// At `let target = self`: Stretched past its limit while dragged, springing back on release.
     fn render_node(
         &self,
         snap: &Snap,
@@ -632,7 +631,6 @@ impl TerminalWindow {
                             cx.stop_propagation();
                         }),
                     );
-                // Stretched past its limit while dragged, springing back on release.
                 let target = self
                     .drag
                     .as_ref()
@@ -680,12 +678,32 @@ impl TerminalWindow {
         }
     }
 
+    /// At `let empty = if …`: Only the very first pane of an empty window says how to start.
+    ///
+    /// At `Some(panel) => div()`: The terminal and, beside it, the Session's browser.
+    ///
+    /// At `let dim = preview.is_none()`: A pane being dropped onto shows its preview undimmed.
+    ///
+    /// At `let place = active`: A terminal in front has its folder above it, whatever else the pane
+    /// shows does not.
+    ///
+    /// At `let waiting = …`: A terminal in front says what its Session waits for, over the shade of
+    /// an unfocused pane.
+    ///
+    /// At `let top = if maximised`: Below the restore button, which reaches under the folder line.
+    ///
+    /// At `let (restore_row, restore_over) = match (restore, …`: The button sits at the right of
+    /// the folder line's row; a pane without that line gets a row for it.
+    ///
+    /// At `.border_color(if focused && …`: A quiet cue: the accent at low strength, and only when
+    /// there is a choice.
+    ///
+    /// At `div()`: Under the banner, so the button stays on the folder line.
     fn render_pane(&self, snap: &Snap, pane: &Pane, cx: &mut Context<Self>) -> AnyElement {
         let pane_id: PaneId = pane.id;
         let focused = snap.focused_window && snap.layout.focus() == pane_id;
         let theme = cx.theme().clone();
         let active = pane.active_tab().map(|t| t.terminal);
-        // Only the very first pane of an empty window says how to start.
         let empty = if snap.layout.terminal_ids().is_empty() {
             "No terminals yet. Start Claude or a Shell from the bar on the left."
         } else {
@@ -700,7 +718,6 @@ impl TerminalWindow {
                 div().size_full().child(snap.diffs[&t].clone())
             }
             Some(t) if snap.views.contains_key(&t) => match snap.panels.get(&t) {
-                // The terminal and, beside it, the Session's browser.
                 Some(panel) => div()
                     .size_full()
                     .flex()
@@ -766,13 +783,11 @@ impl TerminalWindow {
                     .bg(theme.primary.opacity(0.15)),
             )
         });
-        // A pane being dropped onto shows its preview undimmed.
         let dim = preview.is_none()
             && is_dimmed(snap.layout.panes().len(), snap.layout.focus() == pane_id);
         let maximised = snap.layout.maximised() == Some(pane_id);
         let restore =
             maximised.then(|| restore_button(self.area.clone(), wid, snap.layout.pane_count() - 1));
-        // A terminal in front has its folder above it, whatever else the pane shows does not.
         let place = active
             .filter(|t| {
                 snap.views.contains_key(t)
@@ -785,7 +800,6 @@ impl TerminalWindow {
                 let line = place_line(self.area.read(cx).header(t), home.as_deref());
                 render_place_line(t, line, theme.muted_foreground)
             });
-        // A terminal in front says what its Session waits for, over the shade of an unfocused pane.
         let waiting = place.is_some().then_some(active).flatten().and_then(|t| {
             let w = self.area.read(cx).waiting_for(t)?;
             let beside = if snap.panels.contains_key(&t) {
@@ -793,7 +807,6 @@ impl TerminalWindow {
             } else {
                 0.0
             };
-            // Below the restore button, which reaches under the folder line.
             let top = if maximised {
                 HIT_TARGET.as_f32()
             } else {
@@ -801,8 +814,6 @@ impl TerminalWindow {
             };
             Some(pane_mark(w, theme.is_dark(), top, beside))
         });
-        // The button sits at the right of the folder line's row; a pane without that line gets
-        // a row for it.
         let (restore_row, restore_over) = match (restore, place.is_some()) {
             (Some(button), true) => (None, Some(div().absolute().top_0().right_0().child(button))),
             (Some(button), false) => (
@@ -819,7 +830,6 @@ impl TerminalWindow {
             .flex()
             .flex_col()
             .border_1()
-            // A quiet cue: the accent at low strength, and only when there is a choice.
             .border_color(if focused && snap.layout.panes().len() > 1 {
                 theme.primary.opacity(0.5)
             } else {
@@ -851,7 +861,6 @@ impl TerminalWindow {
                         cx,
                     ))
                     .child(
-                        // Under the banner, so the button stays on the folder line.
                         div()
                             .relative()
                             .flex_1()
@@ -877,8 +886,9 @@ fn restore_label(hidden: usize) -> String {
     format!("Restore the split ({hidden} more {panes})")
 }
 
+/// At `div().occlude().child`: `occlude`: a press here must not start a selection in the terminal
+/// it reaches over.
 fn restore_button(area: Entity<TerminalArea>, window: WindowId, hidden: usize) -> Div {
-    // `occlude`: a press here must not start a selection in the terminal it reaches over.
     div().occlude().child(
         Button::new("restore-split")
             .ghost()
@@ -950,6 +960,9 @@ fn dim_overlay(dimmed: DimmedPanes, key: (WindowId, PaneId)) -> Div {
 
 /// The dark surface around a terminal's cells. Files dragged over it wear the accent border,
 /// and dropped on it they are typed into this terminal.
+///
+/// At `let frame = div()`: The border is an overlay, so the terminal's size does not change while a
+/// file is over it.
 fn terminal_surface(
     area: Entity<TerminalArea>,
     window_id: WindowId,
@@ -957,7 +970,6 @@ fn terminal_surface(
     view: Entity<TerminalView>,
 ) -> Div {
     let dropped = view.clone();
-    // The border is an overlay, so the terminal's size does not change while a file is over it.
     let frame = div()
         .absolute()
         .top_0()
@@ -1000,27 +1012,35 @@ impl Focusable for TerminalWindow {
 }
 
 impl Render for TerminalWindow {
+    /// At `window.defer(cx, move |window, cx| …`: After the frame, so a terminal that asked for the
+    /// keyboard does not take it back.
+    ///
+    /// At `let typing = panel.read(cx).has_focus(window, cx);`: A panel that has not taken the
+    /// keyboard yet must not remember the box's.
+    ///
+    /// At `if window.focused(cx).is_none()`: With no terminal to take the keyboard (none at
+    /// launch), the window's keys still work. A terminal or file that wants it takes it when it
+    /// renders, after this.
+    ///
+    /// At `let tree = match …`: A maximised pane stands in for the whole tree: the hidden terminals
+    /// are not laid out, so they keep their size.
+    ///
+    /// At `.on_mouse_up_out`: Released outside this view, which includes outside the OS window.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.area.read(cx).note_prompt_focus(self.id, window);
         if let Some(focus) = self.area.read(cx).prompt_to_focus(self.id) {
-            // After the frame, so a terminal that asked for the keyboard does not take it back.
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
         if let Some(panel) = self.search()
             && self.panel_open(cx)
         {
-            // A panel that has not taken the keyboard yet must not remember the box's.
             let typing = panel.read(cx).has_focus(window, cx);
             self.close_search(typing, window, cx);
         }
         let snap = self.snapshot(cx);
-        // With no terminal to take the keyboard (none at launch), the window's keys still work.
-        // A terminal or file that wants it takes it when it renders, after this.
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        // A maximised pane stands in for the whole tree: the hidden terminals are not laid
-        // out, so they keep their size.
         let tree = match snap.layout.maximised().and_then(|m| snap.layout.pane(m)) {
             Some(pane) => self.render_pane(&snap, pane, cx),
             None => self.render_node(&snap, snap.layout.root(), Vec::new(), window, cx),
@@ -1089,7 +1109,6 @@ impl Render for TerminalWindow {
                     this.tab_drag_end(ev, window, cx);
                 }),
             )
-            // Released outside this view, which includes outside the OS window.
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseUpEvent, window, cx| {

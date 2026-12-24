@@ -12,6 +12,9 @@ const T1: TerminalId = TerminalId(1);
 /// Not a test: the child processes of the tests below are this binary running it. Every one
 /// ends by itself after a minute, so a failed test leaves nothing behind for long.
 // Leaving the listener behind is the point of "shell".
+///
+/// At `let mut child = helper_command("listen")`: "shell": runs a listener and ends when told to,
+/// leaving it behind.
 #[allow(clippy::zombie_processes)]
 #[test]
 fn helper() {
@@ -23,7 +26,6 @@ fn helper() {
         println!("\nPORT {}", listener.local_addr().unwrap().port());
         std::thread::sleep(Duration::from_secs(60));
     } else {
-        // "shell": runs a listener and ends when told to, leaving it behind.
         let mut child = helper_command("listen")
             .stdin(Stdio::null())
             .spawn()
@@ -85,13 +87,15 @@ fn with_port(left: &[Left], port: u16) -> &Left {
     left.iter().find(|l| l.ports.contains(&port)).unwrap()
 }
 
+/// At `let (child, port) = shell();`: The test's "shell" runs a "shell" helper, which runs the
+/// listener.
+///
+/// At `let entry = with_port(&left, port);`: Other tests' children are under this process too.
 #[test]
 fn a_grandchild_with_a_listener_is_listed_and_stopped_with_its_parent() {
-    // The test's "shell" runs a "shell" helper, which runs the listener.
     let (child, port) = shell();
     let mut watch = watch();
     let left = watch.read(&[(T1, std::process::id())]);
-    // Other tests' children are under this process too.
     let entry = with_port(&left, port);
     assert_eq!(entry.pid, child.0.id());
     assert_eq!((entry.terminal, entry.closed), (T1, false));
@@ -103,6 +107,8 @@ fn a_grandchild_with_a_listener_is_listed_and_stopped_with_its_parent() {
     assert!(stop(entry).is_err());
 }
 
+/// At `let mut other = entry.clone();`: A reused ID: the same process ID with another start time is
+/// left alone.
 #[test]
 fn a_listener_that_outlives_its_shell_stays_listed_as_closed() {
     let (mut child, port) = shell();
@@ -121,7 +127,6 @@ fn a_listener_that_outlives_its_shell_stays_listed_as_closed() {
         (server, T1, true)
     );
 
-    // A reused ID: the same process ID with another start time is left alone.
     let mut other = entry.clone();
     other.members[0].1 -= 1;
     assert!(stop(&other).is_err());

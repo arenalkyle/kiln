@@ -43,7 +43,6 @@ fn todo_list_by_keyboard_and_from_outside() {
     let panel = open_panel(&mut h);
     let file = todo::path(&ws);
 
-    // The quick-add line keeps the focus from one item to the next.
     h.type_text("one");
     h.press("enter");
     h.type_text("two !high");
@@ -55,7 +54,6 @@ fn todo_list_by_keyboard_and_from_outside() {
     let text = fs::read_to_string(&file).expect("todo.md");
     assert!(text.contains("## High\n\n- [ ] two\n"), "{text}");
 
-    // Into the list: the first item moves down a place and into Medium.
     h.press("escape");
     h.press("down");
     h.press("alt-down");
@@ -81,7 +79,6 @@ fn todo_list_by_keyboard_and_from_outside() {
     });
     assert_eq!(open_items(&mut h, &panel), named(&[("one", Band::Medium)]));
 
-    // Another program adds a line; the panel picks it up and keeps it through its own writes.
     let text = fs::read_to_string(&file).expect("todo.md");
     fs::write(
         &file,
@@ -99,7 +96,6 @@ fn todo_list_by_keyboard_and_from_outside() {
     let text = fs::read_to_string(&file).expect("todo.md");
     assert!(text.contains("- [x] one\n- [x] two\n"), "{text}");
 
-    // Editing in place: Enter writes, Escape keeps the old text.
     h.press("down");
     h.press("enter");
     h.type_text("! x");
@@ -117,6 +113,8 @@ fn todo_list_by_keyboard_and_from_outside() {
     h.finish();
 }
 
+/// At `let line = segments::LINE.with_borrow(|b| …`: The line's box is as tall as the selector: a
+/// segment and its border.
 #[test]
 fn todo_priority_is_chosen_beside_the_quick_add_line() {
     let mut h = Harness::new("todo-priority");
@@ -129,24 +127,20 @@ fn todo_priority_is_chosen_beside_the_quick_add_line() {
     };
     assert_eq!(chosen(&h), Band::Medium);
 
-    // A click on H, then typing carries on in the line: no `!` needed.
     let high = segments::BOUNDS
         .with_borrow(|b| b[0])
         .expect("the H segment");
     assert!(high.size.width >= px(28.0) && high.size.height >= px(28.0));
-    // The line's box is as tall as the selector: a segment and its border.
     let line = segments::LINE.with_borrow(|b| *b).expect("the line");
     assert_eq!(line.size.height, high.size.height + px(2.0));
     click(&mut h, high.center());
     assert_eq!(chosen(&h), Band::High);
     add(&mut h, "urgent");
 
-    // The choice stays; a typed priority wins for its line only.
     add(&mut h, "later !low");
     assert_eq!(chosen(&h), Band::High);
     add(&mut h, "also urgent");
 
-    // Down and Up, stopping at the ends.
     h.press("down");
     h.press("down");
     h.press("down");
@@ -169,7 +163,6 @@ fn todo_priority_is_chosen_beside_the_quick_add_line() {
         ])
     );
 
-    // Closing the panel forgets the choice.
     let view = h.view.clone();
     h.update(|window, cx| view.update(cx, |v, cx| v.set_todo_open(false, window, cx)));
     h.settle();

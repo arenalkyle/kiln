@@ -242,7 +242,7 @@ What was asked: [next-round.md](next-round.md). Open questions were decided by t
 | 22.1 Live Session card | Phase 23 |
 | 22.2 Restore Sessions | Phase 24, [ADR-0017](adr/0017-restore-last-sessions.md) |
 | 22.1 No comments in code (the switch) | Phase 25 |
-| 22.3 Clean out Kiln's comments | Phase 26, **blocked** |
+| 22.3 Clean out Kiln's comments | Phase 26, done |
 | P2.5 Keep agents running | decided in [ADR-0016](adr/0016-closing-the-window-keeps-sessions.md), built in Phase 32 |
 
 | Step | Sub-phases, in parallel | Needs |
@@ -251,7 +251,7 @@ What was asked: [next-round.md](next-round.md). Open questions were decided by t
 | 2 | 21.2, 22.1, 24.1, 25.2 | step 1 |
 | 3 | 22.2, 23.1, 24.2 | step 2 |
 | 4 | 23.2 | step 3 |
-| 5 | 26.1, then 26.2 | blocked, see Phase 26 |
+| 5 | 26.1, then 26.2 | done |
 
 Sub-phases of one step share no source file, except one-line `mod` additions in `crates/core/src/lib.rs`, `crates/app/src/main.rs` and `crates/app/src/e2e.rs`. They may touch different sections of `docs/FORMATS.md`, `docs/CLI.md`, `docs/UI.md`, `docs/USER_GUIDE.md` and `MANUAL-CHECKS.md`. Merge one at a time. Every sub-phase ends with build, nextest, clippy and fmt green, its docs updated and a local commit. New screenshots come from CI. New code carries no ordinary comments (Phase 25's rule), only doc comments.
 
@@ -412,7 +412,7 @@ Rules: [ADR-0017](adr/0017-restore-last-sessions.md). Independent of [ADR-0016](
   - Done when: adding a repository and starting a Session puts the rule in its Primer.
 
 ### Phase 26: Clean the comments out of Kiln's code
-**Blocked** until no other branch or worktree with unmerged work is open: it touches nearly every file. On 2026-12-23 many are open and nothing merges without the user's approval. Whoever starts it checks `git branch -a --no-merged main` and `git worktree list`, and the coordinator confirms. 26.2 starts after 26.1.
+**Done** on `ci/comments` (2026-12-23). It touched nearly every file, so it ran with no other unmerged work open.
 
 Rules for both: no behaviour change; one commit per crate, build, nextest, clippy, fmt and doctests after each.
 
@@ -469,7 +469,7 @@ Rules for all of them:
 - "Files" is the list the parallel groups rest on. A builder that needs another source file says so before touching it.
 - Every sub-phase ends with build, nextest, clippy and fmt green, its docs updated and a local commit. New tests of the window go into the sub-phase's own `crates/app/src/e2e/` file, screenshots too; their baselines come from CI.
 - New code carries no ordinary comments, only doc comments. A new `settings.toml` key is optional, has a default, and is documented in `docs/FORMATS.md`.
-- Phase 26 stays blocked and touches nearly every file: run it after these phases or between two steps, never beside one.
+- Phase 26 is done.
 
 ### Phase 27: Quiet while you are here
 - **27.1 No notification on Kiln, and a mute button** (sonnet)

@@ -244,6 +244,9 @@ impl Index {
     /// (drift: a main-agent prompt, a branch seen at a `Stop`, or a `kiln update|comment|close`
     /// command naming another ticket than the Session's own) and ending Sessions that are
     /// `stale` (see [`is_stale`]).
+    ///
+    /// At `cards.extend`: Best effort: a suggestion must not fail a sync. A missed one comes up
+    /// again the next time a Session that ran it ends.
     pub fn sync_sessions_and_cards(
         &mut self,
         dirs: &Dirs,
@@ -270,8 +273,6 @@ impl Index {
             cards.extend(crate::result::raise(self, dirs, opts.now)?);
         }
         if opts.scripts {
-            // Best effort: a suggestion must not fail a sync. A missed one comes up again the
-            // next time a Session that ran it ends.
             cards.extend(
                 crate::scripts::card::raise(self, dirs, &report.ended, opts.now)
                     .unwrap_or_default(),
@@ -281,6 +282,13 @@ impl Index {
         Ok((report, cards))
     }
 
+    /// At `let tx = self`: The write lock is taken first, so two processes syncing at once (app and
+    /// CLI) never both apply the same new lines.
+    ///
+    /// At `let grew = files.iter().any(|(id, path)|`: Tickets are looked up only when some log has
+    /// grown.
+    ///
+    /// At `offset = 0;`: The log shrank: start over.
     #[allow(clippy::type_complexity)]
     fn read_logs(
         &mut self,
@@ -302,8 +310,6 @@ impl Index {
                 }
             }
         }
-        // The write lock is taken first, so two processes syncing at once (app and CLI) never
-        // both apply the same new lines.
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -320,7 +326,6 @@ impl Index {
                 stored.insert(id, v);
             }
         }
-        // Tickets are looked up only when some log has grown.
         let grew = files.iter().any(|(id, path)| {
             let (offset, foreign) = stored.get(id).copied().unwrap_or((0, false));
             !foreign
@@ -354,7 +359,6 @@ impl Index {
                 )
                 .optional()?;
             if len < u64::try_from(offset).unwrap_or(0) {
-                // The log shrank: start over.
                 offset = 0;
                 record = None;
             }

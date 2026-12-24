@@ -505,6 +505,12 @@ pub fn delivery_view(d: &Delivery, verdict: Option<Verdict>) -> DeliveryView {
 /// The view of `card`. Info cards condense to [`INFO_LINES`] lines, Decision cards to
 /// [`DECISION_LINES`]; an expanded card shows its whole body. A card with an answer keeps its
 /// body in the evidence fold; an older one draws it where the answer would be.
+///
+/// At `let folded = card.kind == CardKind::Decision && …`: A resolved Decision folds to its
+/// question and the answer given.
+///
+/// At `primary: primary_option(card)`: No Enter shortcut on a Script card: saving takes a
+/// deliberate click.
 pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     let (lines, chars) = match card.kind {
         CardKind::Info => (INFO_LINES, INFO_CHARS),
@@ -529,7 +535,6 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     } else {
         Vec::new()
     };
-    // A resolved Decision folds to its question and the answer given.
     let folded = card.kind == CardKind::Decision && !card.is_open() && !script::is_script(card);
     let body = if folded {
         Condensed {
@@ -581,7 +586,6 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         } else {
             Vec::new()
         },
-        // No Enter shortcut on a Script card: saving takes a deliberate click.
         primary: primary_option(card)
             .filter(|_| card.is_open() && !is_script)
             .map(|o| o.key.clone()),

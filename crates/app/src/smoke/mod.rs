@@ -167,11 +167,12 @@ fn base_dir(key: &str) -> PathBuf {
 }
 
 impl SmokeEnv {
+    /// At `let _ = fs::remove_dir_all(&root);`: Left over from an earlier failed run whose process
+    /// had the same ID.
     pub fn new(scenario: Scenario) -> Self {
         let name = format!("kiln-smoke-{}-{}", scenario.name(), std::process::id());
         let root = base_dir(ENV_CONFIG_DIR).join(&name);
         let data = base_dir(ENV_DATA_DIR).join(&name).join("data");
-        // Left over from an earlier failed run whose process had the same ID.
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&data);
         let dirs = Dirs::new(root.join("config"), data);
@@ -228,6 +229,8 @@ pub fn run_all() -> ! {
 }
 
 /// Runs one scenario, prints its output and adds it to `failed` if it did not pass.
+///
+/// At `println!`: One print, so scenarios do not interleave.
 fn run_reported(
     exe: &Path,
     logs: &Path,
@@ -243,7 +246,6 @@ fn run_reported(
         Ok(()) => "ok".to_owned(),
         Err(e) => format!("FAILED, {e}"),
     };
-    // One print, so scenarios do not interleave.
     println!(
         "=== smoke scenario {}: {verdict} ({:.1}s)\n{}",
         scenario.name(),
@@ -259,6 +261,9 @@ fn run_reported(
 
 /// One scenario process, its output in `log` (a file, not a pipe: a program left behind by the
 /// scenario must not keep the parent waiting).
+///
+/// At `let deadline = Instant::now() + SCENARIO_TIMEOUT …`: Longer than the scenario's own limit,
+/// for a process too stuck to abort itself.
 fn run_child(exe: &Path, scenario: Scenario, slot: usize, log: &Path) -> Result<(), String> {
     let out = fs::File::create(log).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
@@ -269,7 +274,6 @@ fn run_child(exe: &Path, scenario: Scenario, slot: usize, log: &Path) -> Result<
         .stderr(err)
         .spawn()
         .map_err(|e| format!("cannot start: {e}"))?;
-    // Longer than the scenario's own limit, for a process too stuck to abort itself.
     let deadline = Instant::now() + SCENARIO_TIMEOUT + Duration::from_secs(30);
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -381,16 +385,16 @@ async fn clean_area(cx: &mut AsyncWindowContext, view: &Entity<AppView>) -> Enti
 }
 
 /// First run, a Workspace over an existing folder and saved Settings; returns the Workspace root.
+///
+/// At `s.set_tickets_enabled(true, cx);`: The scenarios use the Ticket UI, which is off by default.
 async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeEnv) -> PathBuf {
     let screen = |cx: &mut AsyncWindowContext| view.read_with(cx, |v, _| v.screen());
-    // 1. No workspace: first-run paints.
     wait_for(cx, "first-run paint", |_| has_painted("first-run")).await;
     if screen(cx) != ScreenKind::FirstRun {
         fail("expected the first-run screen");
     }
     println!("smoke: first-run painted");
 
-    // 2. Bypass the picker: init a Workspace over an existing markdown folder.
     let notes = env.root.join("notes");
     fs::create_dir_all(&notes).unwrap_or_else(|e| fail(&e.to_string()));
     let note = notes.join("a.md");
@@ -413,7 +417,6 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
         fail("Tickets must be off by default");
     }
 
-    // 3. Settings: change the agent command, add an external prefix row, save.
     view.update_in(cx, |v, window, cx| v.open_settings(window, cx))
         .unwrap_or_else(|e| fail(&e.to_string()));
     wait_for(cx, "settings paint", |_| has_painted("settings")).await;
@@ -421,7 +424,6 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
         .read_with(cx, |v, _| v.settings_view().cloned())
         .unwrap_or_else(|| fail("settings view missing"));
     sv.update_in(cx, |s, window, cx| {
-        // The scenarios use the Ticket UI, which is off by default.
         s.set_tickets_enabled(true, cx);
         s.set_agent_command("my-agent --fast", window, cx);
         s.add_row("UX", "https://linear.app/acme/issue/{id}", window, cx);
@@ -433,7 +435,6 @@ async fn setup(cx: &mut AsyncWindowContext, view: &Entity<AppView>, env: &SmokeE
     })
     .await;
 
-    // 4. Reload from disk and assert.
     let on_disk = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     if on_disk.agent_command != "my-agent --fast" {
         fail("agent command was not persisted");
