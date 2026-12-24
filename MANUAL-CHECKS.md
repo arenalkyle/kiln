@@ -755,6 +755,14 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 3. **Installed Kiln (Windows).** Start Kiln from the installer's "Start Kiln" box and repeat 2.
 4. **Sign-in without a console.** Sign in from the page, not a terminal. Pass: the browser opens and the row shows the email.
 
+## 51.2 Accounts section
+
+Needs a second real Claude login.
+
+1. **Cancel.** Add account, then Cancel while the browser is open. Pass: no new row, and nothing under `accounts` in Kiln's local data folder.
+2. **Sign in again** on the second account. Pass: the row shows the email again, and `/status` in a new Session of it agrees.
+3. **Remove.** With a Session of the account running, Remove is off. After it ends, remove. Pass: the row and its folder are gone, and your own `claude` is still signed in with its skills in place (on macOS also: no keychain entry for that folder is left).
+
 ## 45.2 Narrow Session bar
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.

@@ -54,5 +54,16 @@ Left for 51.2/52.2:
 - **Add account:** the browser opens, the row says "Waiting for the browser" with Cancel, then shows the email, which is the name until changed. Eight colours to choose from, checked against both themes, none of them a colour that already has a meaning in Kiln.
 - **Sign in again** for an expired login. **Remove** asks first and says what goes: the login and that account's conversations on this PC, not the account itself. Not while one of its Sessions runs. Links are removed as links, never what they point to.
 - These act at once, not on Save, and the page says so.
+
+Decisions (51.2):
+
+- The first row is "Your own login", without colour, name field or Remove; it offers **Sign in** only when signed out.
+- Further rows always offer **Sign in again**, as an expired login cannot be told from a good one.
+- The colours are lime, teal, indigo, violet, purple, magenta, pink and slate, stored by name.
+- Name and colour are written as they are changed. A new account is written once it is signed in.
+- One sign-in at a time. Closing the Settings page cancels it. Cancel is offered while Claude waits for the browser.
+- Remove drops the settings entry first, then signs out and deletes the folder; if the folder stays, the entry comes back. A failed sign-out is said and does not stop the removal.
+- The `claude` of the agent command signs in when it is named by a path, else the one on `PATH`.
+- A Session runs while it has not ended; a removal is refused then, also at the confirming click.
 - By hand: a real second account, both working at the same time.
 - Tests: the states of a row; cancelled and failed sign-in leaves nothing behind; removing one with links keeps the first account's files.
