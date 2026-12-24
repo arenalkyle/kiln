@@ -36,6 +36,11 @@ pub fn set_extra_env(env: Vec<(OsString, OsString)>) -> bool {
 
 /// Runs `git <args>` in `dir` and returns its stdout. A non-zero exit, a spawn failure and a
 /// timeout are errors carrying git's own message.
+///
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
+///
+/// At `let drain = |mut pipe: Box<dyn Read + Send>|`: Drained on threads so a chatty command cannot
+/// fill a pipe and stall.
 pub(crate) fn git<I, S>(
     dir: &Path,
     args: I,
@@ -89,12 +94,11 @@ where
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::Git(format!("cannot run git: {e}")))?;
-    // Drained on threads so a chatty command cannot fill a pipe and stall.
     let drain = |mut pipe: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();

@@ -12,6 +12,7 @@ use kiln_core::primer::{PRIMER_CAP, primer_for, primer_path};
 use kiln_core::session::{Binding, prepare_session};
 use kiln_core::ticket::{create_ticket, create_ticket_with, edit_ticket};
 
+/// At `let dir = …`: A Working Doc file by default; the `working_doc:` key overrides it (ADR-0004).
 #[test]
 fn a_ticket_primer_has_blockers_parent_working_doc_and_scripts() {
     let env = Env::new();
@@ -52,7 +53,6 @@ fn a_ticket_primer_has_blockers_parent_working_doc_and_scripts() {
     assert!(!text.contains("Working Doc"));
     assert!(text.len() <= PRIMER_CAP);
 
-    // A Working Doc file by default; the `working_doc:` key overrides it (ADR-0004).
     let dir = env.ws.root().join("tickets").join("kiln-1.1");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("doc.md"), "# doc").unwrap();

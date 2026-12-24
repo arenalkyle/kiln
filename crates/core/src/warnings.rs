@@ -446,6 +446,12 @@ fn lost(targets: &[String], dir: &str) -> bool {
 }
 
 /// Inside a build or cache folder, or the system's temporary folder.
+///
+/// At `if slashed.starts_with(['~', '$', '%'])`: Home and unknown variables: only what is written
+/// after them says anything.
+///
+/// At `let below = |base: &str|`: Folders above the repository say nothing about what is in it. The
+/// repository is looked for only when `dir` itself does not settle it.
 fn disposable(target: &str, dir: &str) -> bool {
     let slashed = target.replace('\\', "/");
     let lower = slashed.to_ascii_lowercase();
@@ -471,13 +477,10 @@ fn disposable(target: &str, dir: &str) -> bool {
         return true;
     }
     let built = |path: &str| path.split('/').any(|c| BUILD_FOLDERS.contains(&c));
-    // Home and unknown variables: only what is written after them says anything.
     if slashed.starts_with(['~', '$', '%']) {
         return !slashed.split('/').any(|c| c == "..") && built(&slashed);
     }
     let path = resolve(&slashed, dir);
-    // Folders above the repository say nothing about what is in it. The repository is looked for
-    // only when `dir` itself does not settle it.
     let below = |base: &str| {
         let shared = path
             .split('/')

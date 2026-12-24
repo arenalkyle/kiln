@@ -132,8 +132,6 @@ impl Windows {
         self.layout(self.window_of(terminal)?)?.tab(terminal)
     }
 
-    // ---- focus ----
-
     /// The window that last had focus (the main window if that one was closed).
     pub fn focused(&self) -> WindowId {
         if self.contains(self.focus) {
@@ -150,8 +148,6 @@ impl Windows {
         }
         ok
     }
-
-    // ---- operations ----
 
     /// Adds a tab to `window`'s focused pane and makes it active.
     pub fn add_tab(&mut self, window: WindowId, tab: Tab) -> bool {
@@ -268,6 +264,9 @@ impl Windows {
 
     /// Closes a detached window by moving all its tabs to the main window (terminals are never
     /// killed). Returns the re-docked terminals; empty for the main window or an unknown ID.
+    ///
+    /// At `self.detached.retain(|w| w.id != id);`: A window without tabs (never expected) is still
+    /// removed.
     pub fn close_window(&mut self, id: WindowId) -> Vec<TerminalId> {
         if id == MAIN_WINDOW || !self.contains(id) {
             return Vec::new();
@@ -279,7 +278,6 @@ impl Windows {
         for t in &ids {
             self.move_to_window(*t, MAIN_WINDOW);
         }
-        // A window without tabs (never expected) is still removed.
         self.detached.retain(|w| w.id != id);
         self.focus = MAIN_WINDOW;
         ids
@@ -345,6 +343,7 @@ mod tests {
         assert_eq!(w.layout(id).unwrap().pane_count(), 1);
     }
 
+    /// At `assert_eq!(w.tab(TerminalId(2)).unwrap().spec.titl …`: The spec travels with the tab.
     #[test]
     fn detach_moves_the_tab_into_a_new_window() {
         let mut w = windows_with(3);
@@ -353,7 +352,6 @@ mod tests {
         assert_eq!(w.window_of(TerminalId(2)), Some(id));
         assert_eq!(w.main().terminal_ids(), vec![TerminalId(1), TerminalId(3)]);
         assert_eq!(w.focused(), id);
-        // The spec travels with the tab.
         assert_eq!(w.tab(TerminalId(2)).unwrap().spec.title, "t2");
     }
 
@@ -463,11 +461,9 @@ mod tests {
         let right = w.main().pane_of(TerminalId(3)).unwrap();
         assert!(w.drop_tab(TerminalId(2), MAIN_WINDOW, right, DropZone::Bottom, None));
         assert_eq!(w.main().pane_count(), 3, "a grid");
-        // Back to the middle of the first pane: the emptied pane closes.
         assert!(w.drop_tab(TerminalId(2), MAIN_WINDOW, main, DropZone::Center, None));
         assert_eq!(w.main().pane_count(), 2);
         assert!(!w.drop_tab(TerminalId(3), MAIN_WINDOW, right, DropZone::Left, None));
-        // Into another window and back.
         let out = w.detach(TerminalId(1)).unwrap();
         let pane = w.layout(out).unwrap().focus();
         assert!(w.drop_tab(TerminalId(2), out, pane, DropZone::Top, None));

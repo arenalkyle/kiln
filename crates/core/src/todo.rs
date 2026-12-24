@@ -226,6 +226,7 @@ impl TodoDoc {
         self.lines.join("\n")
     }
 
+    /// At `last.end = i + 1;`: Notes and sub-items travel with their item.
     fn scan(&self) -> (Vec<Section>, Vec<Found>) {
         let mut sections = vec![Section {
             title: None,
@@ -274,7 +275,6 @@ impl TodoDoc {
                 && line.starts_with([' ', '\t'])
                 && !line.trim().is_empty()
             {
-                // Notes and sub-items travel with their item.
                 last.end = i + 1;
             }
         }
@@ -356,6 +356,8 @@ impl TodoDoc {
     }
 
     /// The section titled `title`, made in its place among the four when it is missing.
+    ///
+    /// At `let newline = …`: Keep the newline the file ends with.
     fn section(&mut self, kind: Kind, title: &str) -> usize {
         let rank = |k: Kind| match k {
             Kind::Band(b) => Some(b as usize),
@@ -384,7 +386,6 @@ impl TodoDoc {
                         .splice(at..at, [format!("## {title}"), String::new()]);
                 }
                 None => {
-                    // Keep the newline the file ends with.
                     let newline = self.lines.last().is_some_and(String::is_empty);
                     if !newline {
                         self.lines.push(String::new());
@@ -415,6 +416,11 @@ impl TodoDoc {
 
     /// Puts `block` at position `index` among the section's items (at the end when too large);
     /// returns the line its item is on.
+    ///
+    /// At `if lonely && at_end`: The line taken for a blank one was the file's last newline: give
+    /// it back.
+    ///
+    /// At `if lonely`: The first item of a section keeps a blank line before the next heading.
     fn insert(&mut self, section: usize, index: usize, block: Vec<String>) -> usize {
         let (sections, items) = self.scan();
         let s = &sections[section];
@@ -430,11 +436,9 @@ impl TodoDoc {
         let len = block.len();
         let at_end = at == self.lines.len();
         self.lines.splice(at..at, block);
-        // The line taken for a blank one was the file's last newline: give it back.
         if lonely && at_end {
             self.lines.push(String::new());
         }
-        // The first item of a section keeps a blank line before the next heading.
         if lonely
             && self
                 .lines
@@ -455,9 +459,10 @@ impl TodoDoc {
             .count()
     }
 
+    /// At `let target = match before`: Named by its line, as taking the item out renumbers items
+    /// that share its text.
     fn move_to(&mut self, key: &ItemRef, band: Band, before: Option<&ItemRef>) -> Result<Outcome> {
         let (_, _, found) = self.find(key)?;
-        // Named by its line, as taking the item out renumbers items that share its text.
         let target = match before {
             Some(b) if b == key => {
                 return Ok(Outcome {
@@ -544,6 +549,10 @@ impl TodoDoc {
         })
     }
 
+    /// At `self.lines.splice(found.start..found.start, …`: Ticked by hand where it was: it stays
+    /// there.
+    ///
+    /// At `let mut item = None;`: Last out, first back: the positions are right again.
     pub fn apply(&mut self, op: &Op) -> Result<Outcome> {
         let empty = || Error::Todo("a todo needs some text".into());
         match op {
@@ -589,7 +598,6 @@ impl TodoDoc {
                     let section = self.end_section(Kind::Band(Band::Medium), Band::Medium.title());
                     self.insert(section, usize::MAX, block)
                 } else {
-                    // Ticked by hand where it was: it stays there.
                     self.lines.splice(found.start..found.start, block);
                     found.start
                 };
@@ -615,7 +623,6 @@ impl TodoDoc {
                 })
             }
             Op::Restore { removed } => {
-                // Last out, first back: the positions are right again.
                 let mut item = None;
                 for r in removed.iter().rev() {
                     let section = match &r.section {
@@ -719,6 +726,9 @@ pub fn change(ws: &Workspace, op: &Op) -> Result<(TodoDoc, Outcome)> {
 }
 
 /// [`change`] with an op chosen from what the file holds (the CLI's numbers).
+///
+/// At `if read.disk.is_none() && path.exists()`: A file that appeared since the read counts as
+/// changed.
 pub fn change_with(
     ws: &Workspace,
     op: impl Fn(&TodoDoc) -> Result<Op>,
@@ -733,7 +743,6 @@ pub fn change_with(
             return Ok((read.doc, outcome));
         }
         let bytes = textfile::encode(&read.doc.text(), read.bom, read.ending);
-        // A file that appeared since the read counts as changed.
         if read.disk.is_none() && path.exists() {
             continue;
         }

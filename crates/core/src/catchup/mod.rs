@@ -230,6 +230,7 @@ fn session_failed(s: &SessionRecord) -> bool {
             .is_some_and(|r| r == "stale" || r.starts_with("start failed"))
 }
 
+/// At `fact.detail = cards`: The agent's final message, when a result card kept it.
 fn session_fact(input: &SessionInput, since: OffsetDateTime, cards: &[Card]) -> Option<Fact> {
     let s = &input.record;
     let label = s.binding.label();
@@ -266,7 +267,6 @@ fn session_fact(input: &SessionInput, since: OffsetDateTime, cards: &[Card]) -> 
     let mut fact = Fact::new(kind, at, title);
     fact.session = Some(s.id.clone());
     fact.ticket = s.binding.id().map(str::to_owned);
-    // The agent's final message, when a result card kept it.
     fact.detail = cards
         .iter()
         .find(|c| result::is_result(c) && c.session.as_ref().is_some_and(|x| x.as_str() == s.id))
@@ -288,6 +288,8 @@ impl Inputs {
     }
 }
 
+/// At `(CardKind::Info, resolved) =>`: A dismissed Info card was seen; a result card is part of its
+/// Session's fact.
 fn card_fact(card: &Card, since: OffsetDateTime) -> Option<Fact> {
     let new = card.created >= since;
     let mut fact = match (card.kind, &card.resolved) {
@@ -308,7 +310,6 @@ fn card_fact(card: &Card, since: OffsetDateTime) -> Option<Fact> {
             let title = format!("{} (decided: {label})", card.title);
             Fact::new(FactKind::DecisionResolved, r.at, title)
         }
-        // A dismissed Info card was seen; a result card is part of its Session's fact.
         (CardKind::Info, resolved) => {
             if !new || resolved.is_some() || result::is_result(card) {
                 return None;
@@ -408,6 +409,11 @@ fn urgency(f: &Fact) -> (Category, Reverse<OffsetDateTime>) {
 /// Puts each fact under a theme. All facts of one Ticket share it: its most widely shared label,
 /// else the code area its facts touch most, else its parent family, else "other". A fact without
 /// a Ticket goes by its own files.
+///
+/// At `let mut shared: HashMap<&str, usize> = …`: How many of the briefed Tickets carry each label.
+///
+/// At `themes.sort_by_key(|t| …`: Stable sort: equally urgent themes keep the (kind, name) order of
+/// the map.
 fn group(facts: Vec<Fact>, tickets: &[Ticket]) -> Vec<Theme> {
     let key = |id: &str| id.to_lowercase();
     let by_id: HashMap<String, &Ticket> = tickets
@@ -425,7 +431,6 @@ fn group(facts: Vec<Fact>, tickets: &[Ticket]) -> Vec<Theme> {
             files.entry(key(t)).or_default().extend(f.files.clone());
         }
     }
-    // How many of the briefed Tickets carry each label.
     let mut shared: HashMap<&str, usize> = HashMap::new();
     for t in files.keys().filter_map(|id| by_id.get(id)) {
         for l in &t.labels {
@@ -479,7 +484,6 @@ fn group(facts: Vec<Fact>, tickets: &[Ticket]) -> Vec<Theme> {
             }
         })
         .collect();
-    // Stable sort: equally urgent themes keep the (kind, name) order of the map.
     themes.sort_by_key(|t| t.facts.first().map(urgency));
     themes
 }
@@ -531,6 +535,9 @@ pub fn gather(
 
 /// [`gather`], leaving out everything about Tickets when `tickets` is false (the app with
 /// Tickets off): no Ticket facts or Ticket cards, and no Ticket named on a Session.
+///
+/// At `let recent = record.state == SessionState::Ended …`: Only Sessions that can appear are worth
+/// a git call.
 pub fn gather_with(
     index: &Index,
     dirs: &Dirs,
@@ -550,7 +557,6 @@ pub fn gather_with(
         .sessions()?
         .into_iter()
         .map(|record| {
-            // Only Sessions that can appear are worth a git call.
             let recent = record.state == SessionState::Ended && result::ended_at(&record) >= since;
             let files = if recent {
                 session_files(index, &record.id)

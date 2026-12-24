@@ -43,6 +43,7 @@ pub struct Mark {
 }
 
 impl Needle {
+    /// At `Self`: Text too long to compile matches nothing.
     pub fn new(text: &str) -> Self {
         let escaped: String = text
             .chars()
@@ -51,7 +52,6 @@ impl Needle {
                 meta.then_some('\\').into_iter().chain([c])
             })
             .collect();
-        // Text too long to compile matches nothing.
         Self(
             (!text.is_empty())
                 .then(|| RegexSearch::new(&escaped).ok())
@@ -91,12 +91,14 @@ impl Needle {
     }
 
     /// What to tint in the viewport. `mark` is [`Finder::mark`].
+    ///
+    /// At `let (mut first, mut last) = ((-offset - …`: One line above the viewport too: it peeks in
+    /// during a sub-line scroll.
     pub fn visible(&mut self, model: &TermModel, mark: u64) -> Vec<Mark> {
         let lines = model.size().lines as i32;
         let offset = model.display_offset() as i32;
         let top = -(model.history_size() as i32);
         let bottom = lines - 1;
-        // One line above the viewport too: it peeks in during a sub-line scroll.
         let (mut first, mut last) = ((-offset - 1).max(top), bottom - offset);
         let low = (first - MAX_WRAPPED).max(top);
         while first > low && wraps(model, first - 1) {
@@ -261,13 +263,15 @@ impl Finder {
     }
 
     /// Moves the mark to the current match. A new ID leaves older marks meaningless.
+    ///
+    /// At `let id = format!("{MARK}{}", self.mark);`: It takes the place of a link the program
+    /// made: Kiln reads none.
     fn remark(&mut self, model: &mut TermModel) {
         let Some(&(start, _)) = self.matches.get(self.current) else {
             return;
         };
         self.mark = MARKS.fetch_add(1, Ordering::Relaxed);
         let cell = &mut model.term_mut().grid_mut()[start];
-        // It takes the place of a link the program made: Kiln reads none.
         let id = format!("{MARK}{}", self.mark);
         cell.set_hyperlink(Some(Hyperlink::new(Some(id), String::new())));
     }
@@ -329,7 +333,6 @@ mod tests {
     fn starts_at_the_newest_and_goes_round() {
         let mut m = model(40, 5, 100, &rows(0..20));
         let mut f = find(&mut m, "row 1");
-        // "row 1" and "row 10" to "row 19".
         assert_eq!(at(&f), (11, 11));
         f.step(&mut m, true);
         assert_eq!(at(&f), (10, 11));
@@ -341,6 +344,7 @@ mod tests {
         assert_eq!(at(&f), (11, 11));
     }
 
+    /// At `assert_eq!(at(&find(&mut m, "opklm")), (0, 0));`: Not across a real line break.
     #[test]
     fn a_wrapped_line_is_one_line() {
         let mut m = model(10, 5, 100, "abcdefghijklmnop\r\nklm\r\n");
@@ -351,10 +355,11 @@ mod tests {
         let cells: Vec<_> = marks.iter().map(|k| (k.row, k.col, k.cells)).collect();
         assert_eq!(cells, [(0, 8, 2), (1, 0, 3)]);
         assert!(marks.iter().all(|k| k.current));
-        // Not across a real line break.
         assert_eq!(at(&find(&mut m, "opklm")), (0, 0));
     }
 
+    /// At `let mut m = model(4, 3, 10, "ab漢");`: A wide character in the last two columns ends the
+    /// search.
     #[test]
     fn wide_characters_take_two_cells() {
         let mut m = model(20, 3, 10, "a漢字b 漢");
@@ -364,7 +369,6 @@ mod tests {
         assert_eq!((marks[0].col, marks[0].cells), (1, 4));
         assert_eq!(at(&find(&mut m, "漢")), (2, 2));
         assert_eq!(at(&find(&mut m, "字b")), (1, 1));
-        // A wide character in the last two columns ends the search.
         let mut m = model(4, 3, 10, "ab漢");
         assert_eq!(at(&find(&mut m, "漢")), (1, 1));
     }
@@ -420,6 +424,11 @@ mod tests {
         assert!(marks.iter().any(|k| k.current));
     }
 
+    /// At `m.feed(rows(30..72).as_bytes());`: The history is full: every line moves up, and the
+    /// oldest go.
+    ///
+    /// At `m.feed(rows(72..92).as_bytes());`: The current one goes too: the oldest left is nearest
+    /// to where it was.
     #[test]
     fn history_that_falls_off_the_end() {
         let mut m = model(40, 5, 50, &rows(0..20));
@@ -429,12 +438,10 @@ mod tests {
         let mut f = find(&mut m, "mark");
         f.step(&mut m, true);
         assert_eq!(line(&f, &m), "mark b");
-        // The history is full: every line moves up, and the oldest go.
         m.feed(rows(30..72).as_bytes());
         f.search(&mut m);
         assert_eq!(line(&f, &m), "mark b");
         assert_eq!(at(&f), (1, 2));
-        // The current one goes too: the oldest left is nearest to where it was.
         m.feed(rows(72..92).as_bytes());
         m.feed(b"mark d\r\n");
         f.search(&mut m);
@@ -481,6 +488,8 @@ mod tests {
         assert_eq!(f.counts().total, 20);
     }
 
+    /// At `let limit = if cfg!(debug_assertions) { 2000 } …`: The spec's 100 ms is for a release
+    /// build.
     #[test]
     fn a_word_ten_thousand_lines_up_is_found_quickly() {
         let text: String = (0..10_100)
@@ -492,7 +501,6 @@ mod tests {
         let took = start.elapsed();
         eprintln!("10,000 lines searched in {took:?}");
         assert_eq!(at(&f), (1, 1));
-        // The spec's 100 ms is for a release build.
         let limit = if cfg!(debug_assertions) { 2000 } else { 100 };
         assert!(took < Duration::from_millis(limit), "{took:?}");
     }

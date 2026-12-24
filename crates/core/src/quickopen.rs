@@ -30,6 +30,9 @@ pub fn list(root: &Path) -> Listing {
     git_files(root).unwrap_or_else(|| walk(root, MAX_FILES))
 }
 
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
+///
+/// At `files.dedup();`: A conflicted file is listed once per stage.
 fn git_files(root: &Path) -> Option<Listing> {
     let mut cmd = Command::new("git");
     cmd.args([
@@ -46,7 +49,7 @@ fn git_files(root: &Path) -> Option<Listing> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().ok()?;
     let out = child.stdout.take()?;
@@ -81,7 +84,6 @@ fn git_files(root: &Path) -> Option<Listing> {
     if !ok && !truncated {
         return None;
     }
-    // A conflicted file is listed once per stage.
     files.dedup();
     Some(Listing {
         root: root.to_path_buf(),
@@ -91,6 +93,9 @@ fn git_files(root: &Path) -> Option<Listing> {
 }
 
 /// Breadth first, so the shallow files are there when a bound is hit.
+///
+/// At `let Ok(kind) = e.file_type() else { continue };`: Symlinks are neither: they are not
+/// followed.
 fn walk(root: &Path, max: usize) -> Listing {
     let deadline = Instant::now() + WALK_LIMIT;
     let mut files = Vec::new();
@@ -114,7 +119,6 @@ fn walk(root: &Path, max: usize) -> Listing {
                 truncated = true;
                 break 'walk;
             }
-            // Symlinks are neither: they are not followed.
             let Ok(kind) = e.file_type() else { continue };
             let name = e.file_name().to_string_lossy().into_owned();
             if kind.is_file() {
@@ -136,10 +140,12 @@ fn walk(root: &Path, max: usize) -> Listing {
 }
 
 /// How well `query` (lower case) matches `path` as a subsequence; higher is better.
+///
+/// At `let attempt = |from: usize|`: Greedy from the file name first, so `main` prefers `x/main.rs`
+/// over `m/a/i/n`.
 fn score(path: &str, query: &[char]) -> Option<i64> {
     let chars: Vec<char> = path.chars().collect();
     let name = chars.iter().rposition(|&c| c == '/').map_or(0, |i| i + 1);
-    // Greedy from the file name first, so `main` prefers `x/main.rs` over `m/a/i/n`.
     let attempt = |from: usize| {
         let mut at = from;
         let mut total = 0i64;
@@ -243,6 +249,8 @@ mod tests {
         assert_eq!((one.files.len(), one.truncated), (1, true));
     }
 
+    /// At `assert_eq!(list(&dir.path().join("sub")).files, …`: Only what is under the folder,
+    /// relative to it.
     #[test]
     fn a_repository_leaves_out_what_git_ignores() {
         let dir = tempfile::tempdir().unwrap();
@@ -261,7 +269,6 @@ mod tests {
         let mut files = list(dir.path()).files;
         files.sort();
         assert_eq!(files, [".gitignore", "kept.rs", "sub/also.rs"]);
-        // Only what is under the folder, relative to it.
         assert_eq!(list(&dir.path().join("sub")).files, ["also.rs"]);
     }
 }

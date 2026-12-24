@@ -103,15 +103,23 @@ pub struct Gate {
 
 impl Gate {
     /// The program works again.
+    ///
+    /// At `self.sounded`: Work since a prompt means the next prompt is another one, however soon.
     pub fn busy(&mut self) {
         self.announced = None;
-        // Work since a prompt means the next prompt is another one, however soon.
         self.sounded
             .take_if(|(r, _)| matches!(r, Reason::Permission | Reason::Input));
     }
 
     /// The program wants the user. Says what is due; `looking` is whether the user has the
     /// terminal in front of them, `typed` when they last typed into it.
+    ///
+    /// At `let news = typed.is_some_and(|t| t > at)`: The work between two of these can be too
+    /// short to be seen: a permission prompt is news after anything else, and a finished turn after
+    /// a prompt or question.
+    ///
+    /// At `let answered = self`: Having typed since, the user answered the last prompt: this one is
+    /// another.
     pub fn attention(
         &mut self,
         reason: Reason,
@@ -120,8 +128,6 @@ impl Gate {
         now: Instant,
     ) -> Due {
         if let Some((before, at)) = self.announced {
-            // The work between two of these can be too short to be seen: a permission prompt
-            // is news after anything else, and a finished turn after a prompt or question.
             let news = typed.is_some_and(|t| t > at)
                 || (reason == Reason::Permission && before != Reason::Permission)
                 || (reason == Reason::Finished
@@ -134,7 +140,6 @@ impl Gate {
         let repeated = |last: Option<(Reason, Instant)>| {
             last.is_some_and(|(r, at)| r == reason && now.duration_since(at) < REPEAT_GAP)
         };
-        // Having typed since, the user answered the last prompt: this one is another.
         let answered = self
             .sounded
             .is_some_and(|(_, at)| typed.is_some_and(|t| t > at));
@@ -152,6 +157,9 @@ impl Gate {
 
 /// The signals a Session's hook events stand for since `before`, for agents that report no
 /// status themselves (Claude Code before 2.1.295).
+///
+/// At `let turned = !before.idle || now.last_prompt != …`: A whole turn can pass between two reads:
+/// the new prompt shows it.
 pub fn hook_signals(before: &SessionAttention, now: &SessionAttention) -> Option<Signal> {
     if let Some(w) = &now.waiting {
         let new = before
@@ -164,7 +172,6 @@ pub fn hook_signals(before: &SessionAttention, now: &SessionAttention) -> Option
         });
     }
     if now.idle {
-        // A whole turn can pass between two reads: the new prompt shows it.
         let turned = !before.idle || now.last_prompt != before.last_prompt;
         return turned.then_some(Signal::Finished);
     }

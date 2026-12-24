@@ -70,6 +70,8 @@ pub fn strip_ansi(text: &str) -> String {
 
 /// Every top-level balanced `{...}` in `text` that parses as JSON, in order. String contents
 /// (with escapes) do not count towards balancing.
+///
+/// At `if let Ok(v) = …`: `{` and `}` are ASCII, so these are char boundaries.
 pub fn json_objects(text: &str) -> Vec<Value> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
@@ -107,7 +109,6 @@ pub fn json_objects(text: &str) -> Vec<Value> {
         }
         match end {
             Some(j) => {
-                // `{` and `}` are ASCII, so these are char boundaries.
                 if let Ok(v) = serde_json::from_str::<Value>(&text[i..=j]) {
                     out.push(v);
                 }
@@ -136,6 +137,11 @@ fn from_text(text: &str) -> Result<Findings, String> {
 }
 
 /// Strings in one JSONL event that may hold the reviewer's final message.
+///
+/// At `push(&mut out, event.pointer("/item/text"));`: Codex:
+/// {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
+///
+/// At `push(&mut out, event.pointer("/data/content"));`: Copilot-style and generic shapes.
 fn message_texts(event: &Value) -> Vec<String> {
     fn push(out: &mut Vec<String>, v: Option<&Value>) {
         match v {
@@ -154,9 +160,7 @@ fn message_texts(event: &Value) -> Vec<String> {
         }
     }
     let mut out = Vec::new();
-    // Codex: {"type":"item.completed","item":{"type":"agent_message","text":"..."}}
     push(&mut out, event.pointer("/item/text"));
-    // Copilot-style and generic shapes.
     push(&mut out, event.pointer("/data/content"));
     push(&mut out, event.pointer("/message/content"));
     for key in ["content", "text", "result", "message", "final"] {
@@ -238,16 +242,18 @@ mod tests {
         json!({"version":1,"summary":"sum","findings":findings}).to_string()
     }
 
+    /// At `let text = format!("Here you …`: Wrapped in a code fence and prose.
     #[test]
     fn the_output_file_wins() {
         let (f, src) = extract(Some(&doc(2)), "garbage").unwrap();
         assert_eq!(src, Source::OutputFile);
         assert_eq!(f.findings.len(), 2);
-        // Wrapped in a code fence and prose.
         let text = format!("Here you go:\n```json\n{}\n```\nbye", doc(1));
         assert_eq!(extract(Some(&text), "").unwrap().1, Source::OutputFile);
     }
 
+    /// At `let (_, src) = extract(Some("not json"), …`: A broken output file falls through to the
+    /// stream.
     #[test]
     fn jsonl_final_message_is_used_when_there_is_no_file() {
         let msg = doc(2);
@@ -263,7 +269,6 @@ mod tests {
         let (f, src) = extract(None, &lines).unwrap();
         assert_eq!(src, Source::Jsonl);
         assert_eq!(f.findings.len(), 2);
-        // A broken output file falls through to the stream.
         let (_, src) = extract(Some("not json"), &lines).unwrap();
         assert_eq!(src, Source::Jsonl);
     }
@@ -276,6 +281,8 @@ mod tests {
         assert_eq!(extract(None, &line).unwrap().1, Source::Jsonl);
     }
 
+    /// At `let out = format!("{}\n{}\n{{\"version\":1}}", …`: Two documents: the last valid one
+    /// wins; an invalid last one is skipped.
     #[test]
     fn stdout_fallback_takes_the_last_valid_object_through_ansi_and_prose() {
         let out = format!(
@@ -285,7 +292,6 @@ mod tests {
         let (f, src) = extract(None, &out).unwrap();
         assert_eq!(src, Source::Stdout);
         assert_eq!(f.findings[0].id, "f0");
-        // Two documents: the last valid one wins; an invalid last one is skipped.
         let out = format!("{}\n{}\n{{\"version\":1}}", doc(1), doc(2));
         assert_eq!(extract(None, &out).unwrap().0.findings.len(), 2);
     }

@@ -100,14 +100,16 @@ impl TermModel {
     }
 
     /// The text in the cells the selection covers now.
+    ///
+    /// At `let gap = end.column == term.last_column()`: A wide character that did not fit leaves a
+    /// gap at the row's end and goes to the next row. For a range ending on the gap,
+    /// `alacritty_terminal` adds a letter from the row above (or panics on the first one), so end
+    /// on the character itself.
     fn under_selection(&self) -> Option<String> {
         let term = self.term();
         let selection = term.selection.as_ref()?;
         let range = selection.to_range(term)?;
         let mut end = range.end;
-        // A wide character that did not fit leaves a gap at the row's end and goes to the next
-        // row. For a range ending on the gap, `alacritty_terminal` adds a letter from the row
-        // above (or panics on the first one), so end on the character itself.
         let gap = end.column == term.last_column()
             && end.line < term.bottommost_line()
             && term.grid()[end]

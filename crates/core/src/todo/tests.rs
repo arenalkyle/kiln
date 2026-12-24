@@ -330,6 +330,9 @@ fn workspace(dir: &tempfile::TempDir) -> Workspace {
     Workspace::init(dir.path(), "KLN").unwrap()
 }
 
+/// At `let theirs = mine`: Another program rewrites the file with CRLF and a line of its own.
+///
+/// At `let gone = Op::Remove`: An edit of an item that is gone says so and writes nothing.
 #[test]
 fn a_change_keeps_line_endings_and_what_another_program_wrote() {
     let dir = tempfile::tempdir().unwrap();
@@ -340,7 +343,6 @@ fn a_change_keeps_line_endings_and_what_another_program_wrote() {
         band: Band::Medium,
     };
     let (mine, _) = change(&ws, &add("one")).unwrap();
-    // Another program rewrites the file with CRLF and a line of its own.
     let theirs = mine
         .text()
         .replace("# Todo", "# Todo\n\nkeep me")
@@ -352,7 +354,6 @@ fn a_change_keeps_line_endings_and_what_another_program_wrote() {
     assert!(text.contains("- [ ] one\r\n- [ ] two\r\n"));
     assert_eq!(text.matches('\n').count(), text.matches("\r\n").count());
 
-    // An edit of an item that is gone says so and writes nothing.
     let gone = Op::Remove {
         item: ItemRef {
             text: "never".into(),

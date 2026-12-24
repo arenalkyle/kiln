@@ -121,6 +121,11 @@ impl InputState {
 
     /// A key press or repeat. `name` is the UI's key name, `text` the character it types.
     /// `mac` adds the editing commands Chromium expects with Command there.
+    ///
+    /// At `if mods.ctrl && mods.alt && text.is_some()`: AltGr arrives as Ctrl+Alt with the composed
+    /// character: it is plain text.
+    ///
+    /// At `if name == "enter" && !chorded`: Enter has to produce a character for forms to submit.
     pub fn key_down(
         &mut self,
         name: &str,
@@ -130,7 +135,6 @@ impl InputState {
         mac: bool,
     ) -> Vec<Command> {
         let text = text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
-        // AltGr arrives as Ctrl+Alt with the composed character: it is plain text.
         if mods.ctrl && mods.alt && text.is_some() {
             (mods.ctrl, mods.alt) = (false, false);
         }
@@ -138,7 +142,6 @@ impl InputState {
         let bits = mods.bits();
         let (down, up) = if let Some((key, code, vk)) = named_key(name) {
             let mut down = key_params("rawKeyDown", key, code, vk, bits);
-            // Enter has to produce a character for forms to submit.
             if name == "enter" && !chorded {
                 down["type"] = json!("keyDown");
                 down["text"] = json!("\r");

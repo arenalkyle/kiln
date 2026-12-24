@@ -76,6 +76,8 @@ fn candidate_paths() -> Vec<PathBuf> {
 }
 
 /// Port `0` lets the browser pick a free one; it reports it in `DevToolsActivePort`.
+///
+/// At `"--use-mock-keychain".into()`: No OS keychain prompts for a throwaway profile.
 fn browser_args(profile: &Path, headed: bool, no_sandbox: bool) -> Vec<String> {
     let mut args = vec![
         "--remote-debugging-address=127.0.0.1".to_owned(),
@@ -85,7 +87,6 @@ fn browser_args(profile: &Path, headed: bool, no_sandbox: bool) -> Vec<String> {
         "--no-default-browser-check".into(),
         "--disable-background-networking".into(),
         "--disable-sync".into(),
-        // No OS keychain prompts for a throwaway profile.
         "--use-mock-keychain".into(),
         "--password-store=basic".into(),
         "--window-size=1280,800".into(),
@@ -106,10 +107,12 @@ fn browser_args(profile: &Path, headed: bool, no_sandbox: bool) -> Vec<String> {
 const LOCAL_STATE: &str = r#"{"password_manager":{"os_password_blank":false,"os_password_last_changed":"9223372036854775807"}}"#;
 
 /// The port and the browser WebSocket path from the `DevToolsActivePort` file.
+///
+/// At `let path = lines.next()?.trim();`: The second line (the WebSocket path) marks a completely
+/// written file.
 fn parse_active_port(text: &str) -> Option<(u16, String)> {
     let mut lines = text.lines();
     let port = lines.next()?.trim().parse().ok().filter(|p| *p != 0)?;
-    // The second line (the WebSocket path) marks a completely written file.
     let path = lines.next()?.trim();
     path.starts_with("/devtools/")
         .then(|| (port, path.to_owned()))
@@ -152,8 +155,9 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+/// At `if matches!(child.try_wait(), Ok(None))`: Only while the process is unreaped is its ID
+/// certainly still ours.
 fn kill_tree(child: &mut Child) {
-    // Only while the process is unreaped is its ID certainly still ours.
     if matches!(child.try_wait(), Ok(None)) {
         let pid = child.id().to_string();
         #[cfg(windows)]
@@ -173,12 +177,14 @@ fn kill_tree(child: &mut Child) {
 
 /// Waits for end of input on its stdin (held open by this process, so it closes however Kiln
 /// dies), then kills `pid`'s tree and removes `dir`.
+///
+/// At `cmd.env("KILN_WATCH_PID", pid.to_string())`: `raw_arg` and environment variables keep
+/// `cmd`'s quoting rules out of the path.
 fn spawn_watchdog(pid: u32, dir: &Path) -> std::io::Result<Child> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
         let mut cmd = command("cmd.exe");
-        // `raw_arg` and environment variables keep `cmd`'s quoting rules out of the path.
         cmd.env("KILN_WATCH_PID", pid.to_string())
             .env("KILN_WATCH_DIR", dir)
             .raw_arg(
@@ -229,6 +235,8 @@ impl Browser {
 
     /// Launches `exe` with its profile under `dir`, which this call creates and the Browser
     /// owns. Blocks until the debug port is up (call off the UI thread).
+    ///
+    /// At `let mut this = Self`: Dropped on every error below, which kills both processes.
     pub fn launch(exe: &Path, dir: &Path, headed: bool) -> Result<Arc<Self>> {
         let fail = |what: String| Error::Session(format!("browser: {what}"));
         let profile = dir.join("profile");
@@ -254,7 +262,6 @@ impl Browser {
                 return Err(fail(format!("cannot start the watchdog: {e}")));
             }
         };
-        // Dropped on every error below, which kills both processes.
         let mut this = Self {
             processes: Mutex::new(Some(Processes { browser, watchdog })),
             dir: dir.to_path_buf(),
@@ -328,15 +335,19 @@ impl Browser {
     }
 
     /// Kills the process tree and removes the folder. Safe to call more than once.
+    ///
+    /// At `let _ = p.watchdog.kill();`: The watchdog first: it must not act on a process ID that is
+    /// free again.
+    ///
+    /// At `for _ in 0..40`: Windows keeps profile files locked for a moment after the processes
+    /// die.
     pub fn kill(&self) {
         let Some(mut p) = self.lock().take() else {
             return;
         };
-        // The watchdog first: it must not act on a process ID that is free again.
         let _ = p.watchdog.kill();
         let _ = p.watchdog.wait();
         kill_tree(&mut p.browser);
-        // Windows keeps profile files locked for a moment after the processes die.
         for _ in 0..40 {
             match std::fs::remove_dir_all(&self.dir) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -393,6 +404,7 @@ mod tests {
         );
     }
 
+    /// At `assert_ne!(server["args"][1], "cmd", "{line}");`: Wrapped once, never twice.
     #[test]
     fn mcp_config_wraps_scripts_in_cmd_on_windows() {
         for (line, wrapped) in [
@@ -407,7 +419,6 @@ mod tests {
             let first = crate::session::split_command(line).remove(0);
             let command = if wrapped { "cmd" } else { first.as_str() };
             assert_eq!(server["command"], command, "{line}");
-            // Wrapped once, never twice.
             assert_ne!(server["args"][1], "cmd", "{line}");
         }
     }
@@ -498,9 +509,10 @@ mod tests {
         watchdog.wait().unwrap();
     }
 
+    /// At `let mut s = TcpStream::connect_timeout(&addr, …`: Generous: a browser that just started
+    /// on a loaded runner answers late.
     fn get(port: u16, path: &str) -> String {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        // Generous: a browser that just started on a loaded runner answers late.
         let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(60)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
         write!(
@@ -548,12 +560,13 @@ mod tests {
         });
     }
 
+    /// At `assert!(Browser::launch(&exe, &dir, …`: The test binary rejects the browser's flags and
+    /// exits.
     #[test]
     fn a_program_that_exits_at_once_is_an_error_and_leaves_nothing() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("browser");
         let exe = std::env::current_exe().unwrap();
-        // The test binary rejects the browser's flags and exits.
         assert!(Browser::launch(&exe, &dir, false).is_err());
         assert!(Browser::launch_with_fallback(&exe, &dir).is_err());
         assert!(!dir.exists());

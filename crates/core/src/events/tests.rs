@@ -253,6 +253,10 @@ fn malformed_lines_are_skipped_and_counted() {
     assert_eq!(tail.next_offset, fs::metadata(&p).unwrap().len());
 }
 
+/// At `assert_eq!(read_log(&p).unwrap().skipped, 1);`: A whole read counts the partial line as
+/// skipped.
+///
+/// At `fs::write(&p, …`: Once the line is finished the tail picks it up.
 #[test]
 fn partial_last_line_is_left_for_later() {
     let dir = tempfile::tempdir().unwrap();
@@ -264,9 +268,7 @@ fn partial_last_line_is_left_for_later() {
     assert!(tail.partial);
     assert_eq!(tail.skipped, 0);
     assert_eq!(tail.next_offset, good.len() as u64 + 1);
-    // A whole read counts the partial line as skipped.
     assert_eq!(read_log(&p).unwrap().skipped, 1);
-    // Once the line is finished the tail picks it up.
     fs::write(&p, format!("{good}\n{head}{rest}\n")).unwrap();
     let tail2 = read_from(&p, tail.next_offset).unwrap();
     assert_eq!(tail2.records.len(), 1);

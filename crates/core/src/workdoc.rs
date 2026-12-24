@@ -387,6 +387,10 @@ mod tests {
         assert!(create_for_external(&ws, "../x", None).is_err());
     }
 
+    /// At `fs::write(&p, "# Plan\n\nTheirs.\n").unwrap();`: Another program writes: the next edit
+    /// is refused, nothing is overwritten, and the view holds the new text.
+    ///
+    /// At `assert!(f.toggle_item(0, 0).is_err());`: Non-editable targets are errors, not writes.
     #[test]
     fn doc_file_edits_one_range_and_refuses_a_stale_write() {
         let dir = tempfile::tempdir().unwrap();
@@ -403,15 +407,12 @@ mod tests {
         );
         assert_eq!(f.text(), after);
         assert!(!f.changed_on_disk());
-        // Another program writes: the next edit is refused, nothing is overwritten, and the
-        // view holds the new text.
         fs::write(&p, "# Plan\n\nTheirs.\n").unwrap();
         assert!(f.changed_on_disk());
         let err = f.replace_block(1, "Mine").unwrap_err();
         assert!(matches!(err, Error::Conflict(_)));
         assert_eq!(fs::read_to_string(&p).unwrap(), "# Plan\n\nTheirs.\n");
         assert_eq!(f.text(), "# Plan\n\nTheirs.\n");
-        // Non-editable targets are errors, not writes.
         assert!(f.toggle_item(0, 0).is_err());
     }
 

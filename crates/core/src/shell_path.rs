@@ -13,8 +13,13 @@ const END: &str = "__KILN_ENV_END__";
 
 /// The `PATH` that `shell`, run as an interactive login shell, gives its programs. `None` when it
 /// cannot be run, says nothing usable, or takes longer than `timeout`.
+///
+/// At `let script = format!("printf '\\n{BEGIN}\\n'; …`: `printf` and `env` behave the same in sh,
+/// bash, zsh and fish (where `$PATH` is a list).
+///
+/// At `std::thread::spawn(move ||`: Reads up to the end marker, not end of file: a profile may
+/// leave a program on the pipe.
 pub fn login_shell_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
-    // `printf` and `env` behave the same in sh, bash, zsh and fish (where `$PATH` is a list).
     let script = format!("printf '\\n{BEGIN}\\n'; /usr/bin/env; printf '{END}\\n'");
     let mut cmd = Command::new(shell);
     cmd.args(["-i", "-l", "-c", &script])
@@ -26,7 +31,6 @@ pub fn login_shell_path(shell: &OsStr, timeout: Duration) -> Option<OsString> {
     let mut child = cmd.spawn().ok()?;
     let out = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
-    // Reads up to the end marker, not end of file: a profile may leave a program on the pipe.
     std::thread::spawn(move || {
         let mut lines = Vec::new();
         for line in BufReader::new(out).split(b'\n') {
@@ -95,6 +99,8 @@ mod tests {
         assert_eq!(none, None);
     }
 
+    /// At `let good = script("good", …`: Stands in for a shell: a "profile" that sets PATH, then
+    /// the `-c` script.
     #[cfg(unix)]
     #[test]
     fn a_login_shell_reports_its_path_and_a_hung_one_times_out() {
@@ -106,7 +112,6 @@ mod tests {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
             file
         };
-        // Stands in for a shell: a "profile" that sets PATH, then the `-c` script.
         let good = script("good", "PATH=/from/profile:$PATH; export PATH; eval \"$4\"");
         let path = login_shell_path(good.as_os_str(), Duration::from_secs(20)).unwrap();
         assert!(path.to_string_lossy().starts_with("/from/profile:"));

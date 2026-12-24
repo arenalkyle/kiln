@@ -428,10 +428,13 @@ fn reply_of(line: &[u8]) -> Option<(Option<i64>, Vec<String>)> {
 }
 
 /// Takes up to [`BATCH_BYTES`] of a transcript. True when whole lines remain.
+///
+/// At `Err(e) if e.kind() == ErrorKind::NotFound =>`: Claude Code removed it: its rows go too.
+///
+/// At `let own = at`: A resumed conversation shares its file with the Sessions before it.
 fn read_transcript_batch(tx: &Transaction<'_>, id: &str, path: &str) -> Result<bool> {
     let file = match fs::File::open(path) {
         Ok(f) => f,
-        // Claude Code removed it: its rows go too.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             forget_file(tx, id, path)?;
             return Ok(false);
@@ -475,7 +478,6 @@ fn read_transcript_batch(tx: &Transaction<'_>, id: &str, path: &str) -> Result<b
         }
         offset += line.len() as u64;
         if let Some((at, texts)) = reply_of(&line) {
-            // A resumed conversation shares its file with the Sessions before it.
             let own = at
                 .is_none_or(|at| at >= from - SLACK_MS && to.is_none_or(|to| at <= to + SLACK_MS));
             if own {
@@ -610,6 +612,14 @@ impl SearchIndex {
     /// Reads what is new, one batch per transaction, newest files first. Blocks, so call it off
     /// the UI thread; `stop` is asked between batches. What is in can be searched meanwhile
     /// through another [`SearchIndex`].
+    ///
+    /// At `if let Ok(meta) = fs::metadata(entry.path())`: Read through the path: a directory
+    /// entry's size is stale on Windows.
+    ///
+    /// At `if read_log_batch(&tx, &key, id, path).is_ok()`: A log that cannot be read is left for
+    /// the next time.
+    ///
+    /// At `Err(_) if offset == 0 => None`: Gone: only worth a write when something of it was read.
     pub fn sync(
         &mut self,
         dirs: &Dirs,
@@ -624,7 +634,6 @@ impl SearchIndex {
                     let Some(id) = file.strip_suffix(".jsonl") else {
                         continue;
                     };
-                    // Read through the path: a directory entry's size is stale on Windows.
                     if let Ok(meta) = fs::metadata(entry.path()) {
                         let at = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                         logs.push((at, id.to_owned(), entry.path(), meta.len()));
@@ -672,7 +681,6 @@ impl SearchIndex {
                 return Ok(());
             }
             let tx = self.write()?;
-            // A log that cannot be read is left for the next time.
             if read_log_batch(&tx, &key, id, path).is_ok() {
                 tx.commit()?;
             }
@@ -686,7 +694,6 @@ impl SearchIndex {
             .filter_map(|(id, path, _, offset, _)| match fs::metadata(&path) {
                 Ok(m) if m.len() == offset => None,
                 Ok(m) => Some((m.modified().ok(), id, path, offset)),
-                // Gone: only worth a write when something of it was read.
                 Err(_) if offset == 0 => None,
                 Err(_) => Some((None, id, path, offset)),
             })
@@ -754,6 +761,11 @@ impl SearchIndex {
         Ok(())
     }
 
+    /// At `let mut found: Vec<(f64, i64, String, Vec<i64>)> …`: (score, started_at, session, its
+    /// best rows)
+    ///
+    /// At `if found[i].3.len() < EXCERPTS * 3`: A few spare rows: the same text can be in the log
+    /// and in the transcript.
     pub fn search(&self, query: &SearchQuery) -> Result<SearchResults> {
         let mut out = SearchResults {
             hits: Vec::new(),
@@ -762,7 +774,6 @@ impl SearchIndex {
         let Some(expr) = match_expr(&query.text) else {
             return Ok(out);
         };
-        // (score, started_at, session, its best rows)
         let mut found: Vec<(f64, i64, String, Vec<i64>)> = Vec::new();
         let mut at_of: HashMap<String, usize> = HashMap::new();
         let mut stmt = self.conn.prepare(
@@ -790,7 +801,6 @@ impl SearchIndex {
                     found.len() - 1
                 }
             };
-            // A few spare rows: the same text can be in the log and in the transcript.
             if found[i].3.len() < EXCERPTS * 3 {
                 found[i].3.push(row);
             }
@@ -873,12 +883,13 @@ fn unmark(snippet: &str) -> (String, Vec<(usize, usize)>) {
 
 /// The FTS5 expression for what the user typed, with every word quoted so that none of their
 /// syntax reaches SQLite. `None` when there is nothing to look for.
+///
+/// At `let mut terms: Vec<(&str, bool)> = Vec::new();`: (words, was a closed quoted phrase)
 fn match_expr(text: &str) -> Option<String> {
     let text: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    // (words, was a closed quoted phrase)
     let mut terms: Vec<(&str, bool)> = Vec::new();
     let mut rest = text.trim_start();
     while !rest.is_empty() {

@@ -339,6 +339,7 @@ mod tests {
         }
     }
 
+    /// At `assert!`: Too old, or its process gone: no longer running.
     #[test]
     fn started_and_finished_lines_replay_into_runs() {
         let d = tempfile::tempdir().unwrap();
@@ -361,7 +362,6 @@ mod tests {
         let age = Duration::from_secs(600);
         assert!(store.running_for("kiln-1", now, age).unwrap().is_none());
         assert!(store.running_for("KILN-2", now, age).unwrap().is_some());
-        // Too old, or its process gone: no longer running.
         assert!(
             store
                 .running_for("kiln-2", now + time::Duration::seconds(700), age)
@@ -370,11 +370,11 @@ mod tests {
         );
     }
 
+    /// At `store`: PID 0x7fff_fff0 does not exist on any of our platforms.
     #[test]
     fn a_dead_process_does_not_block_and_bad_lines_are_skipped() {
         let d = tempfile::tempdir().unwrap();
         let store = ReviewStore::new(d.path().join("r.jsonl"));
-        // PID 0x7fff_fff0 does not exist on any of our platforms.
         store
             .append_started(&started("r1", Some("kiln-1"), 0x7fff_fff0))
             .unwrap();

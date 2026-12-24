@@ -82,15 +82,17 @@ impl Env {
 
 const BUILD: &str = "cargo nextest run --workspace --no-fail-fast";
 
+/// At `let long = format!`: Multi-line, long, and with a fence inside: nothing is cut and nothing
+/// escapes the block.
+///
+/// At `let cards = env.session(&[&long]);`: Long enough to be offered after one run.
 #[test]
 fn approval_saves_exactly_what_was_shown() {
     let mut env = Env::new();
-    // Multi-line, long, and with a fence inside: nothing is cut and nothing escapes the block.
     let long = format!(
         "cargo build --workspace &&\r\n  printf '```\\n{}'\n```\n# last line",
         "x".repeat(1500)
     );
-    // Long enough to be offered after one run.
     let cards = env.session(&[&long]);
     assert_eq!(cards.len(), 1, "{cards:?}");
     let card = &cards[0];
@@ -149,6 +151,7 @@ fn a_changed_command_is_not_saved() {
     assert!(cards.find(&card.id).unwrap().is_open());
 }
 
+/// At `assert!(env.session(&[BUILD]).is_empty());`: Nor as one of its parts.
 #[test]
 fn a_dismissed_candidate_does_not_come_back() {
     let mut env = Env::new();
@@ -157,7 +160,6 @@ fn a_dismissed_candidate_does_not_come_back() {
     let card = env.session(&[BUILD, second]).remove(0);
     resolve_card(&env.ws, &env.dirs, &card.id, DISMISS).unwrap();
     assert!(env.session(&[BUILD, second]).is_empty());
-    // Nor as one of its parts.
     assert!(env.session(&[BUILD]).is_empty());
     assert!(env.session(&[second]).is_empty());
     assert!(env.scripts().is_empty());
@@ -191,6 +193,7 @@ fn secret_hidden_and_oversized_commands_get_no_card() {
     }
 }
 
+/// At `let mut env = Env::new();`: A tampered card cannot name a path.
 #[test]
 fn names_cannot_leave_the_scripts_folder() {
     let step = |t: &str| Step {
@@ -212,7 +215,6 @@ fn names_cannot_leave_the_scripts_folder() {
         script_name(CandidateKind::Lookup, &[read]),
         "find-primer-rs"
     );
-    // A tampered card cannot name a path.
     let mut env = Env::new();
     env.session(&[BUILD]);
     let mut card = env.session(&[BUILD]).remove(0);

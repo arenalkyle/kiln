@@ -123,6 +123,9 @@ impl Index {
     /// Takes the end snapshot of every ended Session that has a start snapshot but no end
     /// snapshot yet, and logs it. Returns how many lines were written. Git failures are logged
     /// as `snapshot_failed`, so a Session is tried once.
+    ///
+    /// At `let event = KilnEvent::SnapshotFailed`: The folder left git since the start (or is
+    /// gone): record why.
     pub(super) fn end_snapshots(&self, dirs: &Dirs) -> Result<usize> {
         let mut stmt = self.conn.prepare(
             "SELECT id, cwd FROM sessions
@@ -140,7 +143,6 @@ impl Index {
             let log = dirs.events_dir().join(format!("{id}.jsonl"));
             match snapshot::record(&log, &id, SnapKind::End, Path::new(&cwd)) {
                 Recorded::NotARepo => {
-                    // The folder left git since the start (or is gone): record why.
                     let event = KilnEvent::SnapshotFailed {
                         kind: SnapKind::End,
                         error: format!("{cwd} is no longer in a git repository"),
@@ -161,6 +163,8 @@ impl Index {
     /// deleted (git may then collect the objects) and their rows removed. Running Sessions are
     /// never pruned. The event log keeps the lines, so a rebuild brings the rows back; the next
     /// prune removes them again.
+    ///
+    /// At `if common.is_dir() && …`: A repository that is gone has nothing to clean.
     pub fn prune_snapshots(&self, older_than: Duration) -> Result<PruneReport> {
         let cutoff = OffsetDateTime::now_utc() - older_than;
         let mut report = PruneReport::default();
@@ -175,7 +179,6 @@ impl Index {
             }
             for row in rows.iter().filter(|r| r.is_ok()) {
                 let common = Path::new(&row.common);
-                // A repository that is gone has nothing to clean.
                 if common.is_dir() && snapshot::delete_ref(common, &s.id, row.kind).is_ok() {
                     report.refs += 1;
                 }

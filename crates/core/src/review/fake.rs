@@ -67,6 +67,9 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 /// Runs the fake. `args` are the arguments after the program name (and after `--smoke-reviewer`):
 /// the format first, then flags. Returns the exit code.
+///
+/// At `let argv: Vec<String> = …`: Starts a grandchild (this same command, `slow`) and records its
+/// PID in `pidfile=`.
 pub fn run(args: &[String]) -> i32 {
     let Some(kind) = args.first().map(String::as_str) else {
         eprintln!(
@@ -82,7 +85,6 @@ pub fn run(args: &[String]) -> i32 {
         return 3;
     }
     if canned_kind == "tree" {
-        // Starts a grandchild (this same command, `slow`) and records its PID in `pidfile=`.
         let argv: Vec<String> = std::env::args().skip(1).collect();
         let argv: Vec<String> = argv
             .iter()

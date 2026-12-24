@@ -156,6 +156,8 @@ fn two_sessions_at_once_are_mixed_by_time_and_edits_group_per_session() {
     );
 }
 
+/// At `("git log --grep commit", "[main 6666666] not …`: Nothing to report: not a commit, unproven,
+/// or a look only.
 #[test]
 fn commit_forms() {
     let e = env();
@@ -176,7 +178,6 @@ fn commit_forms() {
             "git add . && git commit -m two && git log -1",
             "[main 5555555] two\ncommit 5555555",
         ),
-        // Nothing to report: not a commit, unproven, or a look only.
         ("git log --grep commit", "[main 6666666] not one"),
         ("git commit -m x || true", "nothing to commit"),
         ("git commit --dry-run", ""),

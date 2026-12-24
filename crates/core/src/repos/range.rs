@@ -107,6 +107,9 @@ pub fn base_ref(root: &Path, pr: Option<&str>) -> Option<String> {
 }
 
 /// The commits on the branch that are not on `base`, newest first.
+///
+/// At `let mut f = line.split('\t').map(|n| …`: `added removed path`; a binary file has `-` for
+/// both.
 pub fn branch_commits(root: &Path, base: &str) -> Result<Vec<Commit>> {
     if head_commit(root).is_none() {
         return Ok(Vec::new());
@@ -142,7 +145,6 @@ pub fn branch_commits(root: &Path, base: &str) -> Result<Vec<Commit>> {
                 });
             }
         } else if let Some(c) = commits.last_mut() {
-            // `added removed path`; a binary file has `-` for both.
             let mut f = line.split('\t').map(|n| n.parse::<u64>().unwrap_or(0));
             c.added += f.next().unwrap_or(0);
             c.removed += f.next().unwrap_or(0);
@@ -190,6 +192,9 @@ pub fn ends(root: &Path, base: Option<&str>, selection: &Selection) -> Result<En
 
 /// The files that differ between `ends`, sorted by path. Against the working tree, untracked
 /// (not ignored) files are included.
+///
+/// At `.filter(|p| !p.ends_with('/') && …`: A trailing `/` is a repository nested inside this one;
+/// it is its own group.
 pub fn files(root: &Path, ends: &Ends) -> Result<Vec<ChangedFile>> {
     let run = |mode: &str| {
         let mut args = vec!["diff", mode, "-M", "-z", "--no-ext-diff", "--no-textconv"];
@@ -224,7 +229,6 @@ pub fn files(root: &Path, ends: &Ends) -> Result<Vec<ChangedFile>> {
         files.extend(
             untracked
                 .into_iter()
-                // A trailing `/` is a repository nested inside this one; it is its own group.
                 .filter(|p| !p.ends_with('/') && !known.contains(p))
                 .enumerate()
                 .map(|(i, p)| added_file(root, p, i < MAX_COUNTED_FILES)),

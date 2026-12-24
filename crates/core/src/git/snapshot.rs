@@ -79,12 +79,14 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Snapshots the working tree containing `cwd`, untracked files included, ignored files
 /// excluded. `None` when `cwd` is not in a git working tree. `label` becomes the commit message.
+///
+/// At `let tmp = TempIndex(info.git_dir.join(format!`: Next to the real index, so a split index
+/// finds its shared part.
 pub fn take(cwd: &Path, label: &str) -> Result<Option<Snapshot>> {
     let Some(info) = repo_info(cwd)? else {
         return Ok(None);
     };
     let head = head_commit(&info.toplevel);
-    // Next to the real index, so a split index finds its shared part.
     let tmp = TempIndex(info.git_dir.join(format!(
         "kiln-snapshot-{}-{}.index",
         std::process::id(),
@@ -184,13 +186,14 @@ pub enum Recorded {
 /// Takes a snapshot for `session`, keeps it alive with a ref and appends the `snapshot_taken`
 /// (or `snapshot_failed`) line to the Session's `log`. Never an error: a Session without a
 /// snapshot only has no diff.
+///
+/// At `Err(e) => match existing(&s.common, session, kind)`: Another process took this snapshot
+/// first: log that one, so the line exists even if the other process never got to write it.
 pub fn record(log: &Path, session: &str, kind: SnapKind, cwd: &Path) -> Recorded {
     let label = format!("kiln snapshot {session} {}", kind.as_str());
     let result = take(cwd, &label).and_then(|snap| match snap {
         Some(s) => match write_ref(&s.common, session, kind, &s.commit) {
             Ok(()) => Ok(Some(s)),
-            // Another process took this snapshot first: log that one, so the line exists even if
-            // the other process never got to write it.
             Err(e) => match existing(&s.common, session, kind) {
                 Some((commit, tree)) => Ok(Some(Snapshot { commit, tree, ..s })),
                 None => Err(e),

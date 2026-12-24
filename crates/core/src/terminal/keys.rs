@@ -73,6 +73,8 @@ pub enum ClipKey {
 /// macOS: Cmd+C and Cmd+V, and Ctrl stays the program's. Elsewhere: Ctrl+C copies while there
 /// is a selection (else it is the interrupt), Ctrl+V pastes, as do Ctrl+Shift+C / V,
 /// Ctrl+Insert and Shift+Insert. `cmd` is the platform key.
+///
+/// At `"c" if ctrl && (shift || selection) => …`: With Shift it never interrupts, selection or not.
 pub fn clipboard_key(
     key: &str,
     mods: KeyMods,
@@ -95,7 +97,6 @@ pub fn clipboard_key(
         return None;
     }
     match key {
-        // With Shift it never interrupts, selection or not.
         "c" if ctrl && (shift || selection) => Some(ClipKey::Copy),
         "v" if ctrl => Some(ClipKey::Paste),
         "insert" if ctrl && !shift => Some(ClipKey::Copy),
@@ -123,6 +124,8 @@ pub fn paste_bytes(text: &str, bracketed: bool, claude: bool) -> Vec<u8> {
 }
 
 /// `key` is GPUI's key name (`"enter"`, `"a"`, ...), `key_char` the typed text.
+///
+/// At `return key_char`: Unnamed multi-char key: fall back to the typed text.
 pub fn encode_key(
     key: &str,
     key_char: Option<&str>,
@@ -184,7 +187,6 @@ pub fn encode_key(
         _ => {
             let mut chars = key.chars();
             let (Some(c), None) = (chars.next(), chars.next()) else {
-                // Unnamed multi-char key: fall back to the typed text.
                 return key_char
                     .filter(|s| !s.is_empty())
                     .map(|s| s.as_bytes().to_vec());

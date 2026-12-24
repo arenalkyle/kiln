@@ -26,6 +26,8 @@ pub use launch::{
 pub struct SessionId(String);
 
 impl SessionId {
+    /// At `let mut hasher = …`: `RandomState` is seeded randomly per instance; mixing in the pid
+    /// and a counter keeps IDs distinct even when the OS source repeats.
     pub fn generate() -> Self {
         use std::hash::{BuildHasher, Hasher, RandomState};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,8 +35,6 @@ impl SessionId {
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        // `RandomState` is seeded randomly per instance; mixing in the pid and a counter keeps
-        // IDs distinct even when the OS source repeats.
         let mut hasher = RandomState::new().build_hasher();
         hasher.write_u128(millis);
         hasher.write_u32(std::process::id());
@@ -317,6 +317,11 @@ impl SessionRecord {
     /// event, Ended at `SessionEnd` (not of `/clear` or `/resume`), a failed start or the terminal's exit (whichever comes
     /// first; the exit code is still recorded when it arrives later). A Scratch Session binds
     /// to an External ticket found in its first prompt, else in the branch name.
+    ///
+    /// At `if let Some(id) = …`: The current conversation: `/clear` and `/resume` change it.
+    ///
+    /// At `HookKind::SessionEnd { reason }`: `/clear` and `/resume` end a conversation, not the
+    /// Session.
     pub fn apply(&mut self, rec: &Record, detector: &Detector) {
         match &rec.entry {
             Entry::Kiln(
@@ -349,7 +354,6 @@ impl SessionRecord {
                     self.subagent_events += 1;
                     return;
                 }
-                // The current conversation: `/clear` and `/resume` change it.
                 if let Some(id) = hook.raw.get("session_id").and_then(Value::as_str) {
                     self.agent_session = Some(id.to_owned());
                 }
@@ -366,7 +370,6 @@ impl SessionRecord {
                         self.prompts += 1;
                     }
                     HookKind::PreTool { .. } => self.tools += 1,
-                    // `/clear` and `/resume` end a conversation, not the Session.
                     HookKind::SessionEnd { reason }
                         if !matches!(reason.as_deref(), Some("clear" | "resume")) =>
                     {

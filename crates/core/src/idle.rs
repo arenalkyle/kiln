@@ -119,13 +119,14 @@ mod tests {
 
     const AFTER: Option<Duration> = Some(Duration::minutes(50));
 
+    /// At `assert_eq!(w.check(at(52), false, AFTER, at(52)), …`: A new message ends it; the next
+    /// period is announced again.
     #[test]
     fn announces_once_per_idle_period() {
         let mut w = IdleWatch::default();
         assert_eq!(w.check(at(0), false, AFTER, at(49)), IdleState::Quiet);
         assert_eq!(w.check(at(0), false, AFTER, at(50)), IdleState::Due);
         assert_eq!(w.check(at(0), false, AFTER, at(51)), IdleState::Alerted);
-        // A new message ends it; the next period is announced again.
         assert_eq!(w.check(at(52), false, AFTER, at(52)), IdleState::Quiet);
         assert_eq!(w.check(at(52), false, AFTER, at(102)), IdleState::Due);
     }
@@ -147,15 +148,18 @@ mod tests {
         assert_eq!(w.check(at(0), false, AFTER, at(601)), IdleState::Alerted);
     }
 
+    /// At `assert_eq!(w.check(at(100), false, AFTER, …`: Back by two hours: the count runs from
+    /// here, not from two hours ahead.
+    ///
+    /// At `assert_eq!(w.check(at(-499), false, AFTER, …`: A message stamped by the earlier clock is
+    /// still new.
     #[test]
     fn a_clock_set_back_neither_stalls_nor_repeats() {
         let mut w = IdleWatch::default();
         assert_eq!(w.check(at(100), false, AFTER, at(110)), IdleState::Quiet);
-        // Back by two hours: the count runs from here, not from two hours ahead.
         assert_eq!(w.check(at(100), false, AFTER, at(-10)), IdleState::Quiet);
         assert_eq!(w.check(at(100), false, AFTER, at(40)), IdleState::Due);
         assert_eq!(w.check(at(100), false, AFTER, at(-500)), IdleState::Alerted);
-        // A message stamped by the earlier clock is still new.
         assert_eq!(w.check(at(-499), false, AFTER, at(-499)), IdleState::Quiet);
     }
 

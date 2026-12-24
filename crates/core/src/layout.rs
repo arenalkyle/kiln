@@ -662,6 +662,8 @@ impl Layout {
 
     /// Moves a tab to another pane (view move; the terminal is untouched). An emptied source
     /// pane is closed.
+    ///
+    /// At `self.add_tab(to, tab);`: Add first so `to` survives the source pane collapsing.
     pub fn move_tab(&mut self, terminal: TerminalId, to: PaneId) -> bool {
         if self.pane(to).is_none() {
             return false;
@@ -672,7 +674,6 @@ impl Layout {
         if self.pane_of(terminal) == Some(to) {
             return true;
         }
-        // Add first so `to` survives the source pane collapsing.
         self.add_tab(to, tab);
         self.close_tab_only(terminal, to);
         self.focus_on(to);
@@ -835,6 +836,7 @@ mod tests {
         }
     }
 
+    /// At `for n in [2, 3, 4]`: The last tab gone: the pane closes and the terminal has the focus.
     #[test]
     fn a_file_opens_beside_the_terminal_and_the_next_one_joins_it() {
         let mut l = Layout::new();
@@ -849,7 +851,6 @@ mod tests {
             TerminalId(1)
         );
 
-        // From the terminal, and from the file pane itself.
         l.set_focus(first);
         assert!(l.open_beside(file(3), Some(1000.0)));
         assert!(l.open_beside(file(4), Some(100.0)));
@@ -858,7 +859,6 @@ mod tests {
         assert_eq!(l.pane_of(TerminalId(4)), Some(beside));
         assert_eq!(l.focus(), beside);
 
-        // The last tab gone: the pane closes and the terminal has the focus.
         for n in [2, 3, 4] {
             assert!(l.close_tab(TerminalId(n)));
         }
@@ -974,6 +974,7 @@ mod tests {
         assert_eq!(l.pane_count(), 1);
     }
 
+    /// At `l.add_tab(pane, term(4));`: A terminal behind a terminal is not moved.
     #[test]
     fn a_file_behind_a_terminal_is_covered() {
         let mut l = Layout::new();
@@ -983,7 +984,6 @@ mod tests {
         l.add_tab(pane, term(2));
         assert!(l.is_behind_terminal(TerminalId(1)));
         assert!(!l.is_behind_terminal(TerminalId(2)));
-        // A terminal behind a terminal is not moved.
         l.add_tab(pane, term(4));
         assert!(!l.is_behind_terminal(TerminalId(2)));
         l.add_tab(pane, file(3));
@@ -1126,7 +1126,6 @@ mod tests {
     fn focus_moves_by_geometry() {
         let (mut l, a, b) = two_panes();
         let c = l.split(b, Axis::Column, tab(3)).unwrap();
-        // a | (b over c)
         assert!(l.move_focus(Direction::Up));
         assert_eq!(l.focus(), b);
         assert!(!l.move_focus(Direction::Up));
@@ -1179,6 +1178,8 @@ mod tests {
         assert_eq!(l.terminal_ids().len(), 2);
     }
 
+    /// At `assert_eq!(at(20.0, 60.0), DropZone::Left);`: In a corner the edge that is nearer, in
+    /// shares of the size, wins.
     #[test]
     fn drop_zones_follow_the_nearest_edge_below_the_tab_bar() {
         let at = |x, y| DropZone::at(x, y, 400.0, 230.0, 30.0);
@@ -1188,7 +1189,6 @@ mod tests {
         assert_eq!(at(200.0, 35.0), DropZone::Top);
         assert_eq!(at(200.0, 225.0), DropZone::Bottom);
         assert_eq!(at(10.0, 10.0), DropZone::Center, "the tab bar tabs");
-        // In a corner the edge that is nearer, in shares of the size, wins.
         assert_eq!(at(20.0, 60.0), DropZone::Left);
         assert_eq!(at(80.0, 34.0), DropZone::Top);
         assert_eq!(DropZone::at(1.0, 1.0, 0.0, 0.0, 30.0), DropZone::Center);

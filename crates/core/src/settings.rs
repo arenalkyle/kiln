@@ -276,11 +276,12 @@ mod tests {
         assert!(s.terminal_env(|_| false).is_empty());
     }
 
+    /// At `fs::write(&path, "id_prefix = …`: A file written before the key existed keeps working at
+    /// the default size.
     #[test]
     fn terminal_font_size_round_trips_and_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        // A file written before the key existed keeps working at the default size.
         fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
         let mut s = Settings::load(&path).unwrap();
         assert_eq!(s.terminal_font_size, DEFAULT_TERMINAL_FONT_SIZE);
@@ -307,11 +308,12 @@ mod tests {
         }
     }
 
+    /// At `fs::write(&path, "id_prefix = …`: A file written before the key existed, by a user who
+    /// has Tickets.
     #[test]
     fn tickets_are_off_until_switched_on() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        // A file written before the key existed, by a user who has Tickets.
         fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
         let mut s = Settings::load(&path).unwrap();
         assert!(!s.tickets_enabled);
@@ -324,7 +326,6 @@ mod tests {
     fn notifications_are_on_until_switched_off() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        // A file written before the keys existed.
         fs::write(&path, "id_prefix = \"TIX\"\n").unwrap();
         let mut s = Settings::load(&path).unwrap();
         assert!(s.notifications && s.notify_when_finished);
@@ -406,7 +407,6 @@ url_template = "https://example.test/{id}"
         assert_eq!(again, s);
         assert_eq!(again.extra["future_flag"].as_bool(), Some(true));
         assert_eq!(again.extra["future_table"]["answer"].as_integer(), Some(42));
-        // no temp files left behind
         let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(names.len(), 1);
     }

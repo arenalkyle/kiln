@@ -42,13 +42,15 @@ impl LimitAlert {
 
 /// The warning's two lines: how much is used, and when it resets (empty without a reset time
 /// still to come).
+///
+/// At `let minutes = left.saturating_add(59) / 60;`: Rounded up, so that the last minute does not
+/// read as none.
 pub fn message(used: u32, resets_at: Option<i64>, now: i64) -> (String, String) {
     let title = format!("{used}% of the 5-hour limit used");
     let left = resets_at
         .map(|at| at.saturating_sub(now))
         .filter(|s| *s > 0);
     let body = left.map_or_else(String::new, |left| {
-        // Rounded up, so that the last minute does not read as none.
         let minutes = left.saturating_add(59) / 60;
         match (minutes / 60, minutes % 60) {
             (0, m) => format!("Resets in {m} min"),

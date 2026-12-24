@@ -60,8 +60,8 @@ pub struct Screencast {
 }
 
 impl std::fmt::Debug for Request {
+    /// At `f.write_str("Request")`: Never the input itself: it can be a password.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Never the input itself: it can be a password.
         f.write_str("Request")
     }
 }
@@ -312,8 +312,13 @@ impl<'a> Connection<'a> {
         Ok(())
     }
 
+    /// At `let Ok(mut v) = …`: A message that is not JSON is skipped, like an unknown one.
+    ///
+    /// At `None => self.page = None`: The page went away first; its `targetDestroyed` follows.
+    ///
+    /// At `self.ack = Some((number, session));`: Owed even for a bad frame, or the stream would
+    /// stall.
     fn handle(&mut self, text: &str) -> Result<(), String> {
-        // A message that is not JSON is skipped, like an unknown one.
         let Ok(mut v) = serde_json::from_str::<Value>(text) else {
             return Ok(());
         };
@@ -325,7 +330,6 @@ impl<'a> Connection<'a> {
             {
                 match v["result"]["sessionId"].as_str() {
                     Some(session) => self.attached(session.to_owned())?,
-                    // The page went away first; its `targetDestroyed` follows.
                     None => self.page = None,
                 }
             }
@@ -352,7 +356,6 @@ impl<'a> Connection<'a> {
                 if let (Some(number), Some(session)) =
                     (params["sessionId"].as_i64(), self.session())
                 {
-                    // Owed even for a bad frame, or the stream would stall.
                     self.ack = Some((number, session));
                 }
                 if let Some((jpeg, meta)) = parse_frame(&params) {

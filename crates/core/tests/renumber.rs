@@ -24,6 +24,11 @@ fn names(env: &Env) -> Vec<String> {
     v
 }
 
+/// At `let strip = |s: &str|`: Apart from id, updated and the comment, the file is the original
+/// text.
+///
+/// At `assert_eq!(index.list(&ListQuery::default()).unwra …`: The index now has two distinct
+/// Tickets, and a second sync changes nothing.
 #[test]
 fn duplicate_pair_keeps_earliest_and_renumbers_the_other() {
     let env = Env::new();
@@ -48,7 +53,6 @@ fn duplicate_pair_keeps_earliest_and_renumbers_the_other() {
     assert!(moved.contains("state: In Progress\n"));
     assert!(moved.contains("## Comments\n"));
     assert!(moved.contains("kiln: renumbered from kiln-5 to kiln-6"));
-    // Apart from id, updated and the comment, the file is the original text.
     let strip = |s: &str| {
         s.lines()
             .filter(|l| !l.starts_with("id:") && !l.starts_with("updated:"))
@@ -58,7 +62,6 @@ fn duplicate_pair_keeps_earliest_and_renumbers_the_other() {
     };
     assert_eq!(strip(&moved).trim_end(), strip(&dup).trim_end());
 
-    // The index now has two distinct Tickets, and a second sync changes nothing.
     assert_eq!(index.list(&ListQuery::default()).unwrap().len(), 2);
     assert!(index.sync().unwrap().renumbered.is_empty());
 }
@@ -82,10 +85,11 @@ fn tie_on_created_keeps_the_smaller_file_name() {
     assert!(!env.path("b.md").exists());
 }
 
+/// At `set_counter(&env, 1);`: counter is behind the files (e.g. after a git merge)
 #[test]
 fn renumbering_skips_ids_that_already_exist() {
     let env = Env::new();
-    set_counter(&env, 1); // counter is behind the files (e.g. after a git merge)
+    set_counter(&env, 1);
     env.write(
         "kiln-1.md",
         &ticket_text("kiln-1", "Not Started", EARLY, ""),
@@ -99,6 +103,7 @@ fn renumbering_skips_ids_that_already_exist() {
     assert_eq!(moved[0].new.to_string(), "kiln-3");
 }
 
+/// At `let grand = |created: &str|`: Grandchild under the moved child, also duplicated.
 #[test]
 fn children_follow_the_renumbered_parent() {
     let env = Env::new();
@@ -115,7 +120,6 @@ fn children_follow_the_renumbered_parent() {
     env.write("kiln-5.1.md", &child(EARLY, "kept child"));
     env.write("p-copy.md", &ticket_text("kiln-5", "Not Started", LATE, ""));
     env.write("c-copy.md", &child(LATE, "moved child"));
-    // Grandchild under the moved child, also duplicated.
     let grand = |created: &str| {
         ticket_text("kiln-5.1.1", "Not Started", created, "")
             .replace("parent: null", "parent: kiln-5.1")

@@ -49,6 +49,8 @@ fn prompt(env: &Env, id: &str, sec: i64, text: &str) {
     append_line(&log(env, id), &line).unwrap();
 }
 
+/// At `let mine = format!("{text}my notes\n");`: The user edits the stub; later events and other
+/// Sessions never overwrite it.
 #[test]
 fn binding_a_session_creates_the_stub_once() {
     let env = Env::new();
@@ -64,7 +66,6 @@ fn binding_a_session_creates_the_stub_once() {
     assert!(text.contains("id: UX-12"), "{text}");
     assert!(text.contains("url: 'https://linear.test/UX-12'"), "{text}");
 
-    // The user edits the stub; later events and other Sessions never overwrite it.
     let mine = format!("{text}my notes\n");
     fs::write(&stub, &mine).unwrap();
     prompt(&env, "aaa", 2, "more on UX-12");
@@ -108,6 +109,11 @@ fn a_session_started_on_an_external_ticket_gets_a_stub_and_the_index_lists_it() 
     assert!(index.sessions_for_external("UX-8").unwrap().is_empty());
 }
 
+/// At `fs::create_dir_all(env.ws.root().join("external"). …`: A folder named like an ID and a
+/// non-markdown file are not stubs.
+///
+/// At `std::thread::sleep(std::time::Duration::from_milli …`: A second sync of unchanged files
+/// reports nothing (outside the racy window).
 #[test]
 fn rebuild_and_edits_keep_the_externals_index_in_step() {
     let env = Env::new();
@@ -117,7 +123,6 @@ fn rebuild_and_edits_keep_the_externals_index_in_step() {
         "---\nid: UX-2\ntitle: Second\ncreated: 2026-12-21T10:00:00Z\n---\nnotes\n",
     )
     .unwrap();
-    // A folder named like an ID and a non-markdown file are not stubs.
     fs::create_dir_all(env.ws.root().join("external").join("UX-3")).unwrap();
     fs::write(env.ws.root().join("external").join("README.txt"), "x").unwrap();
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();
@@ -135,7 +140,6 @@ fn rebuild_and_edits_keep_the_externals_index_in_step() {
         Some("Second")
     );
 
-    // A second sync of unchanged files reports nothing (outside the racy window).
     std::thread::sleep(std::time::Duration::from_millis(2100));
     assert_eq!(index.sync().unwrap().externals, 0);
 

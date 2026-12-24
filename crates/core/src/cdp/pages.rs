@@ -9,6 +9,9 @@ use super::screencast::{open_socket, poll_message};
 use super::{Endpoint, message};
 
 /// Whether `url` is a real page: not empty, `about:blank`, a new-tab page or the dev tools.
+///
+/// At `!url.is_empty() && !NOTHING.iter().any(|p| …`: `about:srcdoc` and friends are not pages of
+/// their own either.
 pub fn is_content(url: &str) -> bool {
     const NOTHING: [&str; 6] = [
         "about:",
@@ -18,7 +21,6 @@ pub fn is_content(url: &str) -> bool {
         "edge://newtab",
         "devtools://",
     ];
-    // `about:srcdoc` and friends are not pages of their own either.
     !url.is_empty() && !NOTHING.iter().any(|p| url.starts_with(p))
 }
 
@@ -31,9 +33,11 @@ pub struct PageWatch {
 
 impl PageWatch {
     /// Starts connecting; never blocks.
+    ///
+    /// At `let _ = std::thread::Builder::new()`: Without the thread the sender is dropped, which
+    /// reads as a lost connection.
     pub fn connect(endpoint: Endpoint) -> Self {
         let (tx, changes) = flume::unbounded();
-        // Without the thread the sender is dropped, which reads as a lost connection.
         let _ = std::thread::Builder::new()
             .name("cdp-pages".into())
             .spawn(move || watch(&endpoint, &tx));

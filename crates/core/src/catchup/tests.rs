@@ -147,6 +147,9 @@ fn failures_are_recognised() {
     assert!(facts(&b)[0].title.contains("failed (exit 2)"));
 }
 
+/// At `assert_eq!`: The decision leads, then finished work, then plain news (newest first).
+///
+/// At `let mut shuffled = inputs.clone();`: The same inputs in another order give the same brief.
 #[test]
 fn themes_by_label_area_family_and_urgency() {
     let mut child = ticket("kiln-5.1", &[]);
@@ -177,7 +180,6 @@ fn themes_by_label_area_family_and_urgency() {
     let b = compose(&inputs, at(0), false);
     let names: Vec<(ThemeKind, &str)> =
         b.themes.iter().map(|t| (t.kind, t.name.as_str())).collect();
-    // The decision leads, then finished work, then plain news (newest first).
     assert_eq!(
         names,
         [
@@ -193,7 +195,6 @@ fn themes_by_label_area_family_and_urgency() {
     assert_eq!(b.themes[1].tickets, ["kiln-2", "kiln-4"]);
     assert_eq!(b.themes[1].facts[1].detail.as_deref(), Some("agent: new"));
 
-    // The same inputs in another order give the same brief.
     let mut shuffled = inputs.clone();
     shuffled.cards.reverse();
     shuffled.tickets.reverse();

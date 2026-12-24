@@ -12,6 +12,9 @@ const KEPT_KEYS: [&str; 3] = ["padding", "refreshInterval", "hideVimModeIndicato
 
 /// The wrapper's command line. `powershell` is for Windows without Git Bash, where Claude Code
 /// runs statusline commands in PowerShell.
+///
+/// At `let mut quoted = String::new();`: PowerShell also ends a single-quoted string at the
+/// typographic quotes.
 pub(crate) fn command(hook: &Path, powershell: bool) -> String {
     let path = hook.to_string_lossy().replace('\\', "/");
     let plain = path
@@ -20,7 +23,6 @@ pub(crate) fn command(hook: &Path, powershell: bool) -> String {
     if plain {
         format!("{path} statusline")
     } else if powershell {
-        // PowerShell also ends a single-quoted string at the typographic quotes.
         let mut quoted = String::new();
         for c in path.chars() {
             if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
@@ -35,13 +37,15 @@ pub(crate) fn command(hook: &Path, powershell: bool) -> String {
 }
 
 /// Whether Claude Code will find no Git Bash (the wrapper looks in the same places).
+///
+/// At `let on_path = …`: A `git.exe` counts only with a `bash.exe` beside its install: MinGit has
+/// none.
 pub(crate) fn powershell_only() -> bool {
     if !cfg!(windows) {
         return false;
     }
     let var = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let named = var("CLAUDE_CODE_GIT_BASH_PATH").is_some_and(|p| p.is_file());
-    // A `git.exe` counts only with a `bash.exe` beside its install: MinGit has none.
     let on_path = std::env::var_os("PATH").is_some_and(|p| {
         std::env::split_paths(&p)
             .filter(|d| d.join("git.exe").is_file())

@@ -47,8 +47,6 @@ pub const SETTLE: Duration = Duration::seconds(1);
 /// After a paste, wait this long for the agent's next event before sending more.
 pub const SENT_GUARD: Duration = Duration::seconds(10);
 
-// ---------------------------------------------------------------------------------- sanitizing
-
 /// `text` without escape sequences: CSI (`ESC [ ... final`), string sequences (OSC, DCS, APC, PM,
 /// SOS up to BEL or `ESC \`) and two-character escapes.
 pub fn strip_escapes(text: &str) -> String {
@@ -269,8 +267,6 @@ pub fn encode(text: &str, bracketed: bool) -> Vec<u8> {
     out
 }
 
-// -------------------------------------------------------------------------------------- store
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryStatus {
     Pending,
@@ -483,8 +479,6 @@ impl DeliveryStore {
     }
 }
 
-// ------------------------------------------------------------------------------------ deciding
-
 /// What the terminal service says about a Session's terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermFacts {
@@ -505,6 +499,8 @@ pub trait Terminals {
 }
 
 impl Terminals for TerminalService {
+    /// At `agent: !claude_left`: A shell the agent was typed into counts only while the agent is
+    /// seen in it, and not once its screen is gone: the process ends a moment later.
     fn facts(&self, terminal: u64, session: &str) -> Option<TermFacts> {
         let h = self.get(TerminalId(terminal))?;
         let spec = h.spec();
@@ -516,8 +512,6 @@ impl Terminals for TerminalService {
         });
         Some(TermFacts {
             alive: h.is_alive(),
-            // A shell the agent was typed into counts only while the agent is seen in it, and
-            // not once its screen is gone: the process ends a moment later.
             agent: !claude_left
                 && matches!(h.agent_phase(), AgentPhase::None | AgentPhase::Running)
                 && spec.program.is_some()
@@ -656,6 +650,15 @@ pub struct Facts<'a> {
 
 /// Whether text may be written to the Session's terminal now. Order matters: what makes writing
 /// wrong comes before what only makes it early.
+///
+/// At `if a.resumed_unprompted`: Not forceable: a paste with Enter would answer Claude Code's
+/// resume dialog.
+///
+/// At `Some(WaitKind::Input) if !a.idle => return …`: An idle prompt arrives after the turn ended;
+/// any other input wait is a question.
+///
+/// At `if a.open_tools > 0`: A call without a result may be waiting for permission before its
+/// notification arrives.
 pub fn decide(f: &Facts<'_>) -> Verdict {
     let Some(s) = f.session else {
         return Verdict::Blocked(Block::NoSession);
@@ -679,17 +682,14 @@ pub fn decide(f: &Facts<'_>) -> Verdict {
     if s.state == SessionState::Starting {
         return Verdict::Wait(Wait::Starting);
     }
-    // Not forceable: a paste with Enter would answer Claude Code's resume dialog.
     if a.resumed_unprompted {
         return Verdict::Wait(Wait::Resumed);
     }
     match a.waiting.as_ref().map(|w| w.kind) {
         Some(WaitKind::Permission) => return Verdict::Wait(Wait::Permission),
-        // An idle prompt arrives after the turn ended; any other input wait is a question.
         Some(WaitKind::Input) if !a.idle => return Verdict::Wait(Wait::Question),
         _ => {}
     }
-    // A call without a result may be waiting for permission before its notification arrives.
     if a.open_tools > 0 {
         return Verdict::Wait(Wait::ToolOpen);
     }
@@ -760,8 +760,6 @@ pub fn target_session<'a>(
         .max_by_key(|s| s.started_at)
 }
 
-// ---------------------------------------------------------------------------------------- pump
-
 pub struct Env<'a> {
     pub dirs: &'a Dirs,
     pub sessions: &'a [SessionRecord],
@@ -795,6 +793,11 @@ pub struct Pump {
 
 impl Pump {
     /// One pass over the pending deliveries. `force` names a delivery the user asked to send now.
+    ///
+    /// At `list.sort_by_key(|d| !d.answer);`: Answers go first: the agent asked for them.
+    ///
+    /// At `let mut answers: Vec<&str> = Vec::new();`: As many as fit in one paste, answers then
+    /// findings, oldest first; at least one.
     pub fn run(
         &mut self,
         env: &Env<'_>,
@@ -820,7 +823,6 @@ impl Pump {
             }
         }
         for (s, mut list) in groups {
-            // Answers go first: the agent asked for them.
             list.sort_by_key(|d| !d.answer);
             let term = s.terminal.and_then(|t| terms.facts(t, &s.id));
             let inputs = s.terminal.map(|t| terms.text_inputs(t)).unwrap_or_default();
@@ -841,7 +843,6 @@ impl Pump {
                 }
                 continue;
             };
-            // As many as fit in one paste, answers then findings, oldest first; at least one.
             let mut answers: Vec<&str> = Vec::new();
             let mut findings: Vec<&str> = Vec::new();
             let mut ids: Vec<String> = Vec::new();

@@ -55,11 +55,13 @@ const COMMAND_CHARS: usize = 60;
 
 /// `cmd` as it was typed, near enough: the program without its folders and extension, and an
 /// interpreter's script in the interpreter's place (`node npm-cli.js run dev` is `npm run dev`).
+///
+/// At `Some(p) if p.contains(' ') && !p.contains(['/', …`: A command handed over whole (`sh -c
+/// "sleep 5"`), or a title a program gave itself.
 fn typed(name: &str, cmd: &[String]) -> String {
     let at = script(name, cmd).and_then(|s| cmd.iter().position(|a| a == s));
     let at = at.unwrap_or(0);
     let program = match cmd.get(at) {
-        // A command handed over whole (`sh -c "sleep 5"`), or a title a program gave itself.
         Some(p) if p.contains(' ') && !p.contains(['/', '\\']) => p.clone(),
         Some(p) => stem(p).trim_end_matches("-cli").to_owned(),
         None => stem(name),
@@ -117,8 +119,12 @@ pub struct Folders {
     pub all: Vec<PathBuf>,
 }
 
+/// At `let mut leaf = 0;`: The newest shell nested in the terminal's shell, if any.
+///
+/// At `let own = if powershell`: PowerShell's process folder is stale after `Set-Location`; its
+/// report is not. Other shells move their process, and a report may be left over from a program
+/// that exited.
 fn folders_of(tree: &[Proc], reported: Option<PathBuf>, powershell: bool) -> Folders {
-    // The newest shell nested in the terminal's shell, if any.
     let mut leaf = 0;
     for (i, p) in tree.iter().enumerate().skip(1) {
         if p.shell && p.parent == Some(leaf) {
@@ -126,8 +132,6 @@ fn folders_of(tree: &[Proc], reported: Option<PathBuf>, powershell: bool) -> Fol
         }
     }
     let root = tree.first().and_then(|p| p.cwd.clone());
-    // PowerShell's process folder is stale after `Set-Location`; its report is not. Other
-    // shells move their process, and a report may be left over from a program that exited.
     let own = if powershell {
         reported.or(root)
     } else {
@@ -159,6 +163,11 @@ pub struct ProcessTable {
 
 impl ProcessTable {
     /// Reads the trees under `roots` (the terminals' shells).
+    ///
+    /// At `&& system`: A reused ID must not adopt an older process (Windows keeps the dead one).
+    ///
+    /// At `let mut members: Vec<(u32, Members)> = Vec::new();`: Breadth first, so a parent comes
+    /// before its children.
     pub fn read(roots: &[u32]) -> Self {
         let mut system = System::new();
         system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
@@ -167,7 +176,6 @@ impl ProcessTable {
             if let Some(parent) = p.parent()
                 && p.thread_kind().is_none()
                 && p.status() != ProcessStatus::Zombie
-                // A reused ID must not adopt an older process (Windows keeps the dead one).
                 && system
                     .process(parent)
                     .is_some_and(|up| up.start_time() <= p.start_time())
@@ -179,7 +187,6 @@ impl ProcessTable {
             list.sort_by_key(|p| (system.process(*p).map(|p| p.start_time()), *p));
         }
 
-        // Breadth first, so a parent comes before its children.
         let mut members: Vec<(u32, Members)> = Vec::new();
         for &root in roots {
             let pid = Pid::from_u32(root);
@@ -284,6 +291,9 @@ impl ProcessTable {
 
 /// The folders a Claude Code hook payload names: the agent's current folder, and the folder of
 /// a file its tool works on. This is how an agent that `cd`s between commands is followed.
+///
+/// At `let dir = dir.and_then(|d| d.ancestors().find(|a| …`: A file about to be written may sit in
+/// folders that do not exist yet.
 pub fn hook_folders(raw: &Value) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let text = |v: &Value| v.as_str().map(PathBuf::from).filter(|p| p.is_absolute());
@@ -292,7 +302,6 @@ pub fn hook_folders(raw: &Value) -> Vec<PathBuf> {
         for key in ["file_path", "notebook_path"] {
             let dir = input.get(key).and_then(text);
             let dir = dir.as_deref().and_then(Path::parent);
-            // A file about to be written may sit in folders that do not exist yet.
             let dir = dir.and_then(|d| d.ancestors().find(|a| a.is_dir()));
             out.extend(dir.map(Path::to_path_buf));
         }
@@ -338,17 +347,22 @@ mod tests {
         assert!(typed(&["x", &"a".repeat(100)]).ends_with('\u{2026}'));
     }
 
+    /// At `assert!(is("claude.exe", …`: Native: Windows, Linux, and macOS where the program file is
+    /// a version number.
+    ///
+    /// At `let cli = …`: The npm package, and a script run by a shell.
+    ///
+    /// At `assert!(!is("node", &["node", "server.js", …`: Not Claude: a mention of it is not
+    /// running it.
     #[test]
     fn claude_is_known_by_its_process_not_by_a_title() {
         let is = |name: &str, cmd: &[&str]| {
             let cmd: Vec<String> = cmd.iter().map(|a| (*a).to_owned()).collect();
             is_claude_process(name, &cmd)
         };
-        // Native: Windows, Linux, and macOS where the program file is a version number.
         assert!(is("claude.exe", &[r"C:\Users\a\.local\bin\claude.exe"]));
         assert!(is("claude", &["claude", "--settings", "x"]));
         assert!(is("2.1.7", &["claude"]));
-        // The npm package, and a script run by a shell.
         let cli = r"C:\npm\node_modules\@anthropic-ai\claude-code\cli.js";
         assert!(is("node.exe", &["node", cli]));
         assert!(is(
@@ -357,7 +371,6 @@ mod tests {
         ));
         assert!(is("sh", &["/bin/sh", "/tmp/x/claude"]));
         assert!(is("cmd.exe", &["cmd.exe", "/c", r"C:\npm\claude.cmd"]));
-        // Not Claude: a mention of it is not running it.
         assert!(!is("node", &["node", "server.js", "claude"]));
         assert!(!is("vim", &["vim", "claude"]));
         assert!(!is("claude-fake", &["claude-fake"]));

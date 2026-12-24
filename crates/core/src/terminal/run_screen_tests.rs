@@ -60,6 +60,8 @@ impl Fake {
     }
 }
 
+/// At `assert_eq!(f.model.history_size(), 31);`: 40 lines from the last row: 31 above the screen,
+/// none of them the blank lead.
 #[test]
 fn the_scrollback_holds_only_the_run_and_the_shell_comes_back() {
     let mut f = Fake::running(30, 0);
@@ -67,7 +69,6 @@ fn the_scrollback_holds_only_the_run_and_the_shell_comes_back() {
     assert!(!f.has("shell 29"));
     f.lines("run", 40);
     assert!(f.has("run 0") && !f.has("shell 0"));
-    // 40 lines from the last row: 31 above the screen, none of them the blank lead.
     assert_eq!(f.model.history_size(), 31);
     f.model.scroll_lines(1000);
     assert_eq!(f.model.visible_top_line(), "run 0");
@@ -125,9 +126,16 @@ fn end_on(history: usize, up_to: usize, align: bool) -> Fake {
     f
 }
 
+/// At `let mut f = Fake::new();`: Lower down, all of it from history: the text moves down with the
+/// cursor.
+///
+/// At `let f = end_on(3, 7, true);`: Lower down without history: blank rows come in at the top.
+///
+/// At `let mut f = Fake::new();`: A short history, less than needed.
+///
+/// At `let f = end_on(30, 2, true);`: Higher up: lines go into history.
 #[test]
 fn alignment_puts_the_shell_cursor_on_the_runs_row() {
-    // Lower down, all of it from history: the text moves down with the cursor.
     let mut f = Fake::new();
     f.lines("shell", 30);
     f.feed("\x1b[3;1H\x1b[J");
@@ -140,7 +148,6 @@ fn alignment_puts_the_shell_cursor_on_the_runs_row() {
     assert_eq!(f.model.history_size(), before - 6);
     assert_eq!(f.model.line_text(7), "shell 22");
 
-    // Lower down without history: blank rows come in at the top.
     let f = end_on(3, 7, true);
     assert_eq!(cursor(f.model.term()), (7, 4));
     assert_eq!(f.model.history_size(), 0);
@@ -148,7 +155,6 @@ fn alignment_puts_the_shell_cursor_on_the_runs_row() {
     assert_eq!(f.model.line_text(4), "shell 0");
     assert_eq!(f.model.line_text(6), "shell 2");
 
-    // A short history, less than needed.
     let mut f = Fake::new();
     f.lines("shell", 11);
     f.feed("\x1b[H\x1b[2K\x1b[3;1H\x1b[J");
@@ -162,7 +168,6 @@ fn alignment_puts_the_shell_cursor_on_the_runs_row() {
     assert_eq!(f.model.history_size(), 0);
     assert_eq!(f.model.line_text(4), "shell 0");
 
-    // Higher up: lines go into history.
     let f = end_on(30, 2, true);
     assert_eq!(f.row(), 2);
     assert_eq!(f.model.line_text(1), "shell 29");
@@ -176,9 +181,11 @@ fn without_alignment_the_shell_cursor_stays() {
     assert_eq!(f.model.line_text(0), "shell 0");
 }
 
+/// At `for how in 0..3`: Ended, waited too long, wrote too much.
+///
+/// At `if how < 2`: The megabyte of case 2 pushes every earlier line out of the history.
 #[test]
 fn an_unconfirmed_run_is_replayed_into_the_shell() {
-    // Ended, waited too long, wrote too much.
     for how in 0..3 {
         let mut f = Fake::new();
         f.lines("shell", 3);
@@ -195,7 +202,6 @@ fn an_unconfirmed_run_is_replayed_into_the_shell() {
             _ => f.feed(&"x".repeat(MAX_UNCONFIRMED)),
         }
         assert!(matches!(f.model.run, RunState::Shell), "case {how}");
-        // The megabyte of case 2 pushes every earlier line out of the history.
         if how < 2 {
             assert!(f.has("other 19"), "case {how}");
             assert!(f.has("shell 0") && f.has("other 0"), "case {how}");
@@ -203,12 +209,12 @@ fn an_unconfirmed_run_is_replayed_into_the_shell() {
     }
 }
 
+/// At `f.model.claude_listed(false, false, f.now);`: The list may not show Claude yet.
 #[test]
 fn the_process_list_confirms_a_run_and_ends_a_killed_one() {
     let mut f = Fake::new();
     f.lines("shell", 3);
     f.feed(START);
-    // The list may not show Claude yet.
     f.model.claude_listed(false, false, f.now);
     f.model.claude_listed(false, true, f.now);
     f.now += CONFIRM_WITHIN;
@@ -230,11 +236,11 @@ fn a_killed_run_ends_at_the_prompt() {
     assert!(matches!(f.model.run, RunState::Shell));
 }
 
+/// At `f.feed("\x1b[?1049h\x1b[?2031hedit");`: An editor on the alternate screen, and keys for it.
 #[test]
 fn a_paused_run_comes_back_with_its_screen() {
     let mut f = Fake::running(3, 20);
     f.feed(END);
-    // An editor on the alternate screen, and keys for it.
     f.feed("\x1b[?1049h\x1b[?2031hedit");
     f.model.user_input();
     f.feed("\x1b[?2031l\x1b[?1049l");
@@ -341,6 +347,10 @@ fn an_idle_shell_ends_the_run_it_was_read_for() {
     assert!(f.has("shell 0") && !f.has("run 0"));
 }
 
+/// At `f.feed(END);`: Its real end, while the list still shows it.
+///
+/// At `let mut f = Fake::running(3, 0);`: First listed only after the end marker: it is on its way
+/// out.
 #[test]
 fn a_claude_wrongly_listed_gone_counts_again() {
     let now = Instant::now();
@@ -350,12 +360,10 @@ fn a_claude_wrongly_listed_gone_counts_again() {
     assert!(f.model.claude_left());
     f.model.claude_listed(false, true, now);
     assert!(!f.model.claude_left());
-    // Its real end, while the list still shows it.
     f.feed(END);
     f.model.claude_listed(true, true, now);
     assert!(f.model.claude_left());
 
-    // First listed only after the end marker: it is on its way out.
     let mut f = Fake::running(3, 0);
     f.feed(END);
     f.model.claude_listed(false, true, now);

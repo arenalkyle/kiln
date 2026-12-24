@@ -56,6 +56,8 @@ fn rebuild_indexes_every_file_and_edges() {
     assert_eq!(ids(&by_state), ["kiln-1"]);
 }
 
+/// At `std::thread::sleep(Duration::from_millis(2100));`: Let the files age out of the
+/// racy-timestamp window so unchanged files are skipped.
 #[test]
 fn incremental_sync_only_touches_changes_and_removals() {
     let env = Env::new();
@@ -64,7 +66,6 @@ fn incremental_sync_only_touches_changes_and_removals() {
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();
     assert_eq!(index.sync().unwrap().added, 2);
 
-    // Let the files age out of the racy-timestamp window so unchanged files are skipped.
     std::thread::sleep(Duration::from_millis(2100));
     let report = index.sync().unwrap();
     assert!(!report.changed(), "{report:?}");
@@ -87,13 +88,14 @@ fn incremental_sync_only_touches_changes_and_removals() {
     );
 }
 
+/// At `let text`: "In Progress" vs "Not Started" differ in length; use a same-length title swap
+/// instead.
 #[test]
 fn same_size_rewrite_is_noticed() {
     let env = Env::new();
     env.write("kiln-1.md", &ticket_text("kiln-1", "Not Started", T0, ""));
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();
     index.sync().unwrap();
-    // "In Progress" vs "Not Started" differ in length; use a same-length title swap instead.
     let text =
         ticket_text("kiln-1", "Not Started", T0, "").replace("Ticket kiln-1", "Ticket kiln-X");
     env.write("kiln-1.md", &text);
@@ -166,7 +168,7 @@ fn done_retention_hides_old_done_without_deleting() {
         "kiln-2.md",
         &ticket_text("kiln-2", "Done", T0, "closed: 2026-12-20T10:00:00Z\n"),
     );
-    env.write("kiln-3.md", &ticket_text("kiln-3", "Done", T0, "")); // no closed: uses updated
+    env.write("kiln-3.md", &ticket_text("kiln-3", "Done", T0, ""));
     env.write("kiln-4.md", &ticket_text("kiln-4", "Not Started", T0, ""));
     let mut index = Index::open(&env.ws, &env.dirs).unwrap();
     index.sync().unwrap();
@@ -189,8 +191,9 @@ fn done_retention_hides_old_done_without_deleting() {
     assert!(env.path("kiln-1.md").exists());
 }
 
+/// At `let mut seed = 12345u64;`: Deterministic pseudo-random set mixing states, blocks and legacy
+/// blockedBy.
 fn generated(n: usize) -> Vec<(String, String)> {
-    // Deterministic pseudo-random set mixing states, blocks and legacy blockedBy.
     let mut seed = 12345u64;
     let mut next = move |m: usize| {
         seed = seed
@@ -203,7 +206,7 @@ fn generated(n: usize) -> Vec<(String, String)> {
             let state = ["Not Started", "In Progress", "Done"][next(3)];
             let mut blocks = Vec::new();
             for _ in 0..next(3) {
-                blocks.push(format!("kiln-{}", 1 + next(n + 5))); // some point at missing tickets
+                blocks.push(format!("kiln-{}", 1 + next(n + 5)));
             }
             let extra = if next(5) == 0 {
                 format!(
@@ -340,6 +343,9 @@ fn many_threads_can_create_and_use_a_new_index_at_once() {
 
 /// A rebuild (here: another schema version, as from an older or newer Kiln) happens in place, so
 /// connections that are already open keep working on the same database.
+///
+/// At `env.write("kiln-2.md", &ticket_text("kiln-2", …`: The first connection sees what the second
+/// one wrote.
 #[test]
 fn a_rebuild_under_an_open_connection_keeps_the_same_database() {
     let env = Env::new();
@@ -357,7 +363,6 @@ fn a_rebuild_under_an_open_connection_keeps_the_same_database() {
     let mut second = Index::open(&env.ws, &env.dirs).unwrap();
     assert!(second.list(&ListQuery::default()).unwrap().is_empty());
     assert_eq!(second.sync().unwrap().added, 1);
-    // The first connection sees what the second one wrote.
     env.write("kiln-2.md", &ticket_text("kiln-2", "Not Started", T0, ""));
     assert_eq!(second.sync().unwrap().added, 1);
     assert_eq!(first.resolve("kiln-2").unwrap().title, "Ticket kiln-2");

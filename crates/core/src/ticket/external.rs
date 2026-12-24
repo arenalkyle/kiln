@@ -173,6 +173,8 @@ impl ExternalTicket {
 /// Makes sure `external/<id>.md` exists: creates it (atomically, never overwriting) when
 /// missing. Returns the stub and whether this call created it. Idempotent and safe to call from
 /// several processes at once.
+///
+/// At `Err(_) if path.is_file() => …`: Lost a race with another process: use the file that won.
 pub fn ensure_external_stub(ws: &Workspace, id: &str, url: &str) -> Result<(ExternalTicket, bool)> {
     let path = external_path(ws, id)?;
     if path.is_file() {
@@ -181,7 +183,6 @@ pub fn ensure_external_stub(ws: &Workspace, id: &str, url: &str) -> Result<(Exte
     let stub = ExternalTicket::new(id, url);
     match create_new(&path, stub.render()?.as_bytes()) {
         Ok(()) => Ok((stub, true)),
-        // Lost a race with another process: use the file that won.
         Err(_) if path.is_file() => Ok((ExternalTicket::read(&path)?, false)),
         Err(e) => Err(e),
     }
@@ -208,6 +209,7 @@ mod tests {
         }
     }
 
+    /// At `fs::write(&path, …`: A user edit is never overwritten by a second call.
     #[test]
     fn ensure_creates_once_and_is_idempotent() {
         let (_d, ws) = ws();
@@ -220,7 +222,6 @@ mod tests {
         assert!(
             text.starts_with("---\nid: UX-12\nurl: 'https://linear.app/x/issue/UX-12'\ncreated: ")
         );
-        // A user edit is never overwritten by a second call.
         fs::write(&path, format!("{text}notes\n")).unwrap();
         let (again, created) = ensure_external_stub(&ws, "UX-12", "other").unwrap();
         assert!(!created);

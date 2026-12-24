@@ -101,6 +101,7 @@ fn shell_is_back(t: &TerminalHandle, tag: u32) {
     });
 }
 
+/// At `let prompt = t.with_model(|m| …`: As the shell will show it, whatever its prompt is.
 #[test]
 fn a_real_run_has_its_own_screen() {
     if skip() {
@@ -123,7 +124,6 @@ fn a_real_run_has_its_own_screen() {
     enter(&t, print);
     wait(&t, "three lines", |m| m.has_line_anywhere("kiln-three"));
     settle(&t);
-    // As the shell will show it, whatever its prompt is.
     let prompt = t.with_model(|m| lines(m).into_iter().rfind(|l| !l.is_empty()));
     let command = format!("{} claude", prompt.unwrap());
 
@@ -165,6 +165,9 @@ fn a_real_run_has_its_own_screen() {
 
 /// Claude itself sends neither of the shell's prompt reports (each would end its run), and
 /// its end marker comes before its process is gone, so the process list cannot overtake it.
+///
+/// At `let asked = out.windows(4).filter(|w| *w == …`: The pty asks where the cursor is and waits
+/// for the answer.
 #[test]
 fn a_real_claude_sends_no_prompt_report() {
     if skip() {
@@ -212,7 +215,6 @@ fn a_real_claude_sends_no_prompt_report() {
                 ended_at = Some(at);
             }
         }
-        // The pty asks where the cursor is and waits for the answer.
         let asked = out.windows(4).filter(|w| *w == b"\x1b[6n").count();
         for _ in answered..asked {
             writer.write_all(b"\x1b[1;1R").unwrap();

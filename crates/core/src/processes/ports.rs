@@ -35,17 +35,21 @@ pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
 }
 
 /// The ports each of `pids` listens on.
+///
+/// At `let mut ports = …`: `lsof` exits 1 when some files could not be read; what it printed still
+/// holds.
 #[cfg(target_os = "macos")]
 pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
     let mut cmd = std::process::Command::new("lsof");
     cmd.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pn"]);
-    // `lsof` exits 1 when some files could not be read; what it printed still holds.
     let mut ports = output(cmd).map_or_else(Ports::new, |text| lsof(&text));
     ports.retain(|pid, _| pids.contains(pid));
     ports
 }
 
 /// The ports each of `pids` listens on.
+///
+/// At `.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
 #[cfg(windows)]
 pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
     use std::os::windows::process::CommandExt;
@@ -53,7 +57,7 @@ pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
     for protocol in ["TCP", "TCPv6"] {
         let mut cmd = std::process::Command::new("netstat");
         cmd.args(["-ano", "-p", protocol])
-            .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            .creation_flags(0x0800_0000);
         if let Some(text) = output(cmd) {
             for (pid, found) in netstat(&text) {
                 ports.entry(pid).or_default().extend(found);
@@ -65,6 +69,8 @@ pub(super) fn listening(pids: &HashSet<u32>) -> Ports {
 }
 
 /// What `cmd` prints, or `None` when it cannot run or takes too long (and is then ended).
+///
+/// At `std::thread::spawn(move ||`: Read beside the wait: a full pipe would block the program.
 #[cfg(any(windows, target_os = "macos"))]
 fn output(mut cmd: std::process::Command) -> Option<String> {
     use std::io::Read;
@@ -77,7 +83,6 @@ fn output(mut cmd: std::process::Command) -> Option<String> {
         .ok()?;
     let mut pipe = child.stdout.take()?;
     let (send, receive) = std::sync::mpsc::channel();
-    // Read beside the wait: a full pipe would block the program.
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
@@ -97,12 +102,13 @@ fn port_of(address: &str) -> Option<u16> {
 }
 
 /// `(inode, port)` of the listening sockets in `/proc/net/tcp` or `tcp6`.
+///
+/// At `if fields.nth(1)? != "0A"`: State 0A is LISTEN.
 fn proc_net(text: &str) -> Vec<(u64, u16)> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
             let local = fields.nth(1)?;
-            // State 0A is LISTEN.
             if fields.nth(1)? != "0A" {
                 return None;
             }

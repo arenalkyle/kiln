@@ -68,6 +68,8 @@ fn cut_bytes(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
+/// At `} else if *binding != Binding::Scratch`: With Tickets off the agent is not nudged towards
+/// them.
 fn render(
     binding: &Binding,
     ticket: Option<&PrimerTicket>,
@@ -151,7 +153,6 @@ fn render(
         );
     }
     if *binding == Binding::Scratch && !tickets {
-        // With Tickets off the agent is not nudged towards them.
     } else if *binding != Binding::Scratch {
         out.push_str("\n## How to use Kiln\n\n");
         out.push_str(
@@ -214,8 +215,10 @@ pub fn comment_repos_left_out(repos: &[PathBuf]) -> usize {
 }
 
 /// The folder list that fits beside `fixed` bytes of text, and how many folders did not.
+///
+/// At `const MORE_RESERVE: usize = 24;`: room for ", and NN more"
 fn listed_repos(repos: &[PathBuf], fixed: usize) -> (String, usize) {
-    const MORE_RESERVE: usize = 24; // room for ", and NN more"
+    const MORE_RESERVE: usize = 24;
     let mut listed = String::new();
     let mut omitted = 0usize;
     for p in repos {
@@ -381,6 +384,8 @@ pub fn primer_for(ws: &Workspace, dirs: &Dirs, binding: &Binding) -> Result<Stri
     primer_with(ws, dirs, binding, true)
 }
 
+/// At `let repos: Vec<PathBuf> = …`: Read per Session, whatever folder it starts in; gone folders
+/// are left out. A settings file that does not parse must not cost the Session its Primer.
 fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) -> Result<String> {
     let ticket = match binding {
         Binding::Ticket(id) => {
@@ -391,8 +396,6 @@ fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) ->
         _ => None,
     };
     let scripts = read_scripts(ws);
-    // Read per Session, whatever folder it starts in; gone folders are left out.
-    // A settings file that does not parse must not cost the Session its Primer.
     let repos: Vec<PathBuf> = Settings::load_from(dirs)
         .unwrap_or_default()
         .no_comment_repos
@@ -420,6 +423,9 @@ pub fn write_primer(dirs: &Dirs, session: &SessionId, text: &str) -> Result<()> 
 }
 
 /// Best effort: a Session still starts without a Primer.
+///
+/// At `let _ = crate::scripts::skill::refresh(ws);`: The Primer points at the skill, so it is
+/// brought up to date first (best effort).
 pub fn write_primer_for(
     ws: &Workspace,
     dirs: &Dirs,
@@ -427,7 +433,6 @@ pub fn write_primer_for(
     binding: &Binding,
     tickets: bool,
 ) -> bool {
-    // The Primer points at the skill, so it is brought up to date first (best effort).
     let _ = crate::scripts::skill::refresh(ws);
     primer_with(ws, dirs, binding, tickets)
         .and_then(|text| write_primer(dirs, session, &text))
@@ -548,6 +553,8 @@ mod tests {
         assert!(!p.contains("## Scripts"));
     }
 
+    /// At `let many: Vec<PrimerScript> = (0..500)`: Many Scripts and a huge Ticket: still capped,
+    /// and still says how to get the rest.
     #[test]
     fn long_bodies_are_cut_and_the_cap_holds() {
         let mut t = ticket();
@@ -556,7 +563,6 @@ mod tests {
         let p = build_primer(&b, Some(&t), &scripts());
         assert!(p.len() <= PRIMER_CAP, "{}", p.len());
         assert!(p.contains("(body truncated; run `kiln show kiln-12`)"));
-        // Many Scripts and a huge Ticket: still capped, and still says how to get the rest.
         let many: Vec<PrimerScript> = (0..500)
             .map(|i| PrimerScript {
                 name: format!("script-{i}"),

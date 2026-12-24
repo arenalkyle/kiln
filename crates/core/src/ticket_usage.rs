@@ -312,12 +312,20 @@ impl UsageCounter {
     /// The tokens of `session`'s messages, or `None` when none of its transcripts was ever
     /// read. A message belongs to the newest Session that names its transcript and had started
     /// by its time.
+    ///
+    /// At `let namers: Vec<(i64, &str)> = sessions`: Start and ID of every Session naming this
+    /// transcript.
+    ///
+    /// At `let folder = main.with_extension("");`: Sub-agent files already read stay counted when
+    /// their folder is gone.
+    ///
+    /// At `read_any |= file.read(&path, meta.len()).is_ok();`: One unreadable file must not hide
+    /// the others.
     fn count(&mut self, session: &str, sessions: &[SessionRecord]) -> Option<ModelTokens> {
         let mut read_any = false;
         let mut messages: HashMap<String, Message> = HashMap::new();
         let mut keyless = Vec::new();
         for transcript in &self.logs.get(session)?.transcripts {
-            // Start and ID of every Session naming this transcript.
             let namers: Vec<(i64, &str)> = sessions
                 .iter()
                 .filter(|s| {
@@ -336,7 +344,6 @@ impl UsageCounter {
             };
             let main = PathBuf::from(transcript);
             let mut paths = subagent_transcripts(&main);
-            // Sub-agent files already read stay counted when their folder is gone.
             let folder = main.with_extension("");
             paths.extend(
                 self.files
@@ -350,7 +357,6 @@ impl UsageCounter {
                 match fs::metadata(&path) {
                     Ok(meta) => {
                         let file = self.files.entry(path.clone()).or_default();
-                        // One unreadable file must not hide the others.
                         read_any |= file.read(&path, meta.len()).is_ok();
                     }
                     Err(_) => read_any |= self.files.contains_key(&path),
@@ -380,6 +386,9 @@ impl UsageCounter {
     /// Writes the records that are due: a running Session of this process (`pid`) at most every
     /// 5 minutes, a Session that ended, one whose ticket changed, and, one per call, one that
     /// ended without an up-to-date record.
+    ///
+    /// At `if !self.running.contains_key(&s.id) && !moved`: One that was running in this process
+    /// does not wait its turn.
     pub fn record_due(
         &mut self,
         ws: &Workspace,
@@ -419,7 +428,6 @@ impl UsageCounter {
                     Stored::Absent => false,
                 };
                 if !current {
-                    // One that was running in this process does not wait its turn.
                     if !self.running.contains_key(&s.id) && !moved {
                         if backfill_left == 0 {
                             continue;
@@ -451,6 +459,9 @@ impl UsageCounter {
     }
 
     /// Writes the record of every running Session of this process now: Kiln is quitting.
+    ///
+    /// At `let _ = write_record(ws, &s.id, s.binding.id(), …`: A failed write is made up for at the
+    /// next start.
     pub fn record_running(
         &mut self,
         ws: &Workspace,
@@ -465,7 +476,6 @@ impl UsageCounter {
                 continue;
             }
             if let Some(counted) = self.count(&s.id, sessions) {
-                // A failed write is made up for at the next start.
                 let _ = write_record(ws, &s.id, s.binding.id(), Some(&counted), now);
             }
         }
@@ -538,6 +548,11 @@ impl UsageCounter {
 
     /// What the Sessions bound to the Ticket `id` used. A binding in the event log wins over a
     /// record's.
+    ///
+    /// At `let local: HashSet<&str> = …`: Records from other computers, or of Sessions whose logs
+    /// are gone.
+    ///
+    /// At `if other`: A sync conflict copy is named for no Session: it must not count again.
     pub fn ticket_total(
         &mut self,
         ws: &Workspace,
@@ -554,7 +569,6 @@ impl UsageCounter {
                 total.add(known.as_ref());
             }
         }
-        // Records from other computers, or of Sessions whose logs are gone.
         let local: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
         for path in fs::read_dir(ws.usage_dir())
             .into_iter()
@@ -565,7 +579,6 @@ impl UsageCounter {
             let stem = path.file_stem().and_then(|n| n.to_str());
             let other = path.extension().is_some_and(|x| x == "json")
                 && stem.is_some_and(|n| !local.contains(n));
-            // A sync conflict copy is named for no Session: it must not count again.
             if other
                 && let Stored::Found(r) = read_record(&path)
                 && r.doc.get("session").and_then(Value::as_str) == stem

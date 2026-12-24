@@ -71,10 +71,11 @@ pub struct PromptCache {
     pub hour: bool,
 }
 
+/// At `let observed = …`: Caching off, or a provider that does not report it: nothing to count
+/// down.
 fn cache_of(payload: &Value) -> Option<PromptCache> {
     let cache = payload.get("prompt_cache")?.as_object()?;
     let expires_at = cache.get("expires_at").and_then(Value::as_i64);
-    // Caching off, or a provider that does not report it: nothing to count down.
     let observed = cache.get("caching_observed").and_then(Value::as_bool);
     if expires_at.is_none() && (observed == Some(false) || !cache.contains_key("warm")) {
         return None;
@@ -174,6 +175,8 @@ fn number(v: Option<&Value>) -> Option<f64> {
 
 impl Reported {
     /// Folds in one snapshot line. Returns whether anything changed.
+    ///
+    /// At `let delta = …`: A smaller total is a count that started over.
     fn ingest(&mut self, at: i64, payload: &Value) -> bool {
         let mut changed = false;
         for (name, _) in WINDOWS {
@@ -218,7 +221,6 @@ impl Reported {
             let total = micros(usd);
             let spend = self.costs.entry(session.to_owned()).or_default();
             if at > spend.at {
-                // A smaller total is a count that started over.
                 let delta = total.checked_sub(spend.total).unwrap_or(total);
                 if delta > 0 {
                     let model = payload.get("model").and_then(|m| m.get("id"));
@@ -280,12 +282,13 @@ impl Reported {
         changed
     }
 
+    /// At `self.costs`: Kept a day longer than the snapshots, so that none of them is counted
+    /// twice.
     pub(super) fn prune(&mut self, now: OffsetDateTime) {
         let cut = now.unix_timestamp() - WEEK;
         for spend in self.costs.values_mut() {
             spend.samples.retain(|i| i.ts >= cut);
         }
-        // Kept a day longer than the snapshots, so that none of them is counted twice.
         self.costs
             .retain(|_, s| !s.samples.is_empty() || s.at / 1000 >= cut - DAY);
     }

@@ -30,6 +30,9 @@ fn quoting(shell: &str) -> Quoting {
 }
 
 /// `word` as one argument in `how`; unchanged when no character means anything to a shell.
+///
+/// At `let mut out = String::from("'");`: PowerShell also ends a single-quoted string at the
+/// typographic quotes.
 fn quote(how: Quoting, word: &str) -> String {
     let plain = !word.is_empty()
         && word.chars().all(|c| {
@@ -43,7 +46,6 @@ fn quote(how: Quoting, word: &str) -> String {
     }
     match how {
         Quoting::PowerShell => {
-            // PowerShell also ends a single-quoted string at the typographic quotes.
             let mut out = String::from("'");
             for c in word.chars() {
                 if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
@@ -60,6 +62,9 @@ fn quote(how: Quoting, word: &str) -> String {
 }
 
 /// The line that runs `program args` in the interactive shell `shell` (its program name).
+///
+/// At `if matches!(how, Quoting::PowerShell) && …`: A quoted program is only a string to PowerShell
+/// without the call operator.
 pub(super) fn command_line(shell: &str, program: &str, args: &[String]) -> Result<String> {
     let how = quoting(shell);
     let words = std::iter::once(program).chain(args.iter().map(String::as_str));
@@ -69,7 +74,6 @@ pub(super) fn command_line(shell: &str, program: &str, args: &[String]) -> Resul
         ));
     }
     let mut line = words.map(|w| quote(how, w)).collect::<Vec<_>>().join(" ");
-    // A quoted program is only a string to PowerShell without the call operator.
     if matches!(how, Quoting::PowerShell) && line.starts_with('\'') {
         line.insert_str(0, "& ");
     }
@@ -188,12 +192,13 @@ mod tests {
         assert!(command_line("sh", "claude", &["a\nrm".into()]).is_err());
     }
 
+    /// At `assert_eq!(w.observe(&[1], false, at(0)), …`: A profile helper that comes and goes is
+    /// not the agent.
     #[test]
     fn the_agent_is_a_child_that_stays_and_exits_once_gone() {
         let t = Instant::now();
         let at = |s| t + Duration::from_secs(s);
         let mut w = AgentWatch::default();
-        // A profile helper that comes and goes is not the agent.
         assert_eq!(w.observe(&[1], false, at(0)), Seen::NotYet);
         assert_eq!(w.observe(&[], false, at(1)), Seen::NotYet);
         assert_eq!(w.observe(&[2], false, at(2)), Seen::NotYet);
@@ -202,14 +207,16 @@ mod tests {
         assert_eq!(w.observe(&[3], false, at(7)), Seen::Exited);
     }
 
+    /// At `assert_eq!(w.observe(&[7, 2], true, t), …`: Seen at once, however short it lives; the
+    /// shell's helper (7) does not keep it open.
+    ///
+    /// At `let mut w = AgentWatch::new(false);`: Another agent goes by the shell's children alone.
     #[test]
     fn a_claude_that_was_seen_is_over_as_soon_as_its_process_is_gone() {
         let t = Instant::now();
         let mut w = AgentWatch::new(true);
-        // Seen at once, however short it lives; the shell's helper (7) does not keep it open.
         assert_eq!(w.observe(&[7, 2], true, t), Seen::Running);
         assert_eq!(w.observe(&[7], false, t), Seen::Exited);
-        // Another agent goes by the shell's children alone.
         let mut w = AgentWatch::new(false);
         assert_eq!(w.observe(&[2], true, t), Seen::NotYet);
     }

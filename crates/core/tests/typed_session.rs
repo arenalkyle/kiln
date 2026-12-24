@@ -8,6 +8,8 @@ use kiln_core::session::{Binding, StartOptions, prepare_session_opts};
 use kiln_core::terminal::{AgentPhase, TerminalService, default_shell};
 use kiln_core::{Dirs, Settings, Workspace};
 
+/// At `let settings = Settings`: `git config` prints the value it was given, so the output shows
+/// what the shell passed on.
 #[test]
 fn the_agent_command_is_typed_into_a_shell_that_stays() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -15,7 +17,6 @@ fn the_agent_command_is_typed_into_a_shell_that_stays() {
     std::fs::create_dir_all(&root).expect("mkdir");
     let ws = Workspace::init(&root, "kiln").expect("workspace");
     let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
-    // `git config` prints the value it was given, so the output shows what the shell passed on.
     let settings = Settings {
         agent_command: r#"git -c "kiln.x=a  b's $HOME" config kiln.x"#.into(),
         ..Settings::default()
@@ -42,6 +43,8 @@ fn the_agent_command_is_typed_into_a_shell_that_stays() {
     terminals.close_all();
 }
 
+/// At `let agent = if cfg!(windows)`: A child of the shell that lives long enough to count, then
+/// exits without any hook.
 #[test]
 fn a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -49,7 +52,6 @@ fn a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent() {
     std::fs::create_dir_all(&root).expect("mkdir");
     let ws = Workspace::init(&root, "kiln").expect("workspace");
     let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
-    // A child of the shell that lives long enough to count, then exits without any hook.
     let agent = if cfg!(windows) {
         "ping -n 7 127.0.0.1"
     } else {

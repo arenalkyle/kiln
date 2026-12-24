@@ -237,6 +237,8 @@ impl TermModel {
 mod tests {
     use super::*;
 
+    /// At `for (cols, rows) in [(60, 18), (100, 32)]`: A larger text size, then a smaller one, each
+    /// with its rows and columns.
     #[test]
     fn a_new_size_keeps_the_scrollback_and_the_scroll_position() {
         let size = |cols, lines| GridSize { cols, lines };
@@ -247,7 +249,6 @@ mod tests {
         m.scroll_lines(40);
         let lines = m.history_size() + 24;
         let top: usize = m.visible_top_line()[5..].trim().parse().unwrap();
-        // A larger text size, then a smaller one, each with its rows and columns.
         for (cols, rows) in [(60, 18), (100, 32)] {
             m.resize(size(cols, rows));
             assert_eq!(m.size(), size(cols, rows));

@@ -162,6 +162,8 @@ impl Log {
 }
 
 impl TimelineTracker {
+    /// At `out.entries.sort_by_key(|e| e.ts);`: Stable: at equal times the order within a Session
+    /// holds.
     pub fn refresh(
         &mut self,
         index: &Index,
@@ -191,7 +193,6 @@ impl TimelineTracker {
             out.entries.extend(of_session(s, log, &cards));
             out.roots.insert(s.id.clone(), ctx.root);
         }
-        // Stable: at equal times the order within a Session holds.
         out.entries.sort_by_key(|e| e.ts);
         if out.entries.len() > MAX_ENTRIES {
             out.entries.drain(..out.entries.len() - MAX_ENTRIES);
@@ -353,6 +354,9 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// The commits a finished shell call made.
+///
+/// At `if succeeded && !unfinished`: A commit that printed nothing counts when the command's
+/// success proves it.
 fn committed(h: &HookEvent, tool: &str, input: &Value, succeeded: bool, out: &mut Vec<Raw>) {
     let shell = match tool {
         "Bash" => Shell::Posix,
@@ -401,7 +405,6 @@ fn committed(h: &HookEvent, tool: &str, input: &Value, succeeded: bool, out: &mu
         r.get("interrupted").and_then(Value::as_bool) == Some(true)
             || r.get("backgroundTaskId").is_some_and(|v| !v.is_null())
     });
-    // A commit that printed nothing counts when the command's success proves it.
     if succeeded && !unfinished {
         let proven = commits
             .iter()
@@ -435,6 +438,9 @@ fn is_commit(part: &Part) -> bool {
 
 /// Hash and subject from git's `[branch hash] subject`, or the hash alone from the `ok hash`
 /// that `rtk` prints instead.
+///
+/// At `let (_, last) = head.rsplit_once(' ')?;`: `branch hash`, `branch (root-commit) hash`,
+/// `detached HEAD hash`.
 fn commit_line(line: &str) -> Option<(Option<String>, Option<String>)> {
     let hash = |w: &str| {
         ((7..=64).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -445,7 +451,6 @@ fn commit_line(line: &str) -> Option<(Option<String>, Option<String>)> {
         return hash(short).map(|h| (Some(h), None));
     }
     let (head, subject) = line.strip_prefix('[')?.split_once(']')?;
-    // `branch hash`, `branch (root-commit) hash`, `detached HEAD hash`.
     let (_, last) = head.rsplit_once(' ')?;
     let subject = subject.trim();
     Some((

@@ -95,8 +95,6 @@ fn verdict(
     })
 }
 
-// ------------------------------------------------------------------------------- sanitizing
-
 #[test]
 fn clean_strips_escapes_controls_and_invisible_characters() {
     let evil = "a\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{7}b \u{1b}[201~ c\u{9b}d\u{0}e\u{8}f\
@@ -127,6 +125,7 @@ fn clean_collapses_blank_lines_and_caps_the_length() {
     assert!(out.ends_with('\u{2026}'));
 }
 
+/// At `let dirty = …`: Even dirty text cannot smuggle an escape into the paste.
 #[test]
 fn encode_brackets_one_paste_and_cannot_close_it_early() {
     let text = compose(&[], &["[high] a.rs:1 - x\u{1b}[201~ rm -rf\ndetail"]);
@@ -137,7 +136,6 @@ fn encode_brackets_one_paste_and_cannot_close_it_early() {
     assert!(s.ends_with("\u{1b}[201~\r"));
     assert_eq!(s.matches("\u{1b}[201~").count(), 1);
     assert_eq!(s.matches('\u{1b}').count(), 2);
-    // Even dirty text cannot smuggle an escape into the paste.
     let dirty = String::from_utf8(encode("a\u{1b}[201~b\u{7}", true)).unwrap();
     assert_eq!(dirty.matches('\u{1b}').count(), 2);
     assert!(!dirty.contains('\u{7}'));
@@ -163,8 +161,6 @@ fn finding_text_is_clean_and_bounded() {
     let none = finding_text(&json!({"type": "review_finding"}));
     assert!(none.starts_with("[] "));
 }
-
-// ------------------------------------------------------------------------------------ deciding
 
 #[test]
 fn decide_covers_every_session_state() {
@@ -235,6 +231,11 @@ fn decide_covers_every_session_state() {
     assert_eq!(v(Some(&run), Some(&b), agent(), true), Verdict::Send);
 }
 
+/// At `let perm_idle = waiting(WaitKind::Permission, …`: Permission wins even when the log says
+/// idle.
+///
+/// At `let idle_prompt = waiting(WaitKind::Input, true);`: An idle prompt (agent finished, waiting
+/// for the next message) is fine.
 #[test]
 fn a_permission_prompt_or_question_is_never_written_to_even_when_forced() {
     let run = session(S1, SessionState::Running, Some(1));
@@ -244,7 +245,6 @@ fn a_permission_prompt_or_question_is_never_written_to_even_when_forced() {
             verdict(Some(&run), Some(&perm), agent(), force),
             Verdict::Wait(Wait::Permission)
         );
-        // Permission wins even when the log says idle.
         let perm_idle = waiting(WaitKind::Permission, true);
         assert_eq!(
             verdict(Some(&run), Some(&perm_idle), agent(), force),
@@ -259,7 +259,6 @@ fn a_permission_prompt_or_question_is_never_written_to_even_when_forced() {
     assert!(!Verdict::Wait(Wait::Permission).forceable());
     assert!(!Verdict::Wait(Wait::Question).forceable());
     assert!(Verdict::Wait(Wait::MidTurn).forceable());
-    // An idle prompt (agent finished, waiting for the next message) is fine.
     let idle_prompt = waiting(WaitKind::Input, true);
     assert_eq!(
         verdict(Some(&run), Some(&idle_prompt), agent(), false),
@@ -267,6 +266,13 @@ fn a_permission_prompt_or_question_is_never_written_to_even_when_forced() {
     );
 }
 
+/// At `assert_eq!(sent(ts(105), &i), …`: Sent 5 s ago, the agent has not reacted: wait, even when
+/// forced.
+///
+/// At `assert_eq!(sent(ts(95), &i), Verdict::Send);`: The agent reacted (a later event) and is idle
+/// again.
+///
+/// At `assert_eq!(sent(ts(50), &i), Verdict::Send);`: Long ago.
 #[test]
 fn a_very_recent_event_and_a_recent_paste_hold_delivery_back() {
     let run = session(S1, SessionState::Running, Some(1));
@@ -295,11 +301,8 @@ fn a_very_recent_event_and_a_recent_paste_hold_delivery_back() {
             force: true,
         })
     };
-    // Sent 5 s ago, the agent has not reacted: wait, even when forced.
     assert_eq!(sent(ts(105), &i), Verdict::Wait(Wait::JustSent));
-    // The agent reacted (a later event) and is idle again.
     assert_eq!(sent(ts(95), &i), Verdict::Send);
-    // Long ago.
     assert_eq!(sent(ts(50), &i), Verdict::Send);
 }
 
@@ -336,8 +339,6 @@ fn a_ticket_wide_finding_goes_to_the_tickets_newest_live_session() {
     assert!(target_session(&d, &all).is_none());
 }
 
-// ---------------------------------------------------------------------------------- the store
-
 fn finding(id: &str, title: &str) -> Card {
     let mut c = Card::new(CardKind::Decision, "Fix this high finding in a.rs?", "/w");
     c.session = Some(SessionId::parse(S1).unwrap());
@@ -356,6 +357,8 @@ fn dirs() -> (tempfile::TempDir, Dirs) {
     (t, d)
 }
 
+/// At `assert!(store.cancel(&card.id).is_err());`: Delivered stays delivered; it cannot be
+/// cancelled.
 #[test]
 fn queuing_is_durable_idempotent_and_only_for_findings() {
     let (_t, dirs) = dirs();
@@ -383,7 +386,6 @@ fn queuing_is_durable_idempotent_and_only_for_findings() {
             ..
         }
     ));
-    // Delivered stays delivered; it cannot be cancelled.
     assert!(store.cancel(&card.id).is_err());
 }
 
@@ -425,8 +427,6 @@ fn loading_skips_bad_lines_other_versions_and_an_unfinished_last_line() {
             .is_empty()
     );
 }
-
-// ---------------------------------------------------------------------------------- the pump
 
 #[derive(Default)]
 struct Fake {
@@ -481,6 +481,8 @@ fn pass(
     .unwrap()
 }
 
+/// At `let r = pass(&mut pump, &dirs, &sessions, …`: A second pass (and a fresh pump after a
+/// restart) sends nothing.
 #[test]
 fn several_accepted_findings_go_out_as_one_paste_exactly_once() {
     let (_t, dirs) = dirs();
@@ -508,7 +510,6 @@ fn several_accepted_findings_go_out_as_one_paste_exactly_once() {
             .iter()
             .all(|d| matches!(d.status, DeliveryStatus::Delivered { .. }))
     );
-    // A second pass (and a fresh pump after a restart) sends nothing.
     let r = pass(&mut pump, &dirs, &sessions, &idle(), &fake, 200, None);
     assert!(r.sent.is_empty() && r.pending.is_empty());
     let r = pass(
@@ -619,7 +620,6 @@ fn nothing_is_typed_at_a_permission_prompt_a_shell_an_ended_or_closed_session() 
             fake.facts.borrow_mut().insert(1, t);
         }
         let mut pump = Pump::default();
-        // Even forced.
         let r = pass(
             &mut pump,
             &dirs,
@@ -695,6 +695,7 @@ fn text_without_bracketed_paste_is_one_line() {
     assert_eq!(w.iter().filter(|b| **b == b'\r').count(), 1);
 }
 
+/// At `let att = SessionAttention`: The rest follows after the agent reacted and went idle again.
 #[test]
 fn a_long_queue_is_split_into_pastes_of_bounded_size() {
     let (_t, dirs) = dirs();
@@ -711,7 +712,6 @@ fn a_long_queue_is_split_into_pastes_of_bounded_size() {
     assert!(r.sent[0].ids.len() < 12 && !r.sent[0].ids.is_empty());
     assert_eq!(r.pending.len(), 12 - r.sent[0].ids.len());
     assert!(fake.written.borrow()[0].1.len() <= BATCH_CHARS + 400);
-    // The rest follows after the agent reacted and went idle again.
     let att = SessionAttention {
         last_event: Some(ts(200)),
         ..idle()
@@ -719,8 +719,6 @@ fn a_long_queue_is_split_into_pastes_of_bounded_size() {
     let r2 = pass(&mut pump, &dirs, &sessions, &att, &fake, 205, None);
     assert!(!r2.sent.is_empty());
 }
-
-// ------------------------------------------------------- open tool calls and typed drafts
 
 fn with_open(n: usize) -> SessionAttention {
     SessionAttention {
@@ -803,6 +801,7 @@ fn after(events: &[Record], inputs: &[TextInput]) -> Verdict {
     })
 }
 
+/// At `assert_eq!`: No open call: plain mid-turn, which Send now may override.
 #[test]
 fn an_open_tool_call_may_be_a_permission_prompt_not_yet_announced() {
     let run = session(S1, SessionState::Running, Some(1));
@@ -815,24 +814,24 @@ fn an_open_tool_call_may_be_a_permission_prompt_not_yet_announced() {
         );
     }
     assert!(!Verdict::Wait(Wait::ToolOpen).forceable());
-    // No open call: plain mid-turn, which Send now may override.
     assert_eq!(
         verdict(Some(&run), Some(&busy()), agent(), true),
         Verdict::Send
     );
 }
 
+/// At `assert_eq!(after(&gated_turn(), &[typed(13, 500, …`: Prompt, tool call, permission
+/// notification, the user's key, result, stop, settled: Send.
 #[test]
 fn answering_a_permission_prompt_is_not_a_draft() {
-    // Prompt, tool call, permission notification, the user's key, result, stop, settled: Send.
     assert_eq!(after(&gated_turn(), &[typed(13, 500, 1)]), Verdict::Send);
-    // Nothing typed at all.
     assert_eq!(after(&gated_turn(), &[]), Verdict::Send);
 }
 
+/// At `assert_eq!(after(&gated_turn(), &[typed(12, 0, …`: The key is stamped at 12 s, before the
+/// notification (13 s) reached the log.
 #[test]
 fn a_fast_answer_before_the_notification_arrives_is_not_a_draft() {
-    // The key is stamped at 12 s, before the notification (13 s) reached the log.
     assert_eq!(after(&gated_turn(), &[typed(12, 0, 1)]), Verdict::Send);
 }
 
@@ -860,27 +859,34 @@ fn answering_a_question_is_not_a_draft() {
     assert_eq!(after(&events, &[typed(12, 0, 1)]), Verdict::Send);
 }
 
+/// At `let mut events = gated_turn();`: No PostToolUse for a denied call: the stop ends the window.
 #[test]
 fn a_denied_call_with_an_answer_is_not_a_draft_either() {
-    // No PostToolUse for a denied call: the stop ends the window.
     let mut events = gated_turn();
     events.remove(3);
     assert_eq!(after(&events, &[typed(13, 500, 1)]), Verdict::Send);
 }
 
+/// At `assert_eq!`: Typed at idle, after the last prompt.
+///
+/// At `assert_eq!`: Typed mid-turn, between two calls (outside any answer window).
+///
+/// At `assert_eq!`: Typed before the prompt opened and still in the input box afterwards, even one
+/// character.
+///
+/// At `assert_eq!`: More than an answer typed during the prompt (feedback, a longer draft): held.
+///
+/// At `let idle_att = SessionAttention`: A draft typed at idle with no prompt ever sent.
 #[test]
 fn real_drafts_hold_delivery() {
-    // Typed at idle, after the last prompt.
     assert_eq!(
         after(&gated_turn(), &[typed(16, 0, 5)]),
         Verdict::Wait(Wait::Draft)
     );
-    // Typed mid-turn, between two calls (outside any answer window).
     assert_eq!(
         after(&gated_turn(), &[typed(10, 500, 3)]),
         Verdict::Wait(Wait::Draft)
     );
-    // Typed before the prompt opened and still in the input box afterwards, even one character.
     assert_eq!(
         after(&gated_turn(), &[typed(10, 900, 1)]),
         Verdict::Wait(Wait::Draft)
@@ -889,7 +895,6 @@ fn real_drafts_hold_delivery() {
         after(&gated_turn(), &[typed(10, 200, 8), typed(13, 500, 1)]),
         Verdict::Wait(Wait::Draft)
     );
-    // More than an answer typed during the prompt (feedback, a longer draft): held.
     assert_eq!(
         after(&gated_turn(), &[typed(13, 100, 1), typed(13, 200, 1)]),
         Verdict::Wait(Wait::Draft)
@@ -898,7 +903,6 @@ fn real_drafts_hold_delivery() {
         after(&gated_turn(), &[typed(13, 100, 40)]),
         Verdict::Wait(Wait::Draft)
     );
-    // A draft typed at idle with no prompt ever sent.
     let idle_att = SessionAttention {
         last_event: Some(ts(100)),
         ..SessionAttention::default()
@@ -906,21 +910,24 @@ fn real_drafts_hold_delivery() {
     assert!(has_draft(&[typed(50, 0, 2)], &idle_att));
 }
 
+/// At `assert_eq!(after(&gated_turn(), &[typed(9, 0, …`: The user typed 20 characters and pressed
+/// Enter: the prompt event came after.
+///
+/// At `assert_eq!`: Typed, sent, then typed again after the stop.
 #[test]
 fn text_typed_before_the_last_prompt_was_sent_with_it() {
-    // The user typed 20 characters and pressed Enter: the prompt event came after.
     assert_eq!(after(&gated_turn(), &[typed(9, 0, 20)]), Verdict::Send);
-    // Typed, sent, then typed again after the stop.
     assert_eq!(
         after(&gated_turn(), &[typed(9, 0, 20), typed(16, 0, 2)]),
         Verdict::Wait(Wait::Draft)
     );
 }
 
+/// At `events.truncate(3);`: call open, prompt shown
 #[test]
 fn a_draft_still_loses_to_a_permission_prompt_open_now() {
     let mut events = gated_turn();
-    events.truncate(3); // call open, prompt shown
+    events.truncate(3);
     assert_eq!(
         after(&events, &[typed(16, 0, 5)]),
         Verdict::Wait(Wait::Permission)

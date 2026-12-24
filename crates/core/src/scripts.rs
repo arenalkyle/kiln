@@ -195,6 +195,10 @@ fn call_at(records: &[Record], at: &StepRef) -> Option<(String, String)> {
 }
 
 /// Splits at `&&`, `||`, `|`, `;`, `&` and newlines outside quotes.
+///
+/// At `escaped = true;`: A line continuation or an escaped character, not a separator.
+///
+/// At `out.push(&command[start..i]);`: `2>&1` is a redirect.
 fn parts(command: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut quote: Option<char> = None;
@@ -205,7 +209,6 @@ fn parts(command: &str) -> Vec<&str> {
         if escaped {
             escaped = false;
         } else if c == '\\' && quote != Some('\'') {
-            // A line continuation or an escaped character, not a separator.
             escaped = true;
         } else if let Some(q) = quote {
             if c == q {
@@ -214,7 +217,6 @@ fn parts(command: &str) -> Vec<&str> {
         } else if c == '"' || c == '\'' {
             quote = Some(c);
         } else if matches!(c, '|' | ';' | '\n') || (c == '&' && prev != '>') {
-            // `2>&1` is a redirect.
             out.push(&command[start..i]);
             start = i + c.len_utf8();
         }
@@ -309,6 +311,12 @@ fn is_search(tool: &str, text: &str) -> bool {
 }
 
 /// Whether text looks like it holds a credential.
+///
+/// At `let mut words = low.split(|c: char| …`: Key prefixes, only at the start of a word ("task-1"
+/// is not an `sk-` key).
+///
+/// At `let url_login = low.split_whitespace().any(|w|`: Credentials in a URL, or `curl -u
+/// name:password`.
 pub fn looks_secret(text: &str) -> bool {
     const MARKS: [&str; 16] = [
         "password",
@@ -333,7 +341,6 @@ pub fn looks_secret(text: &str) -> bool {
     if MARKS.iter().any(|m| low.contains(m)) {
         return true;
     }
-    // Key prefixes, only at the start of a word ("task-1" is not an `sk-` key).
     let mut words = low.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     if words.any(|w| {
         PREFIXES
@@ -342,7 +349,6 @@ pub fn looks_secret(text: &str) -> bool {
     }) {
         return true;
     }
-    // Credentials in a URL, or `curl -u name:password`.
     let url_login = low.split_whitespace().any(|w| {
         w.split_once("://").is_some_and(|(_, rest)| {
             let authority = rest.split('/').next().unwrap_or("");
@@ -389,6 +395,11 @@ fn flush(run: &mut Vec<Call>, into: &mut Vec<Vec<Call>>) {
 impl SessionSteps {
     /// Reduces the records of one Session's whole log. Only calls that succeeded (`PostToolUse`)
     /// of the main agent count; a prompt ends every run.
+    ///
+    /// At `flush(&mut commands, &mut out.commands);`: An edit or another kind of work ends both
+    /// runs.
+    ///
+    /// At `commands.push(call);`: A trivial command neither joins nor breaks a path.
     pub fn from_records(session: &str, records: &[Record]) -> Self {
         let mut out = Self {
             session: session.to_owned(),
@@ -408,7 +419,6 @@ impl SessionSteps {
                 }
                 HookKind::PostTool { tool, input, .. } if tool != "TodoWrite" => {
                     let Some(call) = call_of(i, rec.ts, tool, input) else {
-                        // An edit or another kind of work ends both runs.
                         flush(&mut commands, &mut out.commands);
                         flush(&mut lookups, &mut out.lookups);
                         continue;
@@ -421,7 +431,6 @@ impl SessionSteps {
                     if !call.command {
                         flush(&mut commands, &mut out.commands);
                     } else if !parts(&call.text).iter().all(|p| is_trivial_part(p)) {
-                        // A trivial command neither joins nor breaks a path.
                         commands.push(call);
                     }
                 }
@@ -495,12 +504,18 @@ fn worth_saving(text: &str, t: &Thresholds) -> bool {
         || text.chars().count() >= t.min_chars
 }
 
+/// At `!text.contains("<<")`: A heredoc is mostly data (a commit message, a file body), not a path.
 fn is_long(text: &str, t: &Thresholds) -> bool {
-    // A heredoc is mostly data (a commit message, a file body), not a path.
     !text.contains("<<")
         && (parts(text).len() >= t.long_parts || text.chars().count() >= t.long_chars)
 }
 
+/// At `if len > 1 && …`: `a a` is just `a` again.
+///
+/// At `let overlaps = …`: Occurrences do not overlap.
+///
+/// At `let mut all: Vec<(Vec<&str>, Found)> = …`: Longest first: drop a path that only ever ran as
+/// part of a longer one.
 fn repeated<'a>(sessions: &[&'a SessionSteps], t: &Thresholds) -> Vec<(Vec<&'a str>, Found<'a>)> {
     let mut grams: BTreeMap<Vec<&str>, Found> = BTreeMap::new();
     for s in sessions {
@@ -508,12 +523,10 @@ fn repeated<'a>(sessions: &[&'a SessionSteps], t: &Thresholds) -> Vec<(Vec<&'a s
             for len in 1..=t.max_path.min(run.len()) {
                 for window in run.windows(len) {
                     let keys: Vec<&str> = window.iter().map(|c| c.key.as_str()).collect();
-                    // `a a` is just `a` again.
                     if len > 1 && keys.iter().collect::<BTreeSet<_>>().len() < 2 {
                         continue;
                     }
                     let found = grams.entry(keys).or_default();
-                    // Occurrences do not overlap.
                     let overlaps = found.last().is_some_and(|(session, prev)| {
                         *session == s.session
                             && prev.last().map(|p| p.record) >= window.first().map(|c| c.record)
@@ -539,7 +552,6 @@ fn repeated<'a>(sessions: &[&'a SessionSteps], t: &Thresholds) -> Vec<(Vec<&'a s
                     .and_then(|(_, c)| c.first())
                     .is_some_and(|c| worth_saving(&c.text, t)))
     });
-    // Longest first: drop a path that only ever ran as part of a longer one.
     let mut all: Vec<(Vec<&str>, Found)> = grams.into_iter().collect();
     all.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
     let mut kept: Vec<(Vec<&str>, Found)> = Vec::new();
@@ -562,6 +574,9 @@ fn repeated<'a>(sessions: &[&'a SessionSteps], t: &Thresholds) -> Vec<(Vec<&'a s
 }
 
 /// The candidates in `sessions` (pass each Session once). Ordered by kind, then most seen.
+///
+/// At `let mut chains: BTreeMap<Vec<&str>, Found> = …`: The same set of steps is the same lookup,
+/// whatever order it was done in.
 pub fn detect(sessions: &[SessionSteps], t: &Thresholds) -> Vec<Candidate> {
     let mut ordered: Vec<&SessionSteps> = sessions.iter().collect();
     ordered.sort_by(|a, b| a.session.cmp(&b.session));
@@ -587,7 +602,6 @@ pub fn detect(sessions: &[SessionSteps], t: &Thresholds) -> Vec<Candidate> {
         out.push(candidate(CandidateKind::Long, &[key], &found));
     }
 
-    // The same set of steps is the same lookup, whatever order it was done in.
     let mut chains: BTreeMap<Vec<&str>, Found> = BTreeMap::new();
     for s in &ordered {
         for run in &s.lookups {

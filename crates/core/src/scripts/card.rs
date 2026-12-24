@@ -287,6 +287,8 @@ fn asked_before<'a>(mut cards: impl Iterator<Item = &'a Card>, steps: &[Step]) -
 
 /// Raises Decision cards for the candidates that the Sessions `ended` took part in. A candidate
 /// is asked about once: a dismissed one does not come back.
+///
+/// At `let Some(at) = c.occurrences.last().map(|o| …`: The latest time it ran.
 pub fn raise(
     index: &Index,
     dirs: &Dirs,
@@ -337,7 +339,6 @@ pub fn raise(
         if c.maybe_secret || !c.sessions().iter().any(|s| fresh.contains(s)) {
             continue;
         }
-        // The latest time it ran.
         let Some(at) = c.occurrences.last().map(|o| o.refs.as_slice()) else {
             continue;
         };
@@ -487,6 +488,9 @@ fn create_new(dir: &Path, name: &str, text: &str) -> Result<PathBuf> {
 
 /// Writes the Script of an approved card to `scripts/` and brings the skill up to date. Call it
 /// only after the user has seen [`steps_of`]. A candidate already saved is left as it is.
+///
+/// At `let _ = super::skill::refresh(ws);`: Best effort: the Script is saved; the next Session
+/// start tries the skill again.
 pub fn save(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<PathBuf> {
     if card.workspace != workspace_key_of(ws) {
         return Err(changed("the card belongs to another Workspace"));
@@ -520,7 +524,6 @@ pub fn save(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<PathBuf> {
             create_new(&ws.root().join("scripts"), &name, &text)?
         }
     };
-    // Best effort: the Script is saved; the next Session start tries the skill again.
     let _ = super::skill::refresh(ws);
     Ok(path)
 }

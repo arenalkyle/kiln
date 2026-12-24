@@ -226,6 +226,9 @@ pub(crate) fn lock_for_open(path: &Path) -> Result<fs::File> {
 /// The database files are never deleted or replaced: other threads and processes may have them
 /// open, and on macOS and Linux a second database under the same `-shm` file truncates the memory
 /// the first one has mapped (SIGBUS). A reset goes through SQLite and its locks instead.
+///
+/// At `Err(e) => return Err(e.into())`: Busy, disk full and the like say nothing about the content:
+/// keep it.
 fn open_db(path: &Path) -> Result<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
@@ -237,7 +240,6 @@ fn open_db(path: &Path) -> Result<Connection> {
         Ok(true) => {}
         Ok(false) => reset(&conn)?,
         Err(e) if is_damaged(&e) => reset(&conn)?,
-        // Busy, disk full and the like say nothing about the content: keep it.
         Err(e) => return Err(e.into()),
     }
     Ok(conn)
@@ -268,6 +270,13 @@ fn reset(conn: &Connection) -> Result<()> {
 
 /// Sets the database up for use, creating or upgrading the schema. False when it holds something
 /// that has to be thrown away.
+///
+/// At `let tx = conn.unchecked_transaction()?;`: One transaction, so that a crash never leaves half
+/// a schema.
+///
+/// At `let from = version.as_deref().unwrap_or("4");`: Older indexes are upgraded in place, keeping
+/// the stored session offsets so old logs are not re-read: 5.2 added `sessions.pid` (3), 6.2 added
+/// `externals` (4), 7.1 added `snapshots` (5).
 fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -276,7 +285,6 @@ fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
         [],
         |r| r.get(0),
     )?;
-    // One transaction, so that a crash never leaves half a schema.
     let tx = conn.unchecked_transaction()?;
     if tables == 0 {
         tx.execute_batch(SCHEMA)?;
@@ -295,9 +303,6 @@ fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
         )
         .optional()?;
     if matches!(version.as_deref(), Some("2" | "3" | "4")) {
-        // Older indexes are upgraded in place, keeping the stored session offsets so old logs
-        // are not re-read: 5.2 added `sessions.pid` (3), 6.2 added `externals` (4), 7.1 added
-        // `snapshots` (5).
         let from = version.as_deref().unwrap_or("4");
         if from == "2" {
             tx.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;

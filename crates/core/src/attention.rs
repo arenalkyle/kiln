@@ -277,6 +277,9 @@ impl AttentionTracker {
     }
 
     /// Takes one event of the log.
+    ///
+    /// At `self.forget_pending(rec.ts);`: The turn is over, whatever tool calls never reported
+    /// back.
     pub fn push(&mut self, rec: &Record) {
         if let Entry::Kiln(KilnEvent::SessionStarted {
             resumed_from: Some(_),
@@ -353,7 +356,6 @@ impl AttentionTracker {
             HookKind::Notification { message } => {
                 let ty = h.raw.get("notification_type").and_then(Value::as_str);
                 if ty == Some("idle_prompt") {
-                    // The turn is over, whatever tool calls never reported back.
                     self.forget_pending(rec.ts);
                     self.state.open_tools = 0;
                     if self.state.waiting.is_some() {

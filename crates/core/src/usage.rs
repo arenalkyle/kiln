@@ -370,6 +370,8 @@ pub struct UsageStore {
 impl UsageStore {
     /// Reads `usage.json`. A missing, unreadable or other-version file is empty (transcripts are
     /// read again from the start when their Sessions are seen).
+    ///
+    /// At `let mut without_model = Vec::new();`: Written before the model was kept.
     pub fn load(path: &Path) -> Self {
         let parsed = fs::read_to_string(path)
             .ok()
@@ -386,7 +388,6 @@ impl UsageStore {
         else {
             return store;
         };
-        // Written before the model was kept.
         let mut without_model = Vec::new();
         for (path, t) in map {
             let rows = t.get("samples").and_then(Value::as_array);
@@ -490,22 +491,28 @@ impl UsageStore {
     /// Reads what was appended to `transcript` (Session `session`'s) and to its sub-agents'
     /// transcripts since the last call. A missing file is not an error. Returns whether any
     /// sample changed.
+    ///
+    /// At `changed |= self.refresh_file(session, …`: One unreadable sub-agent file must not hide
+    /// the others.
     pub fn refresh(&mut self, session: &str, transcript: &Path) -> Result<bool> {
         let mut changed = self.refresh_file(session, transcript)?;
         for path in subagent_transcripts(transcript) {
-            // One unreadable sub-agent file must not hide the others.
             changed |= self.refresh_file(session, &path).unwrap_or(false);
         }
         Ok(changed)
     }
 
+    /// At `let mut changed = t.session.as_str() < session;`: Session IDs sort by start time: the
+    /// newest of those naming a transcript keeps it.
+    ///
+    /// At `let Some(end) = bytes.iter().rposition(|b| *b == …`: Only whole lines: an unfinished
+    /// last line waits for the next read.
     fn refresh_file(&mut self, session: &str, transcript: &Path) -> Result<bool> {
         let Ok(meta) = fs::metadata(transcript) else {
             return Ok(false);
         };
         let key = transcript.to_string_lossy().into_owned();
         let t = self.transcripts.entry(key).or_default();
-        // Session IDs sort by start time: the newest of those naming a transcript keeps it.
         let mut changed = t.session.as_str() < session;
         if changed {
             t.session = session.to_owned();
@@ -524,7 +531,6 @@ impl UsageStore {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)
             .map_err(|e| Error::io("read", transcript, e))?;
-        // Only whole lines: an unfinished last line waits for the next read.
         let Some(end) = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1) else {
             return Ok(changed);
         };
@@ -564,6 +570,11 @@ impl UsageStore {
     }
 
     /// Totals and per-Session totals as of `now`.
+    ///
+    /// At `let mut seen: HashMap<(&str, &str), usize> = …`: A Session can hold a message twice: a
+    /// sub-agent's file may repeat its parent's.
+    ///
+    /// At `kept.1 = kept.1.min(s.ts);`: Not by the order of the map the files are kept in.
     pub fn report(&self, now: OffsetDateTime) -> UsageReport {
         let now_ts = now.unix_timestamp();
         let week_from = now_ts - WEEK_DAYS * 86_400;
@@ -575,7 +586,6 @@ impl UsageStore {
             .filter(|t| *t >= week_from)
             .collect();
         let window = window_of(times, now_ts);
-        // A Session can hold a message twice: a sub-agent's file may repeat its parent's.
         let mut seen: HashMap<(&str, &str), usize> = HashMap::new();
         let mut samples: Vec<(&str, i64, Tokens, Option<&str>)> = Vec::new();
         for t in self.transcripts.values() {
@@ -585,7 +595,6 @@ impl UsageStore {
                     match seen.entry((&t.session, key)) {
                         Entry::Occupied(at) => {
                             let kept = &mut samples[*at.get()];
-                            // Not by the order of the map the files are kept in.
                             kept.1 = kept.1.min(s.ts);
                             kept.2.max(&s.tokens);
                             kept.3 = kept.3.or(model);
