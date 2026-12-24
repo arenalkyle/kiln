@@ -6,17 +6,18 @@
 use std::cell::Cell;
 use std::io::Cursor;
 use std::mem;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, EventEmitter,
-    FocusHandle, Focusable, FontStyle, FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, SharedString, StrikethroughStyle, Task, TextAlign, TextRun, UnderlineStyle,
-    WeakEntity, Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*,
-    px, size,
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase,
+    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle,
+    FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
+    StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
+    Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
 use gpui_component::ActiveTheme;
 use kiln_core::pasted;
@@ -145,6 +146,9 @@ pub struct TerminalView {
     probed: Option<(String, usize)>,
     /// The terminal's `screen_epoch` this view's state belongs to.
     epoch: u64,
+    /// UTF-16 length of the text an IME or dictation is still composing. It is not sent until it
+    /// is committed.
+    composing: usize,
     _wake: Task<()>,
 }
 
@@ -230,6 +234,7 @@ impl TerminalView {
             hover: None,
             probed: None,
             epoch: handle_epoch,
+            composing: 0,
             _wake: wake,
         }
     }
@@ -445,6 +450,8 @@ impl TerminalView {
         };
         if let Some(bytes) = bytes {
             self.send(&bytes, cx);
+            // Or the platform delivers the same key again as text, through the input handler.
+            cx.stop_propagation();
         }
     }
 
@@ -1028,6 +1035,8 @@ impl Render for TerminalView {
             (false, false) => 0.28,
         };
         let view = cx.entity().downgrade();
+        let input = cx.entity();
+        let focus = self.focus.clone();
         let find_bar = self.render_find(window, cx);
         let find = self.find.as_ref().map(|f| (f.needle.clone(), f.mark));
 
@@ -1129,6 +1138,13 @@ impl Render for TerminalView {
                         let (cw, ch) = (prep.cell_w, prep.cell_h);
                         let color = rgb_to_hsla(prep.fg);
                         let thumb = prep.thumb;
+                        // Takes text that comes as no key press: dictation, an IME, the emoji
+                        // panel. The bounds are where their windows open.
+                        let caret = prep.snap.cursor.as_ref().map_or(bounds.origin, |c| {
+                            bounds.origin + point(px(c.col as f32 * cw), px(c.row as f32 * ch))
+                        });
+                        let caret = Bounds::new(caret, size(px(cw), px(ch)));
+                        window.handle_input(&focus, ElementInputHandler::new(caret, input), cx);
                         paint_snapshot(bounds, prep, frac, focused, window, cx);
                         paint_underline(bounds, &link, (cw, ch), frac, color, window);
                         if let Some(thumb) = thumb {
@@ -1150,6 +1166,106 @@ impl Render for TerminalView {
             .on_action(cx.listener(|v, a: &Find, w, cx| v.open_find(a, w, cx)))
             .child(terminal)
             .children(find_bar)
+    }
+}
+
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.composing..self.composing,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (self.composing > 0).then_some(0..self.composing)
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.composing = 0;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing = 0;
+        match committed(text) {
+            Committed::Nothing => {}
+            Committed::Typed(text) => self.send(text.as_bytes(), cx),
+            Committed::Pasted(text) => {
+                self.go_live();
+                self.handle.paste(text);
+                cx.notify();
+            }
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        new_text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        self.composing = new_text.encode_utf16().count();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        caret: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(caret)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+/// How committed input text goes to the program.
+#[derive(Debug, PartialEq, Eq)]
+enum Committed<'a> {
+    Nothing,
+    Typed(&'a str),
+    /// More than one line, or control characters: as a paste, so that no line runs by itself.
+    Pasted(&'a str),
+}
+
+fn committed(text: &str) -> Committed<'_> {
+    if text.is_empty() {
+        Committed::Nothing
+    } else if text.chars().any(char::is_control) {
+        Committed::Pasted(text)
+    } else {
+        Committed::Typed(text)
     }
 }
 
@@ -1363,7 +1479,19 @@ fn paint_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::{GUTTER, grid_size};
+    use super::{Committed, GUTTER, committed, grid_size};
+
+    /// Dictated or composed text is typed; with a line break it is pasted, so nothing runs.
+    #[test]
+    fn committed_text_never_presses_enter_by_itself() {
+        assert_eq!(committed(""), Committed::Nothing);
+        assert_eq!(
+            committed("git status, caf\u{e9}"),
+            Committed::Typed("git status, caf\u{e9}")
+        );
+        assert_eq!(committed("one\ntwo"), Committed::Pasted("one\ntwo"));
+        assert_eq!(committed("\r"), Committed::Pasted("\r"));
+    }
 
     /// At `let g = grid_size(0.0, 0.0, 10.0, 25.0);`: A view too small for one cell still gets a
     /// usable grid.

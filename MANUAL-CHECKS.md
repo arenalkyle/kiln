@@ -704,3 +704,9 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## Dictation and IME in a terminal
+
+1. At a shell prompt, press `Win+H` (macOS: the dictation key) and say a sentence. Pass: it appears once, and nothing runs until you press Enter.
+2. Type ordinary text, Enter, Backspace, Ctrl+C and, on a layout with AltGr, an AltGr character. Pass: each arrives once.
+3. With a Japanese or Chinese IME, compose a word and commit it. Pass: the candidate window is at the cursor and the word arrives once. (The unfinished text is not drawn in the terminal.)
