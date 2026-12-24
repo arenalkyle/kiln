@@ -558,9 +558,9 @@ impl TerminalArea {
         self.with_ticker_input(ticker_model::build)
     }
 
-    /// Sessions at a permission prompt or a question, longest wait first.
+    /// Sessions that wait on the user, longest wait first.
     pub fn needs_you(&self) -> Vec<NeedsRow> {
-        ticker_model::needs_you(&self.chips(), &self.attention)
+        self.with_ticker_input(ticker_model::needs_you)
     }
 
     /// Tickets that wait on you; none while Tickets are off.
@@ -576,9 +576,14 @@ impl TerminalArea {
 
     fn with_ticker_input<T>(&self, f: impl FnOnce(&TickerInput<'_>) -> T) -> T {
         let chips = self.chips();
+        let waiting = chips
+            .iter()
+            .filter_map(|c| Some((c.session.clone(), self.waiting_for(c.terminal)?)))
+            .collect();
         f(&TickerInput {
             chips: &chips,
             attention: &self.attention,
+            waiting: &waiting,
             cards: &self.cards,
             tickets: self.tickets_enabled(),
         })

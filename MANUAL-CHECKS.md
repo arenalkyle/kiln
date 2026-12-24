@@ -704,3 +704,7 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## 45.1 Status bar
+
+1. Resume a real Claude Session and send nothing for 2 minutes. Pass: its Session bar entry shows only the clock, and the status bar shows no "Needs you" chip and no "Tickets awaiting" for it.

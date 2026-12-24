@@ -87,7 +87,7 @@ pub(super) async fn ticker_step(
             .map(|s| s.text())
             .collect()
     });
-    if usage != ["in 1.1k out 50 eff 87%", "unknown"] {
+    if usage != ["\u{2191} in 1.1k \u{2193} out 50 87% cached"] {
         fail(&format!("unexpected usage section: {usage:?}"));
     }
     if got[0].dot != Some(Dot::Waiting) {
