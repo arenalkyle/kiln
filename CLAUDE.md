@@ -38,6 +38,7 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 - `cargo fmt --all --check`
 - GUI smoke: run the app with `--smoke` (all scenarios, in parallel processes; `--smoke-scenario <name>` for one, `crates/app/src/smoke/`). CI matrix (windows, macos, ubuntu) must be green.
 - `spike/` is a standalone throwaway reference crate, excluded from the workspace. Do not add it to workspace members or depend on it.
+- Never keep build output. After local verification, and before a worktree is finished with, run `cargo clean` (plus `cargo clean --manifest-path spike/Cargo.toml` if the spike was built) in that checkout; then `git worktree remove <path>` once its commits are on origin. Sub-agent prompts include this rule.
 
 ## Testing
 
