@@ -739,3 +739,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 1. In Claude, type two lines (`Shift+Enter` between them). `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line the cursor is on; `Ctrl+Left` and `Ctrl+Right` (macOS `Option`) move by word.
 2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
 3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
+
+## 51.1 Claude accounts
+
+Needs the Accounts page of 51.2 and a second real Claude login.
+
+1. **Two at once (Windows and macOS).** Add a second account and sign in. Start a Session in each. Pass: `/status` in each names its own account, both answer, and signing one out leaves the other signed in (on macOS this shows that the keychain keeps one entry per config folder).
+2. **Shared.** In both, `/skills`, `/agents`, `/plugin` and `/mcp` list the same, and both follow the same `CLAUDE.md`.
+3. **Installed Kiln (Windows).** Start Kiln from the installer's "Start Kiln" box and repeat 2.
+4. **Sign-in without a console.** Sign in from the page, not a terminal. Pass: the browser opens and the row shows the email.

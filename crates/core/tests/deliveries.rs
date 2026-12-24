@@ -156,6 +156,7 @@ fn session(env: &Env, state: SessionState) -> SessionRecord {
         tools: 0,
         events: 1,
         skipped_lines: 0,
+        account: None,
     }
 }
 

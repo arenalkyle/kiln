@@ -85,6 +85,7 @@ fn spawn(bracketed: bool, windows: &str, unix: &str) -> Child {
                     u8::from(bracketed).to_string(),
                 ),
             ],
+            env_remove: Vec::new(),
             size: GridSize {
                 cols: 100,
                 lines: 30,

@@ -143,6 +143,10 @@ pub enum KilnEvent {
         /// The agent conversation this Session resumed.
         resumed_from: Option<String>,
     },
+    /// The Session runs in a further Claude account (ADR-0019); without this line, the first.
+    SessionAccount {
+        account: String,
+    },
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
         binding: Binding,
@@ -186,6 +190,7 @@ impl KilnEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::SessionStarted { .. } => "session_started",
+            Self::SessionAccount { .. } => "session_account",
             Self::SessionRebound { .. } => "session_rebound",
             Self::SessionEnded { .. } => "session_ended",
             Self::TerminalAttached { .. } => "terminal_attached",
@@ -207,6 +212,7 @@ impl KilnEvent {
                 ..
             } => format!("started {} in {cwd}: {agent}", binding.label()),
             Self::SessionRebound { binding } => format!("rebound to {}", binding.label()),
+            Self::SessionAccount { account } => format!("account {account}"),
             Self::SessionEnded { reason } => format!("ended: {reason}"),
             Self::TerminalAttached { terminal } => format!("terminal {terminal}"),
             Self::TerminalExited { code } => match code {
@@ -349,6 +355,9 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .and_then(|p| u32::try_from(p).ok()),
             resumed_from: str_of(v, "resumed_from"),
         }),
+        "session_account" => Ok(KilnEvent::SessionAccount {
+            account: text("account")?,
+        }),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
                 .ok_or("bad binding")?,
@@ -474,6 +483,9 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             "type": "snapshot_taken", "kind": kind.as_str(), "repo": repo, "common": common,
             "head": head, "tree": tree, "commit": commit,
         }),
+        KilnEvent::SessionAccount { account } => {
+            json!({"type": "session_account", "account": account})
+        }
         KilnEvent::SnapshotFailed { kind, error } => {
             json!({"type": "snapshot_failed", "kind": kind.as_str(), "error": error})
         }

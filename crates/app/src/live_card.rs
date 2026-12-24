@@ -1033,6 +1033,7 @@ mod tests {
             prompts: 0,
             tools: 0,
             skipped_lines: 0,
+            account: None,
         }
     }
 

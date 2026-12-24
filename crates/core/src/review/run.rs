@@ -307,6 +307,7 @@ pub fn review(env: &Env, req: &Request) -> Result<Outcome> {
         args: env.launcher.args.clone(),
         cwd: Some(req.cwd.clone()),
         env: vec![(ENV_JOB.into(), job_file.to_string_lossy().into_owned())],
+        env_remove: Vec::new(),
         size: GridSize {
             cols: 160,
             lines: 40,

@@ -1,5 +1,6 @@
 //! Kiln core: domain, Workspace store and Settings. No UI, no `gpui`.
 
+pub mod accounts;
 pub mod activity;
 pub mod attach;
 pub mod attention;

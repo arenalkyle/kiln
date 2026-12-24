@@ -15,9 +15,9 @@ use crate::settings::ExternalPrefix;
 
 pub(crate) use launch::is_claude;
 pub use launch::{
-    AGENT_HOOK_EVENTS, PreparedSession, StartOptions, StartedSession, agent_settings_json,
-    current_branch, default_hook_path, prepare_session, prepare_session_opts, split_command,
-    start_session, workspace_key_of,
+    AGENT_HOOK_EVENTS, PreparedSession, StartOptions, StartedSession, account_of,
+    agent_settings_json, current_branch, default_hook_path, prepare_session, prepare_session_opts,
+    split_command, start_session, workspace_key_of,
 };
 
 /// Time-sortable unique ID: 12 hex digits of Unix milliseconds, then 8 random hex digits.
@@ -192,6 +192,8 @@ pub struct SessionRecord {
     pub tools: u64,
     /// Log lines that were not valid events.
     pub skipped_lines: u64,
+    /// The further Claude account it runs in; `None` for the first.
+    pub account: Option<String>,
 }
 
 /// Finds External ticket IDs in text using the Settings prefixes.
@@ -302,6 +304,7 @@ impl SessionRecord {
             prompts: 0,
             tools: 0,
             skipped_lines: 0,
+            account: None,
         })
     }
 
@@ -329,6 +332,9 @@ impl SessionRecord {
                 | KilnEvent::SnapshotTaken { .. }
                 | KilnEvent::SnapshotFailed { .. },
             ) => {}
+            Entry::Kiln(KilnEvent::SessionAccount { account }) => {
+                self.account = Some(account.clone());
+            }
             Entry::Kiln(KilnEvent::SessionRebound { binding }) => self.binding = binding.clone(),
             Entry::Kiln(KilnEvent::SessionEnded { reason }) => self.end(rec.ts, reason.clone()),
             Entry::Kiln(KilnEvent::TerminalAttached { terminal }) => {
