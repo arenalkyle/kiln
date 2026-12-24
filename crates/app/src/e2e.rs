@@ -39,6 +39,7 @@ mod closing;
 mod drop;
 mod files;
 mod live_card;
+mod maximise;
 mod no_comments;
 mod notify;
 mod processes;

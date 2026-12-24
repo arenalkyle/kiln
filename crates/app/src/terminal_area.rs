@@ -138,8 +138,20 @@ pub fn drag_source(id: WindowId, at: Point<Pixels>, window: &Window, cx: &App) -
 actions!(
     kiln_terminal,
     [
-        NewTab, CloseTab, ClosePane, SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp,
-        FocusDown, NextTab, PrevTab, DetachTab, RedockTab
+        NewTab,
+        CloseTab,
+        ClosePane,
+        SplitRight,
+        SplitDown,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown,
+        NextTab,
+        PrevTab,
+        DetachTab,
+        RedockTab,
+        MaximisePane
     ]
 );
 
@@ -327,6 +339,11 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-s",
         mac: "cmd-shift-s",
     },
+    KeyRow {
+        action: "Maximise the pane, or bring the split back",
+        other: "ctrl-shift-m",
+        mac: "cmd-shift-m",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -358,6 +375,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new(k(KEYMAP.len() - 1), MaximisePane, area),
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(
             "shift-tab",
@@ -1606,7 +1624,15 @@ impl TerminalArea {
     fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
         let width = self.windows.layout(window).and_then(|l| {
             let bounds = self.pane_bounds.borrow();
-            Some(bounds.get(&(window, l.focus()))?.size.width.as_f32())
+            let width = bounds.get(&(window, l.focus()))?.size.width.as_f32();
+            // A maximised pane splits at the size it goes back to.
+            let share = l.maximised().and_then(|m| {
+                l.rects()
+                    .into_iter()
+                    .find(|(p, _)| *p == m)
+                    .map(|(_, r)| r.w)
+            });
+            Some(width * share.unwrap_or(1.0))
         });
         self.windows.set_focused(window);
         self.windows
@@ -2206,7 +2232,7 @@ impl TerminalArea {
         }
     }
 
-    /// Pauses the screencasts of panels behind another tab.
+    /// Pauses the screencasts of panels behind another tab or a maximised pane.
     fn sync_browser_panels(&mut self, cx: &mut Context<Self>) {
         for (id, panel) in &self.browser_panels {
             let visible = self
@@ -2216,7 +2242,7 @@ impl TerminalArea {
                 .is_some_and(|l| {
                     l.panes()
                         .iter()
-                        .any(|p| p.active_tab().is_some_and(|t| t.terminal == *id))
+                        .any(|p| l.shows(p.id) && p.active_tab().is_some_and(|t| t.terminal == *id))
                 });
             panel.update(cx, |p, _| p.set_visible(visible));
         }
@@ -2625,7 +2651,10 @@ impl TerminalArea {
         let layout = self.windows.layout(window)?;
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
-            let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
+            // A hidden pane still has the bounds it was last drawn at.
+            let b = bounds
+                .get(&(window, p.id))
+                .filter(|b| layout.shows(p.id) && b.contains(&at))?;
             // An empty pane has nothing to split off.
             let zone = if p.tabs.is_empty() {
                 DropZone::Center
@@ -3235,8 +3264,22 @@ impl TerminalArea {
             .layout_mut(window)
             .is_some_and(|l| l.move_focus(dir))
         {
+            // Moving to a hidden pane ended a maximise.
+            self.sync_browser_panels(cx);
             self.focus_active(cx);
             cx.notify();
+        }
+    }
+
+    /// Fills `window`'s terminal area with its focused pane, or brings the split back.
+    pub fn toggle_maximised(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.windows.set_focused(window);
+        if self
+            .windows
+            .layout_mut(window)
+            .is_some_and(Layout::toggle_maximised)
+        {
+            self.after_change(cx);
         }
     }
 

@@ -13,8 +13,9 @@ use gpui::{
     Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas, deferred, div,
     img, point, prelude::*, px, relative,
 };
+use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{ActiveTheme, TITLE_BAR_HEIGHT};
+use gpui_component::{ActiveTheme, IconName, Sizable, TITLE_BAR_HEIGHT};
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
@@ -34,13 +35,14 @@ use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenP
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
-    ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp, NewTab,
-    NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
+    ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp,
+    MaximisePane, NewTab, NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight,
+    TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
 use crate::ticker::Ticker;
-use crate::tokens::{radius, space, split_line, term, text};
+use crate::tokens::{HIT_TARGET, radius, space, split_line, term, text};
 use crate::waiting::pane_mark;
 
 struct Drag {
@@ -767,6 +769,9 @@ impl TerminalWindow {
         // A pane being dropped onto shows its preview undimmed.
         let dim = preview.is_none()
             && is_dimmed(snap.layout.panes().len(), snap.layout.focus() == pane_id);
+        let maximised = snap.layout.maximised() == Some(pane_id);
+        let restore =
+            maximised.then(|| restore_button(self.area.clone(), wid, snap.layout.pane_count() - 1));
         // A terminal in front has its folder above it, whatever else the pane shows does not.
         let place = active
             .filter(|t| {
@@ -788,8 +793,25 @@ impl TerminalWindow {
             } else {
                 0.0
             };
-            Some(pane_mark(w, theme.is_dark(), PLACE_LINE, beside))
+            // Below the restore button, which reaches under the folder line.
+            let top = if maximised {
+                HIT_TARGET.as_f32()
+            } else {
+                PLACE_LINE
+            };
+            Some(pane_mark(w, theme.is_dark(), top, beside))
         });
+        // The button sits at the right of the folder line's row; a pane without that line gets
+        // a row for it.
+        let (restore_row, restore_over) = match (restore, place.is_some()) {
+            (Some(button), true) => (None, Some(div().absolute().top_0().right_0().child(button))),
+            (Some(button), false) => (
+                Some(div().flex_none().flex().justify_end().child(button)),
+                None,
+            ),
+            (None, _) => (None, None),
+        };
+        let place = place.map(|line| div().when(maximised, |d| d.pr(HIT_TARGET)).child(line));
         div()
             .id(SharedString::from(format!("pane-{}", pane_id.0)))
             .relative()
@@ -828,14 +850,47 @@ impl TerminalWindow {
                         Some(pane_id),
                         cx,
                     ))
-                    .children(place)
-                    .child(div().flex_1().min_h_0().child(body))
+                    .child(
+                        // Under the banner, so the button stays on the folder line.
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .children(restore_row)
+                            .children(place)
+                            .child(div().flex_1().min_h_0().child(body))
+                            .children(restore_over),
+                    )
                     .children(preview),
             )
             .children(dim.then(|| dim_overlay(dimmed, (wid, pane_id))))
             .children(waiting)
             .into_any_element()
     }
+}
+
+/// "Restore the split", with how many panes come back.
+fn restore_label(hidden: usize) -> String {
+    let panes = if hidden == 1 { "pane" } else { "panes" };
+    format!("Restore the split ({hidden} more {panes})")
+}
+
+fn restore_button(area: Entity<TerminalArea>, window: WindowId, hidden: usize) -> Div {
+    // `occlude`: a press here must not start a selection in the terminal it reaches over.
+    div().occlude().child(
+        Button::new("restore-split")
+            .ghost()
+            .small()
+            .w(HIT_TARGET)
+            .h(HIT_TARGET)
+            .icon(IconName::WindowRestore)
+            .tooltip(restore_label(hidden))
+            .on_click(move |_, _, cx| {
+                area.update(cx, |a, acx| a.toggle_maximised(window, acx));
+            }),
+    )
 }
 
 /// The folder, then the branch. It wraps into its own clipped second line, so a branch with no
@@ -964,7 +1019,12 @@ impl Render for TerminalWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
-        let tree = self.render_node(&snap, snap.layout.root(), Vec::new(), window, cx);
+        // A maximised pane stands in for the whole tree: the hidden terminals are not laid
+        // out, so they keep their size.
+        let tree = match snap.layout.maximised().and_then(|m| snap.layout.pane(m)) {
+            Some(pane) => self.render_pane(&snap, pane, cx),
+            None => self.render_node(&snap, snap.layout.root(), Vec::new(), window, cx),
+        };
         let (status, under_button) = self.render_status(window, cx);
         let mut col = div()
             .id(SharedString::from(format!("terminal-window-{}", self.id.0)))
@@ -1011,6 +1071,9 @@ impl Render for TerminalWindow {
             }))
             .on_action(cx.listener(|this, _: &PrevTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.cycle_tab(w, -1, acx));
+            }))
+            .on_action(cx.listener(|this, _: &MaximisePane, _, cx| {
+                this.with_area(cx, |a, w, acx| a.toggle_maximised(w, acx));
             }))
             .on_action(cx.listener(|this, _: &DetachTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.detach_active(w, acx));
@@ -1103,6 +1166,12 @@ impl Render for TerminalWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_restore_button_counts_the_hidden_panes() {
+        assert_eq!(super::restore_label(1), "Restore the split (1 more pane)");
+        assert_eq!(super::restore_label(2), "Restore the split (2 more panes)");
+    }
 
     #[test]
     fn only_the_unfocused_panes_of_a_split_are_darkened() {

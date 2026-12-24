@@ -98,6 +98,7 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 | Close tab | `ctrl-shift-w` | `cmd-w` |
 | Close pane (and its tabs) | `ctrl-shift-q` | `cmd-shift-w` |
 | Split right / split down | `ctrl-shift-d` / `ctrl-shift-e` | `cmd-d` / `cmd-shift-d` |
+| Maximise the pane / bring the split back | `ctrl-shift-m` | `cmd-shift-m` |
 | Focus pane left / right / up / down | `alt-shift-` arrows | `cmd-alt-` arrows |
 | Next / previous tab | `ctrl-pagedown` / `ctrl-pageup` | `cmd-shift-]` / `cmd-shift-[` |
 | Paste | `ctrl-shift-v` | `cmd-v` |

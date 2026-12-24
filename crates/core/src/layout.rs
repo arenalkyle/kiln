@@ -288,6 +288,7 @@ pub struct Layout {
     root: Node,
     focus: PaneId,
     next_pane: u64,
+    maximised: Option<PaneId>,
 }
 
 impl Default for Layout {
@@ -311,6 +312,7 @@ impl Layout {
             root: Node::Pane(empty_pane(PaneId(1))),
             focus: PaneId(1),
             next_pane: 2,
+            maximised: None,
         }
     }
 
@@ -326,9 +328,40 @@ impl Layout {
     pub fn set_focus(&mut self, pane: PaneId) -> bool {
         let ok = self.pane(pane).is_some();
         if ok {
-            self.focus = pane;
+            self.focus_on(pane);
         }
         ok
+    }
+
+    /// The pane that fills the terminal area. It is always the focused one: focusing another
+    /// ends it, as do a split, a drop and closing it. Never stored.
+    pub fn maximised(&self) -> Option<PaneId> {
+        self.maximised
+    }
+
+    /// Whether `pane` is on screen: all are, unless another one is maximised.
+    pub fn shows(&self, pane: PaneId) -> bool {
+        self.maximised.is_none_or(|m| m == pane)
+    }
+
+    /// Maximises the focused pane, or brings the split back. A single pane does nothing.
+    /// Returns whether anything changed.
+    pub fn toggle_maximised(&mut self) -> bool {
+        if self.maximised.take().is_some() {
+            return true;
+        }
+        if self.pane_count() < 2 {
+            return false;
+        }
+        self.maximised = Some(self.focus);
+        true
+    }
+
+    fn focus_on(&mut self, pane: PaneId) {
+        self.focus = pane;
+        if self.maximised != Some(pane) {
+            self.maximised = None;
+        }
     }
 
     /// Panes in depth-first (reading) order.
@@ -438,7 +471,7 @@ impl Layout {
             return None;
         }
         self.next_pane += 1;
-        self.focus = new_id;
+        self.focus_on(new_id);
         Some(new_id)
     }
 
@@ -455,6 +488,7 @@ impl Layout {
         let Some(empty) = self.pane(pane).map(|p| p.tabs.is_empty()) else {
             return false;
         };
+        self.maximised = None;
         if let Some((axis, first)) = zone.split().filter(|_| !empty) {
             return self.split_at(pane, axis, tab, first).is_some();
         }
@@ -466,7 +500,7 @@ impl Layout {
             .unwrap_or(p.tabs.len());
         p.tabs.insert(index, tab);
         p.active = index;
-        self.focus = pane;
+        self.focus_on(pane);
         true
     }
 
@@ -486,7 +520,7 @@ impl Layout {
     /// tab's pane gets the focus.
     pub fn open_beside(&mut self, tab: Tab, width: Option<f32>) -> bool {
         if let Some(pane) = self.viewer_pane() {
-            self.focus = pane;
+            self.focus_on(pane);
             return self.add_tab(pane, tab);
         }
         let narrow = width.is_some_and(|w| w / 2.0 < MIN_BESIDE_WIDTH);
@@ -577,6 +611,9 @@ impl Layout {
                 .copied()
                 .unwrap_or(PaneId(1));
         }
+        if self.maximised == Some(id) || self.pane_count() < 2 {
+            self.maximised = None;
+        }
     }
 
     /// Makes tab `index` of `pane` active.
@@ -599,7 +636,7 @@ impl Layout {
             .pane(pane)
             .and_then(|p| p.tabs.iter().position(|t| t.terminal == terminal))
             .unwrap_or(0);
-        self.focus = pane;
+        self.focus_on(pane);
         self.select_tab(pane, idx)
     }
 
@@ -619,7 +656,7 @@ impl Layout {
         let ids: Vec<PaneId> = self.panes().iter().map(|p| p.id).collect();
         if let Some(i) = ids.iter().position(|p| *p == self.focus) {
             let n = ids.len() as i32;
-            self.focus = ids[(i as i32 + delta).rem_euclid(n) as usize];
+            self.focus_on(ids[(i as i32 + delta).rem_euclid(n) as usize]);
         }
     }
 
@@ -638,7 +675,7 @@ impl Layout {
         // Add first so `to` survives the source pane collapsing.
         self.add_tab(to, tab);
         self.close_tab_only(terminal, to);
-        self.focus = to;
+        self.focus_on(to);
         true
     }
 
@@ -773,7 +810,7 @@ impl Layout {
         }
         match best {
             Some((id, _, _)) => {
-                self.focus = id;
+                self.focus_on(id);
                 true
             }
             None => false,
@@ -826,6 +863,83 @@ mod tests {
             assert!(l.close_tab(TerminalId(n)));
         }
         assert_eq!((l.pane_count(), l.focus()), (1, first));
+    }
+
+    /// Three panes; the last split off has the focus and is maximised.
+    fn maximised() -> (Layout, [PaneId; 3]) {
+        let tab = |n| Tab {
+            terminal: TerminalId(n),
+            spec: TabSpec::default(),
+        };
+        let mut l = Layout::new();
+        let a = l.focus();
+        l.add_tab(a, tab(1));
+        let b = l.split(a, Axis::Row, tab(2)).unwrap();
+        let c = l.split(b, Axis::Column, tab(3)).unwrap();
+        assert!(l.toggle_maximised());
+        assert_eq!(l.maximised(), Some(c));
+        (l, [a, b, c])
+    }
+
+    #[test]
+    fn a_single_pane_is_not_maximised() {
+        let mut l = Layout::new();
+        assert!(!l.toggle_maximised());
+        assert_eq!(l.maximised(), None);
+    }
+
+    #[test]
+    fn the_toggle_keeps_the_split_and_its_sizes() {
+        let (mut l, [a, _, c]) = maximised();
+        assert!(l.shows(c) && !l.shows(a));
+        let rects = l.rects();
+        assert!(l.toggle_maximised());
+        assert_eq!((l.maximised(), l.focus()), (None, c));
+        assert!(l.shows(a));
+        assert_eq!(l.rects(), rects);
+    }
+
+    #[test]
+    fn whatever_focuses_a_hidden_pane_ends_it() {
+        let ends = |what: &str, f: &dyn Fn(&mut Layout, [PaneId; 3])| {
+            let (mut l, panes) = maximised();
+            f(&mut l, panes);
+            assert_eq!(l.maximised(), None, "{what}");
+        };
+        ends("set_focus", &|l, [a, ..]| assert!(l.set_focus(a)));
+        ends("move_focus", &|l, _| assert!(l.move_focus(Direction::Up)));
+        ends("cycle_focus", &|l, _| l.cycle_focus(1));
+        ends("activate", &|l, _| assert!(l.activate(TerminalId(1))));
+        ends("split", &|l, [_, _, c]| {
+            let tab = Tab {
+                terminal: TerminalId(4),
+                spec: TabSpec::default(),
+            };
+            assert!(l.split(c, Axis::Row, tab).is_some());
+        });
+        ends("a drop", &|l, [_, _, c]| {
+            let tab = Tab {
+                terminal: TerminalId(4),
+                spec: TabSpec::default(),
+            };
+            assert!(l.insert_tab(c, tab, DropZone::Center, None));
+        });
+        ends("closing it", &|l, [_, _, c]| {
+            l.close_pane(c);
+        });
+        ends("closing its last tab", &|l, _| {
+            assert!(l.close_tab(TerminalId(3)));
+        });
+    }
+
+    #[test]
+    fn it_outlasts_a_hidden_pane_closing_until_only_one_is_left() {
+        let (mut l, [a, b, c]) = maximised();
+        assert!(l.set_focus(c));
+        l.close_pane(a);
+        assert_eq!(l.maximised(), Some(c));
+        l.close_pane(b);
+        assert_eq!(l.maximised(), None);
     }
 
     #[test]
