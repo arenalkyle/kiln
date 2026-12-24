@@ -12,6 +12,7 @@ Asked: Settings needs a massive improvement. Today it is one long column with Sa
 - Each changed setting shows a small "Reset to default".
 - Tests: search by each field; unsaved count goes back to 0 when a value is put back; footer visible at the smallest window size; an error in a section that is not shown; keyboard only.
 - Done when: every setting of today can be found by search, changed and saved without scrolling.
+- The view shows `Settings::unusable_keys()`: each value of the file that was refused, by name (44.2 reports them through validation, and nothing displays them yet).
 
 ## 48.2 Previews (builder)
 - Files: new `crates/app/src/settings_view/preview.rs`, `settings_view/sections/*.rs`, `e2e/settings.rs`, `docs/UI.md`.
