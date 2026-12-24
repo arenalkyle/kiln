@@ -27,6 +27,11 @@ Decisions:
 - `Enter` after a backslash adds a line and holds the view; so does every key but `Enter` and `Esc` without modifiers.
 - Besides the listed files: `terminal/snapshot.rs` (rows of the live screen), `terminal/select.rs` and `terminal/linktext.rs` (a row below a scrolled viewport is a live one).
 
+Left over:
+
+- `terminal_view.rs` (~455) `check_hover` should also require the pointer index inside the hovered range.
+- `find.rs` (~329): in panes under 7 rows a right-half match sits under the Find bar.
+
 ## 47.2 Ctrl+click moves the cursor (builder)
 - Files: `crates/app/src/terminal_view.rs`, `crates/core/src/terminal/prompt_box.rs`, `docs/USER_GUIDE.md`.
 - Ctrl+click (macOS Cmd+click) in Claude's prompt text moves the text cursor there. On a link or path it opens it, as today.
