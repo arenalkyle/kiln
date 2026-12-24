@@ -47,5 +47,5 @@ Measured on the user's transcripts of 2026-12-17 to 23, at list prices: output 2
 - The context's tokens are the statusline's `current_usage`: input, cache creation and cache read. A per-model limit is keyed by the model ID without its context or date suffix; `--model` gets the ID as reported.
 - Idle means the turn is over with no permission prompt or open tool call; an idle prompt that waits for input counts.
 - Closing hides the reasons that hold at that moment. What is closed and continued is in `fresh.json` (docs/FORMATS.md).
-- The message is pasted when the new Session can take a delivery, and dropped if the Session did not start, ended or was typed into first.
+- The message is pasted when the new Session can take a delivery, and dropped if the Session did not start or ended, or, with a notice, if the user typed or pasted into it first.
 - Settings takes the limits per model as one `model = tokens` per line.

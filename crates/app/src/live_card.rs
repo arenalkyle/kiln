@@ -323,6 +323,10 @@ pub struct LivePanel {
     retro: HashMap<String, Option<String>>,
     /// `None` while a read is running, so that there is one at a time.
     cache: Option<ChangedCache>,
+    /// Where each Session's "Continue fresh" line was last painted.
+    #[cfg(test)]
+    pub(crate) painted:
+        std::rc::Rc<std::cell::RefCell<HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>>,
     _sub: Subscription,
 }
 
@@ -354,6 +358,8 @@ impl LivePanel {
             pictured: None,
             retro: HashMap::new(),
             cache: Some(ChangedCache::default()),
+            #[cfg(test)]
+            painted: Default::default(),
             _sub: sub,
         }
     }
@@ -679,8 +685,13 @@ impl LivePanel {
     fn fresh_line(&self, session: &str, cx: &App) -> Option<Div> {
         let a = self.area.read(cx);
         if let Some(offer) = a.fresh_offer(session) {
-            let window = a.windows().focused();
-            return Some(fresh_suggestion("card", session, offer, &self.area, window));
+            let line = fresh_suggestion("card", session, offer, &self.area, self.window);
+            #[cfg(test)]
+            let line = line.relative().child(crate::ticker::measure(
+                &self.painted,
+                SharedString::from(session.to_owned()),
+            ));
+            return Some(line);
         }
         a.continued_label(session).map(|label| {
             div()

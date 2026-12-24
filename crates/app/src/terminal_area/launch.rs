@@ -200,7 +200,7 @@ impl TerminalArea {
     }
 
     /// Pastes each waiting message once its new Session can take it, and marks the old Session.
-    /// Gives up when the new one did not start, ended, or has been typed into.
+    /// Gives up when the new one did not start or ended, or, with a notice, has been typed into.
     fn type_fresh_messages(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
         let mut at = 0;
@@ -231,8 +231,23 @@ impl TerminalArea {
                 at += 1;
                 continue;
             };
-            let gone = record.state == SessionState::Ended || record.prompts > 0;
-            if gone || self.paste_fresh(record, &self.fresh.pending[at].message) {
+            // Only the user's typing and pastes are noted, never the launch command.
+            let typed = record
+                .terminal
+                .is_some_and(|t| !deliver::Terminals::text_inputs(&self.service, t).is_empty());
+            if record.state == SessionState::Ended {
+                self.fresh.pending.remove(at);
+            } else if typed {
+                self.fresh.pending.remove(at);
+                self.set_notice(
+                    "The message about the earlier Session was not pasted: \
+                     the new one was typed into."
+                        .to_owned(),
+                    cx,
+                );
+            } else if record.prompts > 0
+                || self.paste_fresh(record, &self.fresh.pending[at].message)
+            {
                 self.fresh.pending.remove(at);
             } else {
                 at += 1;
@@ -250,11 +265,11 @@ impl TerminalArea {
             session: Some(record),
             attention: self.attention.get(&record.id),
             term: deliver::Terminals::facts(&self.service, terminal.0, &record.id),
-            inputs: &[],
+            inputs: &deliver::Terminals::text_inputs(&self.service, terminal.0),
             own_pid: std::process::id(),
             now: OffsetDateTime::now_utc(),
             last_sent: None,
-            force: true,
+            force: false,
         });
         if record.state != SessionState::Running || verdict != Verdict::Send {
             return false;

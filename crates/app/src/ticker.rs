@@ -154,7 +154,7 @@ const CARDS: &str = "cards";
 const STRIP: &str = "strip";
 
 /// Records where the parent, which must be `relative()`, was painted.
-fn measure(
+pub(crate) fn measure(
     bounds: &Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     key: SharedString,
 ) -> impl IntoElement {
