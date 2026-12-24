@@ -151,27 +151,39 @@ pub struct FileRef {
     pub line: Option<u32>,
 }
 
+/// An HTML mock-up that backs a card up: its path and title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mock {
+    pub path: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Evidence {
     pub files: Vec<FileRef>,
     /// The Session's diff belongs to the card.
     pub diff: bool,
     pub image: Option<String>,
+    pub mock: Option<Mock>,
 }
 
 impl Evidence {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && !self.diff && self.image.is_none()
+        self.files.is_empty() && !self.diff && self.image.is_none() && self.mock.is_none()
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "files": self.files.iter()
                 .map(|f| json!({"path": f.path, "line": f.line}))
                 .collect::<Vec<_>>(),
             "diff": self.diff,
             "image": self.image,
-        })
+        });
+        if let Some(mock) = &self.mock {
+            v["mock"] = json!({"path": mock.path, "title": mock.title});
+        }
+        v
     }
 
     fn from_json(v: &Value) -> Self {
@@ -192,6 +204,10 @@ impl Evidence {
                 .unwrap_or_default(),
             diff: v["diff"].as_bool() == Some(true),
             image: text(&v["image"]),
+            mock: text(&v["mock"]["path"]).map(|path| Mock {
+                path,
+                title: text(&v["mock"]["title"]).unwrap_or_default(),
+            }),
         }
     }
 }
@@ -545,7 +561,7 @@ impl CardLog {
                     return false;
                 };
                 if let Some(card) = self.cards.iter_mut().find(|c| c.id == id)
-                    && card.resolved.is_none()
+                    && (card.resolved.is_none() || meta["undone"] == true)
                 {
                     card.title = title.to_owned();
                     card.meta = meta.clone();
@@ -812,6 +828,10 @@ mod tests {
             }],
             diff: true,
             image: Some("/r/p.png".into()),
+            mock: Some(Mock {
+                path: "/r/m.html".into(),
+                title: "Panel".into(),
+            }),
         };
         card.options[0].gives = Some("g".into());
         card.options[0].recommended = true;

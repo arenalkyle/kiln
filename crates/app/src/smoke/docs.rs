@@ -189,6 +189,8 @@ pub(super) async fn working_docs(
     }
     println!("smoke: webview helper drew a flowchart and a sequence diagram");
 
+    mock_up_reaches_nothing(cx, ws_root).await;
+
     let dir = ws_root.join("tickets").join(&tid);
     fs::write(dir.join("doc.html"), "<p>x</p>").unwrap_or_else(|e| fail(&e.to_string()));
     let t = Ticket::read(&ws.tickets_dir().join(format!("{tid}.md")))
@@ -204,4 +206,56 @@ pub(super) async fn working_docs(
     }
 
     area.update(cx, |a, acx| a.close_all(acx));
+}
+
+/// A mock-up that runs its own script and asks for the network in every way it has: the
+/// listener it asks sees no connection. On macOS its scripts are off and its
+/// load ends the run.
+async fn mock_up_reaches_nothing(cx: &mut AsyncWindowContext, ws_root: &Path) {
+    let listener =
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| fail(&e.to_string()));
+    listener
+        .set_nonblocking(true)
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    let at = listener
+        .local_addr()
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    let folder = ws_root.join("mock-up");
+    let preconnect = if cfg!(target_os = "macos") {
+        String::new()
+    } else {
+        format!(r#"<link rel="preconnect" href="http://{at}/">"#)
+    };
+    let page = format!(
+        r#"<title>Mock-up</title>{preconnect}
+<link rel="stylesheet" href="http://{at}/s.css"><img src="http://{at}/i.png">
+<iframe src="http://{at}/f"></iframe><script src="own.js"></script>"#
+    );
+    let own = format!(
+        r#"fetch("http://{at}/fetch").catch(() => {{}});
+try {{ new WebSocket("ws://{at}/socket"); }} catch (error) {{}}
+setTimeout(() => {{ location.href = "http://{at}/away"; }}, 500);
+setTimeout(() => {{ document.title = "{done}"; }}, 3000);"#,
+        done = crate::webview::MOCK_DONE
+    );
+    let write = |name: &str, text: &str| {
+        fs::create_dir_all(&folder)
+            .and_then(|()| fs::write(folder.join(name), text))
+            .unwrap_or_else(|e| fail(&e.to_string()));
+    };
+    write("page.html", &page);
+    write("own.js", &own);
+    let mut child =
+        crate::webview::spawn_mock(&folder.join("page.html"), true).unwrap_or_else(|e| fail(&e));
+    let waited = cx
+        .background_executor()
+        .spawn(async move { crate::webview::wait_ok(&mut child, Duration::from_secs(60)) })
+        .await;
+    if let Err(e) = waited {
+        fail(&format!("mock-up helper: {e}"));
+    }
+    if listener.accept().is_ok() {
+        fail("the mock-up reached the network");
+    }
+    println!("smoke: webview helper ran a mock-up that reached nothing");
 }

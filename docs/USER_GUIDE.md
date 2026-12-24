@@ -87,6 +87,14 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
+### Proposals and mock-ups
+
+An agent can propose a Skill, a hook or a Script (`kiln propose`). The card shows everything saving would write. Read it to the end (the wheel, or the arrow and page keys with the card focused) and the save buttons come on. **This project** saves under the repository's `.claude/` (not committed); **All projects** under your Claude config folder. Kiln never writes over a file: with a taken name the card asks for another. **Undo** on the saved card takes back what it added, while the files are unchanged. **No** keeps the same proposal from coming back.
+
+A hook's command runs by itself in later Sessions, so read it before saving.
+
+An agent can also attach an HTML mock-up to a Decision card. **Open mock-up** in the card's evidence shows it in its own window, without network access. It reads only the files in its own folder; links and junctions there are not followed. On macOS its scripts do not run (until a test on a Mac shows a safe way), so it draws only what its HTML and CSS draw; a `preconnect` or `dns-prefetch` tag in the page can probably still reach a server there (it cannot send file contents; untested on a Mac).
+
 ## Left running
 
 When something a Session started is still running, such as a dev server, the status bar says `1 running` (after 10 seconds; the shell, the agent and what the agent runs for itself are not counted). Click it for the list: the Session's number, the command, its folder, how long it has run, and its ports, which open in your browser. **Stop** ends that process and everything under it at once, without asking: politely first, hard 3 seconds later. A process that outlived its terminal is marked "terminal closed" and listed first. Kiln only remembers these while it runs: after a restart it knows only about open terminals.

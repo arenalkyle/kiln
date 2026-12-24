@@ -71,6 +71,27 @@ pub(super) fn render_evidence<V: 'static>(
         );
     }
     out = out.child(links);
+    if let Some(mock) = &e.mock {
+        let path = PathBuf::from(&mock.path);
+        let open = Button::new(SharedString::from(format!("card-mock-{card}")))
+            .xsmall()
+            .h(HIT_TARGET)
+            .label("Open mock-up")
+            .tooltip(mock.path.clone())
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                on(this, CardCmd::OpenMock(path.clone()), w, cx);
+            }));
+        out = out.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .text_size(text::SMALL)
+                .child(div().min_w_0().child(mock.title.clone()))
+                .child(open),
+        );
+    }
     if let Some(image) = &e.image {
         let muted = theme.muted_foreground;
         let missing = div()

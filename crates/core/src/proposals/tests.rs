@@ -410,3 +410,42 @@ fn a_save_waits_for_the_lock() {
     });
     assert!(saved.exists());
 }
+
+#[test]
+fn a_card_read_before_another_save_saves_nothing_more_and_undo_runs_once() {
+    let e = env();
+    let card = e.raise(Kind::Skill, &e.draft("SKILL.md", SKILL));
+    carry_out(&e.store, &e.dirs, &card, SAVE_PROJECT, None).unwrap();
+    let again = carry_out(&e.store, &e.dirs, &card, SAVE_PROJECT, Some("other"));
+    assert!(again.unwrap_err().to_string().contains("saved or answered"));
+    assert!(!e.repo.join(".claude/skills/other").exists());
+
+    e.store
+        .append_resolved(&card.id, SAVE_PROJECT, OffsetDateTime::now_utc())
+        .unwrap();
+    undo(&e.store, &card.id).unwrap();
+    let after = e.store.load().unwrap();
+    assert_eq!(after.find(&card.id).unwrap().meta["undone"], true);
+    assert!(undo(&e.store, &card.id).is_err());
+}
+
+#[test]
+fn another_sessions_stale_card_does_not_open_a_way_past_the_limit() {
+    let e = env();
+    let skill = |name: &str| e.draft(name, &SKILL.replace("run-tests", name));
+    let stale = skill("one");
+    assert!(matches!(
+        e.propose_as("0000aaaaaaaa00000002", Kind::Skill, &stale),
+        Outcome::Raised(_)
+    ));
+    for name in ["two", "three", "four"] {
+        e.raise(Kind::Skill, &skill(name));
+    }
+    fs::write(
+        &stale,
+        SKILL.replace("run-tests", "one").replace("Run", "Now run"),
+    )
+    .unwrap();
+    let got = e.refusal(Kind::Skill, &stale);
+    assert!(got.contains("3 open proposals"), "{got}");
+}

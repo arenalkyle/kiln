@@ -806,3 +806,13 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] Phone switched off and saved: `tailscale serve status` no longer shows Kiln's entry, and another entry is unchanged.
 - [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
 - [ ] With the phone on mobile data and Tailscale off, the address does not load.
+
+## 54.2 Proposal cards and mock-ups
+
+- [ ] `kiln decide ... --mock page.html`, then **Open mock-up**: the window opens and draws the page with a script and an image from its own folder, on Windows and Linux. On macOS the image draws and the script does not run.
+- [ ] A mock-up with a link or `fetch` to a web address: nothing loads and the window stays on the page.
+- [ ] macOS, a mock-up with no script holding `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch: note whether a connection or a lookup arrives (it probably does).
+- [ ] Windows and Linux, the same tags, with a DNS watch (and a listener) running: no lookup and no connection arrives.
+- [ ] macOS, before scripts may run in mock-ups: in a build with `mock_scripts` returning true, a page whose script adds `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch. Pass only if neither a connection nor a lookup arrives; otherwise scripts stay off.
+- [ ] A long Skill proposal: the save buttons stay off until you scroll to the end, with the wheel and with the keyboard.
+- [ ] Hold Enter and Space on a save button (on X11 too): one save at most.
