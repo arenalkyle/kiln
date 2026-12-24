@@ -44,6 +44,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 **One column** and **Two columns** in the header, 28 px, one choice for all diff tabs; the diff sidebar stays in one column. Two columns are one list, so the sides cannot drift apart: removed lines left, added right, paired by position, a side without a line hatched; headers and gaps go across. Both sides scroll sideways together. Under 700 px the tab shows one column and the header says so.
 
+## Panel sides
+
+The Session bar, Tickets, diff, Todo and Ghosts can each be on the left or the right (Settings, **Layout**; applies on Save), with no free docking. Outermost first: Session bar, Tickets, diff, Todo, Ghosts, mirrored on the right. The Session bar moves in detached windows too, and its border faces the terminals. Its start box, entry menus and card panel open towards the middle of the window. The Layout preview draws every panel on its side at once.
+
 ## Title bar
 
 One button component (`toolbar.rs`): icon and label on a bordered surface, accent while its panel is open, all 28 px high. Panel toggles sit together; after a rule at the far end, the mute bell and Settings (both icon only, tooltip). The bell is one click, no menu; its icon crossfades to a struck-through bell while muted. Below 820 px of window width every button is icon only, with a tooltip.

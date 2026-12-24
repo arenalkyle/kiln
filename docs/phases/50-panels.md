@@ -27,3 +27,8 @@ Each panel can be on the left or the right. No free docking.
 - The Session bar can be on the right too, in detached windows as well; popovers open towards the middle.
 - Layout section: Left or Right for each panel, with the preview showing all of them at once. It applies on Save.
 - Tests: popover and menu positions on both sides at the smallest window size; screenshots of all left, all right and the default.
+
+### Decisions (50.2)
+- The Layout section has a Left and a Right button for each of the five panels, Ghosts included, though its slot is empty until 59.1.
+- The preview for this setting draws every panel open on its side, whether or not it is open or Tickets are on.
+- Every window reads the Session bar's side from the saved settings; `terminal_window.rs` places the detached window's bar, its empty-pane words and the card panel opened from the bar.

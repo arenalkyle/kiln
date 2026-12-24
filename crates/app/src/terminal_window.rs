@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas, deferred, div,
-    img, point, prelude::*, px, relative,
+    Anchor, AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas,
+    deferred, div, img, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme, IconName, Sizable, TITLE_BAR_HEIGHT};
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
+use kiln_core::settings::Side;
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
@@ -33,7 +34,7 @@ use crate::file_view::FileView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
-use crate::session_bar::{Launch, SessionBar};
+use crate::session_bar::{Launch, SessionBar, side_of};
 use crate::terminal_area::{
     AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
     FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, PaneBounds, PrevTab,
@@ -564,7 +565,15 @@ impl TerminalWindow {
         match (wipe, origin) {
             (Some(wipe), Some(crate::session_bar::SESSION_CARD)) if pressed_at.is_some() => {
                 let at = pressed_at.unwrap_or_default();
-                let place = anchored().position(at).snap_to_window().child(wipe);
+                let corner = match side_of(&self.area, cx) {
+                    Side::Left => Anchor::TopLeft,
+                    Side::Right => Anchor::TopRight,
+                };
+                let place = anchored()
+                    .anchor(corner)
+                    .position(at)
+                    .snap_to_window()
+                    .child(wipe);
                 under_button = Some(deferred(place).into_any_element());
             }
             (Some(wipe), Some(chip)) => {
@@ -704,10 +713,12 @@ impl TerminalWindow {
         let focused = snap.focused_window && snap.layout.focus() == pane_id;
         let theme = cx.theme().clone();
         let active = pane.active_tab().map(|t| t.terminal);
-        let empty = if snap.layout.terminal_ids().is_empty() {
-            "No terminals yet. Start Claude or a Shell from the bar on the left."
-        } else {
+        let empty = if !snap.layout.terminal_ids().is_empty() {
             "No terminals in this pane"
+        } else if side_of(&self.area, cx) == Side::Right {
+            "No terminals yet. Start Claude or a Shell from the bar on the right."
+        } else {
+            "No terminals yet. Start Claude or a Shell from the bar on the left."
         };
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
@@ -1180,14 +1191,18 @@ impl Render for TerminalWindow {
             ));
         }
         match &self.bar {
-            Some(bar) => div()
-                .size_full()
-                .flex()
-                .bg(cx.theme().background)
-                .text_color(cx.theme().foreground)
-                .child(bar.clone())
-                .child(div().flex_1().min_w_0().h_full().child(col))
-                .into_any_element(),
+            Some(bar) => {
+                let right = side_of(&self.area, cx) == Side::Right;
+                div()
+                    .size_full()
+                    .flex()
+                    .when(right, |d| d.flex_row_reverse())
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().foreground)
+                    .child(bar.clone())
+                    .child(div().flex_1().min_w_0().h_full().child(col))
+                    .into_any_element()
+            }
             None => col.into_any_element(),
         }
     }
