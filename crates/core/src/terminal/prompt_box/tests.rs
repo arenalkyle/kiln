@@ -150,3 +150,205 @@ fn a_resize_keeps_the_box_or_gives_nothing() {
     );
     assert!(pinned(&m).is_some(), "drawn again at 60 columns");
 }
+
+/// Left, up, down and right, as one write.
+fn arrows(left: usize, up: usize, down: usize, right: usize) -> Vec<u8> {
+    [('D', left), ('A', up), ('B', down), ('C', right)]
+        .into_iter()
+        .map(|(code, n)| format!("\x1b[{code}").repeat(n))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// A box of `text` rows on a screen 40 wide, with the cursor at `col` of its row `row`.
+fn typed(text: &[&str], row: usize, col: usize) -> TermModel {
+    let mut m = TermModel::new(
+        GridSize {
+            cols: 40,
+            lines: 20,
+        },
+        100,
+    );
+    let rule = "─".repeat(40);
+    let mut screen = format!("\x1b[1;1H{rule}");
+    for (i, line) in text.iter().enumerate() {
+        screen += &format!("\x1b[{};1H{line}", i + 2);
+    }
+    screen += &format!("\x1b[{};1H{rule}\r\n  footer", text.len() + 2);
+    screen += &format!("\x1b[{};{}H", row + 2, col + 1);
+    m.feed(screen.as_bytes());
+    m
+}
+
+#[test]
+fn the_keys_for_each_recorded_prompt() {
+    type Case = (&'static str, TermModel, (i32, usize), Option<[usize; 4]>);
+    let cases: [Case; 18] = [
+        ("empty", recorded!("empty"), (15, 2), None),
+        ("help", recorded!("help"), (15, 2), None),
+        (
+            "after a question",
+            recorded!("after_question"),
+            (22, 2),
+            None,
+        ),
+        ("shell mode", recorded!("bang"), (14, 2), None),
+        ("pasted text", recorded!("pasted"), (14, 2), None),
+        ("one", recorded!("one"), (15, 2), Some([27, 0, 0, 0])),
+        (
+            "one, the last",
+            recorded!("one"),
+            (15, 28),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "several",
+            recorded!("several"),
+            (15, 2),
+            Some([10, 2, 0, 0]),
+        ),
+        (
+            "several, up",
+            recorded!("several"),
+            (16, 4),
+            Some([10, 1, 0, 2]),
+        ),
+        (
+            "several, on the row",
+            recorded!("several"),
+            (17, 2),
+            Some([10, 0, 0, 0]),
+        ),
+        (
+            "down",
+            recorded!("several_top"),
+            (17, 4),
+            Some([10, 0, 2, 2]),
+        ),
+        (
+            "wrapped",
+            recorded!("narrow_wrap"),
+            (7, 4),
+            Some([4, 2, 0, 2]),
+        ),
+        ("commands", recorded!("slash"), (12, 2), Some([1, 0, 0, 0])),
+        (
+            "narrow commands",
+            recorded!("narrow_slash"),
+            (7, 2),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "files menu",
+            recorded!("at_menu"),
+            (12, 2),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "full screen",
+            recorded!("full_two"),
+            (25, 2),
+            Some([3, 1, 0, 0]),
+        ),
+        (
+            "after streaming",
+            recorded!("stream_live"),
+            (15, 2),
+            Some([39, 0, 0, 0]),
+        ),
+        ("a dialog", recorded!("permission"), (15, 2), None),
+    ];
+    for (name, model, (line, col), expected) in cases {
+        let expected = expected.map(|[l, u, d, r]| arrows(l, u, d, r));
+        assert_eq!(cursor_keys(&model, line, col), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_click_outside_the_typed_text_sends_nothing() {
+    let m = recorded!("several");
+    for (name, line, col) in [
+        ("the mark", 15, 0),
+        ("the indent", 16, 1),
+        ("past the end", 16, 13),
+        ("the upper rule", 14, 5),
+        ("the lower rule", 18, 5),
+        ("the footer", 19, 4),
+        ("the text above", 8, 6),
+        ("off the screen", 90, 2),
+    ] {
+        assert_eq!(cursor_keys(&m, line, col), None, "{name}");
+    }
+    let mut m = typed(&["❯ ab \x1b[2msuggested\x1b[0m"], 0, 4);
+    assert_eq!(cursor_keys(&m, 1, 7), None, "a dim suggestion");
+    assert_eq!(cursor_keys(&m, 1, 2), Some(arrows(2, 0, 0, 0)));
+    m.feed(b"\x1b[?25l");
+    assert_eq!(cursor_keys(&m, 1, 2), None, "no cursor, no box");
+}
+
+#[test]
+fn a_wide_character_is_one_step() {
+    let m = typed(&["❯ ab漢字cd", "  xx😀yy"], 1, 8);
+    // Both halves of a wide character lead to it.
+    for col in [6, 7] {
+        assert_eq!(cursor_keys(&m, 1, col), Some(arrows(5, 1, 0, 3)));
+    }
+    assert_eq!(cursor_keys(&m, 1, 8), Some(arrows(5, 1, 0, 4)));
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(5, 0, 0, 0)));
+}
+
+#[test]
+fn joined_characters_on_either_row_send_nothing() {
+    for odd in ["e\u{301}", "👨\u{200d}👩", "🇫🇮", "👍🏽", "❤\u{fe0f}"] {
+        let row = format!("  {odd} z");
+        let m = typed(&["❯ plain", &row], 1, 2);
+        assert_eq!(cursor_keys(&m, 1, 2), None, "{odd:?} under the cursor");
+        let m = typed(&["❯ plain", &row], 0, 2);
+        assert_eq!(cursor_keys(&m, 2, 2), None, "{odd:?} clicked");
+    }
+}
+
+#[test]
+fn a_row_with_a_paste_placeholder_sends_nothing() {
+    for rows in [
+        ["❯ a [Pasted text #1 +11 lines] b", "  plain"],
+        ["❯ a [Image #2] b", "  plain"],
+        [
+            "❯ a long line that ends in [Pasted",
+            "  text #1 +11 lines] and on",
+        ],
+    ] {
+        let m = typed(&rows, 1, 4);
+        assert_eq!(cursor_keys(&m, 1, 2), None, "{rows:?}");
+    }
+    let m = typed(&["❯ [Pasted text #1 +11 lines]", "  one", "  two"], 2, 5);
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(3, 1, 0, 0)));
+    assert_eq!(cursor_keys(&m, 1, 2), None);
+}
+
+#[test]
+fn an_open_file_menu_keeps_the_cursor_on_its_row() {
+    let m = typed(&["❯ first", "  see @not"], 1, 10);
+    assert_eq!(cursor_keys(&m, 1, 2), None);
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(8, 0, 0, 0)));
+    let m = typed(&["❯ first", "  see @not now"], 1, 14);
+    assert_eq!(cursor_keys(&m, 1, 2), Some(arrows(12, 1, 0, 0)));
+}
+
+#[test]
+fn the_keys_follow_the_cursor_mode_and_stop_at_two_thousand() {
+    let mut m = typed(&["❯ ab"], 0, 4);
+    m.feed(b"\x1b[?1h");
+    assert_eq!(cursor_keys(&m, 1, 2), Some(b"\x1bOD\x1bOD".to_vec()));
+
+    let size = GridSize {
+        cols: 2100,
+        lines: 8,
+    };
+    let mut m = TermModel::new(size, 10);
+    let rule = "─".repeat(2100);
+    let text = "a".repeat(2050);
+    m.feed(format!("{rule}\r\n❯ {text}\r\n{rule}\x1b[2;2053H").as_bytes());
+    assert_eq!(cursor_keys(&m, 1, 2), None, "2,050 keys");
+    assert_eq!(cursor_keys(&m, 1, 52), Some(arrows(2000, 0, 0, 0)));
+}
