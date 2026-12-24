@@ -35,6 +35,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
+use kiln_core::processes;
 use kiln_core::recovery;
 use kiln_core::restore::RestoreStore;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
@@ -67,11 +68,13 @@ use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
+use crate::processes_panel::{self, Running};
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::tokens::motion::PULSE;
 use crate::usage_line::{Subject, Usage};
 use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
@@ -419,6 +422,7 @@ pub struct TerminalArea {
     workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
     numbers: Numbers,
+    running: Running,
     /// Sessions being started, for the bar's busy sign.
     starting: usize,
     /// Sessions asked for by [`Self::start_session`] whose tab is not open yet.
@@ -646,6 +650,21 @@ struct PollJob {
     ticker: Arc<Mutex<TickerState>>,
     /// The usage lines on screen.
     wanted: Vec<Subject>,
+    processes: ProcessJob,
+}
+
+/// What one reading of the processes needs.
+struct ProcessJob {
+    watch: Arc<Mutex<processes_panel::Watch>>,
+    agent_command: String,
+    ports: bool,
+    service: TerminalService,
+}
+
+impl ProcessJob {
+    fn run(self) -> processes_panel::Scan {
+        processes_panel::scan(&self.watch, &self.agent_command, self.ports, &self.service)
+    }
 }
 
 struct PollResult {
@@ -660,6 +679,7 @@ struct PollResult {
     totals: Usage,
     digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
+    processes: processes_panel::Scan,
 }
 
 impl PollJob {
@@ -717,6 +737,7 @@ impl PollJob {
         let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
         let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
         Some(PollResult {
+            processes: self.processes.run(),
             totals,
             digests,
             cards,
@@ -789,6 +810,7 @@ impl TerminalArea {
             workspace_key: workspace_key_of(&ws),
             context: Some((ws, settings)),
             numbers: Numbers::default(),
+            running: Running::default(),
             starting: 0,
             starting_for: Vec::new(),
             claude_starting: false,
@@ -953,6 +975,7 @@ impl TerminalArea {
         let prune_days = (!self.pruned).then(|| settings.snapshot_prune_days());
         self.pruned = true;
         Some(PollJob {
+            processes: self.process_job(&settings),
             prune_days,
             ws,
             dirs: self.dirs.clone(),
@@ -961,6 +984,84 @@ impl TerminalArea {
             ticker: Arc::clone(&self.ticker),
             wanted: self.wanted_usage(),
         })
+    }
+
+    fn process_job(&self, settings: &Settings) -> ProcessJob {
+        ProcessJob {
+            watch: Arc::clone(&self.running.watch),
+            agent_command: settings.agent_command.clone(),
+            ports: self.running.ports_wanted(),
+            service: self.service.clone(),
+        }
+    }
+
+    /// What the Sessions left running (38.2).
+    pub fn left_running(&self) -> &Running {
+        &self.running
+    }
+
+    /// A terminal's number in the Session bar, kept after its tab closed.
+    pub fn terminal_number(&self, id: TerminalId) -> Option<u32> {
+        self.numbers
+            .get(id)
+            .or_else(|| self.running.closed_number(id))
+    }
+
+    /// `window` opened or closed the list of processes: ports are read only while it is open.
+    pub fn want_ports(&mut self, window: WindowId, on: bool, cx: &mut Context<Self>) {
+        if self.running.want_ports(window, on) && on {
+            self.read_processes(cx);
+        }
+    }
+
+    /// Reads the processes now, off the UI thread, without waiting for the next poll.
+    fn read_processes(&mut self, cx: &mut Context<Self>) {
+        let Some((_, settings)) = &self.context else {
+            return;
+        };
+        let job = self.process_job(settings);
+        cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                if a.running.apply(scan) {
+                    acx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The user pressed **Stop** on an entry. Nothing else stops one.
+    pub fn stop_process(&mut self, key: processes_panel::Key, cx: &mut Context<Self>) {
+        let Some(left) = self.running.begin_stop(key) else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { processes::stop(&left).map_err(|e| e.to_string()) })
+                .await;
+            let stopped = result.is_ok();
+            let Ok(()) = this.update(cx, |a, acx| {
+                a.running.end_stop(key, result);
+                a.read_processes(acx);
+                acx.notify();
+            }) else {
+                return;
+            };
+            if stopped {
+                cx.background_executor().timer(PULSE).await;
+                let _ = this.update(cx, |a, acx| {
+                    a.running.remove(key);
+                    acx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The usage lines on screen: the Ticket detail (and a Ticket's cards), and the open
@@ -1058,6 +1159,7 @@ impl TerminalArea {
                 changed = true;
             }
         }
+        changed |= self.running.apply(result.processes) || self.running.ports_wanted();
         changed |= result.digests != self.digests;
         self.digests = result.digests;
         self.deliveries = result.deliveries;
@@ -2329,6 +2431,9 @@ impl TerminalArea {
         self.restore.background.remove(&id);
         self.notifications.forget(id);
         self.idle.forget(id);
+        if let Some(number) = self.numbers.get(id) {
+            self.running.terminal_closed(id, number);
+        }
         self.numbers.remove(id);
         self.headers.remove(&id);
         self.docs.remove(&id);

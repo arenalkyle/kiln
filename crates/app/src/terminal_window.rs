@@ -171,8 +171,16 @@ impl TerminalWindow {
         }
         let cards_panel = cx.new(|cx| CardsPanel::new(area.clone(), id, cx));
         let feed = cx.new(|cx| ActivityFeed::new(area.clone(), id, cx));
-        let ticker =
-            cx.new(|cx| Ticker::new(area.clone(), id, cards_panel.clone(), feed.clone(), cx));
+        let ticker = cx.new(|cx| {
+            Ticker::new(
+                area.clone(),
+                id,
+                cards_panel.clone(),
+                feed.clone(),
+                window,
+                cx,
+            )
+        });
         let bar = (id != MAIN_WINDOW).then(|| {
             cx.new(|cx| SessionBar::new(area.clone(), id, cards_panel.clone(), window, cx))
         });
@@ -314,6 +322,7 @@ impl TerminalWindow {
             || self.feed.read(cx).is_open()
             || ticker.checks_panel().read(cx).is_open()
             || ticker.usage_panel().read(cx).is_open()
+            || ticker.processes_panel().read(cx).is_open()
     }
 
     /// The search box is never open together with those.
@@ -326,6 +335,10 @@ impl TerminalWindow {
         }
         let ticker = self.ticker.read(cx);
         let (checks, usage) = (ticker.checks_panel().clone(), ticker.usage_panel().clone());
+        let processes = ticker.processes_panel().clone();
+        if processes.read(cx).is_open() {
+            processes.update(cx, |p, cx| p.dismiss(window, cx));
+        }
         if checks.read(cx).is_open() {
             checks.update(cx, |p, cx| p.dismiss(window, cx));
         }

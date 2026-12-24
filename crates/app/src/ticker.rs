@@ -29,6 +29,7 @@ use crate::activity_feed::ActivityFeed;
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
+use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::status_bar_model::{
     self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
@@ -79,6 +80,8 @@ enum Place {
     Doc,
     /// The live card of the focused Claude Session.
     Session,
+    /// What all Sessions left running; not about the focused terminal.
+    Running,
 }
 
 impl Place {
@@ -89,6 +92,7 @@ impl Place {
         match self {
             Self::Doc => 210,
             Self::Session => 25,
+            Self::Running => 207,
             Self::Ticket => 206,
             Self::DocSource => 205,
             Self::Link => 204,
@@ -123,6 +127,7 @@ pub struct Ticker {
     /// The part of the bar that last opened the usage table: it hangs from there.
     opener: &'static str,
     checks: Entity<ChecksPanel>,
+    processes: Entity<ProcessesPanel>,
     /// The activity log of this window, which the Activity button opens.
     feed: Entity<ActivityFeed>,
     run_ends: RunEnds,
@@ -133,6 +138,8 @@ const TOKENS: &str = "usage-tokens";
 const MODELS: &str = "usage-models";
 /// The key of the usage section in `bounds`.
 const USAGE: &str = "usage";
+/// The key of the "running" button in `bounds`.
+const RUNNING: &str = "running";
 /// The check button, which opens its log.
 const CHECKS: &str = "checks";
 /// The Activity button.
@@ -172,6 +179,7 @@ impl Ticker {
         window: WindowId,
         cards_panel: Entity<CardsPanel>,
         feed: Entity<ActivityFeed>,
+        win: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&area, |_, _, cx| cx.notify()).detach();
@@ -204,7 +212,17 @@ impl Ticker {
         let checks = cx.new(|cx| ChecksPanel::new(area.clone(), window, on_button, cx));
         cx.observe(&checks, |_, _, cx| cx.notify()).detach();
         cx.observe(&feed, |_, _, cx| cx.notify()).detach();
+        let openers = bounds.clone();
+        let on_running = Box::new(move |at| {
+            openers
+                .borrow()
+                .get(RUNNING)
+                .is_some_and(|b| b.contains(&at))
+        });
+        let processes = cx.new(|cx| ProcessesPanel::new(area.clone(), window, on_running, win, cx));
+        cx.observe(&processes, |_, _, cx| cx.notify()).detach();
         Self {
+            processes,
             feed,
             checks,
             run_ends: RunEnds::default(),
@@ -254,6 +272,20 @@ impl Ticker {
     /// The check log of this window.
     pub fn checks_panel(&self) -> &Entity<ChecksPanel> {
         &self.checks
+    }
+
+    /// The list of what was left running, of this window.
+    pub fn processes_panel(&self) -> &Entity<ProcessesPanel> {
+        &self.processes
+    }
+
+    /// Closes the list of processes: another panel of the bar is opening.
+    fn close_processes(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.processes.update(cx, |p, pcx| {
+            if p.is_open() {
+                p.dismiss(window, pcx);
+            }
+        });
     }
 
     /// Where a part of the bar was last painted.
@@ -452,6 +484,7 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
         .filter(|(_, binding, _)| doc_target(binding).is_some());
     match place {
         Place::Session => f.session.as_ref().map(|_| "Session".to_owned()),
+        Place::Running => None,
         Place::Ticket => bound.map(|(.., name)| name.clone()),
         Place::Link => bound.and_then(|(_, binding, _)| match binding {
             Binding::External { url, .. } if crate::markdown::safe_url(url) => {
@@ -552,7 +585,7 @@ impl Ticker {
                             a.set_notice(format!("Working Doc: {e}"), acx);
                         }
                     }
-                    Place::Link | Place::Session => {}
+                    Place::Link | Place::Session | Place::Running => {}
                 });
             })
             .into_any_element()
@@ -712,6 +745,7 @@ impl Ticker {
                                 f.dismiss(window, fcx);
                             }
                         });
+                        this.close_processes(window, cx);
                         if !this.usage.read(cx).is_open() {
                             this.opener = key;
                         }
@@ -785,6 +819,7 @@ impl Ticker {
                         f.dismiss(window, fcx);
                     }
                 });
+                this.close_processes(window, cx);
                 let session = session.clone();
                 this.checks
                     .update(cx, |p, pcx| p.toggle(session, window, pcx));
@@ -819,6 +854,7 @@ impl Ticker {
                         p.dismiss(window, pcx);
                     }
                 });
+                this.close_processes(window, cx);
                 this.feed.update(cx, |f, fcx| f.toggle(window, fcx));
             }));
         div()
@@ -826,6 +862,43 @@ impl Ticker {
             .flex_none()
             .child(button)
             .child(measure(&self.bounds, ACTIVITY.into()))
+            .into_any_element()
+    }
+}
+
+impl Ticker {
+    /// Opens the list of what was left running, and closes it again.
+    fn render_running(&self, label: String, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new(RUNNING)
+            .ghost()
+            .small()
+            .h(HIT_TARGET)
+            .label(label)
+            .selected(self.processes.read(cx).is_open())
+            .tooltip("What the Sessions left running")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.usage.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.checks.update(cx, |p, pcx| {
+                    if p.is_open() {
+                        p.dismiss(window, pcx);
+                    }
+                });
+                this.feed.update(cx, |f, fcx| {
+                    if f.is_open() {
+                        f.dismiss(window, fcx);
+                    }
+                });
+                this.processes.update(cx, |p, pcx| p.toggle(window, pcx));
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .child(button)
+            .child(measure(&self.bounds, RUNNING.into()))
             .into_any_element()
     }
 }
@@ -878,7 +951,16 @@ impl Render for Ticker {
         };
         let open = self.usage.read(cx).is_open();
         let log_open = self.checks.read(cx).is_open();
-        if !has_terminal && items.is_empty() && segments.is_empty() && !open && !log_open {
+        let running = button_label(self.area.read(cx).left_running().count());
+        let list_open = self.processes.read(cx).is_open();
+        if !has_terminal
+            && items.is_empty()
+            && segments.is_empty()
+            && running.is_none()
+            && !open
+            && !log_open
+            && !list_open
+        {
             return div().into_any_element();
         }
         let theme = cx.theme().clone();
@@ -929,7 +1011,7 @@ impl Render for Ticker {
         let row = row.child(measure(&self.bounds, "chips".into()));
 
         // What fits beside the chips, from the width the bar had when last painted.
-        let places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
+        let mut places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
             [
                 Place::Session,
                 Place::Ticket,
@@ -941,6 +1023,7 @@ impl Render for Ticker {
             .filter_map(|p| Some((p, place_label(p, f)?)))
             .collect()
         });
+        places.extend(running.map(|label| (Place::Running, label)));
         let gap = space::SM.as_f32();
         let widths: Vec<(u8, f32)> = places
             .iter()
@@ -996,15 +1079,16 @@ impl Render for Ticker {
                 .gap(space::SM)
                 .px(space::SM)
         };
-        let mut left: Vec<AnyElement> = match &focused {
-            Some(f) => places
-                .into_iter()
-                .zip(place_shown)
-                .filter(|(_, shown)| **shown)
-                .map(|((place, label), _)| self.render_place(place, label, f))
-                .collect(),
-            None => Vec::new(),
-        };
+        let mut running = None;
+        let mut left: Vec<AnyElement> = Vec::new();
+        for ((place, label), shown) in places.into_iter().zip(place_shown) {
+            match &focused {
+                _ if !*shown => {}
+                _ if place == Place::Running => running = Some(label),
+                Some(f) => left.push(self.render_place(place, label, f)),
+                None => {}
+            }
+        }
         // Where the log hangs, from the last paint.
         let log_left = self.anchor_of(CHECKS, CHECKS_WIDTH);
         self.bounds.borrow_mut().remove(CHECKS);
@@ -1014,6 +1098,11 @@ impl Render for Ticker {
         self.bounds.borrow_mut().remove(ACTIVITY);
         if activity_shown == [true] {
             left.push(self.render_activity(cx));
+        }
+        let list_left = self.anchor_of(RUNNING, PROCESSES_WIDTH);
+        self.bounds.borrow_mut().remove(RUNNING);
+        if let Some(label) = running {
+            left.push(self.render_running(label, cx));
         }
         let right: Vec<(&Segment, bool)> = segments
             .iter()
@@ -1047,6 +1136,22 @@ impl Render for Ticker {
         .map(|wipe| {
             let place = div().absolute().bottom_full();
             let place = match log_left {
+                Some(x) => place.left(px(x)),
+                None => place.left(space::SM),
+            };
+            deferred(place.child(wipe))
+        });
+        let list = grow(
+            "processes-grow",
+            list_open,
+            true,
+            self.processes.clone(),
+            window,
+            cx,
+        )
+        .map(|wipe| {
+            let place = div().absolute().bottom_full();
+            let place = match list_left {
                 Some(x) => place.left(px(x)),
                 None => place.left(space::SM),
             };
@@ -1103,6 +1208,7 @@ impl Render for Ticker {
             .child(strip)
             .children(table)
             .children(log)
+            .children(list)
             .into_any_element()
     }
 }
