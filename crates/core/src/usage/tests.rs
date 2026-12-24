@@ -748,6 +748,30 @@ fn a_reading_changes_only_its_own_account() {
 }
 
 #[test]
+fn unchanged_data_read_later_is_the_same_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "own", None);
+    session_in(&dirs, "work", Some("acct-1"));
+    let snapshots = dirs.statusline_dir();
+    snapshot(&snapshots, "own", "2026-12-21T10:01:00Z", &reading(10, 1.0));
+    snapshot(
+        &snapshots,
+        "work",
+        "2026-12-21T10:01:30Z",
+        &reading(70, 2.0),
+    );
+    let mut store = UsageStore::open(&dirs);
+    store.refresh_reported(&snapshots, t("2026-12-21T12:00:00Z"));
+    let first = store.report(t("2026-12-21T12:00:00Z"));
+    let later = store.report(t("2026-12-21T12:00:30Z"));
+    assert_eq!(first.accounts.len(), 2);
+    assert_ne!(first.accounts[&None].now, later.accounts[&None].now);
+    assert_ne!(first, later);
+    assert!(first.same_data(&later));
+}
+
+#[test]
 fn an_old_file_is_the_first_accounts() {
     let tmp = tempfile::tempdir().unwrap();
     let file = tmp.path().join("usage.json");

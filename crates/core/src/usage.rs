@@ -313,6 +313,23 @@ impl UsageReport {
         }
     }
 
+    /// Whether both reports hold the same data, ignoring when each was made: `now` is stamped
+    /// on the report and on every account's report, and differs on every read.
+    pub fn same_data(&self, other: &Self) -> bool {
+        self.unstamped() == other.unstamped()
+    }
+
+    fn unstamped(&self) -> Self {
+        let mut report = self.clone();
+        report.now = OffsetDateTime::UNIX_EPOCH;
+        report.accounts = report
+            .accounts
+            .iter()
+            .map(|(account, r)| (account.clone(), r.unstamped()))
+            .collect();
+        report
+    }
+
     /// Whether there is anything to show.
     pub fn has_content(&self) -> bool {
         self.limits != Limits::default() || self.total.week.total() > 0 || self.cost.week > 0
