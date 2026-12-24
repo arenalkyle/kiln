@@ -48,7 +48,6 @@ pub(super) struct Setting {
     pub description: &'static str,
     pub default: &'static str,
     /// Read by the previews.
-    #[allow(dead_code)]
     pub changes: Part,
     /// `None` while the page does not show the setting.
     pub control: Option<Control>,

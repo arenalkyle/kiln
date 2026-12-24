@@ -31,3 +31,10 @@ Decisions (48.1):
 - Scenes are a small enum (`Sidebar`, `StatusBar`, `Notification`, `Terminal`, `Card`, ...), so a later section adds a scene, not a drawing system. Changes use the reveal mask; reduced motion swaps.
 - Tests: every registry row has a scene or is marked text only; the preview follows an unsaved value; nothing is written by hovering.
 - Done when: screenshots of four scenes in both themes are in the baselines.
+
+Decisions (48.2):
+- The scenes are the registry's `Part`; `Text` and `Sound` rows have no picture.
+- When a setting takes effect is named in `preview.rs`, only for those not at once.
+- The pointer's row stays previewed until the pointer leaves the rows and the preview, so that its Play button can be reached.
+- The `sounds` switch plays the permission sound.
+- Before anything is pointed at, focused or changed, the preview says to point at a setting.
