@@ -19,6 +19,8 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::KilnEvent;
 use crate::review::exec::{kill_pid_tree, resolve_program};
+use crate::review::extract::extract;
+use crate::review::schema::Findings;
 use crate::session::{Binding, PreparedSession, SessionId, StartOptions, prepare_session_opts};
 use crate::settings::{Repo, Settings};
 use crate::workspace::Workspace;
@@ -61,6 +63,8 @@ impl Job {
 pub enum Prompt {
     /// A new conversation with this task.
     Task(String),
+    /// The same, with the conversation's id chosen by the caller.
+    Named { conversation: String, task: String },
     /// The conversation goes on with `text`; `allow` are permission rules for this step only.
     Resume {
         conversation: String,
@@ -186,6 +190,8 @@ pub(super) fn path_pattern(path: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Done(Report),
+    /// What a review step found.
+    Reviewed(Findings),
     /// Cards wait for the user; their answers resume the conversation.
     Blocked(Vec<String>),
     /// Not done, and a card says so.
@@ -216,6 +222,8 @@ pub struct StepResult {
     pub session: SessionId,
     /// What a later step resumes.
     pub conversation: String,
+    /// Claude ran in `conversation`, so a later step can resume it.
+    pub ran: bool,
     pub outcome: Outcome,
     /// Tokens the first request read.
     pub first_request_tokens: Option<u64>,
@@ -311,7 +319,7 @@ pub fn parse_report(text: &str) -> Option<Report> {
 }
 
 /// A random version 4 UUID, which `--session-id` asks for.
-fn new_conversation_id() -> Result<String> {
+pub(super) fn new_conversation_id() -> Result<String> {
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).map_err(|e| Error::Session(format!("no random bytes: {e}")))?;
     b[6] = (b[6] & 0x0f) | 0x40;
@@ -355,7 +363,7 @@ pub fn step_args(
     ]
     .map(str::to_owned)
     .to_vec();
-    if matches!(step.prompt, Prompt::Task(_)) {
+    if matches!(step.prompt, Prompt::Task(_) | Prompt::Named { .. }) {
         args.extend(["--session-id".to_owned(), conversation.to_owned()]);
     }
     args.extend([
@@ -833,6 +841,12 @@ fn judge(
         End::Exited(_) => {}
     }
     let mut cards = open_cards(dirs, id)?;
+    if step.job == Job::Review && cards.is_empty() {
+        let text = stream.result.as_ref().filter(|(_, error)| !error);
+        if let Some(Ok((findings, _))) = text.map(|(t, _)| extract(None, t)) {
+            return Ok(Outcome::Reviewed(findings));
+        }
+    }
     let report = stream
         .result
         .as_ref()
@@ -853,6 +867,14 @@ fn judge(
         return Ok(Outcome::Blocked(cards));
     }
     Ok(match report {
+        // A review that says `done` instead would be started again for ever.
+        Some(report) if report.done && step.job == Job::Review => {
+            let why = "The review ended without its findings.".to_owned();
+            Outcome::Failed {
+                card: card(&why)?,
+                why,
+            }
+        }
         Some(report) if report.done => Outcome::Done(report),
         Some(report) => {
             let why = format!("Not done.\n\n- {}", report.problems.join("\n- "));
@@ -957,6 +979,7 @@ pub fn run_step(
     let id = step.id.clone().unwrap_or_else(SessionId::generate);
     let (conversation, resume, text) = match &step.prompt {
         Prompt::Task(task) => (new_conversation_id()?, None, task.clone()),
+        Prompt::Named { conversation, task } => (conversation.clone(), None, task.clone()),
         Prompt::Resume {
             conversation, text, ..
         } => (
@@ -968,6 +991,7 @@ pub fn run_step(
     let result = |outcome, stream: &Stream| StepResult {
         session: id.clone(),
         conversation: conversation.clone(),
+        ran: stream.mode.is_some(),
         outcome,
         first_request_tokens: stream.first_request_tokens,
         output_tokens: stream.output_tokens,
@@ -1009,6 +1033,12 @@ pub fn run_step(
         Ok(None) => {}
         Ok(Some(why)) => return refused(why),
         Err(e) => return refused(e.to_string()),
+    }
+    if let Some(name) = super::committed_hooks(&step.worktree) {
+        return refused(format!(
+            "{name} of this repository has Claude hooks, which a Ghost could change and Claude \
+             would run. Kiln runs no Ghost here."
+        ));
     }
     let (text_of_settings, login) =
         match super::settings_json(hook, &step.worktree, folder.as_deref(), first) {

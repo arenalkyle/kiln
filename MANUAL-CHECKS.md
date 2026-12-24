@@ -832,3 +832,12 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] macOS, before scripts may run in mock-ups: in a build with `mock_scripts` returning true, a page whose script adds `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch. Pass only if neither a connection nor a lookup arrives; otherwise scripts stay off.
 - [ ] A long Skill proposal: the save buttons stay off until you scroll to the end, with the wheel and with the keyboard.
 - [ ] Hold Enter and Space on a save button (on X11 too): one save at most.
+
+## 58.1 Ghost director
+
+Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks`, and `[ghosts] on = true`.
+
+- [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
+- [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
+- [ ] A check that fails once is fixed in the same conversation.
+- [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.

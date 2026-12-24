@@ -180,6 +180,9 @@ pub struct Repo {
     /// All sub-Tickets of this repository go into one pull request.
     #[serde(skip_serializing_if = "is_default")]
     pub one_pr: bool,
+    /// Commands a Ghost's work has to pass, run one after another in its worktree.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
     /// Names of the MCP servers a Ghost may use here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp_servers: Vec<String>,

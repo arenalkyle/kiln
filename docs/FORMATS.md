@@ -58,6 +58,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `[[repos]]` `merge` | `"stop"` or `"when_green"` | `"stop"` | Whether Kiln may merge a Ghost's pull request. |
 | `[[repos]]` `method` | `"merge"` or `"squash"` | `"merge"` | |
 | `[[repos]]` `one_pr` | boolean | `false` | One pull request for all sub-Tickets. |
+| `[[repos]]` `checks` | array of strings | `[]` | Commands a Ghost's work has to pass, run in its worktree one after another. Words are split at spaces, double quotes group; there is no shell. Without any, Testing passes. |
 | `[[repos]]` `mcp_servers` | array of strings | `[]` | MCP servers a Ghost may use there. |
 | `[retro]` `on`, `outside` | boolean | `false` | `outside` also reads Claude sessions run outside Kiln. |
 | `[retro]` `times`, `sessions` | integer | `3`, `2` | 1 to 1000. |
@@ -105,6 +106,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
 }
 ```
 
+- A Ghost's record also has `stages`, about how many tokens each stage used, by stage name (`{"investigating": 900, "implementing": 4100}`). Older versions keep it and ignore it.
 - Token counts only. `ticket` is the binding when written (an External ticket ID too), and is left out for a Scratch Session; where the Session's event log is at hand, its binding wins.
 - Repeats of a message count once, with their largest values. A message belongs to the newest Session that names its transcript and had started by its time.
 - Written by the Kiln that runs the Session, atomically: at most every 5 minutes while it runs, when it ends and at quit. Ended Sessions without one get it at a later start, if their transcripts still exist.
@@ -758,9 +760,20 @@ Unknown keys are kept. An unreadable file or another `v` is an error and the fil
 
 ## Ghost step files
 
-While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` or `AUTH`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
+While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` `AUTH` or `COOKIE`, ending in `_PAT`, `_PASS` or `_PWD`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
 
-No step runs, and a `ghost_stuck` card is raised, when the worktree's `.claude/settings.json`, `skills` or `commands` differ from the base commit's (line endings aside) or hold a link, when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
+No step runs, and a `ghost_stuck` card is raised, when the worktree's committed `.claude` settings, or the skills or commands of any `.claude` folder, define hooks, when an MCP server name is unknown, when the worktree's `.claude/settings.json`, `skills` or `commands`, or any `.claude` folder further down, differ from the base commit's on disk (line endings aside), in the index or in `HEAD`, or hold a link (on disk, folders named `node_modules`, `.venv`, `vendor` or `target` that git ignores are not looked into), when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
+
+## Ghost director files
+
+In local app data:
+
+- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left.
+- `ghosts.lock`: held by the one director.
+- `ghosts-stop.json`: an array of Ticket IDs the user asked to stop, `"*"` for all.
+- `ghosts.log`: JSONL of `{"ts", "ticket", "stage", "note"}`.
+
+A Ghost's Session log also gets `{"type":"ghost_stage","stage":"implementing"}` from `kiln stage`.
 
 ## Ticket prefs file
 
