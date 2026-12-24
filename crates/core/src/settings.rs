@@ -380,7 +380,9 @@ const RULES: &[Rule] = &[
 fn reject(table: &mut toml::Table) -> Vec<Rejected> {
     let mut out = Vec::new();
     for &(key, accepts) in RULES {
-        let (parent, leaf) = key.split_once('.').map_or((None, key), |(p, l)| (Some(p), l));
+        let (parent, leaf) = key
+            .split_once('.')
+            .map_or((None, key), |(p, l)| (Some(p), l));
         let at = match parent {
             None => Some(&mut *table),
             Some(p) => table.get_mut(p).and_then(toml::Value::as_table_mut),
@@ -406,9 +408,10 @@ fn as_written(table: &mut toml::Table, defaults: &toml::Table, rejected: &[Rejec
     for &(key, _) in RULES {
         match key.split_once('.') {
             None => {
-                if table.get(key).is_some_and(|v| {
-                    defaults.get(key) == Some(v) && !v.is_table()
-                }) {
+                if table
+                    .get(key)
+                    .is_some_and(|v| defaults.get(key) == Some(v) && !v.is_table())
+                {
                     table.remove(key);
                 }
             }
