@@ -698,7 +698,8 @@ impl Settings {
             return toml::from_str(text);
         }
         let kept = toml::to_string(&table).map_err(serde::de::Error::custom)?;
-        let mut settings: Self = toml::from_str(&kept)?;
+        let mut settings: Self =
+            toml::from_str(&kept).map_err(|e| serde::de::Error::custom(e.message()))?;
         settings.rejected = rejected;
         Ok(settings)
     }
