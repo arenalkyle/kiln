@@ -1,0 +1,28 @@
+# Phase 54: Skill, hook and script cards, and mock-ups
+
+[ADR-0022](../adr/0022-saving-skills-and-hooks.md). An agent or a retro notices repeated work and proposes a Skill, a hook or a Script. Nothing is saved before the user has seen all of it.
+
+## 54.1 Proposals in core (builder)
+- Files: new `crates/core/src/proposals.rs` and `proposals/{skill,hook}.rs`, `crates/core/src/scripts/card.rs`, new `crates/cli/src/propose.rs`, `docs/FORMATS.md`, `docs/CLI.md`.
+- `kiln propose skill|hook|script --file <draft> --why "..."`: checks the draft and raises a card. Limits are refused with the measured length, as `kiln decide` does. A second proposal for the same thing adds its evidence to the open card.
+- **Skill:** a `SKILL.md` with name and description, at most 8 KiB, plain files only.
+- **Hook:** event, matcher and command, plus the script it runs, at most 8 KiB. The card says in words when it runs and that it runs without asking.
+- The card stores the draft's path and its SHA-256. Showing and saving both check it, as Scripts do.
+- **Saving**, to where the user chose:
+  - This project: `<repository>/.claude/skills/<name>/` or `.claude/settings.json`. Not committed; the card says which files changed.
+  - All projects: the first account's config folder, so every account has it.
+  - `settings.json` is changed by adding one entry, everything else byte for byte the same, with a backup beside it. If it cannot be parsed, nothing is written.
+  - An existing name is never overwritten: the card shows both, and the user picks a new name.
+- Only the app saves, or the CLI on an interactive terminal. An agent cannot approve its own proposal.
+- Refused outright: drafts with what looks like a secret, control or invisible characters.
+- Undo: the resolved card can take back what it added, if the file is unchanged since.
+- Tests: each refusal; a `settings.json` with comments, unknown keys or a hook of the same event; undo after a change; the draft changed between showing and saving.
+
+## 54.2 In the app, and HTML mock-ups (builder)
+- Files: `crates/app/src/cards_panel/{card,evidence}.rs`, new `cards_panel/proposal.rs`, `crates/app/src/webview.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`.
+- A proposal card: tag; what it would save you in one sentence; how often it was seen, with a line per Session; the full text, open and scrolling, never cut; **Save for this project**, **Save for all projects**, **No**. The save buttons are on once the text was on screen to its end. "No" keeps the same proposal from coming back.
+- A hook's command stands apart, in the amber of warnings, with "Runs by itself" beside it.
+- `kiln decide --mock <file.html>`: evidence of the kind "mock-up". The card shows its title and **Open mock-up**, which opens it in the HTML helper window ([ADR-0003](../adr/0003-phase-1-gate-keep-gpui.md)). It stays out of the card: no webview is embedded.
+- The helper window for mock-ups has no network and no access to files but its own folder. Check first how `webview.rs` limits this today, and that the mock-up cannot reach Kiln.
+- Mermaid in a card's evidence draws with the diagram code of 41.2.
+- Tests: buttons before and after the end is reached; keyboard scrolling counts; a mock-up asking for the network gets nothing.

@@ -1,0 +1,26 @@
+# Phase 46: Text input and keys
+
+## 46.1 Dictation, IME and line keys (builder)
+- Files: `crates/app/src/terminal_view.rs`, `crates/core/src/terminal/keys.rs`, `MANUAL-CHECKS.md`, `docs/USER_GUIDE.md`.
+- **Dictation and IME:** take over commit `1f7bf2a` of the local branch `local/dictation` (terminals had no input handler, so text without a key press was dropped). Review it as new code, above all that no key is typed twice. Then draw unfinished IME text at the cursor, underlined.
+- **Line keys**, in Claude and in shells:
+
+| | Start, end of line | Word by word |
+| --- | --- | --- |
+| macOS | Cmd+Left, Cmd+Right | Option+Left, Option+Right |
+| Windows, Linux | Alt+Left, Alt+Right | Ctrl+Left, Ctrl+Right |
+
+- They send what `Home` and `End` send now. A full-screen program that is not Claude keeps getting the plain key with its modifier. Alt+Shift+arrow still moves between panes.
+- Check first: that Claude Code and the default shells (PowerShell, cmd, bash, zsh) take those bytes as start and end of line, also in a prompt of several lines. A shell that does not gets its own bytes in the table.
+- Tests: the byte table for each system, program and modifier; an IME commit, a cancelled composition, a key that is also text (`ß`, dead keys, AltGr) typed once.
+- By hand: Win+H and a Japanese IME in Claude and in PowerShell; fast typing without doubled letters.
+- Done when: those pass and typing latency is unchanged in the smoke run.
+
+## 46.2 Ctrl+number (builder)
+- Files: `crates/app/src/session_bar.rs` (`Numbers`), `crates/app/src/terminal_area/keymap.rs`, `crates/app/src/e2e/bar.rs`, `docs/adr/0010-sessions-are-numbered-terminals.md` (one line).
+- Ctrl+1 to Ctrl+9 (macOS Cmd+1 to Cmd+9) goes to the Session that shows that number, in whichever pane, tab or window it is. Nothing happens when there is none.
+- A new Session takes the lowest free number. A number is free once its terminal is gone. Restored Sessions keep theirs if free.
+- Anything that outlives a terminal (cards, timeline, search) must not name an ended Session by number: check each place that prints one, and use the Ticket or the end of the Session's ID there.
+- Check first: what Ctrl+digits send today and whether Claude Code or a shell uses them. `1` to `3` on a focused card stay as they are.
+- Tests: reuse after closing; two windows; a number above 9; an ended Session's card after its number was reused.
+- Done when: closing Session 2 of 3 and opening another gives 2, and Ctrl+2 goes there.

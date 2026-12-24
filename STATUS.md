@@ -23,7 +23,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-- Design ideas for the next round: not decided, waiting for a grilling session.
+- [Phases 44 to 64](docs/phases/README.md): specified, not started. Step 1 is Phase 44. Waits for the user's `continue plan`.
+- Local branch `local/dictation` (`1f7bf2a`, dictation and IME text in terminals): goes in with 46.1.
 
 ## User to do
 

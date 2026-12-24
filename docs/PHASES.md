@@ -793,5 +793,8 @@ Rules: [ADR-0018](adr/0018-usage-records-in-the-workspace.md).
   - Tests: the menu, folder text, restore. By hand: a real Session with hooks, diff, check runs and restore.
   - Done when: a Session in WSL cannot be told from another one, except by its folder line.
 
+## Phases 44 to 64
+One file per phase, with the parallel steps and the rules: [phases/README.md](phases/README.md). Specified 2026-12-23, not started.
+
 ## Later
 Brain retrieval, ticket compaction, code signing and auto-update, agent adapters (Codex, Copilot), theming.

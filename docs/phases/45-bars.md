@@ -1,0 +1,24 @@
+# Phase 45: Status bar and Session bar fixes
+
+Asked: the bar was not narrowed to its two buttons, the Claude button lacks Claude's icon, in and out tokens run together, three models are named, and "Needs you" shows for a Session that needs nothing.
+
+## 45.1 Status bar (builder)
+- Files: `crates/app/src/ticker.rs`, `ticker_model.rs`, `status_bar_model.rs`, `waiting.rs`, `e2e/status_bar.rs`, `docs/UI.md` ("Status").
+- **Tokens:** `↑ in 55M │ ↓ out 312k │ 91% cached`. A thin rule with equal space on both sides between the three. "eff" becomes "cached"; its tooltip keeps the definition. In a narrow window the three go together, as today.
+- **Model:** only the focused Session's. None for a shell, or before it is known. The other models stay in the usage table, which the tokens open. `MODELS_SHOWN` and "+n" go.
+- **Needs you:** only for a permission prompt, a question or an open Decision card that is not put aside. Cause today: `needs_you` takes every `SessionAttention::waiting`, and Claude Code's `idle_prompt` notice (36 of 40 notices in the user's logs) sets it too. `waiting.rs` already knows a finished turn from a question for the Session bar: use that one rule in both places. "Tickets awaiting" stops counting finished turns the same way.
+- **Card button:** always there, quiet and without a number when nothing is open. It opens the panel, so the panel can always be reached and closed.
+- Tests: `idle_prompt` alone, after a permission, and after a resumed Session with no message sent: no chip; a permission, a question, a card: one chip; model with a shell focused; token widths in `fit`.
+- Done when: a Session resumed and left alone for 2 minutes shows only its clock in the Session bar.
+
+## 45.2 Narrow Session bar and Claude's logo (builder)
+- Files: `crates/app/src/session_bar.rs`, `crates/app/src/assets.rs`, `crates/app/src/tokens.rs`, `e2e/bar.rs`, `docs/UI.md` ("Terminals").
+- **Width** 68 px, fixed, no expand control: the two 28 px buttons with 4 px between and 4 px around.
+- **Entry:** the icon and the number. File, diff and document tabs: the icon only, the name in the tooltip and accessible name.
+- **Marks** (waiting, idle, warnings) become one badge on the icon's corner, the most urgent first: waiting, warning, idle. The tooltip lists all of them.
+- **Moved into a right-click menu** (also the menu key and Shift+F10): Session card, Browser, Close. A middle click still closes. The folder button goes; its job moves to the right-click of the Claude and Shell buttons (its present popover until 52.1 replaces it).
+- **Groups:** Sessions sit under their folder's last name part, caption size, muted, cut at the end, full path in the tooltip. Groups are in the order of their first Session; files, diffs and documents come last, without a heading. Two folders with the same name: the parent goes in the tooltip.
+- **Logo:** Claude's mark in its own orange wherever Kiln says "this is Claude": the button, entries, Session cards. Only as a label for Claude, never as Kiln's branding; `README.md` says it is Anthropic's trademark. `kind_icon` keeps its crossfade.
+- Check first: the mark's official SVG and Anthropic's rules for using it, and its contrast on both themes. If the rules do not allow it, keep the spark and tell the user.
+- Tests: width; badge order; menu actions by keyboard; grouping when a Session's folder changes, which moves the entry without losing focus; accessible names.
+- Done when: with 12 Sessions in 3 folders the bar is 68 px wide and every action is reachable without a pointer.

@@ -10,6 +10,8 @@ _Written 2026-12-22. Planned work, not started. Nothing here is built. Add to it
 
 Parts 2 and 3 were specified the same day as [Phases 27 to 43](PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round); where a note below differs, that text wins.
 
+**Built**, apart from Phase 43. The round after it: [Phases 44 to 64](phases/README.md).
+
 ## Decided by the user (2026-12-22)
 
 | Item | Decision |

@@ -55,14 +55,14 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 
 When the user says `continue plan`, that is the go to implement and to spawn sub-agents. The main session is chief of staff: it directs, reviews and verifies, and does no coding itself.
 
-1. Read `STATUS.md`, `docs/PHASES.md` and `docs/UI-OVERHAUL.md`; check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`. Finish half-done work first, else take the first unfinished sub-phase.
+1. Read `STATUS.md` and `docs/phases/README.md` (Phases 44 on: order, parallel steps, rules), then only the files of the phases you start; check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`. Finish half-done work first, else take the first unfinished sub-phase.
 2. Mark it in progress in `STATUS.md`.
-3. One sub-agent per sub-phase, `model` passed explicitly: `sonnet` for UI or work spanning components, `haiku` for small contained work. Give it the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
-4. After each, read the risky code yourself and re-run build, nextest, clippy and fmt. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
-5. Push to a `ci/` branch; push `main` only when Windows, macOS and Linux all pass.
+3. One sub-agent per sub-phase: a `builder` (Sonnet; `model: "haiku"` for small contained work), then a `reviewer`; `runner` for checks and CI logs, `finder` for searches. Give each the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
+4. After each, read the risky code yourself and have build, nextest, clippy and fmt run again. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
+5. One `ci/` run branch and one pull request to `main` per run; merge sub-phases into it locally and push in batches. Ready to merge only when Windows, macOS and Linux all pass.
 6. Mark it done in `STATUS.md`, say what changed in a few lines, and go on to the next without asking.
 
-Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a to-verify item in `docs/UI-OVERHAUL.md` fails or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
+Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a "Check first" item fails without a fallback or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
 
 ## Workflow
 
