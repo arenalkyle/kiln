@@ -1,0 +1,381 @@
+//! The logic of the Accounts section of Settings, with no window: the eight account colours, what
+//! a row says, new ids, and when an account may be removed.
+
+use std::path::Path;
+
+use gpui::{Hsla, hsla};
+use kiln_core::accounts::Status;
+use kiln_core::session::{SessionRecord, SessionState, split_command};
+use kiln_core::settings::Account;
+
+/// The command that signs in when the agent command is not Claude Code.
+#[cfg(not(test))]
+const CLAUDE: &str = "claude";
+/// Tests never run the real one: it would read the user's login.
+#[cfg(test)]
+const CLAUDE: &str = "kiln-test-without-claude";
+
+/// The colours of further accounts, as `[[accounts]] colour` names them, with hue (degrees) and
+/// saturation. None is near the red, amber, green, blue or orange that already say something.
+pub const COLOURS: [(&str, f32, f32); 8] = [
+    ("lime", 92.0, 0.55),
+    ("teal", 173.0, 0.60),
+    ("indigo", 234.0, 0.60),
+    ("violet", 258.0, 0.60),
+    ("purple", 282.0, 0.55),
+    ("magenta", 306.0, 0.55),
+    ("pink", 332.0, 0.60),
+    ("slate", 215.0, 0.18),
+];
+
+/// The colour called `name` in the theme, `None` for a name Kiln does not know.
+pub fn colour(name: &str, dark: bool) -> Option<Hsla> {
+    let (_, hue, saturation) = COLOURS.iter().find(|c| c.0 == name)?;
+    let lightness = if dark { 0.72 } else { 0.34 };
+    Some(hsla(hue / 360.0, *saturation, lightness, 1.0))
+}
+
+/// The first colour no account has, else one by turns.
+pub fn free_colour(accounts: &[Account]) -> &'static str {
+    COLOURS
+        .iter()
+        .map(|c| c.0)
+        .find(|name| accounts.iter().all(|a| a.colour != *name))
+        .unwrap_or(COLOURS[accounts.len() % COLOURS.len()].0)
+}
+
+/// An id no account and no left-over folder has. It comes from the time, so that the Sessions of
+/// a removed account are not taken over by a later one.
+pub fn new_id(accounts: &[Account], taken: impl Fn(&str) -> bool, seconds: u64) -> String {
+    (seconds..)
+        .map(|n| format!("account-{n:x}"))
+        .find(|id| accounts.iter().all(|a| a.id != *id) && !taken(id))
+        .unwrap_or_default()
+}
+
+/// The `claude` to sign in with: the one of the agent command, else the one on `PATH`.
+pub fn program(agent_command: &str) -> String {
+    split_command(agent_command)
+        .into_iter()
+        .next()
+        .filter(|word| {
+            let file = word.rsplit(['/', '\\']).next().unwrap_or(word);
+            let stem = file.split('.').next().unwrap_or(file);
+            stem.eq_ignore_ascii_case("claude") && word != "claude"
+        })
+        .unwrap_or_else(|| CLAUDE.to_owned())
+}
+
+/// Whether a Session of the account `id` runs in this Kiln.
+pub fn runs_in(sessions: &[SessionRecord], id: &str, own_pid: u32) -> bool {
+    sessions.iter().any(|s| {
+        s.account.as_deref() == Some(id)
+            && s.state != SessionState::Ended
+            && s.pid.is_none_or(|p| p == own_pid)
+    })
+}
+
+/// Whether `folder` is, holds or is inside the first account's folder.
+pub fn holds(first: &Path, folder: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (first, folder) = (real(first), real(folder));
+    first.starts_with(&folder) || folder.starts_with(&first)
+}
+
+/// What is known of an account's login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Login {
+    Checking,
+    In {
+        email: Option<String>,
+        plan: Option<String>,
+    },
+    Out,
+    /// `claude` gave no answer, and why.
+    Unknown(String),
+}
+
+impl Login {
+    pub fn from_status(status: kiln_core::Result<Status>) -> Self {
+        match status {
+            Ok(s) if s.logged_in => Self::In {
+                email: s.email,
+                plan: s.plan,
+            },
+            Ok(_) => Self::Out,
+            Err(e) => Self::Unknown(e.to_string()),
+        }
+    }
+
+    pub fn email(&self) -> Option<&str> {
+        match self {
+            Self::In { email, .. } => email.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The line of a row: email, plan and whether it is signed in.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Checking => "Checking the login".to_owned(),
+            Self::In { email, plan } => {
+                let plan = plan.as_deref().map(|p| {
+                    let mut chars = p.chars();
+                    let first = chars.next().map(|c| c.to_uppercase().to_string());
+                    format!("{}{} plan", first.unwrap_or_default(), chars.as_str())
+                });
+                email
+                    .iter()
+                    .cloned()
+                    .chain(plan)
+                    .chain(["Signed in".to_owned()])
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+            Self::Out => "Signed out".to_owned(),
+            Self::Unknown(why) => format!("Could not check the login: {why}"),
+        }
+    }
+}
+
+/// One row of the section as it is to be drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// `None` for the first account.
+    pub id: Option<String>,
+    pub name: String,
+    /// Empty for the first account, which has none.
+    pub colour: String,
+    pub line: String,
+    /// Claude waits for the browser; Cancel is offered.
+    pub waiting: bool,
+    pub can_sign_in: bool,
+    pub can_remove: bool,
+    /// Remove is off because a Session of this account runs.
+    pub in_use: bool,
+    /// The row asks whether to remove.
+    pub confirming: bool,
+}
+
+/// What else decides what a row offers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowState {
+    /// This account's sign-in waits for the browser.
+    pub waiting: bool,
+    /// Some sign-in is under way; there is one at a time.
+    pub signing_in: bool,
+    pub in_use: bool,
+    pub confirming: bool,
+}
+
+pub fn row(
+    id: Option<&str>,
+    name: &str,
+    colour: &str,
+    login: Option<&Login>,
+    state: RowState,
+) -> Row {
+    let further = id.is_some();
+    let line = if state.waiting {
+        "Waiting for the browser".to_owned()
+    } else {
+        login.unwrap_or(&Login::Checking).line()
+    };
+    Row {
+        id: id.map(str::to_owned),
+        name: name.to_owned(),
+        colour: colour.to_owned(),
+        line,
+        waiting: state.waiting,
+        can_sign_in: !state.signing_in && (further || login == Some(&Login::Out)),
+        can_remove: further && !state.in_use && !state.signing_in,
+        in_use: further && state.in_use,
+        confirming: further && state.confirming && !state.in_use && !state.signing_in,
+    }
+}
+
+/// What removing takes away, asked before it is done. `own` is whether the folder is Kiln's.
+pub fn removal_text(own: bool) -> &'static str {
+    if own {
+        "Removes the login and this account's conversations on this PC, not the account itself."
+    } else {
+        "Signs this account out on this PC. Its folder is one you chose and stays, and so does \
+         the account itself."
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::Rgba;
+    use gpui_component::{Theme, ThemeMode};
+
+    use super::*;
+
+    #[gpui::test]
+    fn the_account_colours_are_visible_apart_and_say_nothing_else(cx: &mut gpui::TestAppContext) {
+        let luminance = |colour: Hsla| {
+            let c = Rgba::from(colour);
+            let linear = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        };
+        let apart = |a: Hsla, b: Hsla| {
+            let d = (a.h - b.h).abs() * 360.0;
+            d.min(360.0 - d)
+        };
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::tokens::init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = Theme::global(cx);
+                let dark = mode == ThemeMode::Dark;
+                let meant = [
+                    t.danger,
+                    t.warning,
+                    t.success,
+                    t.info,
+                    t.primary,
+                    crate::tokens::waiting(dark),
+                ];
+                for (i, (name, ..)) in COLOURS.iter().enumerate() {
+                    let c = colour(name, dark).expect("a colour");
+                    for bg in [t.background, t.sidebar] {
+                        let (a, b) = (luminance(c), luminance(bg));
+                        let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                        assert!(ratio >= 3.0, "{mode:?} {name}: {ratio:.2}");
+                    }
+                    for m in meant {
+                        assert!(c.s < 0.35 || apart(c, m) >= 20.0, "{mode:?} {name}");
+                    }
+                    for (other, ..) in &COLOURS[i + 1..] {
+                        let o = colour(other, dark).expect("a colour");
+                        assert!(
+                            apart(c, o) >= 18.0 || (c.s - o.s).abs() > 0.3,
+                            "{name} {other}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_row_says_what_is_known_of_the_login() {
+        let status = |logged_in| Status {
+            logged_in,
+            email: Some("a@example.com".into()),
+            plan: Some("max".into()),
+        };
+        assert_eq!(
+            Login::from_status(Ok(status(true))).line(),
+            "a@example.com · Max plan · Signed in"
+        );
+        assert_eq!(Login::from_status(Ok(status(false))), Login::Out);
+        assert_eq!(Login::Out.line(), "Signed out");
+        assert_eq!(Login::Checking.line(), "Checking the login");
+        let failed = Login::from_status(Err(kiln_core::Error::Session("no claude".into())));
+        assert!(failed.line().contains("no claude"), "{}", failed.line());
+    }
+
+    #[test]
+    fn what_a_row_offers_follows_its_state() {
+        let idle = RowState::default();
+        let out = Login::Out;
+        let first = row(None, "Own", "", Some(&out), idle);
+        assert!(first.can_sign_in && !first.can_remove);
+        let checking = row(None, "Own", "", None, idle);
+        assert!(!checking.can_sign_in);
+        assert_eq!(checking.line, "Checking the login");
+
+        let further = row(Some("a"), "Work", "teal", Some(&out), idle);
+        assert!(further.can_sign_in && further.can_remove);
+        let used = RowState {
+            in_use: true,
+            confirming: true,
+            ..idle
+        };
+        let used = row(Some("a"), "Work", "teal", Some(&out), used);
+        assert!(used.in_use && !used.can_remove && !used.confirming);
+        let waiting = RowState {
+            waiting: true,
+            signing_in: true,
+            ..idle
+        };
+        let waiting = row(Some("a"), "Work", "teal", None, waiting);
+        assert_eq!(waiting.line, "Waiting for the browser");
+        assert!(!waiting.can_sign_in && !waiting.can_remove);
+    }
+
+    #[test]
+    fn colours_and_ids_do_not_repeat() {
+        let account = |id: &str, colour: &str| Account {
+            id: id.into(),
+            colour: colour.into(),
+            ..Account::default()
+        };
+        assert_eq!(free_colour(&[]), "lime");
+        assert_eq!(free_colour(&[account("a", "lime")]), "teal");
+        let taken = [account("account-a", "")];
+        assert_eq!(new_id(&taken, |id| id == "account-b", 10), "account-c");
+    }
+
+    #[test]
+    fn the_program_is_the_claude_of_the_agent_command() {
+        assert_eq!(
+            program("\"/opt/my tools/claude\" -x"),
+            "/opt/my tools/claude"
+        );
+        assert_eq!(program("claude --model x"), CLAUDE);
+        assert_eq!(program("another-agent"), CLAUDE);
+    }
+
+    #[test]
+    fn an_account_with_a_running_session_is_in_use() {
+        let session = |account: &str, state, pid| SessionRecord {
+            account: Some(account.into()),
+            state,
+            pid,
+            ..record()
+        };
+        let sessions = [
+            session("a", SessionState::Ended, Some(1)),
+            session("b", SessionState::Running, Some(1)),
+            session("c", SessionState::Starting, Some(2)),
+        ];
+        assert!(!runs_in(&sessions, "a", 1));
+        assert!(runs_in(&sessions, "b", 1));
+        assert!(!runs_in(&sessions, "c", 1), "another run's");
+    }
+
+    fn record() -> SessionRecord {
+        SessionRecord {
+            id: "s".into(),
+            state: SessionState::Running,
+            binding: kiln_core::session::Binding::Scratch,
+            workspace: String::new(),
+            cwd: String::new(),
+            agent: String::new(),
+            branch: None,
+            terminal: None,
+            pid: None,
+            started_at: kiln_core::time::OffsetDateTime::UNIX_EPOCH,
+            last_event_at: None,
+            ended_at: None,
+            end_reason: None,
+            exit_code: None,
+            agent_session: None,
+            events: 0,
+            subagent_events: 0,
+            prompts: 0,
+            tools: 0,
+            skipped_lines: 0,
+            account: None,
+        }
+    }
+}

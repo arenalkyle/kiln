@@ -168,6 +168,14 @@ Each Claude Code Session then gets its own headless Chrome, Edge or Chromium (in
 
 The browser's debug port is on your machine only but has no password: another program on the machine could drive that browser.
 
+## Claude accounts
+
+**Settings > Accounts** lists your own login first, then every further account, with its email, plan and whether it is signed in. Sessions of different accounts run side by side; they share skills, agents, commands, plugins, rules, settings and MCP servers, and keep login, conversations and limits apart. What you do in this section applies at once, not on Save.
+
+- **Add account:** the browser opens and the row says "Waiting for the browser", with **Cancel**. After you sign in, the row shows the email, which is the name until you change it. Pick one of eight colours. Closing Settings while it waits cancels it.
+- **Sign in again** for an expired login.
+- **Remove** asks first. It removes the login and that account's conversations on this PC, not the account itself, and is off while one of its Sessions runs.
+
 ## Settings
 
 Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.

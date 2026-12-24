@@ -34,6 +34,11 @@ use sections::REPOS;
 pub enum SettingsEvent {
     Saved(Box<Settings>),
     Cancelled,
+    /// The accounts were changed and written, without Save.
+    AccountsChanged {
+        accounts: Vec<kiln_core::settings::Account>,
+        folder_accounts: std::collections::BTreeMap<String, String>,
+    },
 }
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
@@ -94,6 +99,7 @@ pub struct SettingsView {
     /// The search text at the last change, to scroll back to the top when it changes.
     query: SharedString,
     preview: Previews,
+    accounts: sections::accounts::Accounts,
     scroll: ScrollHandle,
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
@@ -177,6 +183,7 @@ impl SettingsView {
             search,
             query: SharedString::default(),
             preview: Previews::new(cx),
+            accounts: Default::default(),
             scroll: ScrollHandle::new(),
             reveal: None,
             asking: false,
@@ -218,6 +225,7 @@ impl SettingsView {
         }
         view.baseline = baseline;
         view.watch_rows(window, cx);
+        view.watch_accounts(window, cx);
         cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
             .detach();
         view.focus_search(window, cx);
