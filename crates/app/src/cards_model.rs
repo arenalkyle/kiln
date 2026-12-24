@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, OTHER};
 use kiln_core::drift::short_id;
+use kiln_core::proposals;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
@@ -530,8 +531,19 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         short
     };
     let is_script = card.is_open() && script::is_script(card);
+    // Saving waits for a view that shows the draft: for a Script its steps, for a Skill or a hook
+    // none yet.
+    let unseen_save = |o: &&CardOption| {
+        (is_script && o.key == script::SAVE)
+            || (proposals::is_proposal(card)
+                && proposals::Destination::from_option(&o.key).is_some())
+    };
     let rows = if card.kind == CardKind::Decision && card.is_open() && !script::is_script(card) {
-        card.options.iter().map(OptionRow::from).collect()
+        card.options
+            .iter()
+            .filter(|o| !unseen_save(o))
+            .map(OptionRow::from)
+            .collect()
     } else {
         Vec::new()
     };
@@ -580,14 +592,14 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         options: if card.is_open() {
             card.options
                 .iter()
-                .filter(|o| !(is_script && o.key == script::SAVE))
+                .filter(|o| !unseen_save(o))
                 .cloned()
                 .collect()
         } else {
             Vec::new()
         },
         primary: primary_option(card)
-            .filter(|_| card.is_open() && !is_script)
+            .filter(|o| card.is_open() && !is_script && !unseen_save(o))
             .map(|o| o.key.clone()),
         resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
@@ -642,6 +654,28 @@ mod tests {
         let ready = with_script(bare, &c, Some(&Ok(steps.clone())));
         assert_eq!(keys(&ready), ["save", "dismiss"]);
         assert_eq!(ready.script, Some(ScriptView::Ready(steps)));
+    }
+
+    #[test]
+    fn a_proposal_offers_no_save_while_its_draft_is_not_shown() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"type": proposals::META_TYPE});
+        c.options = [
+            proposals::SAVE_PROJECT,
+            proposals::SAVE_ALL,
+            proposals::DISMISS,
+        ]
+        .map(|k| CardOption {
+            key: k.into(),
+            label: k.into(),
+            ..Default::default()
+        })
+        .to_vec();
+        let view = card_view(&c, false, at(0));
+        assert_eq!(view.options.len(), 1);
+        assert_eq!(view.options[0].key, proposals::DISMISS);
+        assert_eq!(view.rows.len(), 1);
+        assert_eq!(view.primary, None);
     }
 
     #[test]

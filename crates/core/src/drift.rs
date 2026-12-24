@@ -357,7 +357,8 @@ pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Resu
 /// [`resolve_card`] with the user's text. `by_agent` is whether the caller runs inside a Session:
 /// it may not allow a Ghost (ADR-0020), and on a pull request card it may only chat. Only agent
 /// Decision cards (ADR-0014) take text; they also take [`OTHER`] (text needed) and [`DECLINE`],
-/// and their answer is queued for the Session.
+/// and their answer is queued for the Session. Proposals (ADR-0022, [`crate::proposals`]) are
+/// answered by the user alone; `text` is the new name for a Skill or a hook's script.
 ///
 /// At `crate::scripts::card::save(ws, dirs, &card)?;`: Saved before the card is resolved: a refusal
 /// (the command changed) leaves it open.
@@ -384,7 +385,7 @@ pub fn answer_card(
     let decision = card.meta["type"] == DECISION_META;
     let text = text.map(str::trim).filter(|t| !t.is_empty());
     if let Some(t) = text {
-        if !decision {
+        if !decision && !crate::proposals::is_proposal(&card) {
             return Err(Error::Card(format!("card {} takes no text", card.id)));
         }
         let length = t.chars().count();
@@ -417,6 +418,18 @@ pub fn answer_card(
         }
         let gh = crate::github::GhCli::default();
         return crate::pr_card::answer(&store, &card, option, &gh);
+    }
+    if by_agent && crate::proposals::is_proposed(&card) {
+        return Err(Error::Card(format!(
+            "card {} is a proposal: only the user saves it or says no",
+            card.id
+        )));
+    }
+    let mut saved_meta = None;
+    if crate::proposals::is_proposal(&card) {
+        saved_meta = Some(crate::proposals::carry_out(
+            &store, dirs, &card, option, text,
+        )?);
     }
     if crate::result::is_result(&card) && option == "attach" {
         crate::attach::attach_card(ws, dirs, &card)?;
@@ -466,6 +479,9 @@ pub fn answer_card(
     }
     let at = OffsetDateTime::now_utc();
     let mut done = card;
+    if let Some(meta) = saved_meta {
+        done.meta = meta;
+    }
     done.resolved = Some(Resolution {
         option_key: option.to_owned(),
         at,

@@ -93,6 +93,27 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 - Exit 2: a rule is broken (all of them are listed on stderr, nothing is written) or the Session is unknown.
 - `--json` prints the `<card>` (see Cards) plus `"existing": true|false`; with `--check`, `{"ok": true}`.
 
+## Propose
+
+An agent proposes a Skill, a hook or a Script ([ADR-0022](adr/0022-saving-skills-and-hooks.md)). It raises a card, or adds to the open one, prints its ID and returns.
+
+```
+kiln propose skill|hook|script --file <draft> --why "..." [--check] [--json]
+```
+
+| Kind | Draft |
+| --- | --- |
+| skill | a `SKILL.md`: frontmatter with `name` (`a-z 0-9 -`, at most 64) and `description`, then the text |
+| hook | JSON: `{"event": "PostToolUse", "matcher": "Edit\|Write", "command": "sh {script}", "script": {"name": "format.sh", "content": "..."}}`; `matcher` and `script` are optional, `{script}` stands for the quoted path the script is saved at |
+| script | the commands; a `.ps1` file is PowerShell, anything else Bash |
+
+- The draft is a plain file (no link) of at most 8 KiB (8192 bytes), UTF-8. A BOM is dropped and CRLF read as LF. Control and invisible characters and what looks like a secret (the words Script candidates use, such as `token` or `password`) are refused. `--why` is one line of at most 25 words.
+- Exit 2: every broken rule is listed, nothing is written. It needs `KILN_SESSION`, as `decide` does.
+- The same proposal (a Skill's name, a hook's event, matcher, command and script, a Script's text) adds its sighting to the open card. After "No" it is refused. A Session has at most 3 open proposals. A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, and `{script}` in a hook's command must not be quoted.
+- The card holds the draft's path and SHA-256: the file must stay as it is until the card is answered. A changed or missing draft cannot be saved; proposing again replaces the card.
+- Only the user answers: with `KILN_SESSION` set `resolve` is refused. Skill and hook cards take `save_project`, `save_all` and `dismiss`; `resolve` prints everything it would write and asks `y/N` on an interactive terminal. `--text <name>` saves under a new name when the name is taken.
+- `--json` prints the `<card>` plus `"existing": true|false`; with `--check`, `{"ok": true}`.
+
 ## Todo
 
 The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"). Open items are numbered from 1, highest priority first; the order is the priority. Numbers are read from the file at the moment of the command, so list again after any change.

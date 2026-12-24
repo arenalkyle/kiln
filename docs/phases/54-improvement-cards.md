@@ -18,6 +18,24 @@
 - Undo: the resolved card can take back what it added, if the file is unchanged since.
 - Tests: each refusal; a `settings.json` with comments, unknown keys or a hook of the same event; undo after a change; the draft changed between showing and saving.
 
+### Decisions (54.1)
+- The 8 KiB limit is on the draft file, so for a hook it covers the JSON with its script inline; `{script}` in the command stands for the saved path.
+- A Skill draft is one `SKILL.md`; a Skill folder with more files is not taken.
+- A proposed Script is a Script card (`meta.kind` `proposed`) saved to the Workspace `scripts/`; Skill and hook cards are `meta.type` `proposal` with no Ticket, so they show with Tickets off.
+- "The same proposal" is a Skill's name, a hook's event, matcher, command and script, or a Script's text, per Workspace. The open card keeps its first draft.
+- "This project" is the main checkout, also for a Session in a linked worktree.
+- The new name for a taken one is the `text` of the answer (`--text`).
+- Secrets are judged by the heuristic of Script candidates.
+- Undo is `proposals::undo`; the app calls it. The CLI has no undo.
+- Until 54.2 shows the draft, an open Skill or hook card offers no save in the app; "No" stays.
+- A proposal of the same name from another repository gets its own card. A "No" holds for the whole Workspace.
+- Secrets are looked for in a hook's decoded fields too, not only in the JSON text.
+- `{script}` in quotes, or touching one, is refused: Kiln quotes the path itself.
+- Saving and undo hold the lock of `kiln decide`.
+- Proposed Scripts do not count toward the 3 open cards of Script candidates.
+- A Session has at most 3 open proposals.
+- A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, as is any unindented frontmatter line that is not a plain `key:`.
+
 ## 54.2 In the app, and HTML mock-ups (builder)
 - Files: `crates/app/src/cards_panel/{card,evidence}.rs`, new `cards_panel/proposal.rs`, `crates/app/src/webview.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md`, `docs/USER_GUIDE.md`.
 - A proposal card: tag; what it would save you in one sentence; how often it was seen, with a line per Session; the full text, open and scrolling, never cut; **Save for this project**, **Save for all projects**, **No**. The save buttons are on once the text was on screen to its end. "No" keeps the same proposal from coming back.

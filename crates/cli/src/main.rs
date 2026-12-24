@@ -5,6 +5,7 @@ mod cards;
 mod catchup;
 mod decide;
 mod git;
+mod propose;
 mod review;
 mod scripts;
 mod search;
@@ -87,6 +88,8 @@ enum Command {
     },
     /// Ask the user to decide something: raises a Decision card and returns without waiting.
     Decide(Box<decide::DecideArgs>),
+    /// Propose a Skill, a hook or a Script on a card; only the user saves it.
+    Propose(propose::ProposeArgs),
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
     Diff(git::DiffArgs),
     /// What a Session read, edited, created, searched and ran.
@@ -230,6 +233,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Decide(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return decide::run(&mut session, &dirs, *args);
+        }
+        Command::Propose(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            return propose::run(&mut session, &dirs, args);
         }
         Command::Diff(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
