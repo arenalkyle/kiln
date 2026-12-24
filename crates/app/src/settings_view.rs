@@ -15,6 +15,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable};
+use kiln_core::settings::PanelSides;
 use kiln_core::validate::validate_settings;
 use kiln_core::{Dirs, ReviewerCli, Settings};
 
@@ -97,6 +98,7 @@ pub struct SettingsView {
     errors: Errors,
     banner: Option<String>,
     keys: sections::shortcuts::Editor,
+    panel_sides: PanelSides,
     search: Entity<InputState>,
     /// The search text at the last change, to scroll back to the top when it changes.
     query: SharedString,
@@ -173,6 +175,7 @@ impl SettingsView {
             claude_scrollback: settings.claude_scrollback,
             keep_awake: settings.keep_awake,
             phone_on: settings.phone.on,
+            panel_sides: settings.panel_sides.clone(),
             keys: sections::shortcuts::Editor::new(&settings.shortcuts, cx),
             idle_minutes: cx.new(|cx| InputState::new(window, cx).default_value(idle_value)),
             sounds: settings.sounds,

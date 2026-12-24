@@ -189,7 +189,7 @@ fn a_setting_is_found_changed_and_saved_with_the_keyboard_alone() {
     h.open_workspace();
     open(&mut h);
     h.type_text("tickets_enabled");
-    for _ in 0..10 {
+    for _ in 0..11 {
         h.press("tab");
     }
     h.press("space");

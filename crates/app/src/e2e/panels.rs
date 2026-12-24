@@ -8,8 +8,10 @@ use gpui::{
 use kiln_core::settings::{PanelSides, Side};
 
 use super::Harness;
+use super::settings::resize;
 use super::shots::{fixture, sample_repo};
 use crate::panel_sides::{Columns, DIVIDER, Panel, TERMINAL_MIN};
+use crate::session_bar::{Launch, rows};
 
 fn columns(h: &Harness) -> Columns {
     h.view.read_with(&h.cx, |v, _| v.columns_for_test())
@@ -146,6 +148,120 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     h.settle();
     assert!(width_of(&h, Panel::Tickets).is_none());
     assert!(width_of(&h, Panel::Diff).is_some(), "there is room again");
+}
+
+fn set_sides(h: &mut Harness, sides: PanelSides) {
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_panel_sides(sides, window, cx)));
+    h.settle();
+}
+
+fn every_side(side: Side) -> PanelSides {
+    PanelSides {
+        sessions: side,
+        tickets: side,
+        diff: side,
+        todo: side,
+        ghosts: side,
+        ..PanelSides::default()
+    }
+}
+
+#[test]
+fn the_bars_popover_and_menu_open_towards_the_middle_at_the_smallest_size() {
+    let mut h = Harness::sized("panel-popovers", 1000.0);
+    h.open_workspace();
+    let dir = fixture("panel-popovers");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let id = h.fake_shell(&dir, &["ready"]);
+    resize(&mut h, 480.0, 320.0);
+
+    for side in [Side::Left, Side::Right] {
+        set_sides(&mut h, every_side(side));
+        let bar = h
+            .view
+            .read_with(&h.cx, |v, _| v.session_bar().cloned())
+            .expect("session bar");
+        // The measured box is inside the popover's 1 px border.
+        let check = |what: &str| {
+            let at = rows::POPOVER.take();
+            assert!(at.size.width > px(0.0), "{side:?} {what}");
+            assert!(at.left() >= px(0.0) && at.right() <= px(480.0), "{at:?}");
+            assert!(at.top() >= px(0.0) && at.bottom() <= px(320.0), "{at:?}");
+            match side {
+                Side::Left => assert_eq!(at.left(), px(68.0 + 1.0), "{what}"),
+                Side::Right => assert_eq!(at.right(), px(412.0 - 1.0), "{what}"),
+            }
+        };
+        h.update(|window, cx| {
+            bar.update(cx, |b, cx| b.open_box(Launch::Claude, window, cx));
+        });
+        h.settle();
+        check("start box");
+        send_key(&mut h, "escape");
+
+        let entry = rows::BOUNDS.with_borrow(|r| r[&id]);
+        match side {
+            Side::Left => assert!(entry.right() <= px(68.0), "{entry:?}"),
+            Side::Right => assert!(entry.left() >= px(412.0), "{entry:?}"),
+        }
+        send(
+            &mut h,
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Right,
+                position: entry.center(),
+                click_count: 1,
+                ..MouseDownEvent::default()
+            }),
+        );
+        check("entry menu");
+        send_key(&mut h, "escape");
+    }
+}
+
+fn send_key(h: &mut Harness, key: &'static str) {
+    h.press(key);
+    h.settle();
+}
+
+#[test]
+fn panels_on_each_side_are_pictured() {
+    let mut h = Harness::sized("panel-sides", 2000.0);
+    h.open_workspace();
+    h.enable_tickets();
+    open_diff(&mut h);
+    set_todo(&mut h, true);
+    h.screenshot_pending("panel-sides-default");
+    for (side, name) in [(Side::Left, "left"), (Side::Right, "right")] {
+        set_sides(&mut h, every_side(side));
+        let drawn = columns(&h);
+        assert_eq!(drawn.side(side).len(), 4, "{drawn:?}");
+        h.screenshot_pending(&format!("panel-sides-{name}"));
+    }
+    h.finish();
+}
+
+#[test]
+fn a_side_chosen_in_the_layout_section_applies_on_save() {
+    let mut h = Harness::new("panel-save");
+    h.open_workspace();
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let page = view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_panel_side(Panel::Sessions, Side::Right, cx);
+        });
+    });
+    h.settle();
+    let on_right = |h: &Harness| columns(h).right.iter().any(|c| c.panel == Panel::Sessions);
+    assert!(!on_right(&h), "not before Save");
+    h.cx.update(|cx| page.update(cx, |p, cx| p.save(cx)));
+    h.settle();
+    assert!(on_right(&h));
 }
 
 /// Whether the terminal area believes the Tickets panel is off screen.

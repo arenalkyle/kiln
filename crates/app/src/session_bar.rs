@@ -1,4 +1,4 @@
-//! The far-left Session bar: the Claude and Shell buttons and the list of every tab (terminals,
+//! The Session bar, at the far left or right of the window: the Claude and Shell buttons and the list of every tab (terminals,
 //! File, diff and document tabs), the only tab list there is. One number is one terminal;
 //! [`Numbers`] hands them out.
 
@@ -6,14 +6,15 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Subscription,
-    Task, Window, anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, App, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
+    Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString,
+    Subscription, Task, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use kiln_core::clock::Clock;
+use kiln_core::settings::Side;
 use kiln_core::terminal::{AgentPhase, TerminalId};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
@@ -30,9 +31,16 @@ use crate::ui::{Pulses, hit_box};
 use crate::waiting::WaitingFor;
 use crate::warnings_model;
 
-/// Two 28 px buttons, 4 px between them and 4 px around. The right edge's 1 px border is part of
-/// the 4 px on that side.
+/// Two 28 px buttons, 4 px between them and 4 px around. The 1 px border on the terminals' side is
+/// part of the 4 px there.
 const WIDTH: f32 = 68.0;
+
+/// The side of the window the bar is on, in every window.
+pub(crate) fn side_of(area: &Entity<TerminalArea>, cx: &App) -> Side {
+    area.read(cx)
+        .settings()
+        .map_or(Side::Left, |s| s.panel_sides.sessions)
+}
 
 /// Where each entry was last drawn, for the end-to-end tests to click and drag.
 #[cfg(test)]
@@ -46,6 +54,8 @@ pub(crate) mod rows {
     thread_local! {
         pub(crate) static BOUNDS: RefCell<HashMap<TerminalId, Bounds<Pixels>>> =
             RefCell::default();
+        /// The open popover or menu.
+        pub(crate) static POPOVER: std::cell::Cell<Bounds<Pixels>> = Default::default();
     }
 }
 
@@ -640,8 +650,8 @@ impl SessionBar {
             .into_any_element()
     }
 
-    /// The frame of a popover, at the bar's right edge beside what opened it. Esc and a press
-    /// outside close it; the arrows move between its `items`.
+    /// The frame of a popover, beside what opened it and past the bar's edge towards the middle of
+    /// the window. Esc and a press outside close it; the arrows move between its `items`.
     fn render_popover(
         &self,
         content: AnyElement,
@@ -681,9 +691,22 @@ impl SessionBar {
                 }
             }))
             .child(content);
+        #[cfg(test)]
+        let popover = popover.child(
+            gpui::canvas(|bounds, _, _| rows::POPOVER.set(bounds), |_, _, _, _| {})
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+        );
+        let (corner, x) = match side_of(&self.area, cx) {
+            Side::Left => (Anchor::TopLeft, px(WIDTH) - space::XS),
+            Side::Right => (Anchor::TopRight, -space::XS),
+        };
         deferred(
-            div().absolute().top_0().left(px(WIDTH - 4.0)).child(
+            div().absolute().top_0().left(x).child(
                 anchored()
+                    .anchor(corner)
                     .snap_to_window()
                     .child(wipe_in("bar-popover-wipe", popover)),
             ),
@@ -1313,6 +1336,7 @@ impl Render for SessionBar {
                 "bar-busy",
             ));
         }
+        let side = side_of(&self.area, cx);
         div()
             .key_context("SessionBar")
             .on_action(cx.listener(|this, go: &GoToSession, _, cx| {
@@ -1325,9 +1349,11 @@ impl Render for SessionBar {
             .w(px(WIDTH))
             .h_full()
             .p(space::XS)
-            .pr(space::XS - px(1.0))
+            .map(|d| match side {
+                Side::Left => d.pr(space::XS - px(1.0)).border_r_1(),
+                Side::Right => d.pl(space::XS - px(1.0)).border_l_1(),
+            })
             .bg(cx.theme().sidebar)
-            .border_r_1()
             .border_color(cx.theme().border)
             .child(self.render_buttons(cx))
             .child(div().flex_none().w_full().h(px(1.0)).bg(cx.theme().border))

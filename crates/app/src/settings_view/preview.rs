@@ -11,6 +11,7 @@ use kiln_core::{ReviewerCli, Settings};
 use super::SettingsView;
 use super::registry::{self, Errors, Part, Setting};
 use crate::motion::wipe_in;
+use crate::panel_sides::{Columns, Panel, arrange};
 use crate::sound::{self, Sound};
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 
@@ -57,10 +58,12 @@ impl Previews {
 }
 
 /// The drawn window for one setting.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct Picture {
     /// The highlighted part.
     pub scene: Part,
+    /// Every panel on its side, drawn instead of the usual window.
+    pub sides: Option<Columns>,
     /// The Ticket sidebar, with the days a done Ticket stays.
     pub sidebar: Option<u32>,
     pub command: String,
@@ -91,8 +94,13 @@ pub(super) fn picture(row: &Setting, s: &Settings) -> Option<Picture> {
         }
         _ => s.notifications.then_some("Claude needs you"),
     };
+    let sides = (row.key == "panel_sides").then(|| {
+        let open = [Panel::Tickets, Panel::Diff, Panel::Todo, Panel::Ghosts].map(|p| (p, 0.0));
+        arrange(&s.panel_sides, Some(0.0), &open, f32::MAX)
+    });
     Some(Picture {
         scene: row.changes,
+        sides,
         sidebar: s.tickets_enabled.then_some(s.done_retention_days),
         command: s.agent_command.clone(),
         font_size: s.terminal_font_size,
@@ -140,7 +148,57 @@ fn line(width: f32, cx: &App) -> Div {
         .bg(cx.theme().muted_foreground)
 }
 
+/// The window with every panel open, each on its side of the terminals.
+fn panels(columns: &Columns, cx: &App) -> Div {
+    let column = |panel: Panel, side: &str| {
+        let name = match panel {
+            Panel::Sessions => "Sessions",
+            Panel::Tickets => "Tickets",
+            Panel::Diff => "Diff",
+            Panel::Todo => "Todo",
+            Panel::Ghosts => "Ghosts",
+        };
+        let body = div()
+            .h_full()
+            .w(px(36.0))
+            .overflow_hidden()
+            .border_1()
+            .border_color(cx.theme().primary)
+            .rounded(radius::SM)
+            .text_size(px(8.0))
+            .child(name);
+        div().flex_none().h_full().child(wipe_in(
+            SharedString::from(format!("preview-side-{name}-{side}")),
+            body,
+        ))
+    };
+    div()
+        .w_full()
+        .h(px(WINDOW_HEIGHT))
+        .flex()
+        .gap(px(2.0))
+        .p(space::XS)
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(radius::MD)
+        .children(columns.left.iter().map(|c| column(c.panel, "left")))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .border_1()
+                .rounded(radius::SM)
+                .border_color(cx.theme().border)
+                .opacity(QUIET_OPACITY),
+        )
+        .children(columns.right.iter().rev().map(|c| column(c.panel, "right")))
+}
+
 fn drawing(p: &Picture, cx: &App) -> Div {
+    if let Some(columns) = &p.sides {
+        return panels(columns, cx);
+    }
     let label = |s: String| div().text_size(px(9.0)).child(s);
     let session = part(Part::SessionBar, p, cx)
         .flex()
@@ -427,5 +485,11 @@ mod tests {
         let finished = row("notify_when_finished");
         s.notifications = false;
         assert_eq!(picture(finished, &s).expect("drawn").notification, None);
+
+        let layout = row("panel_sides");
+        s.panel_sides.sessions = kiln_core::settings::Side::Right;
+        let drawn = picture(layout, &s).expect("drawn").sides.expect("panels");
+        assert_eq!(drawn.all().count(), 5);
+        assert_eq!(drawn.right.first().map(|c| c.panel), Some(Panel::Sessions));
     }
 }

@@ -11,7 +11,9 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, TitleBar};
 use kiln_core::recent_folders::FolderChange;
-use kiln_core::settings::{PanelSides, Side};
+#[cfg(test)]
+use kiln_core::settings::PanelSides;
+use kiln_core::settings::Side;
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
     clamp_sidebar_width, load_panel_order, save_panel_order,
@@ -422,14 +424,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// The Session bar stays on the left until it has a right-hand look of its own (50.2).
-    fn sides(&self) -> PanelSides {
-        PanelSides {
-            sessions: Side::Left,
-            ..self.settings.panel_sides.clone()
-        }
-    }
-
     /// The columns of the main window beside the terminals.
     fn columns(&self) -> Columns {
         let open: Vec<_> =
@@ -449,7 +443,7 @@ impl AppView {
                 })
                 .collect();
         let bar = self.session_bar.is_some().then(|| self.bar_width.get());
-        arrange(&self.sides(), bar, &open, self.window_width)
+        arrange(&self.settings.panel_sides, bar, &open, self.window_width)
     }
 
     #[cfg(test)]
