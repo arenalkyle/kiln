@@ -2,6 +2,7 @@
 //! turned into an [`Outcome`]. Whatever cannot be read becomes a card, not a guess. The step is a
 //! Session of its own; a later step resumes the conversation.
 
+use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,7 +20,7 @@ use crate::error::{Error, Result};
 use crate::events::KilnEvent;
 use crate::review::exec::{kill_pid_tree, resolve_program};
 use crate::session::{Binding, PreparedSession, SessionId, StartOptions, prepare_session_opts};
-use crate::settings::{Repo, Settings, write_atomic};
+use crate::settings::{Repo, Settings};
 use crate::workspace::Workspace;
 
 /// Rounds of fixing before the Ghost asks the user.
@@ -28,6 +29,8 @@ pub const MAX_FIX_ROUNDS: u32 = 3;
 pub const BODY_WORDS: usize = 120;
 const TITLE_CHARS: usize = 100;
 const TICK: Duration = Duration::from_millis(100);
+/// How often the descendants of a step's process are listed.
+const NOTE_EVERY: Duration = Duration::from_millis(500);
 
 /// What a step is for. It picks the model and the tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,9 +132,13 @@ impl Denial {
 
     /// The `--allowedTools` rule for exactly this; `None` where no rule can be that narrow.
     pub fn rule(&self) -> Option<String> {
-        let subject = self
-            .subject()
-            .filter(|s| !s.contains(['*', '\n', '\r', '"']) && parens_pair(s))?;
+        let subject = self.subject().filter(|s| {
+            !s.trim().is_empty() && !s.contains(['*', '\n', '\r', '"']) && parens_pair(s)
+        })?;
+        // A rule for a folder would cover everything in it.
+        if self.tool != "Bash" && (subject.ends_with(['/', '\\']) || Path::new(subject).is_dir()) {
+            return None;
+        }
         match self.tool.as_str() {
             // A backslash before a parenthesis or another backslash is read as an escape.
             "Bash" => ["\\(", "\\)", "\\\\"]
@@ -161,7 +168,7 @@ fn parens_pair(s: &str) -> bool {
 /// The absolute file `path` as a pattern of Claude's `Read` and `Edit` rules: `//` starts at the
 /// filesystem root and a Windows drive is its first folder (`//c/...`). `None` for a path that
 /// is not absolute (a rule would match it elsewhere too) or has characters of the pattern syntax.
-fn path_pattern(path: &str) -> Option<String> {
+pub(super) fn path_pattern(path: &str) -> Option<String> {
     if path.contains(['?', '[', ']', '{', '}']) || path.ends_with(' ') {
         return None;
     }
@@ -408,6 +415,10 @@ struct Tree {
     job: win::Handle,
     #[cfg(not(windows))]
     group: u32,
+    /// Descendants seen so far, by pid and start time: one that left the group (`setsid`, a
+    /// detached tool shell) is found again by these.
+    #[cfg(not(windows))]
+    seen: std::collections::HashSet<(u32, u64)>,
 }
 
 impl Tree {
@@ -420,7 +431,27 @@ impl Tree {
             }
         }
         #[cfg(not(windows))]
-        Tree { group: child.id() }
+        Tree {
+            group: child.id(),
+            seen: std::collections::HashSet::new(),
+        }
+    }
+
+    /// Takes note of who descends from the process; call it while that one is not reaped. A
+    /// child whose parent ended between two calls is not found this way. The job object needs
+    /// none of this.
+    fn note(&mut self) {
+        #[cfg(not(windows))]
+        {
+            let rows = running();
+            let mut roots: Vec<u32> = rows
+                .iter()
+                .filter(|(pid, _, start)| self.seen.contains(&(*pid, *start)))
+                .map(|(pid, ..)| *pid)
+                .collect();
+            roots.push(self.group);
+            self.seen.extend(descendants(&rows, roots));
+        }
     }
 }
 
@@ -429,7 +460,53 @@ impl Drop for Tree {
         #[cfg(windows)]
         win::end(self.job);
         #[cfg(not(windows))]
-        kill_pid_tree(self.group);
+        {
+            kill_pid_tree(self.group);
+            // Only a process with the same pid and start time as noted is killed.
+            let left: Vec<(u32, u64)> = self.seen.iter().copied().collect();
+            crate::processes::signal(&left, None);
+        }
+    }
+}
+
+/// Every process as its pid, its parent's and its start time.
+#[cfg(not(windows))]
+fn running() -> Vec<(u32, u32, u64)> {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::All,
+        sysinfo::ProcessRefreshKind::new(),
+    );
+    system
+        .processes()
+        .values()
+        .filter_map(|p| Some((p.pid().as_u32(), p.parent()?.as_u32(), p.start_time())))
+        .collect()
+}
+
+/// Everything below `roots`, without the roots themselves, as pid and start time.
+#[cfg(any(not(windows), test))]
+fn descendants(rows: &[(u32, u32, u64)], mut roots: Vec<u32>) -> Vec<(u32, u64)> {
+    let mut found: Vec<(u32, u64)> = Vec::new();
+    while let Some(root) = roots.pop() {
+        for &(pid, parent, start) in rows {
+            if parent == root && pid > 1 && !found.iter().any(|f| f.0 == pid) {
+                found.push((pid, start));
+                roots.push(pid);
+            }
+        }
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn descendants_are_found_through_the_parents() {
+        let rows = [(1, 0, 1), (10, 1, 2), (11, 10, 3), (12, 11, 4), (13, 1, 5)];
+        let mut found = super::descendants(&rows, vec![10]);
+        found.sort_unstable();
+        assert_eq!(found, [(11, 3), (12, 4)]);
     }
 }
 
@@ -448,16 +525,75 @@ mod win {
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn TerminateJobObject(job: Handle, code: u32) -> i32;
         fn CloseHandle(object: Handle) -> i32;
+        fn SetInformationJobObject(job: Handle, class: i32, info: *const c_void, len: u32) -> i32;
     }
 
-    /// A new job holding `process`.
+    /// `JOBOBJECT_BASIC_LIMIT_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        min_working_set: usize,
+        max_working_set: usize,
+        active_processes: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+    }
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io: [u64; 6],
+        process_memory: usize,
+        job_memory: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+
+    const EXTENDED_LIMIT_INFORMATION: i32 = 9;
+    const KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    /// A new job holding `process`, which ends with its last handle: also when Kiln dies.
     pub fn job_with(process: Handle) -> Handle {
-        // SAFETY: null attributes and name are allowed; `process` is a live child's handle, and
-        // failure of either call leaves a job that holds nothing.
+        let mut limits = ExtendedLimits::default();
+        limits.basic.flags = KILL_ON_JOB_CLOSE;
+        // SAFETY: null attributes and name are allowed; `limits` is the layout the class asks
+        // for, with its size; `process` is a live child's handle, and failure of any call leaves
+        // a job that holds nothing or does not end with its handle.
         unsafe {
             let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            SetInformationJobObject(
+                job,
+                EXTENDED_LIMIT_INFORMATION,
+                (&raw const limits).cast(),
+                u32::try_from(size_of::<ExtendedLimits>()).unwrap_or_default(),
+            );
             AssignProcessToJobObject(job, process);
             job
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn closing_the_job_ends_its_processes() {
+        use std::os::windows::io::AsRawHandle;
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let job = job_with(child.as_raw_handle());
+        // SAFETY: the one handle of `job`, closed once, as when Kiln dies.
+        unsafe { CloseHandle(job) };
+        let since = std::time::Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            assert!(since.elapsed().as_secs() < 10, "still running");
+            std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
 
@@ -528,7 +664,8 @@ fn follow(
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let mut child = cmd.spawn()?;
-    let tree = Tree::of(&child);
+    let mut tree = Tree::of(&child);
+    let mut noted = Instant::now();
     if let Some(mut stdin) = child.stdin.take() {
         let prompt = prompt.to_owned();
         std::thread::spawn(move || {
@@ -557,11 +694,16 @@ fn follow(
         if started.elapsed() >= limits.step {
             break End::TimedOut;
         }
+        if noted.elapsed() >= NOTE_EVERY {
+            tree.note();
+            noted = Instant::now();
+        }
         if let Some(status) = child.try_wait()? {
             break End::Exited(status.code());
         }
     };
     if !matches!(ended, End::Exited(_)) {
+        tree.note();
         end(&mut child, limits.grace);
     }
     drop(tree);
@@ -741,12 +883,63 @@ fn judge(
     })
 }
 
-/// A file of one step, removed when the step is over, however it ends.
-struct StepFile(PathBuf);
+/// A file of one step, removed when the step is over, however it ends. Only the user can read it
+/// (Unix), and it is locked while the step runs, so that [`sweep`] leaves it.
+struct StepFile {
+    path: PathBuf,
+    _lock: File,
+}
+
+impl StepFile {
+    fn create(path: PathBuf, text: &str) -> Result<Self> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let tmp = path.with_file_name(format!(".{name}.tmp"));
+        let write = || -> std::io::Result<File> {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let mut options = OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&tmp)?.write_all(text.as_bytes())?;
+            // A handle that reads: on Windows one that writes would keep some readers out.
+            let lock = File::open(&tmp)?;
+            lock.lock_shared()?;
+            std::fs::rename(&tmp, &path)?;
+            Ok(lock)
+        };
+        match write() {
+            Ok(lock) => Ok(Self { path, _lock: lock }),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(Error::io("write", &path, e))
+            }
+        }
+    }
+}
 
 impl Drop for StepFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Removes the step files that a Kiln which died left behind: those nobody holds a lock on.
+fn sweep(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // A file that is being written has no lock yet.
+        let old_tmp = name.starts_with(".ghost-")
+            && name.ends_with(".tmp")
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 60));
+        let step_file = name.starts_with("ghost-") && name.ends_with(".json");
+        if (step_file || old_tmp) && File::open(entry.path()).is_ok_and(|f| f.try_lock().is_ok()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -804,36 +997,54 @@ pub fn run_step(
         .find(|(k, _)| k == accounts::ENV_CLAUDE_DIR && step.account.is_some())
         .map(|(_, v)| PathBuf::from(v));
     let first = step.first_account.as_ref();
-    let file = StepFile(super::settings_file(dirs, &id));
-    let (text_of_settings, login) = match super::settings_json(hook, folder.as_deref(), first) {
-        Ok(made) => made,
+    sweep(&dirs.agent_dir());
+    // What keeps the step from running: something a Ghost may have written that the step would
+    // load or run, or the user's `deny` rules being in a file that cannot be read.
+    let refused = |why: String| -> Result<StepResult> {
+        prepared.failed(&why);
+        let card = stuck(ws, dirs, &id, step, &conversation, &why)?;
+        Ok(result(Outcome::Failed { why, card }, &Stream::default()))
+    };
+    match super::claude_files_changed(dirs, &step.worktree) {
+        Ok(None) => {}
+        Ok(Some(why)) => return refused(why),
+        Err(e) => return refused(e.to_string()),
+    }
+    let (text_of_settings, login) =
+        match super::settings_json(hook, &step.worktree, folder.as_deref(), first) {
+            Ok(made) => made,
+            Err(e) => return refused(e.to_string()),
+        };
+    let mcp = super::mcp_config(dirs, &step.repo, &step.worktree, folder.as_deref(), first);
+    let mcp = match mcp {
+        Ok(Ok(mcp)) => mcp,
+        Ok(Err(why)) => return refused(why),
         Err(e) => {
-            // The user's `deny` rules may be in what cannot be read: nothing runs without them.
-            let why = e.to_string();
-            prepared.failed(&why);
-            let card = stuck(ws, dirs, &id, step, &conversation, &why)?;
-            return Ok(result(Outcome::Failed { why, card }, &Stream::default()));
+            prepared.failed(&e.to_string());
+            return Err(e);
         }
     };
     prepared.spawn.env.extend(login);
+    // Keeps `cmd` shims, such as `npx.cmd`, from running a program of the worktree.
+    prepared
+        .spawn
+        .env
+        .push(("NoDefaultCurrentDirectoryInExePath".into(), "1".into()));
+    let text = super::without_mentions(&text);
     let run = (|| {
-        write_atomic(&file.0, text_of_settings.as_bytes())?;
+        let file = StepFile::create(super::settings_file(dirs, &id), &text_of_settings)?;
         let rules = super::write_rules(dirs)?;
-        let mcp = super::mcp_config(
-            dirs,
-            &id,
-            &step.repo,
-            &step.worktree,
-            folder.as_deref(),
-            first,
-        )?
-        .map(StepFile);
-        let mcp = mcp.as_ref().map(|f| f.0.as_path());
-        let args = step_args(step, settings, &conversation, &rules, mcp);
-        follow(&prepared, &args, &text, limits, stop)
-            .map_err(|e| Error::Session(format!("cannot run Claude: {e}")))
+        let mcp = mcp
+            .as_deref()
+            .map(|t| StepFile::create(dirs.agent_dir().join(format!("ghost-mcp-{id}.json")), t))
+            .transpose()?;
+        let mcp_path = mcp.as_ref().map(|f| f.path.as_path());
+        let args = step_args(step, settings, &conversation, &rules, mcp_path);
+        let ran = follow(&prepared, &args, &text, limits, stop)
+            .map_err(|e| Error::Session(format!("cannot run Claude: {e}")));
+        drop(file);
+        ran
     })();
-    drop(file);
     let ran = match run {
         Ok(ran) => ran,
         Err(e) => {

@@ -192,12 +192,224 @@ pub(crate) fn settings_file(dirs: &Dirs, id: &SessionId) -> PathBuf {
     dirs.agent_dir().join(format!("ghost-settings-{id}.json"))
 }
 
-/// What the `--settings` file of a Ghost holds, and the login variables of the user's `env`,
-/// which go to the process and never to disk (ADR-0019). The file has Kiln's hooks and, because a
-/// Ghost does not load the user's settings source, the user's `permissions.deny` and
+/// What Claude Code loads from the worktree with `--setting-sources project,local`.
+const CLAUDE_FILES: [&str; 3] = [
+    ".claude/settings.json",
+    ".claude/skills",
+    ".claude/commands",
+];
+const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
+
+/// Whether an `env` variable of the user's settings may hold a secret.
+fn is_secret(name: &str, value: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    let parts = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "HEADER",
+        "AUTH",
+    ];
+    accounts::LOGIN_ENV.contains(&name.as_str())
+        || parts.iter().any(|p| name.contains(p))
+        // A URL with a login, as of a proxy.
+        || value
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|h| h.contains('@')))
+}
+
+/// A `deny` or `ask` rule of the user's settings, as it reads in the step's `--settings` file:
+/// there a path starting with one `/` no longer starts at the user's account `folder`.
+fn anchored_rule(rule: &str, folder: &Path) -> Result<String> {
+    let Some((tool, path)) = rule.split_once("(/").filter(|(tool, path)| {
+        matches!(
+            *tool,
+            "Read" | "Edit" | "Write" | "Glob" | "Grep" | "NotebookEdit"
+        ) && !path.starts_with('/')
+    }) else {
+        return Ok(rule.to_owned());
+    };
+    let folder = run::path_pattern(folder.to_string_lossy().trim_end_matches(['/', '\\']))
+        .ok_or_else(|| {
+            Error::Session(format!(
+                "cannot copy the rule {rule:?} of settings.json: {} cannot be part of a rule",
+                folder.display()
+            ))
+        })?;
+    Ok(format!("{tool}({folder}/{path}"))
+}
+
+/// Makes the relative paths of `sandbox.filesystem` absolute: in the user's settings they start
+/// at the account `folder`.
+fn anchor_sandbox(sandbox: &mut Value, folder: &Path) {
+    for key in ["allowWrite", "denyWrite", "denyRead", "allowRead"] {
+        let Some(paths) = sandbox
+            .get_mut("filesystem")
+            .and_then(|f| f.get_mut(key))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for path in paths {
+            let Some(text) = path.as_str() else {
+                continue;
+            };
+            if !text.starts_with('~') && !Path::new(text).has_root() && !text.contains(':') {
+                let rest = text.strip_prefix("./").unwrap_or(text);
+                let full = match rest {
+                    "." => folder.to_path_buf(),
+                    _ => folder.join(rest),
+                };
+                *path = Value::String(full.to_string_lossy().into_owned());
+            }
+        }
+    }
+}
+
+/// `Edit` rules that keep a step from writing what a later step would load.
+fn claude_file_rules(worktree: &Path) -> Vec<String> {
+    let absolute = run::path_pattern(&worktree.to_string_lossy());
+    let roots = std::iter::once(".".to_owned()).chain(absolute);
+    roots
+        .flat_map(|root| {
+            [
+                ".claude/settings.json",
+                CLAUDE_LOCAL,
+                ".claude/skills/**",
+                ".claude/commands/**",
+            ]
+            .map(|file| format!("Edit({root}/{file})"))
+        })
+        .collect()
+}
+
+/// Kiln's record of the worktree at `path`.
+fn known_worktree(dirs: &Dirs, path: &Path) -> Result<Option<Worktree>> {
+    Ok(Worktrees::new(dirs)
+        .list()?
+        .into_iter()
+        .find(|w| same_folder(&w.path, path)))
+}
+
+/// The files at and under `root`/`name`. `Err` names a link or what cannot be read.
+fn files_under(root: &Path, name: &str, out: &mut Vec<String>) -> Result<(), String> {
+    let path = root.join(name);
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err(name.to_owned()),
+    };
+    if meta.is_dir() {
+        for entry in std::fs::read_dir(&path).map_err(|_| name.to_owned())? {
+            let entry = entry.map_err(|_| name.to_owned())?;
+            let child = format!("{name}/{}", entry.file_name().to_string_lossy());
+            files_under(root, &child, out)?;
+        }
+    } else if meta.is_file() {
+        out.push(name.to_owned());
+    } else {
+        return Err(name.to_owned());
+    }
+    Ok(())
+}
+
+/// Why no step may run in `worktree`: what Claude Code loads from its `.claude` folder is not what
+/// the commit its branch started at holds, so a Ghost may have written it. In a folder Kiln has no
+/// record of, none of it may exist. Line endings do not count.
+pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Option<String>> {
+    let why = |name: &str, how: &str| {
+        Ok(Some(format!(
+            "{name} {how}. Claude Code would load it, so Kiln runs no step until the worktree's \
+             .claude folder is as committed where the branch started."
+        )))
+    };
+    let link = |name: &str| {
+        std::fs::symlink_metadata(worktree.join(name)).is_ok_and(|m| m.file_type().is_symlink())
+    };
+    if link(".claude") {
+        return why(".claude", "is a link");
+    }
+    if std::fs::symlink_metadata(worktree.join(CLAUDE_LOCAL)).is_ok() {
+        return why(CLAUDE_LOCAL, "exists");
+    }
+    let mut found = Vec::new();
+    for name in CLAUDE_FILES {
+        if let Err(name) = files_under(worktree, name, &mut found) {
+            return why(&name, "is a link or cannot be read");
+        }
+    }
+    // A replace ref could stand in for the base, and a Ghost can write one.
+    let mut committed = std::collections::BTreeMap::new();
+    let known = known_worktree(dirs, worktree)?;
+    if let Some(known) = &known {
+        let mut args = vec![
+            "--no-replace-objects",
+            "ls-tree",
+            "-r",
+            "-z",
+            "--full-tree",
+            &known.base,
+            "--",
+        ];
+        args.extend(CLAUDE_FILES);
+        let out = crate::git::git(&known.repo, args, &[], crate::git::SHORT)?;
+        for line in String::from_utf8_lossy(&out).split('\0') {
+            if let Some((entry, name)) = line.split_once('\t')
+                && let Some(hash) = entry.split(' ').nth(2)
+            {
+                committed.insert(name.to_owned(), hash.to_owned());
+            }
+        }
+    }
+    if let Some(name) = committed.keys().find(|n| !found.contains(n)) {
+        return why(name, "was removed");
+    }
+    let plain = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+    for name in found {
+        let (Some(known), Some(hash)) = (&known, committed.get(&name)) else {
+            return why(&name, "is not committed there");
+        };
+        let args = ["--no-replace-objects", "cat-file", "blob", hash];
+        let blob = crate::git::git(&known.repo, args, &[], crate::git::SHORT)?;
+        let Ok(disk) = std::fs::read(worktree.join(&name)) else {
+            return why(&name, "cannot be read");
+        };
+        if plain(disk) != plain(blob) {
+            return why(&name, "was changed");
+        }
+    }
+    Ok(None)
+}
+
+/// `text` with a space after every `@` that Claude Code could read as a mention of a file, which
+/// it would put into the prompt without asking. An address such as `a@b.com` stays.
+pub(crate) fn without_mentions(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c == '@'
+            && !before.is_some_and(|b: char| b.is_ascii_alphanumeric())
+            && chars.peek().is_some_and(|n| !n.is_whitespace())
+        {
+            out.push(' ');
+        }
+        before = Some(c);
+    }
+    out
+}
+
+/// What the `--settings` file of a Ghost holds, and the variables of the user's `env` that may be
+/// secret, which go to the process and never to disk (ADR-0019). The file has Kiln's hooks and,
+/// because a Ghost does not load the user's settings source, the user's `permissions.deny` and
 /// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`.
 pub(crate) fn settings_json(
     hook: &Path,
+    worktree: &Path,
     account_folder: Option<&Path>,
     first: Option<&accounts::First>,
 ) -> Result<(String, Vec<(String, String)>)> {
@@ -209,16 +421,14 @@ pub(crate) fn settings_json(
     let mut login = Vec::new();
     if let Some(env) = user.get_mut("env").and_then(Value::as_object_mut) {
         env.retain(|name, value| {
-            let is_login = accounts::LOGIN_ENV
-                .iter()
-                .any(|l| name.eq_ignore_ascii_case(l));
-            if is_login {
-                let value = value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), str::to_owned);
-                login.push((name.clone(), value));
+            let text = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            let secret = is_secret(name, &text);
+            if secret {
+                login.push((name.clone(), text));
             }
-            !is_login
+            !secret
         });
     }
     let mut doc: Value =
@@ -230,13 +440,26 @@ pub(crate) fn settings_json(
                 doc.insert(key.to_owned(), v.clone());
             }
         }
-        let permissions: Map<String, Value> = ["deny", "ask"]
-            .into_iter()
-            .filter_map(|k| Some((k.to_owned(), user["permissions"].get(k)?.clone())))
-            .collect();
-        if !permissions.is_empty() {
-            doc.insert("permissions".to_owned(), Value::Object(permissions));
+        if let Some(sandbox) = doc.get_mut("sandbox") {
+            anchor_sandbox(sandbox, &folder);
         }
+        let mut permissions = Map::new();
+        for key in ["deny", "ask"] {
+            let mut rules = Vec::new();
+            for rule in user["permissions"][key].as_array().into_iter().flatten() {
+                rules.push(match rule.as_str() {
+                    Some(r) => Value::String(anchored_rule(r, &folder)?),
+                    None => rule.clone(),
+                });
+            }
+            if key == "deny" {
+                rules.extend(claude_file_rules(worktree).into_iter().map(Value::String));
+            }
+            if !rules.is_empty() {
+                permissions.insert(key.to_owned(), Value::Array(rules));
+            }
+        }
+        doc.insert("permissions".to_owned(), Value::Object(permissions));
     }
     Ok((format!("{doc:#}\n"), login))
 }
@@ -256,33 +479,161 @@ pub(crate) fn write_rules(dirs: &Dirs) -> Result<PathBuf> {
 /// `.mcp.json` as committed where the worktree's branch started. The file in the worktree does not
 /// count: a Ghost can write it, and a later step would run the command it names.
 fn committed_mcp(dirs: &Dirs, worktree: &Path) -> Result<Value> {
-    let known = Worktrees::new(dirs)
-        .list()?
-        .into_iter()
-        .find(|w| same_folder(&w.path, worktree));
-    let Some(known) = known else {
+    let Some(known) = known_worktree(dirs, worktree)? else {
         return Ok(Value::Null);
     };
-    let args = ["show".to_owned(), format!("{}:.mcp.json", known.base)];
+    let args = [
+        "--no-replace-objects".to_owned(),
+        "show".to_owned(),
+        format!("{}:.mcp.json", known.base),
+    ];
     let text = crate::git::git(&known.repo, args, &[], crate::git::SHORT).ok();
     Ok(text
         .and_then(|t| parse_json(&String::from_utf8_lossy(&t)))
         .unwrap_or(Value::Null))
 }
 
-/// The `--mcp-config` file with the servers the repository's settings name, taken as Claude Code
-/// ranks them: the account's own for this repository, the committed `.mcp.json`, the account's own
-/// for every folder. `None` when the settings name none.
+/// Programs whose arguments name code to run.
+const INTERPRETERS: [&str; 16] = [
+    "node",
+    "nodejs",
+    "python",
+    "python3",
+    "py",
+    "bash",
+    "sh",
+    "zsh",
+    "ruby",
+    "perl",
+    "php",
+    "deno",
+    "bun",
+    "pwsh",
+    "powershell",
+    "cmd",
+];
+const SCRIPT_ENDS: [&str; 15] = [
+    "js", "mjs", "cjs", "ts", "py", "rb", "pl", "sh", "ps1", "cmd", "bat", "exe", "jar", "php",
+    "lua",
+];
+
+/// Whether `value`, a word of a server started in `worktree`, names something in that folder.
+fn runs_from(value: &str, worktree: &Path, interpreter: bool) -> bool {
+    if value.contains("${CLAUDE_PROJECT_DIR") || value.contains("${PWD") {
+        return true;
+    }
+    if value.is_empty() || value.contains("://") {
+        return false;
+    }
+    let path = Path::new(value);
+    if path.has_root() {
+        let full = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        return path.starts_with(worktree) || full(path).starts_with(full(worktree));
+    }
+    let script = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SCRIPT_ENDS.contains(&e.to_ascii_lowercase().as_str()));
+    let exists = |name: String| worktree.join(name).is_file();
+    value.starts_with('.')
+        || script
+        || worktree.join(value).is_file()
+        || interpreter
+            && (worktree.join(value).exists()
+                || ["js", "mjs", "cjs"]
+                    .iter()
+                    .any(|e| exists(format!("{value}.{e}"))))
+}
+
+/// The word of the server's definition that would run a file a Ghost can write: servers start in
+/// the worktree, so a relative command or script argument is one. `npx` and other package runners
+/// also look in the folder they start in, which is not refused (docs/phases/57-ghost-runs.md).
+fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
+    let command = server["command"].as_str().unwrap_or_default();
+    if let Some(cwd) = server["cwd"].as_str()
+        && (!Path::new(cwd).has_root() || runs_from(cwd, worktree, true))
+    {
+        return Some(cwd.to_owned());
+    }
+    let relative = command.contains(['/', '\\']) && !Path::new(command).has_root();
+    // Windows looks for a bare name in the folder first.
+    let planted = !command.is_empty()
+        && !command.contains(['/', '\\'])
+        && ["", ".exe", ".cmd", ".bat", ".com"]
+            .iter()
+            .any(|e| worktree.join(format!("{command}{e}")).is_file());
+    if relative || planted || Path::new(command).has_root() && runs_from(command, worktree, false) {
+        return Some(command.to_owned());
+    }
+    let interpreter = INTERPRETERS.contains(&program_stem(command).as_str());
+    let mut shell_text = false;
+    for arg in server["args"].as_array().into_iter().flatten() {
+        let Some(arg) = arg.as_str() else {
+            continue;
+        };
+        let words: Vec<&str> = if shell_text {
+            arg.split_whitespace().collect()
+        } else {
+            vec![arg]
+        };
+        shell_text = interpreter && ["-c", "/c", "/k"].contains(&arg.to_ascii_lowercase().as_str());
+        for word in words {
+            let value = match word.split_once('=') {
+                Some((_, value)) => value,
+                None if word.starts_with('-') => {
+                    if word.contains("./") || word.contains(".\\") {
+                        return Some(word.to_owned());
+                    }
+                    continue;
+                }
+                None => word,
+            };
+            if runs_from(value, worktree, interpreter) {
+                return Some(word.to_owned());
+            }
+        }
+    }
+    let helper = server["headersHelper"].as_str().unwrap_or_default();
+    if let Some(word) = helper
+        .split_whitespace()
+        .find(|w| runs_from(w, worktree, true))
+    {
+        return Some(word.to_owned());
+    }
+    server["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, v)| v.as_str())
+        .flat_map(str::split_whitespace)
+        .find(|w| {
+            ["./", "../", ".\\", "..\\"]
+                .iter()
+                .any(|s| w.starts_with(s))
+        })
+        .map(str::to_owned)
+}
+
+/// The name of the program `command` without folders and extension, in lower case.
+fn program_stem(command: &str) -> String {
+    let name = command.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_owned()
+}
+
+/// The text of the `--mcp-config` file with the servers the repository's settings name, taken as
+/// Claude Code ranks them: the account's own for this repository, the committed `.mcp.json`, the
+/// account's own for every folder. `None` when the settings name none. The inner `Err` says why a
+/// server is refused.
 pub(crate) fn mcp_config(
     dirs: &Dirs,
-    id: &SessionId,
     repo: &Repo,
     worktree: &Path,
     account_folder: Option<&Path>,
     first: Option<&accounts::First>,
-) -> Result<Option<PathBuf>> {
+) -> Result<std::result::Result<Option<String>, String>> {
     if repo.mcp_servers.is_empty() {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     let json_path = match account_folder {
         Some(f) => f.join(".claude.json"),
@@ -302,12 +653,30 @@ pub(crate) fn mcp_config(
             .iter()
             .find_map(|s| s["mcpServers"].get(name))
             .ok_or_else(|| Error::Session(format!("no MCP server named {name:?}")))?;
-        servers.insert(name.clone(), found.clone());
+        let mut server = found.clone();
+        if let Some(word) = from_worktree(&server, worktree) {
+            return Ok(Err(format!(
+                "The MCP server {name:?} has {word:?}, which would run from the worktree, where a \
+                 Ghost can change it. Give it an absolute path outside the repository, or take it \
+                 out of the repository's servers in Settings."
+            )));
+        }
+        // `python -m` would otherwise import from the worktree first (Python 3.11 and newer).
+        if program_stem(server["command"].as_str().unwrap_or_default()).starts_with("py")
+            && let Some(server) = server.as_object_mut()
+            && let Some(env) = server
+                .entry("env")
+                .or_insert_with(|| json!({}))
+                .as_object_mut()
+        {
+            env.insert("PYTHONSAFEPATH".to_owned(), "1".into());
+        }
+        servers.insert(name.clone(), server);
     }
-    let text = format!("{:#}\n", json!({ "mcpServers": servers }));
-    let file = dirs.agent_dir().join(format!("ghost-mcp-{id}.json"));
-    write_atomic(&file, text.as_bytes())?;
-    Ok(Some(file))
+    Ok(Ok(Some(format!(
+        "{:#}\n",
+        json!({ "mcpServers": servers })
+    ))))
 }
 
 fn option(key: &str, label: &str, effect: &str) -> CardOption {

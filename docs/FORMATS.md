@@ -379,7 +379,7 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 
 It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
 
-A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<hash>.json` instead: the same hooks, no status line, and the `permissions.deny`, `permissions.ask`, `autoMode`, `env` and `apiKeyHelper` of its account's `settings.json`, because it starts with `--setting-sources project,local`. Its `ghost` skill is a plugin Kiln writes to `<local app data>/ghost-plugin` (`--plugin-dir`). When the repository names MCP servers, their definitions (from the worktree's `.mcp.json`, else the account's `.claude.json`) are in `agent/ghost-mcp-<random id>.json`, removed after the step. All of these are rewritten from their sources.
+A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`.
 
 ### Claude accounts
 
@@ -703,7 +703,9 @@ Unknown keys are kept. An unreadable file or another `v` is an error and the fil
 
 ## Ghost step files
 
-While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json`; both are removed when the step ends, also on an error. The login variables of the user's `env` (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) are never in them: the process gets those in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
+While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` or `AUTH`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
+
+No step runs, and a `ghost_stuck` card is raised, when the worktree's `.claude/settings.json`, `skills` or `commands` differ from the base commit's (line endings aside) or hold a link, when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
 
 ## Ticket prefs file
 

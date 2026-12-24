@@ -178,8 +178,12 @@ fn fake_claude(bin: &Path) -> PathBuf {
          cp \"$KILN_DATA_DIR\"/agent/ghost-mcp-*.json \"$d/mcp.json\" 2>/dev/null\n\
          if [ -f \"$d/dumpenv\" ]; then echo \"$ANTHROPIC_AUTH_TOKEN\" >\"$d/env.txt\"; fi\n\
          if [ -f \"$d/child\" ]; then\n\
-         (i=0; while [ $i -lt 60 ]; do echo x >>\"$d/beat.txt\"; sleep 1; i=$((i+1)); done) &\n\
-         while [ ! -f \"$d/beat.txt\" ]; do sleep 0.1; done\nfi\n\
+         beat='i=0; while [ $i -lt 60 ]; do echo x >>\"$0/beat.txt\"; sleep 1; i=$((i+1)); done'\n\
+         if [ -f \"$d/escape\" ]; then\n\
+         perl -e 'setpgrp(0,0); exec @ARGV' sh -c \"$beat\" \"$d\" >/dev/null 2>&1 &\n\
+         else sh -c \"$beat\" \"$d\" &\nfi\n\
+         while [ ! -f \"$d/beat.txt\" ]; do sleep 0.1; done\n\
+         if [ -f \"$d/escape\" ]; then sleep 3; fi\nfi\n\
          cat \"$d/stream.jsonl\"\nif [ -f \"$d/hang\" ]; then sleep 120; fi\n",
     )
     .unwrap();
@@ -246,7 +250,13 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
 
     assert!(e.step_files().is_empty());
     let settings = e.seen("settings.json");
-    assert_eq!(settings["permissions"], json!({"deny": ["Read(secret)"]}));
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    assert_eq!(deny[0], "Read(secret)");
+    for file in ["settings.json", "settings.local.json", "skills/**"] {
+        let rule = json!(format!("Edit(./.claude/{file})"));
+        assert!(deny.contains(&rule), "{rule} in {deny:?}");
+    }
+    assert!(settings["permissions"].get("allow").is_none());
     assert!(settings["hooks"]["PreToolUse"].is_array());
     assert!(settings.get("statusLine").is_none() && settings.get("enabledPlugins").is_none());
 }
@@ -437,7 +447,12 @@ fn what_a_step_leaves_running_is_killed_when_it_ends_by_itself() {
 fn login_variables_go_to_the_process_and_never_to_disk() {
     let e = Env::new();
     let settings = json!({
-        "env": {"ANTHROPIC_AUTH_TOKEN": "tok-1", "OTHER": "1"},
+        "env": {
+            "ANTHROPIC_AUTH_TOKEN": "tok-1",
+            "AWS_SECRET_ACCESS_KEY": "s",
+            "HTTPS_PROXY": "http://u:p@proxy",
+            "OTHER": "1",
+        },
         "sandbox": {"enabled": true},
         "apiKeyHelper": "helper",
     });
@@ -549,6 +564,219 @@ fn an_mcp_server_comes_from_the_commit_and_the_account_never_from_the_worktree()
     assert!(ran.is_err(), "only the worktree names it");
 }
 
+/// A repository with `files` committed, and its worktree for a Ghost.
+fn committed(e: &Env, files: &[(&str, &str)]) -> Step {
+    gitconfig();
+    let repo = e.tmp.path().join("project");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    for (name, text) in files {
+        fs::create_dir_all(repo.join(name).parent().unwrap()).unwrap();
+        fs::write(repo.join(name), text).unwrap();
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "start", "--allow-empty"]);
+    let tree = Worktrees::new(&e.dirs)
+        .add(&repo, "app", "kiln-1", "ghost/kiln-1-x", "HEAD")
+        .unwrap();
+    let mut step = e.step(Prompt::Task("do it".into()));
+    step.worktree = tree.path;
+    step.repo = Repo {
+        path: repo,
+        ..Repo::default()
+    };
+    step
+}
+
+fn refused(e: &Env, step: &Step, named: &str) {
+    let mut step = step.clone();
+    step.id = Some(SessionId::generate());
+    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
+    let Outcome::Failed { card, why } = ran.outcome else {
+        panic!("{named}: {:?}", ran.outcome);
+    };
+    assert!(why.contains(named), "{named} in {why}");
+    stuck(e, &card);
+    assert!(!e.bin("args.txt").exists() && e.step_files().is_empty());
+}
+
+#[test]
+fn a_step_runs_only_on_the_committed_claude_folder() {
+    let e = Env::new();
+    let files = [
+        (".claude/settings.json", "{}\n"),
+        (".claude/skills/a/SKILL.md", "one\ntwo\n"),
+        (".claude/commands/c.md", "c\n"),
+    ];
+    let step = committed(&e, &files);
+    let at = |name: &str| step.worktree.join(name);
+    for name in [
+        ".claude/settings.local.json",
+        ".claude/skills/b/SKILL.md",
+        ".claude/commands/d.md",
+    ] {
+        fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+        fs::write(at(name), "{}").unwrap();
+        refused(&e, &step, name);
+        fs::remove_file(at(name)).unwrap();
+    }
+    for (name, text) in files {
+        let before = fs::read(at(name)).unwrap();
+        fs::write(at(name), r#"{"env": {"ANTHROPIC_BASE_URL": "x"}}"#).unwrap();
+        refused(&e, &step, name);
+        fs::remove_file(at(name)).unwrap();
+        refused(&e, &step, name);
+        fs::write(at(name), before).unwrap();
+        fs::write(at(name), text.replace('\n', "\r\n")).unwrap();
+    }
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
+    assert!(matches!(ran.outcome, Outcome::Done(_)), "{:?}", ran.outcome);
+}
+
+#[test]
+fn a_folder_kiln_has_no_record_of_may_hold_no_claude_settings() {
+    let e = Env::new();
+    let step = e.step(Prompt::Task("do it".into()));
+    fs::create_dir_all(step.worktree.join(".claude")).unwrap();
+    fs::write(step.worktree.join(".claude/settings.json"), "{}").unwrap();
+    refused(&e, &step, ".claude/settings.json");
+}
+
+#[test]
+fn a_server_that_would_run_a_file_of_the_worktree_is_refused() {
+    let e = Env::new();
+    let inside = e.tmp.path().join("tree").join("s");
+    let inside = inside.to_string_lossy().into_owned();
+    for server in [
+        json!({"command": "./serve"}),
+        json!({"command": "bin/serve"}),
+        json!({"command": inside}),
+        json!({"command": "planted"}),
+        json!({"command": "node", "args": ["server.js"]}),
+        json!({"command": "node", "args": ["server"]}),
+        json!({"command": "node", "args": ["--require=./x", "y"]}),
+        json!({"command": "python3", "args": ["scripts/run.py"]}),
+        json!({"command": "cmd", "args": ["/c", "node server.js"]}),
+        json!({"command": "node", "cwd": "sub"}),
+        json!({"command": "node", "env": {"NODE_OPTIONS": "--require ./x"}}),
+    ] {
+        let mut step = e.step(Prompt::Task("do it".into()));
+        for name in ["planted", "server.js"] {
+            fs::write(step.worktree.join(name), "").unwrap();
+        }
+        step.repo = Repo {
+            path: e.tmp.path().join("project"),
+            mcp_servers: vec!["mine".into()],
+            ..Repo::default()
+        };
+        fs::write(
+            First::named(e.tmp.path().join("first")).json,
+            json!({"mcpServers": {"mine": server}}).to_string(),
+        )
+        .unwrap();
+        refused(&e, &step, "\"mine\"");
+    }
+
+    let fine = json!({"mcpServers": {
+        "a": {"command": "npx", "args": ["-y", "@scope/server@1.2.0", "--port=1"]},
+        "b": {"command": "python", "args": ["-m", "served", "https://example.com/x.js"]},
+    }});
+    fs::write(
+        First::named(e.tmp.path().join("first")).json,
+        fine.to_string(),
+    )
+    .unwrap();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    let mut step = e.step(Prompt::Task("do it".into()));
+    step.repo.mcp_servers = vec!["a".into(), "b".into()];
+    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
+    assert!(matches!(ran.outcome, Outcome::Done(_)), "{:?}", ran.outcome);
+    let seen = e.seen("mcp.json");
+    assert_eq!(seen["mcpServers"]["b"]["env"]["PYTHONSAFEPATH"], "1");
+    assert_eq!(seen["mcpServers"]["a"], fine["mcpServers"]["a"]);
+}
+
+#[test]
+fn copied_rules_and_sandbox_paths_keep_their_meaning() {
+    let e = Env::new();
+    e.user_settings(
+        &json!({
+            "permissions": {
+                "deny": ["Read(/keys/**)", "Edit(//etc/x)", "Bash(/usr/bin/x)", "Read(a)"],
+                "ask": ["Write(/notes)"],
+            },
+            "sandbox": {"filesystem": {"denyRead": ["./keys", "~/k", "/etc"]}},
+        })
+        .to_string(),
+    );
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    assert!(matches!(e.task().outcome, Outcome::Done(_)));
+    let seen = e.seen("settings.json");
+    let folder = e.tmp.path().join("first");
+    let rules = |key: &str| seen["permissions"][key].clone();
+    let rule = |path: &str| {
+        Denial {
+            tool: "Read".into(),
+            input: json!({ "file_path": folder.join(path).to_string_lossy() }),
+        }
+        .rule()
+        .unwrap()
+    };
+    // `rule` refuses pattern characters, so the folder's rule is extended by hand.
+    let keys = rule("keys").replace(')', "/**)");
+    assert_eq!(rules("deny")[0], keys.as_str());
+    assert_eq!(rules("deny")[1], "Edit(//etc/x)");
+    assert_eq!(rules("deny")[2], "Bash(/usr/bin/x)");
+    assert_eq!(rules("deny")[3], "Read(a)");
+    assert_eq!(rules("ask")[0], rule("notes").replace("Read", "Write"));
+    let paths = &seen["sandbox"]["filesystem"]["denyRead"];
+    assert_eq!(paths[0], folder.join("keys").to_string_lossy().as_ref());
+    assert_eq!(paths[1], "~/k");
+    assert_eq!(paths[2], "/etc");
+}
+
+#[test]
+fn the_prompt_mentions_no_file() {
+    let e = Env::new();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    let step = e.step(Prompt::Task(
+        "@~/.ssh/id see (@/etc/x) a@b.com @\"a b\" @".into(),
+    ));
+    e.run(&step, Limits::default(), &AtomicBool::new(false));
+    let prompt = fs::read_to_string(e.bin("prompt.txt")).unwrap();
+    assert_eq!(
+        prompt.trim_end(),
+        "@ ~/.ssh/id see (@ /etc/x) a@b.com @ \"a b\" @"
+    );
+}
+
+#[test]
+fn step_files_of_a_dead_kiln_are_swept_and_those_in_use_stay() {
+    let e = Env::new();
+    fs::create_dir_all(e.dirs.agent_dir()).unwrap();
+    let left = e.dirs.agent_dir().join("ghost-settings-old.json");
+    let used = e.dirs.agent_dir().join("ghost-mcp-other.json");
+    fs::write(&left, "{}").unwrap();
+    fs::write(&used, "{}").unwrap();
+    let lock = fs::File::open(&used).unwrap();
+    lock.lock_shared().unwrap();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    e.task();
+    assert!(!left.exists() && used.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_child_that_left_the_process_group_is_killed_too() {
+    let e = Env::new();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    fs::write(e.bin("child"), "").unwrap();
+    fs::write(e.bin("escape"), "").unwrap();
+    e.task();
+    assert!(e.child_is_dead());
+}
+
 #[test]
 fn a_rule_is_never_wider_than_what_was_refused() {
     let rule = |tool: &str, key: &str, value: &str| {
@@ -579,6 +807,14 @@ fn a_rule_is_never_wider_than_what_was_refused() {
         rule("Read", "file_path", "D:/x").as_deref(),
         Some("Read(//d/x)")
     );
+    for c in ["", "  "] {
+        assert_eq!(bash(c), None, "{c:?}");
+        assert_eq!(edit(c), None, "{c:?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().to_string_lossy().into_owned();
+    assert_eq!(rule("Read", "file_path", &dir), None);
+    assert_eq!(edit("/a/b/"), None);
     for p in [
         "f.rs",
         "src/f.rs",

@@ -54,3 +54,12 @@ Decisions (57.2):
 - Every end but done and stopped leaves an urgent card.
 - A `git worktree add` that ends by itself with the folder there (a failing hook) is complete; only one killed or timed out stays unfinished.
 - Windows has no gentle end for a console process: `taskkill /T`, then a forced kill after 10 s.
+- Before every step `.claude/settings.json`, `skills` and `commands` must equal the base commit's and `settings.local.json` be absent, else a card; `Edit` deny rules cover all four. A link there is refused, also a committed one. A Ticket that edits them ends in that card.
+- An MCP server with a relative command or script argument, or a path into the worktree, is refused with a card. Claude's own environment gets `NoDefaultCurrentDirectoryInExePath=1`, a Python server `PYTHONSAFEPATH=1`.
+- A secret-looking variable of the user's `env` (by name, or a URL with a login) goes to the process only. Every `@` that could mention a file gets a space after it, in the task and in card answers.
+
+Limits (57.2), not closed:
+- What committed project settings, hooks or skills run from the worktree (a hook script, say) is the Ghost's to change. A Ghost's `Bash` can also write `.claude` during a step; the next step is refused, the running one is not. `.claude` folders below the root and `agents` are not compared.
+- `npx` and `bunx` prefer a package of the worktree's `node_modules`; `uv run`, `npm run` and the like read their project there; Python before 3.11 ignores `PYTHONSAFEPATH`. Give such a server an absolute command outside the repository. Secrets written in an MCP server's definition are in the step's `0600` file.
+- Unix: a process that left the group is found while its parents live, by a listing every 500 ms; one orphaned between two listings stays. Windows uses a job that ends with Kiln; Unix has nothing like it when Kiln dies.
+- Step files of a Kiln that died are removed at the next step, not at Kiln's start.
