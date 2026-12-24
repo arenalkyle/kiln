@@ -406,22 +406,53 @@ fn a_pull_request_card_is_shown_and_keeps_the_error_of_gh() {
     let text = kiln(&e, &["cards", "show", &card.id]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("acme/widget#7 into main"));
 
-    let own = kiln(&e, &["cards", "resolve", &card.id, "merge"]);
-    assert_eq!(own.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&own.stderr).contains("your own pull request"));
+    let mut loose = pr_card::new_card(workspace_key_of(&e.ws), &facts);
+    loose.session = None;
+    CardStore::new(e.dirs.cards_file())
+        .append_created(&loose)
+        .unwrap();
+    for (session, id) in [(S, &card.id), ("0000bbbbbbbb", &card.id), (S, &loose.id)] {
+        for option in ["merge", "discard"] {
+            let out = resolve_without_gh(&e, Some(session), &[id, option]);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert!(err.contains("only the user merges or discards"), "{err}");
+        }
+        let chat = resolve_without_gh(&e, Some(session), &[id, "chat", "--json"]);
+        assert_eq!(value(&chat)["resolved"], Value::Null);
+    }
 
-    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
-        .args(["cards", "resolve", &card.id, "merge", "--workspace"])
+    for extra in [&[][..], &["--json"]] {
+        let args = [&[card.id.as_str(), "merge"], extra].concat();
+        let out = resolve_without_gh(&e, None, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("stays open: gh is not installed"), "{err}");
+    }
+    // Chat does not fail on the note the failed merge left.
+    for extra in [&[][..], &["--json"]] {
+        let args = [&[card.id.as_str(), "chat"], extra].concat();
+        let out = resolve_without_gh(&e, None, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+    }
+    assert_eq!(cards(&e)[0]["resolved"], Value::Null);
+}
+
+/// `cards resolve` with no `gh` on `PATH`.
+fn resolve_without_gh(e: &Env, session: Option<&str>, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln"));
+    cmd.args(["cards", "resolve"])
+        .args(args)
+        .arg("--workspace")
         .arg(e.ws.root())
         .env("KILN_CONFIG_DIR", e.root.join("config"))
         .env("KILN_DATA_DIR", e.root.join("data"))
         .env("PATH", &e.repo)
         .env_remove("KILN_SESSION")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(err.contains("stays open: gh is not installed"), "{err}");
-    assert_eq!(cards(&e)[0]["resolved"], Value::Null);
+        .stdin(Stdio::null());
+    if let Some(s) = session {
+        cmd.env("KILN_SESSION", s);
+    }
+    cmd.output().unwrap()
 }

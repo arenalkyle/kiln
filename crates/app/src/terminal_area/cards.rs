@@ -284,8 +284,8 @@ impl TerminalArea {
         let write = turn.id;
         let (dirs, card, key) = (self.dirs.clone(), id.to_owned(), option.to_owned());
         let job = cx.background_spawn(turn.run(move || {
-            let done =
-                answer_card(&ws, &dirs, &card, &key, text.as_deref()).map_err(|e| e.to_string())?;
+            let done = answer_card(&ws, &dirs, &card, &key, text.as_deref(), false)
+                .map_err(|e| e.to_string())?;
             let deliveries = DeliveryStore::for_dirs(&dirs).load().unwrap_or_default();
             Ok::<_, String>((done, deliveries))
         }));

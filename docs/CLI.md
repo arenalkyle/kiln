@@ -336,7 +336,7 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 
-A pull request card (docs/FORMATS.md, "Cards") takes `merge`, `discard` and `chat`, and `cards show` also prints its repository, branch, head commit, changes and checks. `merge` uses the merge method of the repository's settings and only the head commit the card shows. When the card stays open (GitHub's error, a commit pushed since, checks that run or fail) `resolve` prints why and exits 1; `chat` changes nothing. A Session cannot merge or discard its own card. These need `gh`, signed in; Kiln stores no token.
+A pull request card (docs/FORMATS.md, "Cards") takes `merge`, `discard` and `chat`, and `cards show` also prints its repository, branch, head commit, changes and checks. `merge` uses the merge method of the repository's settings and only the head commit the card shows. When the card stays open (GitHub's error, a commit pushed since, checks that run or fail) `resolve` prints why and exits 1, with `--json` too; `chat` changes nothing and does not fail. With `KILN_SESSION` set, `merge` and `discard` are refused on every pull request card: only the user presses them. These need `gh`, signed in; Kiln stores no token.
 
 For an open Script card, `cards show` prints every step in full (each line prefixed `  | `), and `cards show --json` adds `"script": {"steps": [{"tool": "Bash", "text": "..."}]}` (or `{"error": "..."}`; `null` for other cards).
 

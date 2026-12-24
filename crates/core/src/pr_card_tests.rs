@@ -220,6 +220,17 @@ fn merge_waits_for_checks_and_for_github() {
 }
 
 #[test]
+fn githubs_title_and_words_lose_escapes_and_control_characters() {
+    let (_d, store, card) = setup();
+    let mut gh = Fake::new();
+    gh.view.borrow_mut().title = "feat: \x1b[31mred\x07\u{202e}".into();
+    gh.refuse = Some(GhError::Failed("\x1b]0;x\x07no\x1b[2J way\x00".into()));
+    let open = answer(&store, &card, DISCARD, &gh).unwrap();
+    assert_eq!(open.title, "feat: red");
+    assert_eq!(note(&stored(&store)).as_deref(), Some("no way"));
+}
+
+#[test]
 fn every_error_goes_on_the_card_and_leaves_it_open() {
     let words = || "octocat".to_owned();
     let errors = [

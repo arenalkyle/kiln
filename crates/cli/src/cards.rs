@@ -352,29 +352,34 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
         } => {
             let log = store.load()?;
             let card = log.find(&id)?;
-            let own_pr = pr_card::is_pr(card) && option != pr_card::CHAT;
-            if (card.meta["type"] == DECISION_META || own_pr)
+            if card.meta["type"] == DECISION_META
                 && let Some(own) = &card.session
                 && std::env::var("KILN_SESSION").is_ok_and(|v| v == own.as_str())
             {
                 bail!(
-                    "card {} is your own {}: only the user answers it",
-                    card.id,
-                    if own_pr { "pull request" } else { "question" }
+                    "card {} is your own question: only the user answers it",
+                    card.id
                 );
             }
             if script::is_script(card) && card.is_open() && option == script::SAVE {
                 confirm_script(dirs, card)?;
             }
-            let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref())?;
+            let by_agent = std::env::var_os("KILN_SESSION").is_some();
+            let text = text.as_deref();
+            let c = answer_card(&s.ws, dirs, &card.id, &option, text, by_agent)?;
             let ds = deliveries.load()?;
+            let pr = PrFacts::of(&c);
+            if let Some(pr) = &pr
+                && c.is_open()
+                && option != pr_card::CHAT
+            {
+                let why = pr.note.as_deref().unwrap_or("not merged or closed");
+                bail!("card {} stays open: {why}", c.id);
+            }
             if json {
                 return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
             }
-            if let Some(pr) = PrFacts::of(&c) {
-                if let Some(note) = pr.note.filter(|_| c.is_open()) {
-                    bail!("card {} stays open: {note}", c.id);
-                }
+            if pr.is_some() {
                 if let Some(r) = &c.resolved {
                     println!("{} {}", r.text.as_deref().unwrap_or(&r.option_key), c.id);
                 } else {

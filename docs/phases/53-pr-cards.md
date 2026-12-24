@@ -23,7 +23,8 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - The merge method is the viewer's default for the repository, else the first allowed of squash, merge, rebase.
 - Each `gh` call gets 30 s.
 - PR cards stay visible with Tickets off, as review cards do.
-- A Session cannot merge or discard its own PR card, as with its own question.
+- Merge and Discard on any PR card are refused whenever `KILN_SESSION` is set; Chat is allowed. Core refuses it (`answer_card`, `by_agent`); the app passes false.
+- GitHub's title and `gh`'s words are cleaned of escapes and control characters, cut to 256 and 1000 characters.
 
 ## 53.2 The PR card's look (builder)
 - Files: `crates/app/src/cards_panel.rs`, `cards_panel/{card,evidence,answer}.rs`, new `cards_panel/pr.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md` ("Decision cards").

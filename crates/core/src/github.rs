@@ -423,6 +423,100 @@ mod tests {
         }
     }
 
+    /// The arguments `call` gives `gh`: a fake prints each on a line of stderr and fails.
+    fn argv(call: impl FnOnce(&GhCli) -> GhResult<()>) -> Vec<String> {
+        let dir = tempfile::tempdir().unwrap();
+        let command: Vec<String> = if cfg!(windows) {
+            let script = dir.path().join("gh.ps1");
+            std::fs::write(
+                &script,
+                "foreach ($a in $args) { [Console]::Error.WriteLine($a) }\nexit 1\n",
+            )
+            .unwrap();
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                &script.to_string_lossy(),
+            ]
+            .map(str::to_owned)
+            .into()
+        } else {
+            ["sh", "-c", "printf '%s\\n' \"$@\" >&2; exit 1", "gh"]
+                .map(str::to_owned)
+                .into()
+        };
+        let gh = GhCli {
+            command,
+            limit: LIMIT,
+        };
+        match call(&gh) {
+            Err(GhError::Failed(words)) => words.lines().map(str::to_owned).collect(),
+            other => panic!("the fake did not answer: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn changing_calls_give_gh_these_arguments() {
+        let pr = PrRef {
+            repo: "acme/widget".into(),
+            number: 7,
+        };
+        let new = NewPr {
+            repo: "acme/widget".into(),
+            head: "topic".into(),
+            base: "main".into(),
+            title: "feat: two words".into(),
+            body: "Adds widgets.".into(),
+        };
+        assert_eq!(
+            argv(|gh| gh.create(&new).map(drop)),
+            [
+                "pr",
+                "create",
+                "--repo",
+                "acme/widget",
+                "--head",
+                "topic",
+                "--base",
+                "main",
+                "--title",
+                "feat: two words",
+                "--body",
+                "Adds widgets.",
+            ]
+        );
+        assert_eq!(
+            argv(|gh| gh.edit_base(&pr, "dev")),
+            ["pr", "edit", "7", "--repo", "acme/widget", "--base", "dev"]
+        );
+        for (method, flag) in [
+            (MergeMethod::Squash, "--squash"),
+            (MergeMethod::Merge, "--merge"),
+            (MergeMethod::Rebase, "--rebase"),
+        ] {
+            assert_eq!(
+                argv(|gh| gh.merge(&pr, method, "aaa")),
+                [
+                    "pr",
+                    "merge",
+                    "7",
+                    "--repo",
+                    "acme/widget",
+                    flag,
+                    "--match-head-commit",
+                    "aaa",
+                ]
+            );
+        }
+        assert_eq!(
+            argv(|gh| gh.close(&pr)),
+            ["pr", "close", "7", "--repo", "acme/widget"]
+        );
+    }
+
     #[test]
     fn a_missing_and_a_hanging_gh_are_errors() {
         let pr = PrRef {

@@ -7,6 +7,11 @@ use time::OffsetDateTime;
 use crate::cards::{Card, CardKind, CardOption, CardStore, Label, Resolution};
 use crate::error::{Error, Result};
 use crate::github::{Checks, GhResult, GitHub, PrRef, PrState};
+use crate::review::deliver::clean;
+
+/// Longest title (GitHub's own limit) and note kept from what GitHub and `gh` say.
+const TITLE_CHARS: usize = 256;
+const NOTE_CHARS: usize = 1000;
 
 /// `meta.type` of a pull request card.
 pub const PR_META: &str = "pull_request";
@@ -175,7 +180,7 @@ pub fn fetch(gh: &dyn GitHub, facts: &PrFacts) -> GhResult<(PrState, PrFacts)> {
         _ => facts.checks,
     };
     let now = PrFacts {
-        title: view.title,
+        title: clean(&view.title, TITLE_CHARS),
         base: view.base,
         head: view.head,
         added: view.added,
@@ -200,7 +205,7 @@ fn save(store: &CardStore, mut card: Card, facts: &PrFacts) -> Result<Card> {
 }
 
 fn with_note(store: &CardStore, card: Card, mut facts: PrFacts, note: String) -> Result<Card> {
-    facts.note = Some(note);
+    facts.note = Some(clean(&note, NOTE_CHARS));
     save(store, card, &facts)
 }
 
@@ -290,7 +295,8 @@ pub fn refresh(store: &CardStore, id: &str, gh: &dyn GitHub) -> Result<Card> {
     let Some(shown) = PrFacts::of(&card).filter(|_| card.is_open()) else {
         return Ok(card);
     };
-    let (state, mut now) = fetch(gh, &shown).map_err(|e| Error::Card(e.to_string()))?;
+    let (state, mut now) =
+        fetch(gh, &shown).map_err(|e| Error::Card(clean(&e.to_string(), NOTE_CHARS)))?;
     if let Some((option, said)) = ended(state) {
         return resolve(store, card, now, option, said);
     }

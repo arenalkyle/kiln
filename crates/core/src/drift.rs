@@ -351,11 +351,12 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// from [`crate::scripts::card::steps_of`]. Pull request cards (ADR-0014) run `gh` and may stay
 /// open (see [`crate::pr_card::answer`]), so call this off the UI thread.
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
-    answer_card(ws, dirs, id, option, None)
+    answer_card(ws, dirs, id, option, None, false)
 }
 
 /// [`resolve_card`] with the user's text. Only agent Decision cards (ADR-0014) take text; they
 /// also take [`OTHER`] (text needed) and [`DECLINE`], and their answer is queued for the Session.
+/// `by_agent` says an agent is calling: it may only chat on a pull request card.
 ///
 /// At `crate::scripts::card::save(ws, dirs, &card)?;`: Saved before the card is resolved: a refusal
 /// (the command changed) leaves it open.
@@ -371,6 +372,7 @@ pub fn answer_card(
     id: &str,
     option: &str,
     text: Option<&str>,
+    by_agent: bool,
 ) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
@@ -406,6 +408,12 @@ pub fn answer_card(
         )));
     }
     if crate::pr_card::is_pr(&card) {
+        if by_agent && option != crate::pr_card::CHAT {
+            return Err(Error::Card(format!(
+                "card {} is a pull request: only the user merges or discards it",
+                card.id
+            )));
+        }
         let gh = crate::github::GhCli::default();
         return crate::pr_card::answer(&store, &card, option, &gh);
     }
