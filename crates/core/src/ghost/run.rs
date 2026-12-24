@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::events::KilnEvent;
 use crate::review::exec::{kill_pid_tree, resolve_program};
 use crate::session::{Binding, PreparedSession, SessionId, StartOptions, prepare_session_opts};
-use crate::settings::{Repo, Settings};
+use crate::settings::{Repo, Settings, write_atomic};
 use crate::workspace::Workspace;
 
 /// Rounds of fixing before the Ghost asks the user.
@@ -129,13 +129,50 @@ impl Denial {
 
     /// The `--allowedTools` rule for exactly this; `None` where no rule can be that narrow.
     pub fn rule(&self) -> Option<String> {
-        let exact = |s: &&str| !s.contains(['*', '\n', '"']);
+        let subject = self
+            .subject()
+            .filter(|s| !s.contains(['*', '\n', '\r', '"']) && parens_pair(s))?;
         match self.tool.as_str() {
-            "Bash" => self.subject().filter(exact).map(|s| format!("Bash({s})")),
-            "Edit" | "Write" => self.subject().filter(exact).map(|s| format!("Edit({s})")),
-            "Read" => self.subject().filter(exact).map(|s| format!("Read({s})")),
+            // A backslash before a parenthesis or another backslash is read as an escape.
+            "Bash" => ["\\(", "\\)", "\\\\"]
+                .iter()
+                .all(|e| !subject.contains(e))
+                .then(|| format!("Bash({subject})"))
+                .filter(|_| !subject.ends_with('\\')),
+            "Edit" | "Write" => path_pattern(subject).map(|p| format!("Edit({p})")),
+            "Read" => path_pattern(subject).map(|p| format!("Read({p})")),
             _ => None,
         }
+    }
+}
+
+/// Whether every parenthesis has its partner. `--allowedTools` splits its value at commas and
+/// spaces outside parentheses, so `true), Bash, Read(x` would allow all of Bash.
+fn parens_pair(s: &str) -> bool {
+    s.chars()
+        .try_fold(0u32, |depth, c| match c {
+            '(' => Some(depth + 1),
+            ')' => depth.checked_sub(1),
+            _ => Some(depth),
+        })
+        .is_some_and(|depth| depth == 0)
+}
+
+/// The absolute file `path` as a pattern of Claude's `Read` and `Edit` rules: `//` starts at the
+/// filesystem root and a Windows drive is its first folder (`//c/...`). `None` for a path that
+/// is not absolute (a rule would match it elsewhere too) or has characters of the pattern syntax.
+fn path_pattern(path: &str) -> Option<String> {
+    if path.contains(['?', '[', ']', '{', '}']) || path.ends_with(' ') {
+        return None;
+    }
+    match path.as_bytes() {
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => Some(format!(
+            "//{}{}",
+            char::from(drive.to_ascii_lowercase()),
+            path[2..].replace('\\', "/")
+        )),
+        [b'/', second, ..] if *second != b'/' && !path.contains('\\') => Some(format!("/{path}")),
+        _ => None,
     }
 }
 
@@ -289,7 +326,7 @@ pub fn step_args(
     step: &Step,
     settings: &Settings,
     conversation: &str,
-    plugin: &Path,
+    rules: &Path,
     mcp: Option<&Path>,
 ) -> Vec<String> {
     let mut args: Vec<String> = [
@@ -315,8 +352,8 @@ pub fn step_args(
         args.extend(["--session-id".to_owned(), conversation.to_owned()]);
     }
     args.extend([
-        "--plugin-dir".to_owned(),
-        plugin.to_string_lossy().into_owned(),
+        "--append-system-prompt-file".to_owned(),
+        rules.to_string_lossy().into_owned(),
     ]);
     if let Some(mcp) = mcp {
         args.extend([
@@ -362,6 +399,76 @@ fn ask_to_end(pid: u32) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// The process and everything it starts, killed when dropped: a command it left in the
+/// background must not outlive the step, however the step ends.
+struct Tree {
+    #[cfg(windows)]
+    job: win::Handle,
+    #[cfg(not(windows))]
+    group: u32,
+}
+
+impl Tree {
+    fn of(child: &Child) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            Tree {
+                job: win::job_with(child.as_raw_handle()),
+            }
+        }
+        #[cfg(not(windows))]
+        Tree { group: child.id() }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        win::end(self.job);
+        #[cfg(not(windows))]
+        kill_pid_tree(self.group);
+    }
+}
+
+/// A job object holds the children of a process that has already ended, which `taskkill /T`
+/// cannot find.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod win {
+    use std::ffi::c_void;
+
+    pub type Handle = *mut c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn TerminateJobObject(job: Handle, code: u32) -> i32;
+        fn CloseHandle(object: Handle) -> i32;
+    }
+
+    /// A new job holding `process`.
+    pub fn job_with(process: Handle) -> Handle {
+        // SAFETY: null attributes and name are allowed; `process` is a live child's handle, and
+        // failure of either call leaves a job that holds nothing.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            AssignProcessToJobObject(job, process);
+            job
+        }
+    }
+
+    /// Ends every process of the job and closes it.
+    pub fn end(job: Handle) {
+        // SAFETY: `job` came from `job_with` and is ended once; a null handle only fails.
+        unsafe {
+            TerminateJobObject(job, 1);
+            CloseHandle(job);
+        }
+    }
 }
 
 /// A gentle end, then after `grace` a kill of the process and its children.
@@ -421,6 +528,7 @@ fn follow(
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
     let mut child = cmd.spawn()?;
+    let tree = Tree::of(&child);
     if let Some(mut stdin) = child.stdin.take() {
         let prompt = prompt.to_owned();
         std::thread::spawn(move || {
@@ -456,7 +564,13 @@ fn follow(
     if !matches!(ended, End::Exited(_)) {
         end(&mut child, limits.grace);
     }
-    while let Ok(line) = out.recv_timeout(Duration::from_secs(2)) {
+    drop(tree);
+    // Bounded: a process that left the tree may hold the pipe and go on writing.
+    let drain = Instant::now();
+    while drain.elapsed() < Duration::from_secs(5) {
+        let Ok(line) = out.recv_timeout(Duration::from_secs(2)) else {
+            break;
+        };
         stream.feed(&line);
     }
     // A process that exits at once is over before its first line is read.
@@ -627,6 +741,15 @@ fn judge(
     })
 }
 
+/// A file of one step, removed when the step is over, however it ends.
+struct StepFile(PathBuf);
+
+impl Drop for StepFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Runs one step to its end. It blocks for as long as the step takes: give it a thread of its
 /// own. Setting `stop` ends it.
 pub fn run_step(
@@ -640,7 +763,7 @@ pub fn run_step(
 ) -> Result<StepResult> {
     let id = step.id.clone().unwrap_or_else(SessionId::generate);
     let (conversation, resume, text) = match &step.prompt {
-        Prompt::Task(task) => (new_conversation_id()?, None, format!("/kiln:ghost {task}")),
+        Prompt::Task(task) => (new_conversation_id()?, None, task.clone()),
         Prompt::Resume {
             conversation, text, ..
         } => (
@@ -672,29 +795,45 @@ pub fn run_step(
         ..StartOptions::default()
     };
     let binding = Binding::Ticket(step.ticket.clone());
-    let prepared = prepare_session_opts(ws, dirs, settings, hook, binding, &step.worktree, &opts)?;
+    let mut prepared =
+        prepare_session_opts(ws, dirs, settings, hook, binding, &step.worktree, &opts)?;
+    let folder = prepared
+        .spawn
+        .env
+        .iter()
+        .find(|(k, _)| k == accounts::ENV_CLAUDE_DIR && step.account.is_some())
+        .map(|(_, v)| PathBuf::from(v));
+    let first = step.first_account.as_ref();
+    let file = StepFile(super::settings_file(dirs, &id));
+    let (text_of_settings, login) = match super::settings_json(hook, folder.as_deref(), first) {
+        Ok(made) => made,
+        Err(e) => {
+            // The user's `deny` rules may be in what cannot be read: nothing runs without them.
+            let why = e.to_string();
+            prepared.failed(&why);
+            let card = stuck(ws, dirs, &id, step, &conversation, &why)?;
+            return Ok(result(Outcome::Failed { why, card }, &Stream::default()));
+        }
+    };
+    prepared.spawn.env.extend(login);
     let run = (|| {
-        let plugin = super::write_plugin(dirs)?;
-        let folder = prepared
-            .spawn
-            .env
-            .iter()
-            .find(|(k, _)| k == accounts::ENV_CLAUDE_DIR && step.account.is_some())
-            .map(|(_, v)| PathBuf::from(v));
+        write_atomic(&file.0, text_of_settings.as_bytes())?;
+        let rules = super::write_rules(dirs)?;
         let mcp = super::mcp_config(
             dirs,
+            &id,
             &step.repo,
             &step.worktree,
             folder.as_deref(),
-            step.first_account.as_ref(),
-        )?;
-        let args = step_args(step, settings, &conversation, &plugin, mcp.as_deref());
-        let ran = follow(&prepared, &args, &text, limits, stop);
-        if let Some(mcp) = mcp {
-            let _ = std::fs::remove_file(mcp);
-        }
-        ran.map_err(|e| Error::Session(format!("cannot run Claude: {e}")))
+            first,
+        )?
+        .map(StepFile);
+        let mcp = mcp.as_ref().map(|f| f.0.as_path());
+        let args = step_args(step, settings, &conversation, &rules, mcp);
+        follow(&prepared, &args, &text, limits, stop)
+            .map_err(|e| Error::Session(format!("cannot run Claude: {e}")))
     })();
+    drop(file);
     let ran = match run {
         Ok(ran) => ran,
         Err(e) => {

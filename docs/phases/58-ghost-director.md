@@ -16,6 +16,12 @@ Kiln's code decides what happens next. No model does, so waiting, choosing and m
 - The director is a plain state machine: `next(state, facts) -> Vec<Action>`, pure, with the doing apart.
 - Tests: every change of stage; limits; two Ghosts in one repository; restart in each stage; a blocker added while running; property test: no sequence of facts gives two runs for one Ticket.
 
+From 57.2, to do in 58.1:
+- Check `is_agent_ready` again before every resume or fix step.
+- Kill running Ghosts when Kiln quits.
+- Raise a card when `run_step` returns `Err`.
+- A first step that failed before Claude ran (unreadable `settings.json`, round limit) left no conversation: its card's `yes` starts anew instead of resuming.
+
 ## 58.2 Pull requests and merging (builder)
 - Files: new `crates/core/src/ghost/pr.rs`, `ghost/merge.rs`, `crates/core/src/pr_card.rs`, `docs/USER_GUIDE.md`.
 - **One pull request per repository** and Ticket tree. Sub-Tickets in other repositories get their own there.

@@ -14,9 +14,9 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees, ghost_branch};
 use crate::index::Index;
-use crate::session::{SessionId, StartOptions, agent_settings_json, workspace_key_of};
+use crate::session::{SessionId, agent_settings_json, workspace_key_of};
 use crate::settings::{Repo, Settings, write_atomic};
-use crate::ticket::{Ticket, is_agent_ready, resolve_repo};
+use crate::ticket::{Ticket, is_agent_ready_with, resolve_repo};
 use crate::workspace::Workspace;
 
 /// `meta.type` of the card that asks whether a Ghost may run what auto mode refused.
@@ -27,8 +27,6 @@ pub const YES: &str = "yes";
 pub const NO: &str = "no";
 
 const SKILL: &str = include_str!("../../kit/skills/ghost/SKILL.md");
-const PLUGIN: &str =
-    "{\"name\":\"kiln\",\"version\":\"0.0.0\",\"description\":\"What Kiln gives a Ghost\"}\n";
 /// Files at the root of a repository that hold its rules.
 const RULE_FILES: [&str; 3] = ["CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md"];
 
@@ -114,7 +112,7 @@ pub fn prepare_work(
     index.sync()?;
     let found = index.resolve(id)?;
     let ticket = Ticket::read(&found.path)?;
-    if !is_agent_ready(dirs, ws, &ticket) {
+    if !is_agent_ready_with(dirs, ws, &ticket, &settings.repos) {
         return Err(Error::Session(format!(
             "{} is not allowed for Ghosts",
             ticket.id
@@ -149,7 +147,8 @@ pub fn prepare_work(
     let task = task_text(&ticket, parent.as_ref(), &rules, &branch);
     Ok(Work {
         ticket: ticket_id,
-        account: account_for(settings, &worktree.repo),
+        account: account_for(settings, &repo.path)
+            .or_else(|| account_for(settings, &worktree.repo)),
         repo,
         worktree,
         task,
@@ -164,31 +163,69 @@ fn first_account(first: Option<&accounts::First>) -> Result<accounts::First> {
         .ok_or(Error::NoHomeDir)
 }
 
+fn parse_json(text: &str) -> Option<Value> {
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
 fn read_json(path: &Path) -> Value {
     std::fs::read_to_string(path)
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| parse_json(&t))
         .unwrap_or(Value::Null)
 }
 
-/// The `--settings` file of a Ghost: Kiln's hooks and, because a Ghost does not load the user's
-/// settings source, the user's `permissions.deny` and `permissions.ask`, `autoMode`, `env` and
-/// `apiKeyHelper`.
+/// The user's `settings.json`. Only a missing file is empty: what cannot be read may hold `deny`
+/// rules, so it is an error.
+fn user_settings(path: &Path) -> Result<Value> {
+    let why = |e: &str| Error::Session(format!("cannot read {}: {e}", path.display()));
+    match std::fs::read_to_string(path) {
+        Ok(text) => parse_json(&text)
+            .filter(Value::is_object)
+            .ok_or_else(|| why("it is not a JSON object")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(why(&e.to_string())),
+    }
+}
+
+/// Where the `--settings` file of the Session `id` is while its step runs.
+pub(crate) fn settings_file(dirs: &Dirs, id: &SessionId) -> PathBuf {
+    dirs.agent_dir().join(format!("ghost-settings-{id}.json"))
+}
+
+/// What the `--settings` file of a Ghost holds, and the login variables of the user's `env`,
+/// which go to the process and never to disk (ADR-0019). The file has Kiln's hooks and, because a
+/// Ghost does not load the user's settings source, the user's `permissions.deny` and
+/// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`.
 pub(crate) fn settings_json(
     hook: &Path,
     account_folder: Option<&Path>,
-    opts: &StartOptions,
-) -> Result<String> {
+    first: Option<&accounts::First>,
+) -> Result<(String, Vec<(String, String)>)> {
     let folder = match account_folder {
         Some(f) => f.to_path_buf(),
-        None => first_account(opts.first_account.as_ref())?.dir,
+        None => first_account(first)?.dir,
     };
-    let user = read_json(&folder.join("settings.json"));
+    let mut user = user_settings(&folder.join("settings.json"))?;
+    let mut login = Vec::new();
+    if let Some(env) = user.get_mut("env").and_then(Value::as_object_mut) {
+        env.retain(|name, value| {
+            let is_login = accounts::LOGIN_ENV
+                .iter()
+                .any(|l| name.eq_ignore_ascii_case(l));
+            if is_login {
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                login.push((name.clone(), value));
+            }
+            !is_login
+        });
+    }
     let mut doc: Value =
         serde_json::from_str(&agent_settings_json(hook, &Map::new())).unwrap_or_else(|_| json!({}));
     if let Some(doc) = doc.as_object_mut() {
         doc.remove("statusLine");
-        for key in ["autoMode", "env", "apiKeyHelper"] {
+        for key in ["autoMode", "sandbox", "env", "apiKeyHelper"] {
             if let Some(v) = user.get(key) {
                 doc.insert(key.to_owned(), v.clone());
             }
@@ -201,27 +238,44 @@ pub(crate) fn settings_json(
             doc.insert("permissions".to_owned(), Value::Object(permissions));
         }
     }
-    Ok(format!("{doc:#}\n"))
+    Ok((format!("{doc:#}\n"), login))
 }
 
-/// Writes the plugin that holds the `ghost` skill and returns its folder.
-pub(crate) fn write_plugin(dirs: &Dirs) -> Result<PathBuf> {
-    let root = dirs.data_dir().join("ghost-plugin");
-    for (file, text) in [
-        (root.join(".claude-plugin").join("plugin.json"), PLUGIN),
-        (root.join("skills").join("ghost").join("SKILL.md"), SKILL),
-    ] {
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(text) {
-            write_atomic(&file, text.as_bytes())?;
-        }
+/// Writes the rules of the `ghost` skill, which every step appends to the system prompt, and
+/// returns the file. The task is not part of them: a skill's arguments are substituted into text
+/// whose `` !`command` `` spans Claude Code runs.
+pub(crate) fn write_rules(dirs: &Dirs) -> Result<PathBuf> {
+    let body = SKILL.splitn(3, "---").nth(2).unwrap_or(SKILL).trim_start();
+    let file = dirs.data_dir().join("ghost-rules.md");
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(body) {
+        write_atomic(&file, body.as_bytes())?;
     }
-    Ok(root)
+    Ok(file)
 }
 
-/// The `--mcp-config` file with the servers the repository's settings name, taken from the
-/// worktree's `.mcp.json`, else from the account's own. `None` when the settings name none.
+/// `.mcp.json` as committed where the worktree's branch started. The file in the worktree does not
+/// count: a Ghost can write it, and a later step would run the command it names.
+fn committed_mcp(dirs: &Dirs, worktree: &Path) -> Result<Value> {
+    let known = Worktrees::new(dirs)
+        .list()?
+        .into_iter()
+        .find(|w| same_folder(&w.path, worktree));
+    let Some(known) = known else {
+        return Ok(Value::Null);
+    };
+    let args = ["show".to_owned(), format!("{}:.mcp.json", known.base)];
+    let text = crate::git::git(&known.repo, args, &[], crate::git::SHORT).ok();
+    Ok(text
+        .and_then(|t| parse_json(&String::from_utf8_lossy(&t)))
+        .unwrap_or(Value::Null))
+}
+
+/// The `--mcp-config` file with the servers the repository's settings name, taken as Claude Code
+/// ranks them: the account's own for this repository, the committed `.mcp.json`, the account's own
+/// for every folder. `None` when the settings name none.
 pub(crate) fn mcp_config(
     dirs: &Dirs,
+    id: &SessionId,
     repo: &Repo,
     worktree: &Path,
     account_folder: Option<&Path>,
@@ -234,10 +288,14 @@ pub(crate) fn mcp_config(
         Some(f) => f.join(".claude.json"),
         None => first_account(first)?.json,
     };
-    let sources = [
-        read_json(&worktree.join(".mcp.json")),
-        read_json(&json_path),
-    ];
+    let account = read_json(&json_path);
+    let local = account["projects"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .find(|(path, _)| same_folder(Path::new(path), &repo.path))
+        .map_or(Value::Null, |(_, project)| project.clone());
+    let sources = [local, committed_mcp(dirs, worktree)?, account];
     let mut servers = Map::new();
     for name in &repo.mcp_servers {
         let found = sources
@@ -247,7 +305,6 @@ pub(crate) fn mcp_config(
         servers.insert(name.clone(), found.clone());
     }
     let text = format!("{:#}\n", json!({ "mcpServers": servers }));
-    let id = SessionId::generate();
     let file = dirs.agent_dir().join(format!("ghost-mcp-{id}.json"));
     write_atomic(&file, text.as_bytes())?;
     Ok(Some(file))

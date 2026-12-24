@@ -594,6 +594,8 @@ The block's fence is longer than any run of backticks in the step. The file is t
 
 Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, removed by [ADR-0010](adr/0010-sessions-are-numbered-terminals.md)) may be in `cards.jsonl`; readers ignore them.
 
+- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read.
+
 ## Reviews
 
 Local app data. Manual runs only (`kiln review`, or Review in the diff sidebar).
@@ -684,8 +686,6 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 - Writes hold the Workspace lock, keep the BOM and line endings, replace the file atomically (temp file and rename) and are retried when another program wrote meanwhile. Files over 2 MiB, binary or not UTF-8 are not read.
 - The app looks for outside changes every second while the Todo panel is open (every 3 s while closed).
 
-- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, or auto mode was not there.
-
 ## Ghost worktrees
 
 Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
@@ -700,6 +700,10 @@ Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on bra
 ```
 
 Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
+
+## Ghost step files
+
+While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json`; both are removed when the step ends, also on an error. The login variables of the user's `env` (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`) are never in them: the process gets those in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
 
 ## Ticket prefs file
 

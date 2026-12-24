@@ -401,15 +401,8 @@ pub fn prepare_session_opts(
     };
     let (mut browser, mut browser_error) = (None, None);
     if opts.ghost {
-        let text = crate::ghost::settings_json(hook, folder.as_deref(), opts)?;
-        let mut hasher = std::hash::DefaultHasher::new();
-        text.hash(&mut hasher);
-        let file = dirs
-            .agent_dir()
-            .join(format!("ghost-settings-{:016x}.json", hasher.finish()));
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
-            write_atomic(&file, text.as_bytes())?;
-        }
+        // The step writes the file and removes it again.
+        let file = crate::ghost::settings_file(dirs, &id);
         words.push("--settings".into());
         words.push(file.to_string_lossy().into_owned());
     } else if claude {

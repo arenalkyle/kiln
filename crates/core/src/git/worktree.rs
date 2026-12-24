@@ -90,6 +90,17 @@ fn component(name: &str) -> String {
     }
 }
 
+/// Whether `git worktree add` got to the end of its checkout: git keeps its entry for the
+/// worktree locked until then, also when it is killed from outside.
+fn checked_out(path: &Path) -> bool {
+    fs::read_to_string(path.join(".git")).is_ok_and(|text| {
+        text.strip_prefix("gitdir: ").is_some_and(|dir| {
+            let dir = path.join(dir.trim_end());
+            dir.is_dir() && !dir.join("locked").exists()
+        })
+    })
+}
+
 /// The same folder, however it is written.
 fn same(a: &Path, b: &Path) -> bool {
     let full = |p: &Path| {
@@ -292,6 +303,7 @@ impl Worktrees {
                 list.worktrees.pop();
                 self.save(&list)?;
             } else if !e.to_string().contains("timed out")
+                && checked_out(&path)
                 && let Some(last) = list.worktrees.last_mut()
             {
                 // git ended by itself and kept the folder (a failing hook): it is complete.
@@ -412,4 +424,24 @@ fn drop_missing(known: &Worktree) -> Result<()> {
         LONG,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn a_checkout_is_done_once_git_has_unlocked_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tree, entry) = (tmp.path().join("tree"), tmp.path().join("entry"));
+        fs::create_dir_all(&tree).unwrap();
+        fs::create_dir_all(&entry).unwrap();
+        assert!(!checked_out(&tree), "no .git yet");
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", entry.display())).unwrap();
+        assert!(checked_out(&tree));
+        fs::write(entry.join("locked"), "initializing").unwrap();
+        assert!(!checked_out(&tree), "killed during the checkout");
+    }
 }

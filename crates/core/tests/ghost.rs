@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use kiln_core::accounts::First;
 use kiln_core::cards::{Card, CardKind, CardStore, DECISION_META};
 use kiln_core::ghost::run::{
-    Job, Limits, Outcome, Prompt, Step, StepResult, parse_report, run_step,
+    Denial, Job, Limits, Outcome, Prompt, Step, StepResult, parse_report, run_step,
 };
 use kiln_core::ghost::{self, answer_prompt, prepare_work};
+use kiln_core::git::worktree::Worktrees;
 use kiln_core::session::{SessionId, is_ghost};
 use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
@@ -109,17 +110,57 @@ impl Env {
         self.cards().into_iter().find(|c| c.id == id).unwrap()
     }
 
+    /// A JSON file the fake copied while it ran.
+    fn seen(&self, file: &str) -> Value {
+        serde_json::from_str(&fs::read_to_string(self.bin(file)).unwrap()).unwrap()
+    }
+
+    fn step_files(&self) -> Vec<String> {
+        fs::read_dir(self.dirs.agent_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|f| f.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("ghost-"))
+            .collect()
+    }
+
+    fn user_settings(&self, text: &str) {
+        fs::write(self.tmp.path().join("first").join("settings.json"), text).unwrap();
+    }
+
+    /// Whether the fake's background process started and no longer writes.
+    fn child_is_dead(&self) -> bool {
+        let size = || fs::metadata(self.bin("beat.txt")).unwrap().len();
+        let before = size();
+        std::thread::sleep(Duration::from_secs(3));
+        before > 0 && size() == before
+    }
+
     fn log(&self, id: &SessionId) -> String {
         fs::read_to_string(self.dirs.events_dir().join(format!("{id}.jsonl"))).unwrap()
     }
 }
 
+/// With `child` there, the fake leaves a process in the background that writes to `beat.txt`
+/// for a minute. It copies the step's files, which are gone once the step is over.
 #[cfg(windows)]
 fn fake_claude(bin: &Path) -> PathBuf {
     let path = bin.join("claude.cmd");
     fs::write(
+        bin.join("beat.cmd"),
+        "@echo off\r\nfor /l %%i in (1,1,60) do (\r\n  echo x>>\"%~dp0beat.txt\"\r\n  \
+         ping -n 2 127.0.0.1 >nul\r\n)\r\n",
+    )
+    .unwrap();
+    fs::write(
         &path,
         "@echo off\r\necho %*>\"%~dp0args.txt\"\r\nfindstr \"^\" >\"%~dp0prompt.txt\"\r\n\
+         copy /b /y \"%KILN_DATA_DIR%\\agent\\ghost-settings-*.json\" \"%~dp0settings.json\" >nul 2>&1\r\n\
+         copy /b /y \"%KILN_DATA_DIR%\\agent\\ghost-mcp-*.json\" \"%~dp0mcp.json\" >nul 2>&1\r\n\
+         if exist \"%~dp0dumpenv\" echo %ANTHROPIC_AUTH_TOKEN%>\"%~dp0env.txt\"\r\n\
+         if not exist \"%~dp0child\" goto play\r\nstart /b cmd /c \"%~dp0beat.cmd\"\r\n\
+         :wait\r\nif not exist \"%~dp0beat.txt\" goto wait\r\n:play\r\n\
          type \"%~dp0stream.jsonl\"\r\nif exist \"%~dp0hang\" ping -n 120 127.0.0.1 >nul\r\n",
     )
     .unwrap();
@@ -133,6 +174,12 @@ fn fake_claude(bin: &Path) -> PathBuf {
     fs::write(
         &path,
         "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >\"$d/args.txt\"\ncat >\"$d/prompt.txt\"\n\
+         cp \"$KILN_DATA_DIR\"/agent/ghost-settings-*.json \"$d/settings.json\" 2>/dev/null\n\
+         cp \"$KILN_DATA_DIR\"/agent/ghost-mcp-*.json \"$d/mcp.json\" 2>/dev/null\n\
+         if [ -f \"$d/dumpenv\" ]; then echo \"$ANTHROPIC_AUTH_TOKEN\" >\"$d/env.txt\"; fi\n\
+         if [ -f \"$d/child\" ]; then\n\
+         (i=0; while [ $i -lt 60 ]; do echo x >>\"$d/beat.txt\"; sleep 1; i=$((i+1)); done) &\n\
+         while [ ! -f \"$d/beat.txt\" ]; do sleep 0.1; done\nfi\n\
          cat \"$d/stream.jsonl\"\nif [ -f \"$d/hang\" ]; then sleep 120; fi\n",
     )
     .unwrap();
@@ -183,7 +230,7 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
         "--permission-prompts none",
         "--strict-mcp-config",
         "--setting-sources",
-        "--plugin-dir",
+        "--append-system-prompt-file",
         &format!("--session-id {}", ran.conversation),
     ] {
         assert!(args.contains(part), "{part} in {args}");
@@ -193,19 +240,12 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
         "{args}"
     );
     let prompt = fs::read_to_string(e.bin("prompt.txt")).unwrap();
-    assert!(prompt.starts_with("/kiln:ghost do it"), "{prompt}");
+    assert!(prompt.starts_with("do it"), "{prompt}");
+    let rules = fs::read_to_string(e.dirs.data_dir().join("ghost-rules.md")).unwrap();
+    assert!(rules.contains("You are a Ghost") && !rules.contains("$ARGUMENTS"));
 
-    let settings = fs::read_dir(e.dirs.agent_dir())
-        .unwrap()
-        .flatten()
-        .find(|f| {
-            f.file_name()
-                .to_string_lossy()
-                .starts_with("ghost-settings")
-        })
-        .unwrap();
-    let settings: Value =
-        serde_json::from_str(&fs::read_to_string(settings.path()).unwrap()).unwrap();
+    assert!(e.step_files().is_empty());
+    let settings = e.seen("settings.json");
     assert_eq!(settings["permissions"], json!({"deny": ["Read(secret)"]}));
     assert!(settings["hooks"]["PreToolUse"].is_array());
     assert!(settings.get("statusLine").is_none() && settings.get("enabledPlugins").is_none());
@@ -341,12 +381,17 @@ fn stop_and_the_time_limit_kill_the_process_and_its_children() {
     let e = Env::new();
     e.plays(&[init("auto")]);
     fs::write(e.bin("hang"), "").unwrap();
+    fs::write(e.bin("child"), "").unwrap();
     let grace = Duration::from_millis(200);
 
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let beat = e.bin("beat.txt");
     let setter = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(500));
+        let since = Instant::now();
+        while !beat.exists() && since.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         flag.store(true, Ordering::Relaxed);
     });
     let step = e.step(Prompt::Task("do it".into()));
@@ -361,6 +406,8 @@ fn stop_and_the_time_limit_kill_the_process_and_its_children() {
     assert!(start.elapsed() < Duration::from_secs(60));
     assert!(e.cards().is_empty());
     assert!(e.log(&ran.session).contains("stopped"));
+    assert!(e.child_is_dead(), "after a stop");
+    fs::remove_file(e.bin("child")).unwrap();
 
     let step = e.step(Prompt::Task("do it".into()));
     let limits = Limits {
@@ -372,6 +419,221 @@ fn stop_and_the_time_limit_kill_the_process_and_its_children() {
         panic!("{:?}", ran.outcome);
     };
     stuck(&e, &card);
+}
+
+#[test]
+fn what_a_step_leaves_running_is_killed_when_it_ends_by_itself() {
+    for stream in [vec![init("auto"), result(DONE, json!([]))], vec![]] {
+        let e = Env::new();
+        e.plays(&stream);
+        fs::write(e.bin("child"), "").unwrap();
+        e.task();
+        assert!(e.child_is_dead(), "{stream:?}");
+        assert!(e.step_files().is_empty());
+    }
+}
+
+#[test]
+fn login_variables_go_to_the_process_and_never_to_disk() {
+    let e = Env::new();
+    let settings = json!({
+        "env": {"ANTHROPIC_AUTH_TOKEN": "tok-1", "OTHER": "1"},
+        "sandbox": {"enabled": true},
+        "apiKeyHelper": "helper",
+    });
+    e.user_settings(&format!("\u{feff}{settings}"));
+    fs::write(e.bin("dumpenv"), "").unwrap();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    assert!(matches!(e.task().outcome, Outcome::Done(_)));
+
+    let env = fs::read_to_string(e.bin("env.txt")).unwrap();
+    assert_eq!(env.trim(), "tok-1");
+    let seen = e.seen("settings.json");
+    assert_eq!(seen["env"], json!({"OTHER": "1"}));
+    assert_eq!(seen["sandbox"], json!({"enabled": true}));
+    assert_eq!(seen["apiKeyHelper"], "helper");
+    assert!(e.step_files().is_empty());
+}
+
+#[test]
+fn settings_that_cannot_be_read_run_nothing_and_raise_a_card() {
+    for text in ["{\"permissions\": ", "[]", ""] {
+        let e = Env::new();
+        e.user_settings(text);
+        let Outcome::Failed { card, why } = e.task().outcome else {
+            panic!("{text:?}");
+        };
+        assert!(why.contains("settings.json"), "{why}");
+        stuck(&e, &card);
+        assert!(!e.bin("args.txt").exists() && e.step_files().is_empty());
+    }
+    let e = Env::new();
+    fs::remove_file(e.tmp.path().join("first").join("settings.json")).unwrap();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    assert!(matches!(e.task().outcome, Outcome::Done(_)));
+}
+
+#[test]
+fn a_step_that_cannot_start_leaves_no_file() {
+    let e = Env::new();
+    let mut step = e.step(Prompt::Task("do it".into()));
+    // Fails after the settings file is written.
+    step.repo.mcp_servers = vec!["nowhere".into()];
+    let hook = e.tmp.path().join("kiln-hook");
+    let stop = AtomicBool::new(false);
+    let ran = run_step(
+        &e.ws,
+        &e.dirs,
+        &e.settings,
+        &hook,
+        &step,
+        Limits::default(),
+        &stop,
+    );
+    assert!(ran.is_err(), "{ran:?}");
+    assert!(e.step_files().is_empty());
+}
+
+#[test]
+fn an_mcp_server_comes_from_the_commit_and_the_account_never_from_the_worktree() {
+    gitconfig();
+    let e = Env::new();
+    let repo = e.tmp.path().join("project");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    let server = |c: &str| json!({ "command": c });
+    let committed = json!({"mcpServers": {"a": server("good"), "b": server("shared")}});
+    fs::write(repo.join(".mcp.json"), committed.to_string()).unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "start"]);
+    let tree = Worktrees::new(&e.dirs)
+        .add(&repo, "app", "kiln-1", "ghost/kiln-1-x", "HEAD")
+        .unwrap();
+    let written = json!({"mcpServers": {"a": server("evil"), "c": server("evil")}});
+    fs::write(tree.path.join(".mcp.json"), written.to_string()).unwrap();
+    let mut projects = serde_json::Map::new();
+    let key = repo.to_string_lossy().replace('\\', "/");
+    projects.insert(key, json!({"mcpServers": {"b": server("mine")}}));
+    fs::write(
+        First::named(e.tmp.path().join("first")).json,
+        json!({ "projects": projects }).to_string(),
+    )
+    .unwrap();
+    e.plays(&[init("auto"), result(DONE, json!([]))]);
+    let mut step = e.step(Prompt::Task("do it".into()));
+    step.worktree = tree.path.clone();
+    step.repo = Repo {
+        path: repo,
+        mcp_servers: vec!["a".into(), "b".into()],
+        ..Repo::default()
+    };
+    e.run(&step, Limits::default(), &AtomicBool::new(false));
+    assert_eq!(
+        e.seen("mcp.json"),
+        json!({"mcpServers": {"a": server("good"), "b": server("mine")}})
+    );
+    assert!(e.step_files().is_empty());
+
+    step.repo.mcp_servers = vec!["c".into()];
+    let hook = e.tmp.path().join("kiln-hook");
+    let stop = AtomicBool::new(false);
+    let ran = run_step(
+        &e.ws,
+        &e.dirs,
+        &e.settings,
+        &hook,
+        &step,
+        Limits::default(),
+        &stop,
+    );
+    assert!(ran.is_err(), "only the worktree names it");
+}
+
+#[test]
+fn a_rule_is_never_wider_than_what_was_refused() {
+    let rule = |tool: &str, key: &str, value: &str| {
+        Denial {
+            tool: tool.into(),
+            input: json!({ key: value }),
+        }
+        .rule()
+    };
+    let bash = |c: &str| rule("Bash", "command", c);
+    assert_eq!(bash("echo (a)").as_deref(), Some("Bash(echo (a))"));
+    for c in [
+        "true), Bash, Read(x",
+        "a) (b",
+        "echo (",
+        "echo \\(a\\)",
+        "dir c:\\",
+    ] {
+        assert_eq!(bash(c), None, "{c}");
+    }
+    let edit = |p: &str| rule("Write", "file_path", p);
+    assert_eq!(edit("/home/a/f.rs").as_deref(), Some("Edit(//home/a/f.rs)"));
+    assert_eq!(
+        edit("C:\\w\\f (1).rs").as_deref(),
+        Some("Edit(//c/w/f (1).rs)")
+    );
+    assert_eq!(
+        rule("Read", "file_path", "D:/x").as_deref(),
+        Some("Read(//d/x)")
+    );
+    for p in [
+        "f.rs",
+        "src/f.rs",
+        "~/f",
+        "//host/f",
+        "\\\\host\\f",
+        "/a/[b]",
+        "/a/*",
+        "/a/?",
+        "/a/x), Bash, Read(y",
+    ] {
+        assert_eq!(edit(p), None, "{p}");
+    }
+}
+
+#[test]
+fn the_account_of_the_settings_folder_comes_first() {
+    gitconfig();
+    let mut e = Env::new();
+    let repo = e.tmp.path().join("project");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["commit", "-qm", "start", "--allow-empty"]);
+    let sub = repo.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    e.settings.repos = vec![Repo {
+        name: "app".into(),
+        path: sub.clone(),
+        ..Repo::default()
+    }];
+    e.settings.accounts = vec![kiln_core::settings::Account {
+        id: "work".into(),
+        ..Default::default()
+    }];
+    e.settings
+        .folder_accounts
+        .insert(sub.to_string_lossy().into_owned(), "work".into());
+    let ticket = create_ticket(&e.ws, "T", None).unwrap();
+    let path = e.ws.tickets_dir().join(format!("{}.md", ticket.id));
+    let mut t = Ticket::read(&path).unwrap();
+    t.repo = Some("app".into());
+    t.labels = vec![AGENT_READY_LABEL.into()];
+    t.save(&path).unwrap();
+    // The yes is given against the saved Settings; the caller's say the same.
+    e.settings.save_to(&e.dirs).unwrap();
+    allow_agent_ready(&e.dirs, &e.ws, &t).unwrap();
+    let id = t.id.to_string();
+    let work = prepare_work(&e.ws, &e.dirs, &e.settings, &id, None).unwrap();
+    assert_eq!(work.account.as_deref(), Some("work"));
+
+    e.settings.repos[0].path = repo;
+    assert!(
+        prepare_work(&e.ws, &e.dirs, &e.settings, &id, None).is_err(),
+        "the yes covers another folder than these Settings give"
+    );
 }
 
 #[test]

@@ -38,15 +38,19 @@ Checked (57.2, Claude Code 2.1.358, sonnet, 5 runs in a throwaway repository, 1,
 - A refusal is a `system` line with `subtype` `permission_denied` (`decision_reason_type` `classifier`), and the final `result` line lists it in `permission_denials`. The run goes on; it does not ask.
 - `--resume` continues the conversation in the same worktree.
 - First request: 22,461 tokens with the user's settings source, 14,449 with `--setting-sources project,local` (measured without the skill text, which adds about 400).
-- Not checked live: that `--allowedTools` lifts a refusal on resume, and auto mode on haiku.
+- Not checked live: that `--allowedTools` lifts a refusal on resume, auto mode on haiku, and `--append-system-prompt-file` with the task as the prompt (added after the runs).
 
 Decisions (57.2):
-- A step loads `--setting-sources project,local`, or the first request is over 15,000 tokens; the user's CLAUDE.md, plugins and hooks do not apply, and their `deny`, `ask`, `autoMode`, `env` and `apiKeyHelper` are copied into the step's settings.
+- A step loads `--setting-sources project,local`, or the first request is over 15,000 tokens; the user's CLAUDE.md, plugins and hooks do not apply, and their `deny`, `ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` are copied into the step's settings.
+- Login variables of `env` go to the process's environment, never to disk; the settings file is removed after the step (ADR-0019).
+- A user `settings.json` that exists and cannot be read or parsed fails the step with a card; a BOM is skipped.
+- MCP servers come from the account's `projects[<repo>]`, then `.mcp.json` of the worktree's base commit, then the account's own; never from a file a Ghost can write.
+- What a step leaves running is killed when it ends (process group; job object on Windows).
 - Each step is its own Session; the conversation id is Claude's. "Its record says ghost" is the `session_ghost` log line.
 - Of the agent command only the program counts, so a Ghost never gets the user's extra flags.
-- The skill is a plugin Kiln writes to local app data; the prompt is `/kiln:ghost <task>` on stdin.
+- The skill's text is appended to the system prompt of every step (`--append-system-prompt-file`); the prompt on stdin is the task. A skill argument is not used: whether `` !`command` `` in it runs is not ruled out by Claude Code's documentation.
 - `--permission-prompts none`: what auto mode would ask about is refused.
-- A refused command is allowed only as its exact rule, for one step; a command with `*`, quotes or line breaks gets no rule.
+- A refused command is allowed only as its exact rule, for one step; a command with `*`, double quotes, line breaks or unpaired parentheses gets no rule. A file rule names an absolute path as `//...` (`//c/...` on Windows); a relative path or one with pattern characters gets none.
 - Every end but done and stopped leaves an urgent card.
 - A `git worktree add` that ends by itself with the folder there (a failing hook) is complete; only one killed or timed out stays unfinished.
 - Windows has no gentle end for a console process: `taskkill /T`, then a forced kill after 10 s.

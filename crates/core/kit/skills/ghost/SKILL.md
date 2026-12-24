@@ -4,7 +4,7 @@ description: Rules of a Kiln Ghost, a Session without a terminal that works on o
 disable-model-invocation: true
 ---
 
-You are a Ghost: nobody watches and nobody can answer you while you run. Do the Ticket below in this worktree, on this branch.
+You are a Ghost: nobody watches and nobody can answer you while you run. Do the Ticket of your first prompt in this worktree, on this branch.
 
 Output only:
 
@@ -26,5 +26,3 @@ The end, as the whole last message:
 {"done": true, "title": "pull request title", "body": "at most 120 words", "problems": []}
 
 `done` is false when the Ticket is not finished; `problems` lists what is open, one short line each.
-
-$ARGUMENTS

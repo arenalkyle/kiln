@@ -18,7 +18,7 @@ use crate::error::{Error, Result};
 use crate::events::format_ts;
 use crate::index::{Index, IndexedTicket};
 use crate::session::{SessionId, workspace_key_of};
-use crate::settings::Settings;
+use crate::settings::{Repo, Settings};
 use crate::ticket::resolve_repo;
 use crate::ticket_prefs::TicketPrefs;
 use crate::workspace::Workspace;
@@ -68,17 +68,25 @@ fn effective_repo(
 }
 
 fn grant_for(dirs: &Dirs, ticket: &Ticket, repo: Option<&str>) -> Result<Grant> {
+    let repos = match repo {
+        Some(_) => Settings::load_from(dirs)?.repos,
+        None => Vec::new(),
+    };
+    Ok(grant_in(&repos, ticket, repo))
+}
+
+fn grant_in(repos: &[Repo], ticket: &Ticket, repo: Option<&str>) -> Grant {
     let path = match repo {
-        Some(value) => resolve_repo(&Settings::load_from(dirs)?.repos, value)
+        Some(value) => resolve_repo(repos, value)
             .ok()
             .map(|r| r.path.to_string_lossy().into_owned()),
         None => None,
     };
-    Ok(Grant {
+    Grant {
         created: format_ts(ticket.created),
         repo: repo.map(str::to_owned),
         path,
-    })
+    }
 }
 
 /// What a yes given now would cover.
@@ -104,6 +112,20 @@ fn stored(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Option<Grant> {
 pub fn is_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> bool {
     stored(dirs, ws, ticket)
         .is_some_and(|yes| grant_now(dirs, ws, ticket).is_ok_and(|now| now == yes))
+}
+
+/// [`is_agent_ready`] against the `[[repos]]` the caller takes the folder from.
+pub(crate) fn is_agent_ready_with(
+    dirs: &Dirs,
+    ws: &Workspace,
+    ticket: &Ticket,
+    repos: &[Repo],
+) -> bool {
+    stored(dirs, ws, ticket).is_some_and(|yes| {
+        effective_repo(dirs, ws, ticket).is_ok_and(|repo| {
+            grant_in(repos, ticket, repo.as_ref().map(|(v, _)| v.as_str())) == yes
+        })
+    })
 }
 
 /// The repository and the approval of a Ticket, for a view.
