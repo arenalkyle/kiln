@@ -83,6 +83,10 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
 - With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
+## Left running
+
+When something a Session started is still running, such as a dev server, the status bar says `1 running` (after 10 seconds; the shell, the agent and what the agent runs for itself are not counted). Click it for the list: the Session's number, the command, its folder, how long it has run, and its ports, which open in your browser. **Stop** ends that process and everything under it at once, without asking: politely first, hard 3 seconds later. A process that outlived its terminal is marked "terminal closed" and listed first. Kiln only remembers these while it runs: after a restart it knows only about open terminals.
+
 ## Session cards
 
 A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. An open card shows at the right of its header how long the Session has been working, waiting or done, and how full its context is, with a meter; a closed card shows the time. Hovering a Claude entry of the Session bar shows both too. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.

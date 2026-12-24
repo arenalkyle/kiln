@@ -31,6 +31,7 @@ mod markdown;
 mod motion;
 mod notifications;
 mod notifier;
+mod processes_panel;
 mod quick_open;
 mod restore_bar;
 mod search_panel;
