@@ -96,6 +96,7 @@ pub struct SettingsView {
     checking_repos: usize,
     errors: Errors,
     banner: Option<String>,
+    keys: sections::shortcuts::Editor,
     search: Entity<InputState>,
     /// The search text at the last change, to scroll back to the top when it changes.
     query: SharedString,
@@ -173,6 +174,7 @@ impl SettingsView {
             claude_scrollback: settings.claude_scrollback,
             keep_awake: settings.keep_awake,
             phone_on: settings.phone.on,
+            keys: sections::shortcuts::Editor::new(&settings.shortcuts, cx),
             idle_minutes: cx.new(|cx| InputState::new(window, cx).default_value(idle_value)),
             sounds: settings.sounds,
             sound_permission: settings.sound_permission,

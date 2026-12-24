@@ -96,7 +96,7 @@ use browser::BrowserLink;
 pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
-pub use keymap::{GoToSession, bind_keys};
+pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
 use poll::{PollJob, TickerState};
 pub use windows::drag_source;
 

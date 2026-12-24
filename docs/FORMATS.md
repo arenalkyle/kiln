@@ -40,7 +40,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `theme` | `"system"`, `"light"`, `"dark"` | `"system"` | Colours of the window. |
 | `shell` | string | `""` | Command of the shell in new terminals; blank means the system's. |
 | `status_bar_hidden` | array of strings | `[]` | Status bar items switched off. |
-| `[shortcuts]` | action name = keys (string) | empty | Only the keys the user changed. |
+| `[shortcuts]` | action name = keys (string) | empty | Only the keys the user changed, as `ctrl-alt-shift-cmd-key` (`cmd` is the Windows or Super key). Names: `new_shell`, `close_tab`, `close_pane`, `split_right`, `split_down`, `maximise_pane`, `paste`, `find`, `detach_tab`, `redock_tab`, `focus_left`, `focus_right`, `focus_up`, `focus_down`, `next_tab`, `previous_tab`, `focus_session_bar`, `toggle_ticket_sidebar`, `new_ticket`, `filter_tickets`, `toggle_diff_sidebar`, `search_sessions`. A saved key wins over a default. Unknown names are kept; a value that cannot be used counts as not set. |
 | `[panel_sides]` `sessions`, `tickets` | `"left"` or `"right"` | `"left"` | Side of the Session bar and the Tickets panel. |
 | `[panel_sides]` `diff`, `todo`, `ghosts` | `"left"` or `"right"` | `"right"` | Side of each panel. |
 | `[[accounts]]` `id`, `name`, `colour`, `dir` | strings; `dir` a path | `[]` | Claude accounts besides the one of `~/.claude` (ADR-0019). `id` is required; a missing `dir` means Kiln's own folder for the `id`. |
@@ -50,7 +50,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `trim_output_chars` | integer | `8000` | 1000 to 1000000. |
 | `fresh_suggest_tokens` | integer | `200000` | 10000 to 10000000. Context size from which Kiln suggests a fresh Session. |
 | `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. |
-| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. |
+| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. `hard` is not used yet. |
 | `[ghosts]` `on` | boolean | `false` | |
 | `[ghosts]` `max_running` | integer | `2` | 1 to 8. |
 | `[ghosts]` `stop_at_percent` | integer | `80` | 1 to 100, of the account's 5-hour limit. |
@@ -58,6 +58,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `[[repos]]` `merge` | `"stop"` or `"when_green"` | `"stop"` | Whether Kiln may merge a Ghost's pull request. |
 | `[[repos]]` `method` | `"merge"` or `"squash"` | `"merge"` | |
 | `[[repos]]` `one_pr` | boolean | `false` | One pull request for all sub-Tickets. |
+| `[[repos]]` `checks` | array of strings | `[]` | Commands a Ghost's work has to pass, run in its worktree one after another. Words are split at spaces, double quotes group; there is no shell. Without any, Testing passes. |
 | `[[repos]]` `mcp_servers` | array of strings | `[]` | MCP servers a Ghost may use there. |
 | `[retro]` `on`, `outside` | boolean | `false` | `outside` also reads Claude sessions run outside Kiln. |
 | `[retro]` `times`, `sessions` | integer | `3`, `2` | 1 to 1000. |
@@ -105,6 +106,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
 }
 ```
 
+- A Ghost's record also has `stages`, about how many tokens each stage used, by stage name (`{"investigating": 900, "implementing": 4100}`). Older versions keep it and ignore it.
 - Token counts only. `ticket` is the binding when written (an External ticket ID too), and is left out for a Scratch Session; where the Session's event log is at hand, its binding wins.
 - Repeats of a message count once, with their largest values. A message belongs to the newest Session that names its transcript and had started by its time.
 - Written by the Kiln that runs the Session, atomically: at most every 5 minutes while it runs, when it ends and at quit. Ended Sessions without one get it at a later start, if their transcripts still exist.
@@ -443,6 +445,18 @@ The first account is `CLAUDE_CONFIG_DIR` of Kiln's environment, else `~/.claude`
 
 Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description> (machine: <tag>)` per `scripts/*.md` (from its frontmatter; the section is omitted when the folder is empty) and the paths of the Scripts and the `kiln-scripts` skill; `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). `## Code comments` (only when `no_comment_repos` names an existing folder, for any Session) lists those folders, after the Scripts and before `## How to use Kiln`; it counts towards the cap like that section. Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
 
+A Session with the [Kit](#the-kit) also gets three lines, before `## Code comments`: which agent to use for search, commands, building and reviewing, to report repeated work with `kiln propose`, and to keep reports short.
+
+### The Kit
+
+A Claude Code plugin named `kiln`, built into Kiln (`crates/core/kit/`): `.claude-plugin/plugin.json` and `agents/finder.md`, `runner.md`, `builder.md`, `reviewer.md`. Kiln writes it when it starts a Claude Session and passes it with `--plugin-dir`; a Ghost's step gets none. Nothing is installed in the user's Claude setup.
+
+- Folder: `<local app data>/kit/<version>/` when every file is as built, else `<version>-<hash of the contents>/`.
+- Each agent's `model:` is its job's `[models]` key: `search`, `run`, `build`, `review`.
+- An agent is left out when the account's `agents/` folder, or a `.claude/agents/` from the Session's folder up to its repository root, has one of the same `name:`. The Primer then names that one (`finder`), else the Kit's (`kiln:finder`).
+- `<Workspace>/.kiln/kit/agents/<name>.md`, the user's copy, replaces Kiln's file as a whole, `model:` included ([ADR-0025](adr/0025-kit-copies.md)). It needs frontmatter with that `name:` and a `description:`, else it is reported and Kiln's file is used. The manifest cannot be replaced.
+- `<local app data>/kit/overrides.json` holds Kiln's own text of each copied file as last seen: `{"version":1,"bases":{"<workspace>":{"agents/finder.md":"<text>"}}}`. A damaged file counts as empty; a newer version is left alone. When Kiln's text differs from it, an info card (`meta`: `{"type":"kit_override","file":...,"base":...}`) shows both.
+
 At `SessionStart` (matched by `"hook_event_name":"SessionStart"` in the payload) `kiln-hook`, after spooling the event, prints one line to stdout, the Claude Code shape for added context, and exits 0 as always:
 
 ```json
@@ -761,9 +775,20 @@ Unknown keys are kept. An unreadable file or another `v` is an error and the fil
 
 ## Ghost step files
 
-While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` or `AUTH`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
+While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` `AUTH` or `COOKIE`, ending in `_PAT`, `_PASS` or `_PWD`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
 
-No step runs, and a `ghost_stuck` card is raised, when the worktree's `.claude/settings.json`, `skills` or `commands` differ from the base commit's (line endings aside) or hold a link, when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
+No step runs, and a `ghost_stuck` card is raised, when the worktree's committed `.claude` settings, or the skills or commands of any `.claude` folder, define hooks, when an MCP server name is unknown, when the worktree's `.claude/settings.json`, `skills` or `commands`, or any `.claude` folder further down, differ from the base commit's on disk (line endings aside), in the index or in `HEAD`, or hold a link (on disk, folders named `node_modules`, `.venv`, `vendor` or `target` that git ignores are not looked into), when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
+
+## Ghost director files
+
+In local app data:
+
+- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left.
+- `ghosts.lock`: held by the one director.
+- `ghosts-stop.json`: an array of Ticket IDs the user asked to stop, `"*"` for all.
+- `ghosts.log`: JSONL of `{"ts", "ticket", "stage", "note"}`.
+
+A Ghost's Session log also gets `{"type":"ghost_stage","stage":"implementing"}` from `kiln stage`.
 
 ## Ticket prefs file
 

@@ -606,3 +606,53 @@ fn prompt_stays_pinned_while_scrolled_up() {
     assert_eq!(pinned(&h), None, "no box while it asks");
     h.finish();
 }
+
+/// Ctrl+click (Cmd+click) on a character of Claude's prompt sends the arrows that lead there,
+/// scrolled up or not; anywhere else it sends nothing.
+#[test]
+fn a_secondary_click_in_the_prompt_moves_the_cursor() {
+    let mut h = Harness::new("scroll-prompt-click");
+    h.open_workspace();
+    let (view, t) = open(&mut h, Some(waiting_tab()));
+    h.wait_for("the program", |_| {
+        t.with_model(|m| m.has_line_anywhere("ready"))
+    });
+    h.settle();
+    let cols = t.with_model(|m| m.size().cols);
+    t.set_claude_seen(true);
+    t.with_model(|m| m.feed(prompt_screen(cols, "hello there").as_bytes()));
+    view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
+    h.settle();
+
+    let (x, y, ch) = view.read_with(&h.cx, |v, _| {
+        let (y, ch) = v.rows_at();
+        (v.origin_x(), y, ch)
+    });
+    // The cursor's row is the one of the draft; the footer is two below it.
+    let draft = t.with_model(|m| m.term().grid().cursor.point.line.0) as f32;
+    let cell = view.read_with(&h.cx, |v, _| v.gutter().left() - x) / cols as f32;
+    let at = |col: f32, row: f32| point(x + cell * (col + 0.5), y + px(ch * (row + 0.5)));
+    let click = |h: &mut Harness, position: Point<Pixels>| {
+        t.set_claude_seen(true);
+        h.update(|window, cx| {
+            let event = MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::secondary_key(cx),
+                click_count: 1,
+                ..MouseDownEvent::default()
+            };
+            window.dispatch_event(PlatformInput::MouseDown(event), cx)
+        });
+        up(h, position);
+        h.settle();
+    };
+    let moved = |h: &Harness| view.read_with(&h.cx, |v, _| v.moved.clone());
+
+    click(&mut h, at(0.0, draft));
+    click(&mut h, at(4.0, draft + 2.0));
+    assert!(moved(&h).is_empty(), "outside the text");
+    click(&mut h, at(2.0, draft));
+    h.wait_for("the arrows", |h| moved(h) == b"\x1b[D".repeat(11));
+    h.finish();
+}

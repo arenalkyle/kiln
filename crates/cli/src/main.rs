@@ -4,6 +4,7 @@ mod activity;
 mod cards;
 mod catchup;
 mod decide;
+mod ghost;
 mod git;
 mod propose;
 mod retro;
@@ -75,6 +76,13 @@ enum Command {
     },
     /// Your todo list (todo.md in the Workspace); with no subcommand, lists it.
     Todo(todo::TodoArgs),
+    /// Ghosts: Sessions without a terminal that work on Tickets.
+    Ghost {
+        #[command(subcommand)]
+        command: ghost::GhostCmd,
+    },
+    /// Say which stage a Ghost is in (only inside a Session).
+    Stage { stage: ghost::StageArg },
     /// Agent Sessions and their event logs.
     Session {
         #[command(subcommand)]
@@ -240,6 +248,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return decide::run(&mut session, &dirs, *args);
         }
+        Command::Ghost { command } => ghost::run(cli.workspace, &dirs, command)?,
+        Command::Stage { stage } => ghost::stage(&dirs, stage)?,
         Command::Propose(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return propose::run(&mut session, &dirs, args);

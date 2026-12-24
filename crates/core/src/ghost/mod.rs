@@ -2,11 +2,16 @@
 //! (its worktree, task, settings, skill and MCP servers) and which cards Kiln raises for it;
 //! [`run`] runs one step. Call everything here off the UI thread.
 
+pub mod director;
+pub mod queue;
 pub mod run;
+pub mod stage;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
+use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::accounts;
 use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE, OTHER};
@@ -212,8 +217,10 @@ fn is_secret(name: &str, value: &str) -> bool {
         "CREDENTIAL",
         "HEADER",
         "AUTH",
+        "COOKIE",
     ];
     accounts::LOGIN_ENV.contains(&name.as_str())
+        || ["_PAT", "_PASS", "_PWD"].iter().any(|s| name.ends_with(s))
         || parts.iter().any(|p| name.contains(p))
         // A URL with a login, as of a proxy.
         || value
@@ -341,35 +348,36 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Optio
             return why(&name, "is a link or cannot be read");
         }
     }
-    // A replace ref could stand in for the base, and a Ghost can write one.
-    let mut committed = std::collections::BTreeMap::new();
+    let mut committed = BTreeMap::new();
     let known = known_worktree(dirs, worktree)?;
     if let Some(known) = &known {
-        let mut args = vec![
-            "--no-replace-objects",
-            "ls-tree",
-            "-r",
-            "-z",
-            "--full-tree",
-            &known.base,
-            "--",
-        ];
-        args.extend(CLAUDE_FILES);
-        let out = crate::git::git(&known.repo, args, &[], crate::git::SHORT)?;
-        for line in String::from_utf8_lossy(&out).split('\0') {
-            if let Some((entry, name)) = line.split_once('\t')
-                && let Some(hash) = entry.split(' ').nth(2)
-            {
-                committed.insert(name.to_owned(), hash.to_owned());
+        // Claude Code also loads `.claude` folders further down, as it reads files there.
+        if let Err(name) = nested_claude_files(worktree, &mut found) {
+            return why(&name, "is a link or cannot be read");
+        }
+        committed = tree_entries(&known.repo, &known.base)?;
+        // What a step committed or staged counts too, whatever the disk holds now.
+        for (place, entries) in [
+            ("in HEAD", tree_entries(worktree, "HEAD")?),
+            ("in the index", index_entries(worktree)?),
+        ] {
+            let differs = entries
+                .keys()
+                .chain(committed.keys())
+                .find(|n| entries.get(*n) != committed.get(*n));
+            if let Some(name) = differs {
+                return why(name, &format!("is {place} not as where the branch started"));
             }
         }
+        committed.remove(CLAUDE_LOCAL);
     }
-    if let Some(name) = committed.keys().find(|n| !found.contains(n)) {
+    let found: BTreeSet<String> = found.into_iter().collect();
+    if let Some(name) = committed.keys().find(|n| !found.contains(*n)) {
         return why(name, "was removed");
     }
     let plain = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
     for name in found {
-        let (Some(known), Some(hash)) = (&known, committed.get(&name)) else {
+        let (Some(known), Some((_, hash))) = (&known, committed.get(&name)) else {
             return why(&name, "is not committed there");
         };
         let args = ["--no-replace-objects", "cat-file", "blob", hash];
@@ -382,6 +390,171 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Optio
         }
     }
     Ok(None)
+}
+
+/// The first committed file of the worktree's `.claude` that defines hooks. Call after
+/// [`claude_files_changed`] found the files as committed.
+pub(crate) fn committed_hooks(worktree: &Path) -> Option<String> {
+    let settings = CLAUDE_FILES[0];
+    if read_json(&worktree.join(settings))["hooks"]
+        .as_object()
+        .is_some_and(|h| !h.is_empty())
+    {
+        return Some(settings.to_owned());
+    }
+    // Claude Code takes a nested folder's skills and commands, not its settings.
+    let mut found = Vec::new();
+    for name in &CLAUDE_FILES[1..] {
+        // What cannot be listed was refused before.
+        let _ = files_under(worktree, name, &mut found);
+    }
+    let mut nested = Vec::new();
+    let _ = nested_claude_files(worktree, &mut nested);
+    found.extend(nested.into_iter().filter(|name| {
+        let name = name.to_ascii_lowercase();
+        name.contains(".claude/skills/") || name.contains(".claude/commands/")
+    }));
+    // A skill or command can bring hooks in its frontmatter.
+    found.into_iter().find(|name| {
+        std::fs::read(worktree.join(name))
+            .is_ok_and(|bytes| frontmatter_has_hooks(&String::from_utf8_lossy(&bytes)))
+    })
+}
+
+/// Whether the YAML frontmatter of `text` has a `hooks` key, however it is written. What does not
+/// parse counts if it names hooks at all.
+fn frontmatter_has_hooks(text: &str) -> bool {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().is_none_or(|l| l.trim_end() != "---") {
+        return false;
+    }
+    let block: Vec<&str> = lines.take_while(|l| l.trim_end() != "---").collect();
+    let block = block.join("\n");
+    match YamlLoader::load_from_str(&block) {
+        Ok(docs) => docs.iter().any(has_hooks_key),
+        Err(_) => block.contains("hooks"),
+    }
+}
+
+fn has_hooks_key(yaml: &Yaml) -> bool {
+    match yaml {
+        Yaml::Hash(map) => map
+            .iter()
+            .any(|(k, v)| k.as_str() == Some("hooks") || has_hooks_key(k) || has_hooks_key(v)),
+        Yaml::Array(items) => items.iter().any(has_hooks_key),
+        _ => false,
+    }
+}
+
+/// Folders that package managers and builds fill. Where git ignores one, its `.claude` folders are
+/// not looked at, or no step could run beside installed packages.
+const DEPENDENCY_DIRS: [&str; 4] = ["node_modules", ".venv", "vendor", "target"];
+
+/// The files of every `.claude` folder below the top of `worktree`, tracked or not, ignored or not,
+/// but for [`DEPENDENCY_DIRS`]. `Err` names a link or what cannot be read.
+fn nested_claude_files(worktree: &Path, out: &mut Vec<String>) -> Result<(), String> {
+    let args = [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ];
+    // Without an answer nothing is skipped.
+    let ignored = crate::git::git(worktree, args, &[], crate::git::SHORT).unwrap_or_default();
+    let ignored: BTreeSet<String> = String::from_utf8_lossy(&ignored)
+        .split('\0')
+        .map(str::to_owned)
+        .collect();
+    let skipped = |name: &str| {
+        let path = format!("{name}/");
+        path.match_indices('/')
+            .any(|(at, _)| ignored.contains(&path[..=at]))
+    };
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        let shown = || {
+            if folder.is_empty() {
+                ".".to_owned()
+            } else {
+                folder.clone()
+            }
+        };
+        for entry in std::fs::read_dir(worktree.join(&folder)).map_err(|_| shown())? {
+            let entry = entry.map_err(|_| shown())?;
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let name = if folder.is_empty() {
+                file_name.clone()
+            } else {
+                format!("{folder}/{file_name}")
+            };
+            if file_name.eq_ignore_ascii_case(".claude") {
+                // The one at the top is `CLAUDE_FILES`.
+                if !folder.is_empty() {
+                    files_under(worktree, &name, out)?;
+                }
+            } else if file_name != ".git"
+                && entry.file_type().map_err(|_| name.clone())?.is_dir()
+                && !(DEPENDENCY_DIRS.contains(&file_name.as_str()) && skipped(&name))
+            {
+                folders.push(name);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether Claude Code would load the committed file `name`.
+fn claude_loads(name: &str) -> bool {
+    let mut parts = name.split('/');
+    if parts.next() == Some(".claude") {
+        name == ".claude"
+            || CLAUDE_FILES.iter().chain([&CLAUDE_LOCAL]).any(|f| {
+                name.strip_prefix(f)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+    } else {
+        parts.any(|p| p.eq_ignore_ascii_case(".claude"))
+    }
+}
+
+/// Mode and hash of every file Claude Code would load, by path.
+type Entries = BTreeMap<String, (String, String)>;
+
+fn tree_entries(repo: &Path, commit: &str) -> Result<Entries> {
+    // A replace ref could stand in for the commit, and a Ghost can write one.
+    let args = [
+        "--no-replace-objects",
+        "ls-tree",
+        "-r",
+        "-z",
+        "--full-tree",
+        commit,
+    ];
+    let out = crate::git::git(repo, args, &[], crate::git::SHORT)?;
+    // `mode type hash`
+    Ok(entries(&out, 2))
+}
+
+fn index_entries(worktree: &Path) -> Result<Entries> {
+    let out = crate::git::git(worktree, ["ls-files", "-s", "-z"], &[], crate::git::SHORT)?;
+    // `mode hash stage`
+    Ok(entries(&out, 1))
+}
+
+fn entries(listing: &[u8], hash_at: usize) -> Entries {
+    String::from_utf8_lossy(listing)
+        .split('\0')
+        .filter_map(|line| line.split_once('\t'))
+        .filter(|(_, name)| claude_loads(name))
+        .filter_map(|(entry, name)| {
+            let mut fields = entry.split(' ');
+            let mode = fields.next()?.to_owned();
+            let hash = fields.nth(hash_at - 1)?.to_owned();
+            Some((name.to_owned(), (mode, hash)))
+        })
+        .collect()
 }
 
 /// `text` with a space after every `@` that Claude Code could read as a mention of a file, which
@@ -549,7 +722,8 @@ fn runs_from(value: &str, worktree: &Path, interpreter: bool) -> bool {
 /// the worktree, so a relative command or script argument is one. `npx` and other package runners
 /// also look in the folder they start in, which is not refused (docs/phases/57-ghost-runs.md).
 fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
-    let command = server["command"].as_str().unwrap_or_default();
+    let command = expanded(server["command"].as_str().unwrap_or_default(), worktree);
+    let command = command.as_str();
     if let Some(cwd) = server["cwd"].as_str()
         && (!Path::new(cwd).has_root() || runs_from(cwd, worktree, true))
     {
@@ -576,8 +750,14 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
         } else {
             vec![arg]
         };
-        shell_text = interpreter && ["-c", "/c", "/k"].contains(&arg.to_ascii_lowercase().as_str());
+        let flag = arg.to_ascii_lowercase();
+        // `-lc` and the like also take the text to run.
+        shell_text = interpreter
+            && (["/c", "/k"].contains(&flag.as_str())
+                || flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('c'));
         for word in words {
+            let word = expanded(word, worktree);
+            let word = word.as_str();
             let value = match word.split_once('=') {
                 Some((_, value)) => value,
                 None if word.starts_with('-') => {
@@ -600,6 +780,17 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
     {
         return Some(word.to_owned());
     }
+    let searched = server["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| ["PYTHONPATH", "NODE_PATH", "PATH"].contains(&name.as_str()))
+        .filter_map(|(_, v)| v.as_str())
+        .flat_map(|v| std::env::split_paths(&expanded(v, worktree)).collect::<Vec<_>>())
+        .find(|p| !p.as_os_str().is_empty() && (!p.has_root() || p.starts_with(worktree)));
+    if let Some(path) = searched {
+        return Some(path.to_string_lossy().into_owned());
+    }
     server["env"]
         .as_object()
         .into_iter()
@@ -615,6 +806,32 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
 }
 
 /// The name of the program `command` without folders and extension, in lower case.
+/// `text` with `${NAME}` and `${NAME:-default}` filled in as Claude Code fills them in. A name
+/// without a value stays.
+fn expanded(text: &str, worktree: &Path) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("${") {
+        let Some((inside, after)) = after.split_once('}') else {
+            break;
+        };
+        out.push_str(before);
+        let (name, default) = match inside.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inside, None),
+        };
+        let value = if name == "CLAUDE_PROJECT_DIR" {
+            Some(worktree.to_string_lossy().into_owned())
+        } else {
+            std::env::var(name).ok().or(default.map(str::to_owned))
+        };
+        out.push_str(&value.unwrap_or_else(|| format!("${{{inside}}}")));
+        rest = &rest[rest.len() - after.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn program_stem(command: &str) -> String {
     let name = command.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.to_ascii_lowercase();
@@ -649,10 +866,9 @@ pub(crate) fn mcp_config(
     let sources = [local, committed_mcp(dirs, worktree)?, account];
     let mut servers = Map::new();
     for name in &repo.mcp_servers {
-        let found = sources
-            .iter()
-            .find_map(|s| s["mcpServers"].get(name))
-            .ok_or_else(|| Error::Session(format!("no MCP server named {name:?}")))?;
+        let Some(found) = sources.iter().find_map(|s| s["mcpServers"].get(name)) else {
+            return Ok(Err(format!("There is no MCP server named {name:?}.")));
+        };
         let mut server = found.clone();
         if let Some(word) = from_worktree(&server, worktree) {
             return Ok(Err(format!(

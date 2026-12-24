@@ -286,6 +286,12 @@ impl Worktrees {
                 base_id.as_ref(),
             ]);
         }
+        // A branch that exists started where it left `base`, not at what `base` is now.
+        let base_id = exists
+            .then(|| text(&main, &["merge-base", &base_id, branch]).ok())
+            .flatten()
+            .map(|id| id.trim().to_owned())
+            .unwrap_or_else(|| base_id.clone());
         let made = Worktree {
             repo: main.clone(),
             path: path.clone(),

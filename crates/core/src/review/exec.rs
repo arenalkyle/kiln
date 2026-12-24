@@ -174,6 +174,12 @@ pub fn run_job(job: &Job) -> JobResult {
     run(job, echo_out, echo_err, false)
 }
 
+/// [`run_job`] without printing the output, for a caller whose stdout is its own. The child stays
+/// on the console, so that Ctrl-C reaches it on Windows.
+pub(crate) fn run_job_quiet(job: &Job) -> JobResult {
+    run(job, |_| {}, |_| {}, false)
+}
+
 /// [`run_job`] for a helper that nobody watches: output goes only to the files, no console window
 /// opens on Windows, and the child does not look like it runs inside a Session.
 pub(crate) fn run_job_hidden(job: &Job) -> JobResult {

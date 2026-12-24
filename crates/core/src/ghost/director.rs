@@ -1,0 +1,1059 @@
+//! Kiln's code decides what each Ghost does next (ADR-0021). [`next`] is the pure decision;
+//! [`Director`] gathers the facts, does what it says and saves the state after every change.
+//! Call everything here off the UI thread.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+
+use crate::cards::{Card, CardStore};
+use crate::dirs::Dirs;
+use crate::error::{Error, Result};
+use crate::events::{Entry, KilnEvent, format_ts, read_log};
+use crate::index::Index;
+use crate::review::exec::{Job as Process, run_job_quiet};
+use crate::review::schema::{Findings, SCHEMA_JSON};
+use crate::session::SessionId;
+use crate::settings::{Repo, Settings, write_atomic};
+use crate::ticket_usage::{UsageCounter, record_stages};
+use crate::usage::UsageStore;
+use crate::workspace::Workspace;
+
+use super::queue::{self, Candidate, Queue};
+use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
+use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
+use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_work, raise};
+
+const STATE_VERSION: u64 = 1;
+/// In the stop requests, every Ticket.
+pub const EVERY: &str = "*";
+/// How long one check command may take.
+const CHECK_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// How much of a failing check's output the fixing step gets, from the end.
+const CHECK_OUTPUT_CHARS: usize = 4000;
+const INTERRUPTED: &str = "You were interrupted. Go on.";
+
+/// Every run, by Ticket.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct State {
+    pub runs: BTreeMap<String, Run>,
+}
+
+/// What [`next`] decides from.
+#[derive(Debug, Clone, Default)]
+pub struct Facts {
+    pub on: bool,
+    pub max_running: u32,
+    pub stop_at_percent: u32,
+    /// The share of the 5-hour limit used, by account; an account without an entry is unknown.
+    pub usage: BTreeMap<Option<String>, u32>,
+    pub queue: Queue,
+    /// Tickets whose step has a process of this director.
+    pub live: BTreeSet<String>,
+    /// Tickets the user asked to stop, or [`EVERY`].
+    pub stop: BTreeSet<String>,
+    /// Waiting Tickets whose cards are all answered.
+    pub answers: BTreeMap<String, Answer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// A new run for the Ticket, and its first step.
+    Start(Candidate),
+    /// The next step of a run.
+    Launch(String),
+    Answer(String, Answer),
+    /// The process of a running step is gone.
+    Lost(String),
+    Stop(String),
+    /// Checked and reviewed; the pull request is due (58.2).
+    OpenPr(String),
+}
+
+/// The accounts' limits and how many may run.
+struct Slots<'a> {
+    facts: &'a Facts,
+    running: u32,
+    claude: BTreeMap<Option<String>, u32>,
+}
+
+impl Slots<'_> {
+    /// Takes a place for a step, if there is one.
+    fn take(&mut self, account: &Option<String>, claude: bool) -> bool {
+        if !self.facts.on || self.running >= self.facts.max_running {
+            return false;
+        }
+        if claude {
+            let busy = self.claude.get(account).copied().unwrap_or_default();
+            match self.facts.usage.get(account) {
+                Some(used) if *used >= self.facts.stop_at_percent => return false,
+                None if busy > 0 => return false,
+                _ => {}
+            }
+            *self.claude.entry(account.clone()).or_default() += 1;
+        }
+        self.running += 1;
+        true
+    }
+}
+
+/// What to do now. Running steps are never stopped for a limit or a blocker; no new one starts.
+pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
+    let mut actions = Vec::new();
+    let mut slots = Slots {
+        facts,
+        running: 0,
+        claude: BTreeMap::new(),
+    };
+    let stop = |ticket: &str| facts.stop.contains(EVERY) || facts.stop.contains(ticket);
+    for run in state.runs.values() {
+        if run.running && facts.live.contains(&run.ticket) {
+            slots.running += 1;
+            if run.todo.uses_claude() {
+                *slots.claude.entry(run.account.clone()).or_default() += 1;
+            }
+        }
+    }
+    let mut due = Vec::new();
+    for (ticket, run) in &state.runs {
+        if stop(ticket) {
+            if !run.stopped && !run.failed && run.todo != Todo::Watch {
+                actions.push(Action::Stop(ticket.clone()));
+            }
+        } else if run.running {
+            if !facts.live.contains(ticket) {
+                actions.push(Action::Lost(ticket.clone()));
+            }
+        } else if let Some(answer) = facts.answers.get(ticket).filter(|_| !run.cards.is_empty()) {
+            actions.push(Action::Answer(ticket.clone(), answer.clone()));
+        } else if run.todo == Todo::OpenPr && run.cards.is_empty() && !run.failed && !run.stopped {
+            actions.push(Action::OpenPr(ticket.clone()));
+        } else if run.is_due()
+            && !facts.live.contains(ticket)
+            && facts.queue.allowed.contains(ticket)
+            && !facts.queue.blocked.contains(ticket)
+        {
+            due.push(run);
+        }
+    }
+    // Work under way goes before new work.
+    for run in due {
+        if slots.take(&run.account, run.todo.uses_claude()) {
+            actions.push(Action::Launch(run.ticket.clone()));
+        }
+    }
+    for candidate in &facts.queue.ready {
+        let ticket = &candidate.ticket;
+        if !state.runs.contains_key(ticket)
+            && !facts.live.contains(ticket)
+            && !stop(ticket)
+            && slots.take(&candidate.account, true)
+        {
+            actions.push(Action::Start(candidate.clone()));
+        }
+    }
+    actions
+}
+
+/// Does the two things that take long, so that tests can stand in for them.
+pub trait Runner: Send + Sync {
+    fn step(&self, settings: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult>;
+
+    /// The repository's check commands, one after another; `Some` says what failed first.
+    fn checks(
+        &self,
+        worktree: &Path,
+        commands: &[String],
+        stop: &AtomicBool,
+    ) -> Result<Option<String>>;
+}
+
+/// Claude and the check commands for real.
+pub struct Programs {
+    pub ws: Workspace,
+    pub dirs: Dirs,
+    /// The `kiln-hook` binary.
+    pub hook: PathBuf,
+}
+
+impl Runner for Programs {
+    fn step(&self, settings: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult> {
+        run_step(
+            &self.ws,
+            &self.dirs,
+            settings,
+            &self.hook,
+            step,
+            Limits::default(),
+            stop,
+        )
+    }
+
+    fn checks(
+        &self,
+        worktree: &Path,
+        commands: &[String],
+        stop: &AtomicBool,
+    ) -> Result<Option<String>> {
+        let folder = self
+            .dirs
+            .agent_dir()
+            .join(format!("ghost-check-{}", SessionId::generate()));
+        std::fs::create_dir_all(&folder).map_err(|e| Error::io("create", &folder, e))?;
+        let result =
+            commands
+                .iter()
+                .try_for_each(|line| match check(&folder, worktree, line, stop) {
+                    Ok(None) => Ok(()),
+                    Ok(Some(failed)) => Err(Ok(failed)),
+                    Err(e) => Err(Err(e)),
+                });
+        let _ = std::fs::remove_dir_all(&folder);
+        match result {
+            Ok(()) => Ok(None),
+            Err(Ok(failed)) => Ok(Some(failed)),
+            Err(Err(e)) => Err(e),
+        }
+    }
+}
+
+/// The words of a check command. Double quotes group; there is no shell and no other syntax.
+fn words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let (mut word, mut quoted, mut any) = (String::new(), false, false);
+    for c in line.chars() {
+        match c {
+            '"' => (quoted, any) = (!quoted, true),
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    words
+}
+
+fn check(folder: &Path, worktree: &Path, line: &str, stop: &AtomicBool) -> Result<Option<String>> {
+    let mut args = words(line);
+    if args.is_empty() || stop.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let program = args.remove(0);
+    let empty = folder.join("stdin");
+    std::fs::write(&empty, "").map_err(|e| Error::io("write", &empty, e))?;
+    let pid = folder.join("pid");
+    let job = Process {
+        program,
+        args,
+        cwd: worktree.to_path_buf(),
+        stdin_file: empty,
+        stdout_file: folder.join("stdout"),
+        stderr_file: folder.join("stderr"),
+        result_file: folder.join("result"),
+        pid_file: Some(pid.clone()),
+        timeout_secs: CHECK_LIMIT.as_secs(),
+    };
+    let ran = std::thread::scope(|scope| {
+        let running = scope.spawn(|| run_job_quiet(&job));
+        while !running.is_finished() {
+            if stop.load(Ordering::SeqCst) {
+                crate::review::exec::kill_orphan(&pid);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        running.join()
+    })
+    .map_err(|_| Error::Session(format!("the check {line:?} broke down")))?;
+    if ran.exit == Some(0) && !ran.timed_out {
+        return Ok(None);
+    }
+    let how = match (&ran.error, ran.timed_out, ran.exit) {
+        (Some(e), ..) => e.clone(),
+        (None, true, _) => "ran into its time limit".to_owned(),
+        (None, false, code) => format!(
+            "exit code {}",
+            code.map_or_else(|| "none".to_owned(), |c| c.to_string())
+        ),
+    };
+    let output: String = [&job.stdout_file, &job.stderr_file]
+        .iter()
+        .filter_map(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .collect();
+    let skip = output.chars().count().saturating_sub(CHECK_OUTPUT_CHARS);
+    let tail: String = output.chars().skip(skip).collect();
+    Ok(Some(format!("`{line}` failed: {how}.\n{tail}")))
+}
+
+fn findings_text(findings: &Findings) -> Option<String> {
+    let lines: Vec<String> = findings
+        .findings
+        .iter()
+        .map(|f| {
+            let line = f.line.map(|l| format!(":{l}")).unwrap_or_default();
+            format!(
+                "- {} {}{line} {}: {} {}",
+                f.severity.as_str(),
+                f.file,
+                f.title,
+                f.detail,
+                f.suggestion.as_deref().unwrap_or_default()
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+fn review_prompt(run: &Run) -> String {
+    format!(
+        "Review the work on this Ticket: `git diff {}...HEAD` in this worktree. Change nothing \
+         and commit nothing. Report only real problems of this change. End with one JSON object \
+         of this schema and nothing else, instead of the `done` object:\n{SCHEMA_JSON}\n{}",
+        run.base, run.task
+    )
+}
+
+/// The saved runs.
+fn state_file(dirs: &Dirs) -> PathBuf {
+    dirs.usage_file().with_file_name("ghosts.json")
+}
+
+fn stop_file(dirs: &Dirs) -> PathBuf {
+    dirs.usage_file().with_file_name("ghosts-stop.json")
+}
+
+fn log_file(dirs: &Dirs) -> PathBuf {
+    dirs.usage_file().with_file_name("ghosts.log")
+}
+
+/// The saved runs; none before the first. A file of another version is refused, not overwritten.
+pub fn load_state(dirs: &Dirs) -> Result<State> {
+    let path = state_file(dirs);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(State::default()),
+        Err(e) => return Err(Error::io("read", &path, e)),
+    };
+    let bad = |message: String| Error::Parse {
+        path: path.clone(),
+        message,
+    };
+    let doc: Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
+    if doc["v"].as_u64() != Some(STATE_VERSION) {
+        return Err(bad("written by another version of Kiln".to_owned()));
+    }
+    serde_json::from_value(doc).map_err(|e| bad(e.to_string()))
+}
+
+fn save_state(dirs: &Dirs, state: &State) -> Result<()> {
+    let mut doc = json!(state);
+    doc["v"] = json!(STATE_VERSION);
+    write_atomic(&state_file(dirs), format!("{doc:#}\n").as_bytes())
+}
+
+fn stop_requests(dirs: &Dirs) -> BTreeSet<String> {
+    std::fs::read_to_string(stop_file(dirs))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_stop_requests(dirs: &Dirs, all: &BTreeSet<String>) -> Result<()> {
+    write_atomic(&stop_file(dirs), json!(all).to_string().as_bytes())
+}
+
+/// Asks the director, running or to be run, to stop the Ticket `ticket` or [`EVERY`].
+pub fn request_stop(dirs: &Dirs, ticket: &str) -> Result<()> {
+    let mut all = stop_requests(dirs);
+    all.insert(ticket.to_owned());
+    save_stop_requests(dirs, &all)
+}
+
+/// Takes back a stop, before a director starts. `None` takes back all.
+pub fn take_back_stop(dirs: &Dirs, ticket: Option<&str>) -> Result<()> {
+    let mut all = stop_requests(dirs);
+    match ticket {
+        Some(t) => {
+            all.remove(t);
+            all.remove(EVERY);
+        }
+        None => all.clear(),
+    }
+    save_stop_requests(dirs, &all)
+}
+
+/// The lines of the director's log, oldest first: `ts`, `ticket`, `stage`, `note`.
+pub fn read_ghost_log(dirs: &Dirs) -> Vec<Value> {
+    std::fs::read_to_string(log_file(dirs))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn note(dirs: &Dirs, run: &Run, text: &str) {
+    let line = json!({
+        "ts": format_ts(OffsetDateTime::now_utc()),
+        "ticket": run.ticket,
+        "stage": run.stage().name(),
+        "note": text,
+    });
+    // The log is for the user's eyes; losing a line changes nothing.
+    if let Ok(mut file) = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file(dirs))
+    {
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+/// What a step's thread sends back.
+enum Done {
+    Step(Result<StepResult>),
+    Checks(Result<Option<String>>),
+}
+
+struct Live {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+/// The one director of a data folder.
+pub struct Director {
+    ws: Workspace,
+    dirs: Dirs,
+    runner: Arc<dyn Runner>,
+    state: State,
+    live: BTreeMap<String, Live>,
+    send: mpsc::Sender<(String, Done)>,
+    receive: mpsc::Receiver<(String, Done)>,
+    counter: UsageCounter,
+    _lock: File,
+}
+
+impl Director {
+    /// Loads the saved runs. Fails while another director works on them.
+    pub fn new(ws: Workspace, dirs: Dirs, runner: Arc<dyn Runner>) -> Result<Self> {
+        let path = state_file(&dirs).with_extension("lock");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
+        }
+        let lock = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| Error::io("open", &path, e))?;
+        lock.try_lock()
+            .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
+        let state = load_state(&dirs)?;
+        let (send, receive) = mpsc::channel();
+        Ok(Self {
+            ws,
+            dirs,
+            runner,
+            state,
+            live: BTreeMap::new(),
+            send,
+            receive,
+            counter: UsageCounter::default(),
+            _lock: lock,
+        })
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Whether a step's process runs.
+    pub fn busy(&self) -> bool {
+        !self.live.is_empty()
+    }
+
+    /// Lets the stopped run of `ticket` go on and its failed one start over; without a Ticket,
+    /// every stopped run.
+    pub fn restart(&mut self, ticket: Option<&str>) -> Result<()> {
+        match ticket {
+            Some(t) if self.state.runs.get(t).is_some_and(|r| r.failed) => {
+                self.state.runs.remove(t);
+            }
+            _ => {
+                for run in self.state.runs.values_mut() {
+                    if ticket.is_none_or(|t| t == run.ticket) {
+                        run.stopped = false;
+                    }
+                }
+            }
+        }
+        save_state(&self.dirs, &self.state)
+    }
+
+    /// Takes in what ended, decides and does it. Returns what it did.
+    pub fn tick(&mut self, settings: &Settings) -> Result<Vec<Action>> {
+        while let Ok((ticket, done)) = self.receive.try_recv() {
+            self.ended(&ticket, done, false)?;
+        }
+        self.watch_stages()?;
+        let facts = self.facts(settings)?;
+        let actions = next(&self.state, &facts);
+        for action in &actions {
+            self.perform(settings, action)?;
+        }
+        Ok(actions)
+    }
+
+    /// Ends every running step, as when Kiln quits. The runs go on at the next start.
+    pub fn shutdown(&mut self) -> Result<()> {
+        for live in self.live.values() {
+            live.stop.store(true, Ordering::SeqCst);
+        }
+        for (_, live) in std::mem::take(&mut self.live) {
+            let _ = live.thread.join();
+        }
+        while let Ok((ticket, done)) = self.receive.try_recv() {
+            self.ended(&ticket, done, true)?;
+        }
+        Ok(())
+    }
+
+    fn facts(&self, settings: &Settings) -> Result<Facts> {
+        let cards = CardStore::new(self.dirs.cards_file()).load()?;
+        let mut answers = BTreeMap::new();
+        for (ticket, run) in &self.state.runs {
+            if run.cards.is_empty() {
+                continue;
+            }
+            let held: Vec<Option<&Card>> = run.cards.iter().map(|id| cards.find(id).ok()).collect();
+            if held.iter().any(|c| c.is_some_and(Card::is_open)) {
+                continue;
+            }
+            let said: Option<Vec<_>> = held.iter().map(|c| c.and_then(answer_prompt)).collect();
+            let answer = said.map_or(Answer::GiveUp, |said| {
+                let (texts, allow): (Vec<String>, Vec<Vec<String>>) = said.into_iter().unzip();
+                Answer::Go(Pending {
+                    text: texts.join("\n"),
+                    allow: allow.concat(),
+                })
+            });
+            answers.insert(ticket.clone(), answer);
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut usage = BTreeMap::new();
+        // Claude reports the limit for the account in use; only the first is taken as known.
+        if let Some(five) = UsageStore::load(&self.dirs.usage_file())
+            .report(now)
+            .limits
+            .five_hour
+        {
+            usage.insert(None, five.used_percentage);
+        }
+        Ok(Facts {
+            on: settings.ghosts.on,
+            max_running: settings.ghosts.max_running,
+            stop_at_percent: settings.ghosts.stop_at_percent,
+            usage,
+            queue: queue::read(&self.ws, &self.dirs, settings, &self.state.runs)?,
+            live: self.live.keys().cloned().collect(),
+            stop: stop_requests(&self.dirs),
+            answers,
+        })
+    }
+
+    fn save(&self, ticket: &str, text: &str) -> Result<()> {
+        if let Some(run) = self.state.runs.get(ticket) {
+            note(&self.dirs, run, text);
+        }
+        save_state(&self.dirs, &self.state)
+    }
+
+    fn perform(&mut self, settings: &Settings, action: &Action) -> Result<()> {
+        match action {
+            Action::Start(candidate) => {
+                let ticket = candidate.ticket.clone();
+                let mut run = Run::new(&ticket);
+                run.account.clone_from(&candidate.account);
+                self.state.runs.insert(ticket.clone(), run);
+                self.save(&ticket, "taken from the queue")?;
+                self.launch(settings, &ticket)
+            }
+            Action::Launch(ticket) => self.launch(settings, ticket),
+            Action::Answer(ticket, answer) => {
+                if let Some(run) = self.state.runs.get_mut(ticket) {
+                    run.answered(answer.clone());
+                }
+                self.save(ticket, "answered")
+            }
+            Action::Lost(ticket) => self.lost(ticket),
+            Action::Stop(ticket) => {
+                if let Some(live) = self.live.get(ticket) {
+                    live.stop.store(true, Ordering::SeqCst);
+                }
+                if let Some(run) = self.state.runs.get_mut(ticket) {
+                    run.stopped = true;
+                    run.running = self.live.contains_key(ticket);
+                }
+                self.save(ticket, "stopped")
+            }
+            // 58.2 opens it.
+            Action::OpenPr(_) => Ok(()),
+        }
+    }
+
+    fn lost(&mut self, ticket: &str) -> Result<()> {
+        let Some(run) = self.state.runs.get_mut(ticket) else {
+            return Ok(());
+        };
+        let again = run.lost();
+        // A conversation in which Claude did anything is one to resume.
+        if let Some(conversation) = run.launching.take()
+            && let Some(session) = &run.session
+            && read_log(&self.dirs.events_dir().join(format!("{session}.jsonl")))
+                .is_ok_and(|t| t.records.iter().any(|r| matches!(r.entry, Entry::Hook(_))))
+        {
+            if run.todo == Todo::Review {
+                run.review = Some(conversation);
+            } else {
+                run.conversation = Some(conversation);
+            }
+        }
+        if !again {
+            let why = "Its process was gone twice without a word.";
+            self.card(ticket, why)?;
+        }
+        self.save(ticket, "process gone")
+    }
+
+    /// Holds the run with a card that asks whether to try again.
+    fn card(&mut self, ticket: &str, why: &str) -> Result<()> {
+        let Some(run) = self.state.runs.get_mut(ticket) else {
+            return Ok(());
+        };
+        let session = run
+            .session
+            .as_deref()
+            .and_then(|s| SessionId::parse(s).ok())
+            .unwrap_or_else(SessionId::generate);
+        let card = raise(
+            &self.ws,
+            &self.dirs,
+            (&session, ticket),
+            format!("The Ghost on {ticket} is stuck. Try again?"),
+            why.to_owned(),
+            json!({ "type": STUCK_META }),
+            vec![
+                option(YES, "Try again", "Goes on where it was."),
+                option(NO, "Leave it", "The worktree stays as it is."),
+            ],
+        )?;
+        run.running = false;
+        run.cards = vec![card];
+        Ok(())
+    }
+
+    fn launch(&mut self, settings: &Settings, ticket: &str) -> Result<()> {
+        match self.spawn(settings, ticket) {
+            Ok(()) => self.save(ticket, "step started"),
+            Err(e) => {
+                self.card(ticket, &e.to_string())?;
+                self.save(ticket, "could not start")
+            }
+        }
+    }
+
+    fn spawn(&mut self, settings: &Settings, ticket: &str) -> Result<()> {
+        let Some(run) = self.state.runs.get_mut(ticket) else {
+            return Ok(());
+        };
+        if run.worktree.as_os_str().is_empty() {
+            let work = prepare_work(&self.ws, &self.dirs, settings, ticket, None)?;
+            run.worktree = work.worktree.path;
+            run.repo = work.repo.path;
+            run.base = work.worktree.base;
+            run.account = work.account;
+            run.task = work.task;
+        }
+        // Again, right before the step: the label or the file may have changed since the facts.
+        let file = {
+            let mut index = Index::open(&self.ws, &self.dirs)?;
+            index.sync()?;
+            crate::ticket::Ticket::read(&index.resolve(ticket)?.path)?
+        };
+        if !crate::ticket::is_agent_ready(&self.dirs, &self.ws, &file) {
+            return Err(Error::Session(format!(
+                "{ticket} is not allowed for Ghosts"
+            )));
+        }
+        let repo = settings
+            .repos
+            .iter()
+            .find(|r| r.path == run.repo)
+            .cloned()
+            .unwrap_or_else(|| Repo {
+                path: run.repo.clone(),
+                ..Repo::default()
+            });
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let runner = Arc::clone(&self.runner);
+        let send = self.send.clone();
+        let name = ticket.to_owned();
+        run.running = true;
+        run.mark = None;
+        let thread = if run.todo == Todo::Check {
+            run.session = None;
+            let (worktree, commands) = (run.worktree.clone(), repo.checks.clone());
+            std::thread::spawn(move || {
+                let done = Done::Checks(runner.checks(&worktree, &commands, &flag));
+                // The director is gone only when Kiln is.
+                let _ = send.send((name, done));
+            })
+        } else {
+            let (job, known, first) = match run.todo {
+                Todo::Review => (Job::Review, run.review.clone(), review_prompt(run)),
+                Todo::Fix => {
+                    let failures = run.failures.clone().unwrap_or_default();
+                    let text = format!("Fix only this, then commit:\n{failures}");
+                    let first = format!("{}\n{text}", run.task);
+                    (Job::Fix(run.round), run.conversation.clone(), first)
+                }
+                _ => (Job::Build, run.conversation.clone(), run.task.clone()),
+            };
+            let prompt = match known {
+                Some(conversation) => {
+                    let (text, allow) = match (&run.pending, &run.failures) {
+                        (Some(p), _) => (p.text.clone(), p.allow.clone()),
+                        // Also after an interruption: the conversation may not have them.
+                        (None, Some(f)) if run.todo == Todo::Fix => {
+                            (format!("Fix only this, then commit:\n{f}"), Vec::new())
+                        }
+                        _ => (INTERRUPTED.to_owned(), Vec::new()),
+                    };
+                    run.launching = Some(conversation.clone());
+                    Prompt::Resume {
+                        conversation,
+                        text,
+                        allow,
+                    }
+                }
+                None => {
+                    let conversation = new_conversation_id()?;
+                    run.launching = Some(conversation.clone());
+                    Prompt::Named {
+                        conversation,
+                        task: first,
+                    }
+                }
+            };
+            let id = SessionId::generate();
+            run.session = Some(id.to_string());
+            let step = Step {
+                ticket: name.clone(),
+                worktree: run.worktree.clone(),
+                repo,
+                account: run.account.clone(),
+                job,
+                prompt,
+                id: Some(id),
+                first_account: None,
+            };
+            let settings = settings.clone();
+            std::thread::spawn(move || {
+                let done = Done::Step(runner.step(&settings, &step, &flag));
+                let _ = send.send((name, done));
+            })
+        };
+        self.live.insert(ticket.to_owned(), Live { stop, thread });
+        Ok(())
+    }
+
+    fn ended(&mut self, ticket: &str, done: Done, quitting: bool) -> Result<()> {
+        // Checks that were told to stop say nothing: some did not run, or were killed.
+        let mut stopped = quitting;
+        if let Some(live) = self.live.remove(ticket) {
+            stopped |= live.stop.load(Ordering::SeqCst);
+            let _ = live.thread.join();
+        }
+        self.watch(ticket)?;
+        self.book(ticket)?;
+        let Some(run) = self.state.runs.get_mut(ticket) else {
+            return Ok(());
+        };
+        let review = run.todo == Todo::Review;
+        run.launching = None;
+        let ended = match done {
+            Done::Checks(_) if stopped || run.stopped => Ended::Stopped,
+            Done::Checks(Ok(failed)) => Ended::Checked(failed),
+            Done::Step(Ok(result)) => {
+                if result.ran {
+                    let conversation = Some(result.conversation);
+                    if review {
+                        run.review = conversation;
+                    } else {
+                        run.conversation = conversation;
+                    }
+                }
+                match result.outcome {
+                    Outcome::Done(report) if run.todo == Todo::Build => Ended::Built {
+                        title: report.title,
+                        body: report.body,
+                    },
+                    Outcome::Done(_) => Ended::Fixed,
+                    Outcome::Reviewed(findings) => Ended::Reviewed(findings_text(&findings)),
+                    Outcome::Blocked(cards) => Ended::Cards(cards),
+                    Outcome::NotDone { card, .. }
+                    | Outcome::NoAutoMode { card }
+                    | Outcome::TimedOut { card }
+                    | Outcome::Failed { card, .. } => Ended::Cards(vec![card]),
+                    Outcome::TooManyRounds { card } => Ended::TooManyRounds(card),
+                    Outcome::Stopped => Ended::Stopped,
+                }
+            }
+            Done::Checks(Err(e)) | Done::Step(Err(e)) => {
+                self.card(ticket, &e.to_string())?;
+                return self.save(ticket, "step broke down");
+            }
+        };
+        run.ended(ended);
+        self.save(ticket, "step ended")
+    }
+
+    /// The tokens a Session used so far, by model.
+    fn used(&mut self, session: &str) -> Result<Option<crate::ticket_usage::ModelTokens>> {
+        let mut index = Index::open(&self.ws, &self.dirs)?;
+        index.sync()?;
+        let sessions = index.sessions()?;
+        Ok(self
+            .counter
+            .session_total(&self.ws, &self.dirs, &sessions, session))
+    }
+
+    fn watch_stages(&mut self) -> Result<()> {
+        let live: Vec<String> = self.live.keys().cloned().collect();
+        for ticket in live {
+            self.watch(&ticket)?;
+        }
+        Ok(())
+    }
+
+    /// Takes in the builder's `kiln stage`.
+    fn watch(&mut self, ticket: &str) -> Result<()> {
+        let Some(run) = self.state.runs.get(ticket) else {
+            return Ok(());
+        };
+        let Some(session) = run.session.clone() else {
+            return Ok(());
+        };
+        if run.todo != Todo::Build || run.implementing {
+            return Ok(());
+        }
+        let log = self.dirs.events_dir().join(format!("{session}.jsonl"));
+        let said = read_log(&log).is_ok_and(|t| {
+            t.records
+                .iter()
+                .any(|r| matches!(r.entry, Entry::Kiln(KilnEvent::GhostStage)))
+        });
+        if !said {
+            return Ok(());
+        }
+        let total = self
+            .used(&session)?
+            .map_or(0, |m| m.values().map(crate::usage::Tokens::total).sum());
+        if let Some(run) = self.state.runs.get_mut(ticket) {
+            run.now_implementing(total);
+        }
+        self.save(ticket, "changes code")
+    }
+
+    /// Books the tokens of the step that ended, also into the Session's usage record.
+    fn book(&mut self, ticket: &str) -> Result<()> {
+        let Some(session) = self.state.runs.get(ticket).and_then(|r| r.session.clone()) else {
+            return Ok(());
+        };
+        let Some(models) = self.used(&session)? else {
+            return Ok(());
+        };
+        let total = models.values().map(crate::usage::Tokens::total).sum();
+        let Some(run) = self.state.runs.get_mut(ticket) else {
+            return Ok(());
+        };
+        let stage: Stage = run.work_stage();
+        let split = run.count(stage, total);
+        record_stages(&self.ws, &session, ticket, &models, &split)
+    }
+}
+
+impl Drop for Director {
+    fn drop(&mut self) {
+        // Nothing to report to; the state of the last change is saved.
+        let _ = self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(ticket: &str) -> Candidate {
+        Candidate {
+            ticket: ticket.into(),
+            priority: None,
+            created: OffsetDateTime::UNIX_EPOCH,
+            account: None,
+            repo: PathBuf::from("one"),
+        }
+    }
+
+    fn facts(tickets: &[&str]) -> Facts {
+        let mut facts = Facts {
+            on: true,
+            max_running: 3,
+            stop_at_percent: 80,
+            usage: BTreeMap::from([(None, 10)]),
+            ..Facts::default()
+        };
+        facts.queue.ready = tickets.iter().map(|t| candidate(t)).collect();
+        facts.queue.allowed = tickets.iter().map(|t| (*t).to_owned()).collect();
+        facts
+    }
+
+    fn started(actions: &[Action]) -> usize {
+        actions
+            .iter()
+            .filter(|a| matches!(a, Action::Start(_) | Action::Launch(_)))
+            .count()
+    }
+
+    #[test]
+    fn limits() {
+        let none = State::default();
+        let mut f = facts(&["T-1", "T-2", "T-3", "T-4"]);
+        assert_eq!(started(&next(&none, &f)), 3, "max_running, one repository");
+        f.usage.insert(None, 80);
+        assert_eq!(started(&next(&none, &f)), 0, "at the limit");
+        f.usage.clear();
+        assert_eq!(started(&next(&none, &f)), 1, "unknown limit");
+        f.on = false;
+        assert_eq!(started(&next(&none, &f)), 0);
+    }
+
+    #[test]
+    fn blockers_stops_and_lost_processes() {
+        let mut state = State::default();
+        let mut run = Run::new("T-1");
+        run.running = true;
+        state.runs.insert("T-1".into(), run);
+        let mut f = facts(&["T-1"]);
+        f.queue.blocked.insert("T-1".into());
+        f.live.insert("T-1".into());
+        assert!(next(&state, &f).is_empty(), "a running step is left");
+        f.live.clear();
+        assert_eq!(next(&state, &f), [Action::Lost("T-1".into())]);
+        state.runs.get_mut("T-1").unwrap().running = false;
+        assert!(next(&state, &f).is_empty(), "blocked: no new step");
+        f.queue.blocked.clear();
+        assert_eq!(next(&state, &f), [Action::Launch("T-1".into())]);
+        f.stop.insert(EVERY.into());
+        assert_eq!(next(&state, &f), [Action::Stop("T-1".into())]);
+    }
+
+    #[test]
+    fn no_sequence_of_facts_gives_two_runs_for_one_ticket() {
+        let tickets = ["T-1", "T-2", "T-3"];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut roll = move |n: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % n
+        };
+        for _ in 0..200 {
+            let mut state = State::default();
+            let mut live = BTreeSet::new();
+            for _ in 0..200 {
+                let mut f = facts(&tickets);
+                f.max_running = 1 + roll(4) as u32;
+                f.on = roll(5) > 0;
+                if roll(3) == 0 {
+                    f.usage.clear();
+                }
+                for t in tickets {
+                    if roll(5) == 0 {
+                        f.queue.blocked.insert(t.into());
+                    }
+                    if roll(20) == 0 {
+                        f.stop.insert(t.into());
+                    }
+                    // A process ends, or vanishes without a word.
+                    if roll(3) == 0 && live.remove(t) {
+                        let run: &mut Run = state.runs.get_mut(t).unwrap();
+                        match roll(4) {
+                            0 => run.ended(Ended::Checked(Some("x".into()))),
+                            1 => run.ended(Ended::Cards(vec!["c".into()])),
+                            2 => run.ended(Ended::Fixed),
+                            _ => {}
+                        }
+                    }
+                    if roll(3) == 0 {
+                        let answer = Answer::Go(Pending {
+                            text: "go".into(),
+                            allow: Vec::new(),
+                        });
+                        f.answers.insert(t.into(), answer);
+                    }
+                }
+                f.live.clone_from(&live);
+                let mut seen = BTreeSet::new();
+                for action in next(&state, &f) {
+                    match action {
+                        Action::Start(c) => {
+                            assert!(!state.runs.contains_key(&c.ticket));
+                            assert!(seen.insert(c.ticket.clone()) && live.insert(c.ticket.clone()));
+                            let mut run = Run::new(&c.ticket);
+                            run.running = true;
+                            state.runs.insert(c.ticket, run);
+                        }
+                        Action::Launch(t) => {
+                            assert!(seen.insert(t.clone()) && live.insert(t.clone()));
+                            state.runs.get_mut(&t).unwrap().running = true;
+                        }
+                        Action::Answer(t, a) => state.runs.get_mut(&t).unwrap().answered(a),
+                        Action::Lost(t) => {
+                            state.runs.get_mut(&t).unwrap().lost();
+                        }
+                        Action::Stop(t) => state.runs.get_mut(&t).unwrap().stopped = true,
+                        Action::OpenPr(_) => {}
+                    }
+                }
+                assert!(live.len() <= 4);
+            }
+        }
+    }
+
+    #[test]
+    fn check_commands_are_split_without_a_shell() {
+        assert_eq!(
+            words(r#"cargo  test -- "a b" """#),
+            ["cargo", "test", "--", "a b", ""]
+        );
+    }
+}

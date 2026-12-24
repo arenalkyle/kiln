@@ -31,6 +31,7 @@ The bell mutes Kiln: no sound and no desktop notification until you press it aga
 - The bar at the far left has two icon buttons side by side: **Claude** (spark) and **Shell** (prompt). Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
 - Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
 - **Shift+Enter** puts a new line in Claude Code's prompt. In a plain shell it is an ordinary Enter.
+- **Move the cursor by clicking:** `Ctrl+click` (macOS `Cmd+click`) a character in Claude Code's prompt and the cursor goes there, also in the prompt pinned while you scroll up. On the path of an existing file it opens the file, as anywhere. Kiln sends arrow keys, and does nothing where they might miss: outside the typed text, on a row with a pasted-text or image placeholder or with joined characters (flags, skin tones, combined emoji), to another row while an `@` menu may be open, past 2,000 keys, with Claude's full-screen renderer (the click goes to Claude), and when Claude draws its own cursor instead of the terminal's.
 - **Line keys**, in Claude and in shells: `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line; `Ctrl+Left` and `Ctrl+Right` (macOS `Option+Left`, `Option+Right`) move by word. A full-screen program that is not Claude, such as Vim, gets these keys as they are.
 - **Dictation and IMEs** work in terminals (`Win+H`, the macOS dictation key, Japanese or Chinese input). Unfinished text is underlined at the cursor and reaches the program once you commit it. Text with a line break arrives as a paste, so nothing runs by itself.
 - **Copy and paste** work as usual (see Keys). A selection can reach into the scrollback: drag past the top or bottom, turn the wheel while dragging, or `Shift`+click. A paste of several lines arrives as one paste and does not submit to Claude. Pasted text reaches the program exactly, except control characters other than tab and line breaks, which are removed: a stray escape would read as a key. A large paste goes in while you keep working, and what you type after it arrives after it. A picture on the clipboard without text, such as a screenshot, is saved in Kiln's local app data and its file path is pasted, quoted for Claude Code or the shell, without Enter; this works in any terminal. When there is text too, the text is pasted. **Files** are pasted the same way when copied in the file manager, or dropped on a terminal from Explorer, Finder or a Linux file manager: each path is quoted for the program there, with a space between and after, and no Enter. The terminal under the pointer takes the drop and its pane shows an accent border while a file is over it; a file dropped on a file, diff or document pane does nothing. A path that cannot be typed (a line break in its name) is left out with a notice. Saved pictures are deleted after 7 days, when Kiln starts; one over 32 MB is refused with a notice. Copy gives exactly the text you selected. When a program writes over that text or the width changes, the highlight goes but the text is kept: a small "Selection kept" note says so, and `Ctrl+C` (macOS `Cmd+C`) still copies it, once. Typing, pasting or clicking lets it go. Scrolling does not change a selection. A line the terminal wrapped is copied as one line. Lines that Claude Code or another program breaks itself are copied as separate lines: Kiln does not join them, because a guess would damage code. In a full-screen program the selection covers only its screen. A program that uses `Ctrl+V` itself on Windows or Linux (Vim's visual block) needs its other key (`Ctrl+Q`).
@@ -118,6 +119,12 @@ Only what repeats becomes a card: by default 3 times, in 2 Sessions, within 30 d
 **Also read Claude Sessions run outside Kiln** (off by default) covers the Claude folders of all your accounts, for conversations started from the day you switch it on, once one has been quiet for 30 minutes. Kiln only reads those folders. Such a record lacks the permission prompts, and says so.
 
 Nothing of a retro leaves this computer, apart from the text Haiku reads.
+
+### The Kit: agents Kiln brings
+
+A Claude Session that Kiln starts has four small agents: `kiln:finder` (search), `kiln:runner` (commands), `kiln:builder` and `kiln:reviewer`. Nothing is installed in your Claude setup, and Claude outside Kiln does not change. If you or the project already have an agent with one of these names, yours is used. The models come from `[models]` in the settings file (`search`, `run`, `build`, `review`); the two search and command agents run at low effort.
+
+To change an agent, put your copy in `.kiln/kit/agents/<name>.md` in the Workspace. It replaces Kiln's file, its model too. The copies Kiln wrote last are in the `kit` folder of Kiln's local data. When an update changes a file you copied, a card shows both.
 
 ### Long command output
 
@@ -237,6 +244,8 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent
 `KILN_CONFIG_DIR` and `KILN_DATA_DIR` override the Settings and local data folders.
 
 ## Keys
+
+**Settings, Shortcuts** lists the keys you can change. Press **Change**, then the new keys (`Esc` cancels); **Reset** puts one action back, **Reset to default** all of them. They apply on Save. Refused: a key that types text, `Ctrl+C`, `Ctrl+D`, `Ctrl+Z`, keys the system keeps, and the keys Kiln does not let you change (Settings, Quit, Session numbers, quick-open, save, copy). If another action has the key, Kiln offers to swap the two. A key that terminal programs use is allowed with a note. The table shows the defaults.
 
 | Action | Windows, Linux | macOS |
 | --- | --- | --- |

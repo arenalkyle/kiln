@@ -273,6 +273,13 @@ fn a_resumed_conversation_is_on_the_command_line_and_in_the_log() {
     let at = args.iter().position(|a| a == "--resume").unwrap();
     assert_eq!(args[at + 1], "0a1b-2c");
     assert!(args.iter().any(|a| a == "--settings"));
+    let at = args.iter().position(|a| a == "--plugin-dir").unwrap();
+    let kit = std::path::Path::new(&args[at + 1]);
+    assert!(
+        kit.starts_with(env.dirs.data_dir()) && kit.join(".claude-plugin/plugin.json").exists()
+    );
+    let primer = fs::read_to_string(kiln_core::primer::primer_path(&env.dirs, &prepared.id));
+    assert!(primer.unwrap().contains("kiln propose"));
     let id = prepared.id.as_str();
     let text = fs::read_to_string(log(&env, id)).unwrap();
     assert!(text.contains(r#""resumed_from":"0a1b-2c""#), "{text}");

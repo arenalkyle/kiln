@@ -227,6 +227,9 @@ pub struct TerminalView {
     composing: String,
     /// The selection was started in the pinned prompt, which it then does not leave.
     select_pinned: bool,
+    /// The arrow keys the last click in Claude's prompt sent.
+    #[cfg(test)]
+    pub moved: Vec<u8>,
     /// Claude waited on a choice at the last output.
     asked: bool,
     _wake: Task<()>,
@@ -316,6 +319,8 @@ impl TerminalView {
             epoch: handle_epoch,
             composing: String::new(),
             select_pinned: false,
+            #[cfg(test)]
+            moved: Vec::new(),
             asked: false,
             _wake: wake,
         }
@@ -475,10 +480,16 @@ impl TerminalView {
     }
 
     /// Looks for a file path under `cell`, off the UI thread. With `open`, opens what it finds
-    /// (a click that came before the hover did).
+    /// (a click that came before the hover did), and finding nothing moves Claude's cursor there.
     fn probe(&mut self, at: Pointed, open: bool, cx: &mut Context<Self>) {
         let pinned = at.pinned.is_some();
+        // The live cell, taken now: the view can scroll while the disk is asked.
+        let to = (open && !at.blank).then(|| {
+            let offset = self.handle.with_model(|m| m.display_offset());
+            (at.cell.row as i32 - offset as i32, at.cell.col)
+        });
         let Some(line) = self.line_at(at) else {
+            self.move_cursor(to, cx);
             return self.clear_hover(cx);
         };
         let key = (line.text.clone(), line.index);
@@ -499,7 +510,7 @@ impl TerminalView {
         }
         self.probed = Some(key.clone());
         if pathref::candidates_at(&line.text, line.index).is_empty() {
-            return;
+            return self.move_cursor(to, cx);
         }
         let handle = self.handle.clone();
         cx.spawn(async move |this, cx| {
@@ -516,7 +527,9 @@ impl TerminalView {
                 })
                 .await;
             let _ = this.update(cx, |v, cx| {
-                let Some((r, path)) = found else { return };
+                let Some((r, path)) = found else {
+                    return v.move_cursor(to, cx);
+                };
                 let target = OpenPath {
                     path,
                     line: r.line,
@@ -542,8 +555,27 @@ impl TerminalView {
         .detach();
     }
 
-    /// Ctrl+click (Cmd+click on macOS) on a path. True when the click was taken: a program
-    /// reading the mouse still gets it anywhere that is not an existing file.
+    /// Moves the text cursor of a Claude Session to the live cell `to`, when that is a
+    /// character of its prompt. The view does not leave what is being read.
+    fn move_cursor(&mut self, to: Option<(i32, usize)>, cx: &mut Context<Self>) {
+        let Some((line, col)) = to.filter(|_| self.handle.runs_claude()) else {
+            return;
+        };
+        let keys = self
+            .handle
+            .with_model(|m| prompt_box::cursor_keys(m, line, col));
+        if let Some(keys) = keys.filter(|k| !k.is_empty()) {
+            self.send(&keys, cx);
+            #[cfg(test)]
+            {
+                self.moved = keys;
+            }
+        }
+    }
+
+    /// Ctrl+click (Cmd+click on macOS) on a path, or in Claude's prompt text. True when the
+    /// click was taken: a program reading the mouse still gets it anywhere that is not an
+    /// existing file.
     fn open_at(&mut self, pos: Point<Pixels>, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
         self.pointer = Some(pos);
         self.check_hover();

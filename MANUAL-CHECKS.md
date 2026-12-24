@@ -768,6 +768,10 @@ Needs a second real Claude login.
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
 
+## 49.2 Shortcuts
+
+- [ ] Settings, Shortcuts: change a key with your keyboard layout (also a punctuation key with `Shift`), save, and it works at once in a terminal; on macOS also one with `Option`.
+
 ## 46.2 Ctrl+number
 
 - [ ] With three Sessions, `Ctrl+2` (macOS `Cmd+2`) goes to Session 2 from Claude and from a shell, also when it is in a detached window, which comes to the front with the keyboard.
@@ -782,6 +786,18 @@ Needs a second real Claude login.
 5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
 6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
 7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.
+
+## 47.2 Ctrl+click moves the cursor
+
+Use `Cmd+click` on macOS.
+
+1. In a Claude Session, type a prompt of three lines (`Shift+Enter`), one long enough to wrap. `Ctrl+click` characters on every row, above and below the cursor. Pass: the cursor lands on the character clicked, and nothing is typed.
+2. Do the same with Japanese or Chinese text, an emoji in the line, and in shell mode (`!`). Pass: it lands on the character, or nothing happens.
+3. Paste more than a few lines, so the prompt shows a pasted-text placeholder. A click on the placeholder's row does nothing; a click on another row lands.
+4. With `/vim` on, try both insert and normal mode. Pass: as in check 1, and the mode does not change.
+5. `Ctrl+click` a path of an existing file typed into the prompt. Pass: the file opens and the cursor stays.
+6. Scroll up and `Ctrl+click` in the pinned prompt. Pass: the cursor moves and the view does not.
+7. If no click in the prompt does anything, check whether the terminal cursor shows in Claude's prompt or only a highlighted cell. Kiln needs the terminal cursor (`CLAUDE_CODE_ACCESSIBILITY=1` keeps it); report which you see.
 
 ## 57.2 Ghost run
 
@@ -824,3 +840,12 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] macOS, before scripts may run in mock-ups: in a build with `mock_scripts` returning true, a page whose script adds `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch. Pass only if neither a connection nor a lookup arrives; otherwise scripts stay off.
 - [ ] A long Skill proposal: the save buttons stay off until you scroll to the end, with the wheel and with the keyboard.
 - [ ] Hold Enter and Space on a save button (on X11 too): one save at most.
+
+## 58.1 Ghost director
+
+Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks`, and `[ghosts] on = true`.
+
+- [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
+- [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
+- [ ] A check that fails once is fixed in the same conversation.
+- [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
