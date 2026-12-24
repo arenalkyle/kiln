@@ -802,7 +802,7 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 - `pid`: the Kiln process that wrote it. While it runs (a process of the same program), another Kiln neither writes the file nor offers anything. `restore.lock` beside it is held while the owner is checked and the file written.
 - `windows`: the main window first; `kind` is `main` or `detached`. A window without terminals is left out.
 - `tree`: `split` (`axis` `row` or `column`, `ratio` the share of `first`, `first`, `second`) or `pane` (`tabs`, `active`).
-- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`).
+- A tab: `kind` `claude` or `shell`, `cwd`, and when the terminal has them `session` (the Kiln Session ID) and `binding` (as in `session_started`), and `number` (what the Session bar showed; optional, absent in files of older builds, and a restored terminal gets it back when it is free).
 - A file whose `pid` is not a living Kiln and that has a terminal in it is moved to `restore-last.json`, replacing the one there, at start (and before the first write of a process that outlived the owner). `restore-last.json` has the same format and is the offer: it stays until it is used, dismissed, or replaced by a later run that had terminals.
 - A file with another `version`, or one that does not parse, offers nothing and is replaced.
 

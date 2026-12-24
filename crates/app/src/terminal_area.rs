@@ -93,7 +93,7 @@ mod windows;
 use browser::BrowserLink;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
-pub use keymap::bind_keys;
+pub use keymap::{GoToSession, bind_keys};
 use poll::{PollJob, TickerState};
 pub use windows::drag_source;
 
@@ -130,7 +130,8 @@ actions!(
         PrevTab,
         DetachTab,
         RedockTab,
-        MaximisePane
+        MaximisePane,
+        FocusSessionBar
     ]
 );
 
@@ -147,6 +148,8 @@ pub enum AreaEvent {
     ShowDiff,
     /// Quitting is asked about, which shows above the terminals.
     AskingToQuit,
+    /// The shortcut asked for the Session bar of this window.
+    FocusSessionBar(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.
@@ -438,13 +441,6 @@ impl TerminalArea {
         &self.running
     }
 
-    /// A terminal's number in the Session bar, kept after its tab closed.
-    pub fn terminal_number(&self, id: TerminalId) -> Option<u32> {
-        self.numbers
-            .get(id)
-            .or_else(|| self.running.closed_number(id))
-    }
-
     /// What the last poll read for the usage lines.
     pub fn usage_totals(&self) -> &Usage {
         &self.usage_totals
@@ -617,13 +613,28 @@ impl TerminalArea {
         })
     }
 
-    /// What follows "Session " for `session`: its terminal's number, else its short ID.
+    /// What follows "Session " for `session`: its terminal's number while that terminal is open,
+    /// else the end of its ID.
     pub fn session_name(&self, session: &str) -> String {
-        self.sessions
+        self.session_terminal(session).map_or_else(
+            || kiln_core::session::short_id(session).to_owned(),
+            |(n, _)| n.to_string(),
+        )
+    }
+
+    /// What names the closed `terminal`: its Session's Ticket, else the end of the Session's ID.
+    /// `None` for a terminal that held no Session.
+    fn ended_name(&self, terminal: TerminalId) -> Option<String> {
+        let own = std::process::id();
+        let session = self
+            .sessions
             .iter()
-            .find(|s| s.id == session)
-            .and_then(|s| self.numbers.get(TerminalId(s.terminal?)))
-            .map_or_else(|| session.chars().take(8).collect(), |n| n.to_string())
+            .rev()
+            .find(|s| s.terminal == Some(terminal.0) && s.pid.is_none_or(|p| p == own))?;
+        Some(session.binding.id().map_or_else(
+            || format!("Session {}", kiln_core::session::short_id(&session.id)),
+            str::to_owned,
+        ))
     }
 
     /// The warnings of `session` not marked "Seen", newest first.

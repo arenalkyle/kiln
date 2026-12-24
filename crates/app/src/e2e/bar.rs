@@ -7,12 +7,15 @@ use gpui::{
     Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
 };
+use kiln_core::Settings;
 use kiln_core::layout::Axis;
 use kiln_core::terminal::TerminalId;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
-use super::sessions::{active, area, click, screen_rows, send};
+use super::sessions::{
+    active, area, click, fake_claude, hook_beside_this_test, screen_rows, send, wait_agent,
+};
 use crate::session_bar::{Launch, SessionBar, rows};
 use crate::terminal_area::TerminalArea;
 
@@ -311,5 +314,131 @@ fn a_session_moves_to_its_new_folders_group_and_keeps_the_focus() {
         },
     );
     assert!(entry_has_focus(&mut h, &bar, second));
+    h.finish();
+}
+
+/// Opens a shell in the main window and returns its terminal.
+fn shell_tab(h: &mut Harness, area: &Entity<TerminalArea>) -> TerminalId {
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.settle();
+    active(h, area).0
+}
+
+fn front(h: &mut Harness, area: &Entity<TerminalArea>) -> Option<TerminalId> {
+    area.read_with(&h.cx, |a, _| a.active_terminal(a.windows().focused()))
+}
+
+/// Ctrl (macOS Cmd) with the digit `n`, of those the test presses.
+fn number_key(n: u32) -> &'static str {
+    let keys = match n {
+        1 => ("ctrl-1", "cmd-1"),
+        2 => ("ctrl-2", "cmd-2"),
+        3 => ("ctrl-3", "cmd-3"),
+        _ => ("ctrl-9", "cmd-9"),
+    };
+    if cfg!(target_os = "macos") {
+        keys.1
+    } else {
+        keys.0
+    }
+}
+
+#[test]
+fn ctrl_number_goes_to_the_session_and_a_closed_one_frees_its_number() {
+    let mut h = Harness::new("bar-numbers");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    let first = shell_tab(&mut h, &area);
+    let second = shell_tab(&mut h, &area);
+    let third = shell_tab(&mut h, &area);
+    h.cx.update(|cx| area.update(cx, |a, cx| a.close_tab_now(second, cx)));
+    h.settle();
+    let again = shell_tab(&mut h, &area);
+    let number = |h: &Harness, t| area.read_with(&h.cx, |a, _| a.numbers().get(t));
+    assert_eq!(number(&h, again), Some(2));
+    assert_eq!(number(&h, third), Some(3));
+
+    h.press(number_key(1));
+    assert_eq!(front(&mut h, &area), Some(first));
+    h.press(number_key(2));
+    assert_eq!(front(&mut h, &area), Some(again));
+    h.press(number_key(9));
+    assert_eq!(front(&mut h, &area), Some(again));
+
+    let bar = bar(&mut h);
+    let shortcut = if cfg!(target_os = "macos") {
+        "cmd-shift-j"
+    } else {
+        "ctrl-shift-j"
+    };
+    h.press(shortcut);
+    assert!(entry_has_focus(&mut h, &bar, again));
+    tap(&mut h, "escape");
+    assert!(!entry_has_focus(&mut h, &bar, again));
+    h.press(shortcut);
+    assert!(entry_has_focus(&mut h, &bar, again));
+    h.press(number_key(3));
+    assert_eq!(front(&mut h, &area), Some(third));
+
+    h.cx.update(|cx| area.update(cx, |a, cx| a.detach_active(MAIN_WINDOW, cx)));
+    h.settle();
+    let main = h.window;
+    let detached =
+        h.cx.update(|cx| cx.windows().into_iter().find(|w| *w != main));
+    let detached = detached.expect("the detached window");
+    // Pressed in the detached window, the key reaches a terminal of the main one, and back.
+    h.window = detached;
+    h.settle();
+    h.press(number_key(1));
+    assert_eq!(front(&mut h, &area), Some(first));
+    h.window = main;
+    h.settle();
+    h.press(number_key(3));
+    assert_eq!(front(&mut h, &area), Some(third));
+    area.read_with(&h.cx, |a, _| {
+        assert_ne!(a.windows().window_of(third), Some(MAIN_WINDOW));
+    });
+    h.finish();
+}
+
+#[test]
+fn an_ended_session_is_not_named_by_a_number_given_out_again() {
+    hook_beside_this_test();
+    let mut h = Harness::new("bar-number-reuse");
+    let workspace = h.open_workspace();
+    let area = area(&mut h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake_claude(&h).display()),
+        playwright_mcp_command: String::new(),
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_context(workspace, settings);
+            a.start(MAIN_WINDOW, Launch::Claude, None, cx);
+        });
+    });
+    h.wait_for("the Session", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.active_terminal(MAIN_WINDOW).is_some() && !a.sessions().is_empty()
+        })
+    });
+    let (id, t) = active(&mut h, &area);
+    wait_agent(&mut h, &t);
+    let session = area.read_with(&h.cx, |a, _| a.sessions()[0].id.clone());
+    area.read_with(&h.cx, |a, _| assert_eq!(a.session_name(&session), "1"));
+    h.cx.update(|cx| area.update(cx, |a, cx| a.close_tab_now(id, cx)));
+    h.settle();
+    let next = shell_tab(&mut h, &area);
+    area.read_with(&h.cx, |a, _| {
+        assert_eq!(a.numbers().get(next), Some(1));
+        assert_eq!(a.session_terminal(&session), None);
+        assert_eq!(
+            a.session_name(&session),
+            kiln_core::session::short_id(&session)
+        );
+    });
     h.finish();
 }

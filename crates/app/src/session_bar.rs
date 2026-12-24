@@ -22,7 +22,7 @@ use kiln_core::windows::WindowId;
 use crate::cards_panel::CardsPanel;
 use crate::live_card::{vitals_line, vitals_of};
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{AreaEvent, GoToSession, TerminalArea};
 use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -49,32 +49,46 @@ pub(crate) mod rows {
     }
 }
 
-/// The numbers of the open terminals: 1, 2, 3... in the order they opened, across all windows.
-/// A number is not given out twice.
+/// The numbers of the open terminals, across all windows: a new one gets the lowest free number,
+/// and a number is free once its terminal is gone.
 #[derive(Debug, Default)]
 pub struct Numbers {
-    last: u32,
     by_terminal: BTreeMap<TerminalId, u32>,
 }
 
 impl Numbers {
-    /// The terminal's number; a new terminal gets the next one.
+    /// The terminal's number; a new terminal gets the lowest free one.
     pub fn assign(&mut self, terminal: TerminalId) -> u32 {
-        *self.by_terminal.entry(terminal).or_insert_with(|| {
-            self.last += 1;
-            self.last
-        })
+        if let Some(number) = self.get(terminal) {
+            return number;
+        }
+        let number = (1..)
+            .find(|n| !self.taken(*n))
+            .expect("fewer terminals than numbers");
+        self.by_terminal.insert(terminal, number);
+        number
     }
 
-    /// Hands the numbers these terminals hold out again, lowest first, in the order given.
-    pub fn reorder(&mut self, terminals: &[TerminalId]) {
-        let mut numbers: Vec<u32> = terminals.iter().filter_map(|t| self.get(*t)).collect();
-        numbers.sort_unstable();
-        let held = terminals
+    fn taken(&self, number: u32) -> bool {
+        self.by_terminal.values().any(|n| *n == number)
+    }
+
+    /// Numbers brought back terminals again: each gets the number it had when that is free, then
+    /// the others get the lowest free ones, in the order given.
+    pub fn restore(&mut self, terminals: &[(TerminalId, Option<u32>)]) {
+        let held: Vec<(TerminalId, Option<u32>)> = terminals
             .iter()
-            .filter(|t| self.by_terminal.contains_key(t));
-        let order: Vec<TerminalId> = held.copied().collect();
-        self.by_terminal.extend(order.into_iter().zip(numbers));
+            .filter(|(t, _)| self.by_terminal.remove(t).is_some())
+            .copied()
+            .collect();
+        for &(terminal, wanted) in &held {
+            if let Some(n) = wanted.filter(|n| *n > 0 && !self.taken(*n)) {
+                self.by_terminal.insert(terminal, n);
+            }
+        }
+        for (terminal, _) in held {
+            self.assign(terminal);
+        }
     }
 
     pub fn remove(&mut self, terminal: TerminalId) {
@@ -399,6 +413,8 @@ pub struct SessionBar {
     popover: Option<Popover>,
     /// The entries' focus handles, so that an entry keeps the focus when it moves.
     focus: HashMap<TerminalId, FocusHandle>,
+    /// Where Esc on an entry puts the keyboard back, after the shortcut brought it here.
+    came_from: Option<FocusHandle>,
     /// The focus handles of the open menu's items.
     item_focus: [FocusHandle; 3],
     /// Where the keyboard was before a menu took it.
@@ -423,6 +439,11 @@ impl SessionBar {
         let popover_focus = cx.focus_handle();
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&area, window, |this, _, ev: &AreaEvent, window, cx| {
+                if matches!(ev, AreaEvent::FocusSessionBar(at) if *at == this.window) {
+                    this.take_focus(window, cx);
+                }
+            }),
             // Tab, a shortcut or a click took the keyboard elsewhere: it stays there. A window that
             // only loses the front keeps its focused element, so the popover stays.
             cx.on_focus_out(&popover_focus, window, |this, _, window, cx| {
@@ -444,6 +465,7 @@ impl SessionBar {
             cards_panel,
             popover: None,
             focus: HashMap::new(),
+            came_from: None,
             item_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             return_to: None,
             popover_focus,
@@ -520,6 +542,19 @@ impl SessionBar {
             self.error = Some(format!("\"{}\" is not a folder", typed.trim()));
             cx.notify();
         }
+    }
+
+    /// Gives the keyboard to the entry of the tab in front, where Tab goes on through the bar.
+    fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let front = self.area.read(cx).active_terminal(self.window);
+        let Some(entry) = front.and_then(|t| self.focus.get(&t)).cloned() else {
+            return;
+        };
+        if !self.focus.values().any(|f| f.is_focused(window)) {
+            self.came_from = window.focused(cx);
+        }
+        window.focus(&entry, cx);
+        cx.notify();
     }
 
     /// Whether the keyboard is in the open popover.
@@ -1128,6 +1163,11 @@ impl SessionBar {
                 if is_menu_key(&ev.keystroke) {
                     cx.stop_propagation();
                     this.open_menu(Popover::Entry(terminal, None), window, cx);
+                } else if ev.keystroke.key == "escape"
+                    && let Some(back) = this.came_from.take()
+                {
+                    cx.stop_propagation();
+                    window.focus(&back, cx);
                 }
             }))
             .child(
@@ -1271,6 +1311,10 @@ impl Render for SessionBar {
             ));
         }
         div()
+            .key_context("SessionBar")
+            .on_action(cx.listener(|this, go: &GoToSession, _, cx| {
+                this.area.update(cx, |a, acx| a.go_to_session(go.0, acx));
+            }))
             .flex()
             .flex_none()
             .flex_col()
@@ -1293,14 +1337,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_count_up_and_are_not_reused() {
+    fn a_new_terminal_takes_the_lowest_free_number() {
         let mut n = Numbers::default();
         let (a, b, c) = (TerminalId(7), TerminalId(3), TerminalId(9));
         assert_eq!((n.assign(a), n.assign(b), n.assign(a)), (1, 2, 1));
+        assert_eq!(n.assign(c), 3);
         n.remove(b);
         assert_eq!(n.get(b), None);
-        assert_eq!(n.assign(c), 3);
-        assert_eq!(n.list(), [(1, a), (3, c)]);
+        let d = TerminalId(11);
+        assert_eq!(n.assign(d), 2);
+        assert_eq!(n.list(), [(1, a), (2, d), (3, c)]);
+        for i in 20..27 {
+            n.assign(TerminalId(i));
+        }
+        assert_eq!(n.get(TerminalId(26)), Some(10));
+    }
+
+    #[test]
+    fn restored_terminals_keep_their_number_when_it_is_free() {
+        let mut n = Numbers::default();
+        let (open, a, b, c) = (TerminalId(1), TerminalId(2), TerminalId(3), TerminalId(4));
+        for t in [open, a, b, c] {
+            n.assign(t);
+        }
+        n.restore(&[
+            (a, Some(5)),
+            (b, Some(1)),
+            (c, None),
+            (TerminalId(99), Some(2)),
+        ]);
+        assert_eq!(n.list(), [(1, open), (2, b), (3, c), (5, a)]);
     }
 
     /// At `assert_eq!(kind_of(true, shell, false), …`: `claude` typed into a shell, and gone again.

@@ -9,6 +9,7 @@ use kiln_core::drift::short_id;
 use kiln_core::proposals;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
+use kiln_core::session::short_id as id_end;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 
@@ -238,12 +239,12 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else its short
-/// ID, then the Ticket or External ID. Either part is left out when the card has none.
+/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else the end
+/// of its ID, then the Ticket or External ID. Either part is left out when the card has none.
 pub fn who_line(card: &Card, number: Option<u32>) -> String {
     let session = number.map(|n| n.to_string()).or_else(|| {
         let s = card.session.as_ref()?;
-        Some(short_id(s.as_str()).to_owned())
+        Some(id_end(s.as_str()).to_owned())
     });
     let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
     parts
@@ -807,7 +808,7 @@ mod tests {
         c.session = Some(SessionId::parse("0000aaaaaaaa00000001").unwrap());
         c.title = "Is Session 0000aaaaaaaa now working on kiln-2?".into();
         let v = card_view(&c, false, at(5 * 60 + 3));
-        assert_eq!(v.who, "Session 0000aaaaaaaa \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 000001 \u{b7} kiln-3");
         assert_eq!(v.age, "5m ago");
         let v = with_session(v, &c, Some((3, TerminalId(7))));
         assert_eq!(v.who, "Session 3 \u{b7} kiln-3");

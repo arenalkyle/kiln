@@ -99,7 +99,8 @@ fn model_rows(
 }
 
 /// The table: for each period with anything in it, a row per model and then a row per Session
-/// with its models. `name` is a Session's number in the bar, else its short ID.
+/// with its models. `name` is a Session's number in the bar; without one, the end of its ID names
+/// it.
 ///
 /// At `let status = report.statuses.get(&s.session);`: Claude Code reports a Session's cost as one
 /// total, not by period.
@@ -126,9 +127,7 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                 .map(|s| {
                     let label = match name(&s.session) {
                         Some(n) => format!("Session {n}"),
-                        None => {
-                            format!("Session {}", s.session.chars().take(8).collect::<String>())
-                        }
+                        None => format!("Session {}", kiln_core::session::short_id(&s.session)),
                     };
                     let status = report.statuses.get(&s.session);
                     let cost = status.and_then(|s| s.cost_micros);
@@ -396,11 +395,11 @@ mod tests {
             [
                 "Opus 5.6",
                 "Haiku 5.5",
-                "Session 01234567",
-                "Unknown model",
                 "Session 3",
                 "Opus 5.6",
                 "Haiku 5.5",
+                "Session 456789",
+                "Unknown model",
             ]
         );
     }

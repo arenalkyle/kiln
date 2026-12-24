@@ -149,6 +149,7 @@ impl TerminalArea {
                         .find(|s| &s.id == session)
                         .map_or_else(|| binding.clone(), |s| s.binding.clone()),
                 ),
+                number: self.numbers.get(id),
             },
             None => SavedTab {
                 kind: TabKind::Shell,
@@ -159,6 +160,7 @@ impl TerminalArea {
                     .unwrap_or_else(started_in),
                 session: None,
                 binding: None,
+                number: self.numbers.get(id),
             },
         })
     }
@@ -360,7 +362,7 @@ impl TerminalArea {
             }
             let rest = offer.only(&left);
             let _ = this.update(cx, |a, acx| {
-                a.restore_finish(&steps, full, &placed, failed, acx);
+                a.restore_finish(&steps, &offer.items, full, &placed, failed, acx);
                 a.restore_settle(rest, acx);
             });
         })
@@ -488,6 +490,7 @@ impl TerminalArea {
     fn restore_finish(
         &mut self,
         steps: &[Step],
+        items: &[Item],
         full: bool,
         placed: &HashMap<usize, TerminalId>,
         failed: Vec<String>,
@@ -496,8 +499,11 @@ impl TerminalArea {
         self.restore.progress = None;
         let mut saved_order: Vec<_> = placed.iter().collect();
         saved_order.sort();
-        let terminals: Vec<TerminalId> = saved_order.iter().map(|(_, t)| **t).collect();
-        self.numbers.reorder(&terminals);
+        let terminals: Vec<(TerminalId, Option<u32>)> = saved_order
+            .iter()
+            .map(|(item, t)| (**t, items[**item].number))
+            .collect();
+        self.numbers.restore(&terminals);
         if full {
             for step in steps.iter().filter(|s| s.active) {
                 let Some(t) = placed.get(&step.item) else {

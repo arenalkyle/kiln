@@ -51,6 +51,9 @@ pub struct SavedTab {
         deserialize_with = "read_binding"
     )]
     pub binding: Option<Binding>,
+    /// The number the Session bar showed for it; absent in files of older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
 }
 
 fn write_binding<S: Serializer>(b: &Option<Binding>, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -456,6 +459,8 @@ pub struct Item {
     /// Claude items only.
     pub cache: Option<CacheState>,
     pub blocked: Option<Blocked>,
+    /// The number it had ([`SavedTab::number`]).
+    pub number: Option<u32>,
 }
 
 /// The record of a previous run, looked at now.
@@ -489,6 +494,7 @@ impl Offer {
                     tokens: None,
                     cache: None,
                     blocked: (!tab.cwd.is_dir()).then_some(Blocked::FolderGone),
+                    number: tab.number,
                 },
                 TabKind::Claude => claude_item(dirs, tab, &mut taken, now),
             })
@@ -594,6 +600,7 @@ fn claude_item(
         tokens: transcript.as_deref().and_then(last_tokens),
         cache: Some(cache_state(snapshot.as_deref(), age, now)),
         blocked,
+        number: tab.number,
     }
 }
 
