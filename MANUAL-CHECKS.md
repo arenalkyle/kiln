@@ -748,3 +748,4 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 4. Scrolled up, let Claude ask a permission or a question. Pass: the bottom comes into view.
 5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
 6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
+7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.

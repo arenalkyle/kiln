@@ -2,6 +2,7 @@
 //! included. [`Finder`] keeps the matches and the current one; [`Needle`] also marks what is on
 //! screen, for painting.
 
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use alacritty_terminal::grid::Dimensions;
@@ -97,9 +98,29 @@ impl Needle {
     pub fn visible(&mut self, model: &TermModel, mark: u64) -> Vec<Mark> {
         let lines = model.size().lines as i32;
         let offset = model.display_offset() as i32;
+        self.tinted(model, -1..lines, offset, mark)
+    }
+
+    /// What to tint in the rows `live` of the live screen, wherever the view is scrolled to,
+    /// numbered from 0 as the first of them.
+    pub fn live(&mut self, model: &TermModel, live: Range<usize>, mark: u64) -> Vec<Mark> {
+        self.tinted(model, 0..live.len() as i32, -(live.start as i32), mark)
+    }
+
+    /// The matches on the rows `shown` of a view scrolled `offset` lines up.
+    fn tinted(
+        &mut self,
+        model: &TermModel,
+        shown: Range<i32>,
+        offset: i32,
+        mark: u64,
+    ) -> Vec<Mark> {
         let top = -(model.history_size() as i32);
-        let bottom = lines - 1;
-        let (mut first, mut last) = ((-offset - 1).max(top), bottom - offset);
+        let bottom = model.size().lines as i32 - 1;
+        let (mut first, mut last) = (
+            (shown.start - offset).max(top),
+            (shown.end - 1 - offset).min(bottom),
+        );
         let low = (first - MAX_WRAPPED).max(top);
         while first > low && wraps(model, first - 1) {
             first -= 1;
@@ -115,7 +136,7 @@ impl Needle {
             let current = marked(model, start, &id);
             for line in start.line.0..=end.line.0 {
                 let row = line + offset;
-                if !(-1..lines).contains(&row) {
+                if !shown.contains(&row) {
                     continue;
                 }
                 let from = if line == start.line.0 {
@@ -277,8 +298,14 @@ impl Finder {
     }
 
     /// Scrolls to the current match if it is out of sight, or under the bar: the first
-    /// `covered` rows from the middle column on. True if the view moved.
-    pub fn reveal(&self, model: &mut TermModel, covered: usize) -> bool {
+    /// `covered` rows from the middle column on, or behind the live rows `pinned` over the
+    /// bottom of a scrolled view. True if the view moved.
+    pub fn reveal(
+        &self,
+        model: &mut TermModel,
+        covered: usize,
+        pinned: Option<Range<usize>>,
+    ) -> bool {
         let Some(&(start, end)) = self.matches.get(self.current) else {
             return false;
         };
@@ -286,7 +313,14 @@ impl Finder {
         let offset = model.display_offset() as i32;
         let row = start.line.0 + offset;
         let under = row < covered as i32 && end.column.0 >= size.cols / 2;
-        if (0..size.lines as i32).contains(&row) && !under {
+        let mut end_row = size.lines as i32;
+        if let Some(p) = pinned.filter(|_| offset > 0) {
+            if usize::try_from(start.line.0).is_ok_and(|l| p.contains(&l)) {
+                return false;
+            }
+            end_row = (end_row - p.len() as i32).min(p.start as i32 + offset);
+        }
+        if (0..end_row).contains(&row) && !under {
             return false;
         }
         let history = model.history_size() as i32;
@@ -419,7 +453,7 @@ mod tests {
         assert_eq!(at(&f), (1, 3));
         let marks = Needle::new("same").visible(&m, f.mark());
         assert!(marks.iter().all(|k| !k.current), "it is out of sight");
-        f.reveal(&mut m, 0);
+        f.reveal(&mut m, 0, None);
         let marks = Needle::new("same").visible(&m, f.mark());
         assert!(marks.iter().any(|k| k.current));
     }
@@ -465,14 +499,41 @@ mod tests {
         let mut m = model(40, 10, 1000, &format!("needle\r\n{}", rows(0..100)));
         m.feed(b"needle");
         let mut f = find(&mut m, "needle");
-        assert!(!f.reveal(&mut m, 2));
+        assert!(!f.reveal(&mut m, 2, None));
         assert_eq!(m.display_offset(), 0);
         f.step(&mut m, true);
-        assert!(f.reveal(&mut m, 2));
+        assert!(f.reveal(&mut m, 2, None));
         assert!(m.screen_has_line("needle"));
         let offset = m.display_offset();
-        assert!(!f.reveal(&mut m, 2));
+        assert!(!f.reveal(&mut m, 2, None));
         assert_eq!(m.display_offset(), offset);
+    }
+
+    #[test]
+    fn a_match_behind_the_pinned_rows_is_scrolled_to() {
+        let text = format!("{}needle low\r\n{}", rows(0..30), rows(30..38));
+        let mut m = model(40, 10, 1000, &text);
+        let f = find(&mut m, "needle");
+        m.scroll_lines(2);
+        assert!(!f.reveal(&mut m, 0, None), "row 2 of 10");
+        assert!(!f.reveal(&mut m, 0, Some(6..10)), "above the box");
+        m.scroll_lines(5);
+        assert!(!f.reveal(&mut m, 0, None), "row 7 of 10");
+        assert!(f.reveal(&mut m, 0, Some(6..10)), "behind the box");
+        assert_eq!(m.display_offset(), 5, "to the middle");
+    }
+
+    #[test]
+    fn matches_in_the_pinned_rows_are_tinted_there() {
+        let mut m = model(40, 5, 100, &format!("{}needle", rows(0..20)));
+        let f = find(&mut m, "needle");
+        m.scroll_lines(12);
+        let mut needle = Needle::new("needle");
+        assert!(needle.visible(&m, f.mark()).is_empty());
+        let marks = needle.live(&m, 3..5, f.mark());
+        let cells: Vec<_> = marks.iter().map(|k| (k.row, k.col, k.cells)).collect();
+        assert_eq!(cells, [(1, 0, 6)]);
+        assert!(marks[0].current);
     }
 
     #[test]

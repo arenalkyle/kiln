@@ -128,13 +128,25 @@ fn output_while_scrolled_up_leaves_the_text_being_read() {
 #[test]
 fn a_resize_keeps_the_box_or_gives_nothing() {
     let mut m = recorded!("several");
-    for size in [(60, 30), (100, 12), (100, 30)] {
-        m.resize(GridSize {
-            cols: size.0,
-            lines: size.1,
-        });
-        if let Some(rows) = pinned(&m) {
-            assert!(rows.len() <= size.1 / 2 && rows.end <= size.1, "{size:?}");
+    let resize = |m: &mut TermModel, cols, lines| {
+        m.resize(GridSize { cols, lines });
+        let rows = pinned(m);
+        if let Some(rows) = &rows {
+            assert!(
+                rows.len() <= lines / 2 && rows.end <= lines,
+                "{cols}x{lines}"
+            );
         }
-    }
+        rows
+    };
+    // Narrower, before Claude draws again: the old rule wraps, so nothing is guessed.
+    assert_eq!(resize(&mut m, 60, 30), None);
+    assert!(resize(&mut m, 100, 30).is_some(), "back to the old width");
+    resize(&mut m, 100, 12);
+    resize(&mut m, 60, 30);
+    let rule = "─".repeat(60);
+    m.feed(
+        format!("\x1b[2J\x1b[15;1H{rule}\r\n❯ draft\r\n{rule}\r\n  footer\x1b[16;8H").as_bytes(),
+    );
+    assert!(pinned(&m).is_some(), "drawn again at 60 columns");
 }

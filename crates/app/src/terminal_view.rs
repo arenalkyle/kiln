@@ -71,6 +71,8 @@ struct Hover {
     end: usize,
     cells: Vec<CharCell>,
     open: OpenPath,
+    /// It was found in the pinned prompt.
+    pinned: bool,
 }
 
 /// Number of canvas paints so far (used by the smoke test).
@@ -133,6 +135,50 @@ impl Pinned {
         let top = m.size().lines.checked_sub(live.len())?;
         Some(Self { live, top, offset })
     }
+
+    /// The rows of the pane that show the scrolled text: down to the rule, or less where the
+    /// view itself would show the pinned rows a second time.
+    fn text_rows(&self) -> usize {
+        self.top.min(self.live.start + self.offset)
+    }
+}
+
+/// A cell under the pointer.
+#[derive(Clone, Copy)]
+struct Pointed {
+    /// In rows of the view. In the pinned prompt it is the row its live line has there, which
+    /// can be below the screen.
+    cell: MCell,
+    /// In the pinned prompt: how far the view is scrolled.
+    pinned: Option<usize>,
+}
+
+impl Pointed {
+    /// The cell as the program knows it: in the pinned prompt, on the live screen.
+    fn on_screen(self) -> MCell {
+        MCell {
+            row: self.cell.row - self.pinned.unwrap_or(0),
+            ..self.cell
+        }
+    }
+}
+
+/// A link's cells as (over the scrolled text, in the pinned prompt), the latter in pane rows.
+fn split_link(
+    mut cells: Vec<CharCell>,
+    in_prompt: bool,
+    pinned: Option<&Pinned>,
+) -> (Vec<CharCell>, Vec<CharCell>) {
+    let Some(p) = pinned.filter(|_| in_prompt) else {
+        return (cells, Vec::new());
+    };
+    let top = p.top as i32;
+    let shift = top - (p.offset + p.live.start) as i32;
+    for c in &mut cells {
+        c.row += shift;
+    }
+    cells.retain(|c| c.row >= top);
+    (Vec::new(), cells)
 }
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
@@ -167,7 +213,7 @@ pub struct TerminalView {
     /// Title and exit code last reported through [`TerminalChanged`].
     reported: (Option<String>, Option<u32>),
     /// The cell under the pointer, while it is over this terminal.
-    pointer: Option<MCell>,
+    pointer: Option<Pointed>,
     hover: Option<Hover>,
     /// The line and character last looked up, so a still pointer asks the disk once.
     probed: Option<(String, usize)>,
@@ -338,17 +384,26 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn cell_at(&self, pos: Point<Pixels>) -> MCell {
+    fn cell_at(&self, pos: Point<Pixels>) -> Pointed {
         let m = self.metrics.get();
         let x = (pos.x - m.origin.x).as_f32().max(0.0);
         let y = (pos.y - m.origin.y).as_f32().max(0.0);
         let mut row = ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1));
-        if let Some(p) = self.pinned().filter(|p| row >= p.top) {
-            row = p.live.start + (row - p.top) + p.offset;
+        let mut pinned = None;
+        if let Some(p) = self.pinned() {
+            if row >= p.top {
+                row = p.live.start + (row - p.top) + p.offset;
+                pinned = Some(p.offset);
+            } else {
+                row = row.min(p.text_rows().saturating_sub(1));
+            }
         }
-        MCell {
-            col: ((x / m.cell_w.max(1.0)) as usize).min(m.cols.saturating_sub(1)),
-            row,
+        Pointed {
+            cell: MCell {
+                col: ((x / m.cell_w.max(1.0)) as usize).min(m.cols.saturating_sub(1)),
+                row,
+            },
+            pinned,
         }
     }
 
@@ -369,7 +424,7 @@ impl TerminalView {
         if self.hover.is_none() && self.probed.is_none() {
             return;
         }
-        let now = self.pointer.and_then(|c| self.line_at(c));
+        let now = self.pointer.and_then(|at| self.line_at(at.cell));
         if !matches!((&now, &self.probed), (Some(l), Some((text, _))) if l.text == *text) {
             self.hover = None;
             self.probed = None;
@@ -385,8 +440,9 @@ impl TerminalView {
 
     /// Looks for a file path under `cell`, off the UI thread. With `open`, opens what it finds
     /// (a click that came before the hover did).
-    fn probe(&mut self, cell: MCell, open: bool, cx: &mut Context<Self>) {
-        let Some(line) = self.line_at(cell) else {
+    fn probe(&mut self, at: Pointed, open: bool, cx: &mut Context<Self>) {
+        let pinned = at.pinned.is_some();
+        let Some(line) = self.line_at(at.cell) else {
             return self.clear_hover(cx);
         };
         let key = (line.text.clone(), line.index);
@@ -439,6 +495,7 @@ impl TerminalView {
                         start: r.start,
                         end: r.end,
                         open: target,
+                        pinned,
                     });
                     cx.notify();
                 }
@@ -449,17 +506,17 @@ impl TerminalView {
 
     /// Ctrl+click (Cmd+click on macOS) on a path. True when the click was taken: a program
     /// reading the mouse still gets it anywhere that is not an existing file.
-    fn open_at(&mut self, cell: MCell, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
-        self.pointer = Some(cell);
+    fn open_at(&mut self, at: Pointed, mouse_mode: bool, cx: &mut Context<Self>) -> bool {
+        self.pointer = Some(at);
         self.check_hover();
-        let under = self.line_at(cell);
+        let under = self.line_at(at.cell);
         let hit = self.hover.as_ref().zip(under).and_then(|(h, l)| {
             (h.text == l.text && (h.start..h.end).contains(&l.index)).then(|| h.open.clone())
         });
         match hit {
             Some(target) => cx.emit(target),
             None if mouse_mode => return false,
-            None => self.probe(cell, true, cx),
+            None => self.probe(at, true, cx),
         }
         true
     }
@@ -471,7 +528,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         match self.pointer {
-            Some(cell) if ev.modifiers.secondary(cx) => self.probe(cell, false, cx),
+            Some(at) if ev.modifiers.secondary(cx) => self.probe(at, false, cx),
             _ => self.clear_hover(cx),
         }
     }
@@ -483,13 +540,6 @@ impl TerminalView {
         mods: MouseMods,
         cell: MCell,
     ) {
-        let cell = match self.pinned() {
-            Some(p) if cell.row >= p.top => MCell {
-                row: cell.row - p.offset,
-                ..cell
-            },
-            _ => cell,
-        };
         let sgr = self.mode().contains(TermMode::SGR_MOUSE);
         if let Some(bytes) = mouse::encode(sgr, button, action, mods, cell) {
             self.handle.write(&bytes);
@@ -762,23 +812,24 @@ impl TerminalView {
         self.paste(cx);
     }
 
-    /// The cell and half under `pos`, clamped to the screen.
-    fn select_at(&self, pos: Point<Pixels>) -> SelectAt {
+    /// The cell and half under `pos`, clamped to the screen, and whether it is in the pinned
+    /// prompt.
+    fn select_at(&self, pos: Point<Pixels>) -> (SelectAt, bool) {
         let m = self.metrics.get();
         let x = (pos.x - m.origin.x).as_f32().max(0.0) / m.cell_w.max(1.0);
-        let cell = self.cell_at(pos);
-        SelectAt {
-            row: cell.row,
-            col: cell.col,
+        let at = self.cell_at(pos);
+        let select = SelectAt {
+            row: at.cell.row,
+            col: at.cell.col,
             right_half: x.fract() >= 0.5 || x >= m.cols as f32,
-        }
+        };
+        (select, at.pinned.is_some())
     }
 
     /// A press that selects: Shift extends what is there, else a new selection starts.
     fn press_selection(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
-        let at = self.select_at(ev.position);
+        let (at, pinned) = self.select_at(ev.position);
         let by = SelectBy::clicks(ev.click_count);
-        let pinned = self.pinned().is_some_and(|p| at.row >= p.top);
         let same_side = mem::replace(&mut self.select_pinned, pinned) == pinned;
         let extend = same_side && ev.modifiers.shift && ev.click_count < 2;
         self.handle.with_model(|t| {
@@ -821,7 +872,7 @@ impl TerminalView {
             Some(p) => to.y = to.y.min(m.origin.y + px(p.top as f32 * lh - 1.0)),
             None => {}
         }
-        let at = self.select_at(to);
+        let (at, _) = self.select_at(to);
         self.handle.with_model(|t| t.extend_selection(at));
         cx.notify();
     }
@@ -1025,7 +1076,7 @@ impl TerminalView {
             ctrl: ev.modifiers.control,
         };
         self.menu = None;
-        let cell = self.cell_at(ev.position);
+        let cell = self.cell_at(ev.position).on_screen();
         let router = &mut self.router;
         let frac = router.pixel.frac;
         let outcome = self
@@ -1095,7 +1146,7 @@ impl TerminalView {
         if mouse_mode {
             self.handle.with_model(|t| t.clear_selection());
             cx.notify();
-            let cell = self.cell_at(ev.position);
+            let cell = self.cell_at(ev.position).on_screen();
             self.pressed = Some(button);
             self.last_cell = Some(cell);
             self.send_mouse(
@@ -1112,7 +1163,7 @@ impl TerminalView {
             return;
         };
         if self.pressed.take() == Some(button) {
-            let cell = self.cell_at(ev.position);
+            let cell = self.cell_at(ev.position).on_screen();
             self.send_mouse(
                 button,
                 MouseAction::Release,
@@ -1132,10 +1183,10 @@ impl TerminalView {
         if self.drag.is_some() {
             return;
         }
-        let cell = self.cell_at(ev.position);
-        self.pointer = Some(cell);
+        let at = self.cell_at(ev.position);
+        self.pointer = Some(at);
         if ev.modifiers.secondary(cx) && self.pressed.is_none() {
-            self.probe(cell, false, cx);
+            self.probe(at, false, cx);
         } else {
             self.clear_hover(cx);
         }
@@ -1144,7 +1195,7 @@ impl TerminalView {
         if !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
             return;
         }
-        let cell = self.cell_at(ev.position);
+        let cell = at.on_screen();
         if self.last_cell != Some(cell) {
             self.last_cell = Some(cell);
             self.send_mouse(button, MouseAction::Drag, Self::mods_of(ev.modifiers), cell);
@@ -1168,8 +1219,8 @@ struct Prepared {
     thumb: Option<(f32, f32)>,
     /// What Find tints.
     marks: Vec<Mark>,
-    /// The pinned prompt and its rows.
-    pinned: Option<(Pinned, Snapshot)>,
+    /// The pinned prompt, its rows and what Find tints in them.
+    pinned: Option<(Pinned, Snapshot, Vec<Mark>)>,
 }
 
 impl Render for TerminalView {
@@ -1190,6 +1241,7 @@ impl Render for TerminalView {
             .as_ref()
             .map(|h| h.cells.clone())
             .unwrap_or_default();
+        let link_pinned = self.hover.as_ref().is_some_and(|h| h.pinned);
         let dragging = self.drag.is_some();
         let relative_drag = match self.drag {
             Some(Drag::Relative(d)) => d.offset,
@@ -1269,7 +1321,14 @@ impl Render for TerminalView {
                                 handle.with_model(|m| {
                                     Pinned::in_model(m, frac).map(|p| {
                                         let rows = snapshot_live(m, p.live.clone(), &pal);
-                                        (p, rows)
+                                        let marks = find.as_ref().map_or_else(
+                                            Vec::new,
+                                            |(needle, mark)| {
+                                                let mut needle = needle.borrow_mut();
+                                                needle.live(m, p.live.clone(), *mark)
+                                            },
+                                        );
+                                        (p, rows, marks)
                                     })
                                 })
                             })
@@ -1320,14 +1379,18 @@ impl Render for TerminalView {
                         let under = rgb_to_hsla(prep.bg);
                         let thumb = prep.thumb;
                         let cells = (cw, ch);
-                        let above = prep.pinned.as_ref().map_or(bounds, |(p, _)| {
-                            let height = px(p.top as f32 * ch);
+                        let above = prep.pinned.as_ref().map_or(bounds, |(p, ..)| {
+                            let text = p.text_rows() as f32 * ch + frac;
+                            let height = px(text.min(p.top as f32 * ch));
                             Bounds::new(bounds.origin, size(bounds.size.width, height))
+                        });
+                        let box_top = prep.pinned.as_ref().map_or(bounds.bottom(), |(p, ..)| {
+                            bounds.origin.y + px(p.top as f32 * ch)
                         });
                         // Takes text that comes as no key press: dictation, an IME, the emoji
                         // panel. The bounds are where their windows open.
                         let cursor = match &prep.pinned {
-                            Some((_, rows)) => rows.cursor.map(|c| (c, above.bottom())),
+                            Some((_, rows, _)) => rows.cursor.map(|c| (c, box_top)),
                             None => prep.snap.cursor.map(|c| (c, bounds.origin.y)),
                         };
                         let caret = cursor.map_or(bounds.origin, |(c, top)| {
@@ -1350,33 +1413,19 @@ impl Render for TerminalView {
                             window,
                             cx,
                         );
-                        let (mut scrolled, mut live) = (link, Vec::new());
-                        if let Some((p, rows)) = &prep.pinned {
-                            let top = above.bottom();
+                        let pinned = prep.pinned.as_ref().map(|(p, ..)| p);
+                        let (scrolled, live) = split_link(link, link_pinned, pinned);
+                        if let Some((_, rows, marks)) = &prep.pinned {
                             let area = Bounds::new(
-                                point(bounds.origin.x, top),
-                                size(bounds.size.width, bounds.bottom() - top),
+                                point(bounds.origin.x, box_top),
+                                size(bounds.size.width, bounds.bottom() - box_top),
                             );
                             window.paint_quad(fill(area, under));
                             paint_snapshot(
-                                area,
-                                rows,
-                                &[],
-                                cells,
-                                prep.fg,
-                                0.0,
-                                focused,
-                                window,
-                                cx,
+                                area, rows, marks, cells, prep.fg, 0.0, focused, window, cx,
                             );
                             let rule = Bounds::new(area.origin, size(area.size.width, px(1.0)));
                             window.paint_quad(fill(rule, Hsla { a: 0.28, ..color }));
-                            let top = p.top as i32;
-                            (scrolled, live) = scrolled.into_iter().partition(|c| c.row < top);
-                            let shift = top - (p.offset + p.live.start) as i32;
-                            for c in &mut live {
-                                c.row += shift;
-                            }
                         }
                         paint_underline(above, &scrolled, cells, frac, color, window);
                         paint_underline(bounds, &live, cells, 0.0, color, window);
@@ -1762,7 +1811,48 @@ fn paint_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::{Committed, GUTTER, committed, grid_size};
+    use super::{
+        CharCell, Committed, GUTTER, MCell, Pinned, Pointed, committed, grid_size, split_link,
+    };
+
+    #[test]
+    fn a_cell_in_the_pinned_prompt_reaches_the_program_as_a_live_one() {
+        let cell = MCell { col: 4, row: 18 };
+        let at = |pinned| Pointed { cell, pinned }.on_screen();
+        assert_eq!((at(Some(3)).col, at(Some(3)).row), (4, 15));
+        assert_eq!(at(None).row, 18);
+    }
+
+    #[test]
+    fn the_scrolled_text_ends_where_the_pinned_rows_would_show_again() {
+        let text_rows = |from, top, offset| {
+            let live = from..from + 5;
+            Pinned { live, top, offset }.text_rows()
+        };
+        assert_eq!(text_rows(14, 25, 3), 17, "a box above the bottom");
+        assert_eq!(text_rows(14, 25, 20), 25);
+        assert_eq!(text_rows(25, 25, 3), 25, "a box at the bottom");
+    }
+
+    /// The `empty` recording's box scrolled 3 lines: its rows are above where it is drawn.
+    #[test]
+    fn a_link_is_underlined_on_the_side_it_was_found_on() {
+        let p = Pinned {
+            live: 14..19,
+            top: 25,
+            offset: 3,
+        };
+        let cell = |row| CharCell {
+            row,
+            col: 0,
+            width: 1,
+        };
+        let rows = |cells: Vec<CharCell>| cells.iter().map(|c| c.row).collect::<Vec<_>>();
+        let (over, under) = split_link(vec![cell(18)], true, Some(&p));
+        assert_eq!((rows(over), rows(under)), (vec![], vec![26]));
+        let (over, under) = split_link(vec![cell(2)], false, Some(&p));
+        assert_eq!((rows(over), rows(under)), (vec![2], vec![]));
+    }
 
     /// Dictated or composed text is typed; with a line break it is pasted, so nothing runs.
     #[test]

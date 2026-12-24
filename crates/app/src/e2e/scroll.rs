@@ -460,6 +460,26 @@ fn prompt_stays_pinned_while_scrolled_up() {
     h.press("escape");
     assert_eq!(offset(), read_at, "Esc on a prompt with text");
 
+    // Eight blank rows under the footer, and a scroll so small that the box is still in view.
+    let blank = "\r\n".repeat(10);
+    let under = format!("{}{blank}\x1b[10A\r\x1b[2C", prompt_screen(cols, ""));
+    t.with_model(|m| m.scroll_to_bottom());
+    feed(&mut h, under);
+    t.with_model(|m| m.scroll_lines(3));
+    view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
+    h.settle();
+    let (row, _) = pinned(&h).expect("the box");
+    let footer = y + px(ch * (row as f32 + 3.5));
+    down(&mut h, point(x + px(200.0), footer));
+    drag_to(&mut h, point(x + px(1.0), y));
+    up(&mut h, point(x + px(1.0), y));
+    let picked = view
+        .read_with(&h.cx, |v, _| v.selection_text())
+        .expect("a selection");
+    assert!(picked.contains('❯'), "{picked}");
+    assert!(!picked.contains("row "), "{picked}");
+    assert_eq!(offset(), 3, "a pinned drag does not scroll");
+
     let dialog = "\x1b[?25l\x1b[2J\x1b[H Do it?\r\n ❯ 1. Yes\r\n esc to cancel";
     feed(&mut h, dialog.to_string());
     assert_eq!(offset(), 0, "a question");
