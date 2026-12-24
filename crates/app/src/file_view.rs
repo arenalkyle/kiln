@@ -1050,9 +1050,14 @@ impl Render for FileView {
             .key_context("FileView")
             .track_focus(&self.focus)
             .on_action(cx.listener(|v, _: &SaveFile, _, cx| v.save(false, cx)))
-            .on_action(
-                cx.listener(|v, _: &ToggleFormatted, _, cx| v.set_formatted(!v.formatted, cx)),
-            )
+            .on_action(cx.listener(|v, _: &ToggleFormatted, _, cx| {
+                if v.has_preview() {
+                    v.set_formatted(!v.formatted, cx);
+                } else {
+                    // Without a preview the key is the pane's: it maximises.
+                    cx.propagate();
+                }
+            }))
             .relative()
             .size_full()
             .flex()

@@ -443,11 +443,12 @@ impl SessionBar {
         ids.into_iter()
             .filter_map(|terminal| {
                 let (at, pane) = windows.pane_of(terminal)?;
-                let shown = windows
-                    .layout(at)?
-                    .pane(pane)?
-                    .active_tab()
-                    .is_some_and(|t| t.terminal == terminal);
+                let layout = windows.layout(at)?;
+                let shown = layout.shows(pane)
+                    && layout
+                        .pane(pane)?
+                        .active_tab()
+                        .is_some_and(|t| t.terminal == terminal);
                 let tab = windows.tab(terminal)?;
                 let title = area.tab_label(tab);
                 let number = numbers.get(terminal);

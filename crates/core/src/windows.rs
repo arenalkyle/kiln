@@ -536,6 +536,10 @@ mod tests {
                 assert!(!l.terminal_ids().is_empty(), "empty detached window: {ctx}");
             }
             assert!(l.pane(l.focus()).is_some(), "dangling pane focus: {ctx}");
+            if let Some(m) = l.maximised() {
+                assert_eq!(m, l.focus(), "a hidden pane has the focus: {ctx}");
+                assert!(l.pane_count() > 1, "a single pane is maximised: {ctx}");
+            }
         }
         assert!(w.contains(w.focused()), "dangling window focus: {ctx}");
         for t in live {
@@ -564,7 +568,7 @@ mod tests {
                 let ids: Vec<_> = live.iter().copied().collect();
                 let pick = |rng: &mut Rng| ids.get(rng.below(ids.len())).copied();
                 let wins = w.ids();
-                let op = rng.below(11);
+                let op = rng.below(14);
                 let ctx = format!("seed {seed} step {step} op {op}");
                 match op {
                     0 | 1 => {
@@ -626,6 +630,22 @@ mod tests {
                             ][rng.below(5)];
                             let before = pick(&mut rng);
                             w.drop_tab(t, win, pane, zone, before);
+                        }
+                    }
+                    10 => {
+                        let win = wins[rng.below(wins.len())];
+                        w.layout_mut(win).unwrap().toggle_maximised();
+                    }
+                    11 => {
+                        let win = wins[rng.below(wins.len())];
+                        w.layout_mut(win).unwrap().cycle_focus(1);
+                    }
+                    12 => {
+                        if let Some(t) = pick(&mut rng) {
+                            let (win, _) = w.pane_of(t).unwrap();
+                            let l = w.layout_mut(win).unwrap();
+                            let to = l.focus();
+                            l.move_tab(t, to);
                         }
                     }
                     _ => {

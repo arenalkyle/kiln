@@ -152,6 +152,11 @@ impl ProcessWatch {
         }
     }
 
+    /// The agent command of Settings, as [`new`](Self::new) takes it; what was seen is kept.
+    pub fn set_agent_command(&mut self, agent_command: &str) {
+        self.agent = Self::new(agent_command).agent;
+    }
+
     /// Ports are read only while the list is on screen.
     pub fn show_ports(&mut self, on: bool) {
         self.show_ports = on;

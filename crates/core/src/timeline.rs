@@ -2,6 +2,9 @@
 //! the digest and the card log every time it is asked for; nothing is stored, and neither git
 //! nor a model is called (docs/FORMATS.md, "Timeline").
 
+use std::collections::HashMap;
+use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 
 use serde_json::Value;
@@ -12,8 +15,8 @@ use crate::cards::{Card, CardStore, DECISION_META, DECLINE, OTHER};
 use crate::checks::{self, CheckEntry, CheckRun, Exit};
 use crate::digest::{DigestTracker, tail_of};
 use crate::dirs::Dirs;
-use crate::error::Result;
-use crate::events::{Entry, HookEvent, HookKind, Record, read_log};
+use crate::error::{Error, Result};
+use crate::events::{Entry, HookEvent, HookKind, Record, read_from};
 use crate::index::Index;
 use crate::session::{SessionRecord, SessionState};
 use crate::shellcmd::{self, Part, Shell};
@@ -58,6 +61,9 @@ pub enum TimelineKind {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineEntry {
+    /// The same every time the entry is read: the Session with where its log line starts, or
+    /// the card.
+    pub id: String,
     /// For edits, the first of them.
     pub ts: OffsetDateTime,
     /// The Session ID.
@@ -82,53 +88,150 @@ pub fn sessions_of(index: &Index, ticket: &str) -> Result<Vec<SessionRecord>> {
     Ok(sessions)
 }
 
-/// The timeline of `sessions`, oldest first. `checks` are the Workspace's check commands. The
-/// Sessions are as the index has them, so sync it first.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Timeline {
+    /// Oldest first.
+    pub entries: Vec<TimelineEntry>,
+    /// Sessions whose event log could not be read; what was read before stays.
+    pub unreadable: Vec<String>,
+    /// Each Session's repository root (or folder), which the files of its edits are under.
+    pub roots: HashMap<String, String>,
+}
+
+/// The timeline of `sessions`. `checks` are the Workspace's check commands. The Sessions are as
+/// the index has them, so sync it first.
 pub fn timeline(
     index: &Index,
     dirs: &Dirs,
     checks: &[CheckEntry],
     sessions: &[SessionRecord],
-) -> Result<Vec<TimelineEntry>> {
-    let cards = CardStore::new(dirs.cards_file()).load()?.cards;
-    let mut all = Vec::new();
-    for s in sessions {
-        let log = dirs.events_dir().join(format!("{}.jsonl", s.id));
-        all.extend(of_session(s, &context_for(index, s), &log, checks, &cards)?);
+) -> Result<Timeline> {
+    TimelineTracker::default().refresh(index, dirs, checks, sessions)
+}
+
+/// A timeline that is asked for again and again: each log line is parsed once.
+#[derive(Default)]
+pub struct TimelineTracker {
+    checks: Vec<CheckEntry>,
+    logs: HashMap<String, Log>,
+}
+
+/// What has been read of one Session's log.
+struct Log {
+    root: String,
+    offset: u64,
+    found: Vec<Found>,
+    digest: DigestTracker,
+}
+
+impl Log {
+    fn new(root: &str, checks: &[CheckEntry]) -> Self {
+        Self {
+            root: root.to_owned(),
+            offset: 0,
+            found: Vec::new(),
+            digest: DigestTracker::new(root, checks.to_vec()),
+        }
     }
-    // Stable: at equal times the order within a Session holds.
-    all.sort_by_key(|e| e.ts);
-    if all.len() > MAX_ENTRIES {
-        all.drain(..all.len() - MAX_ENTRIES);
+
+    /// Reads what was appended to `path`. A missing log is an empty one.
+    fn read(&mut self, path: &Path, ctx: &PathCtx, checks: &[CheckEntry]) -> Result<()> {
+        let len = match fs::metadata(path) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => {
+                let e = std::io::Error::other("not a file");
+                return Err(Error::io("read", path, e));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => 0,
+            Err(e) => return Err(Error::io("read", path, e)),
+        };
+        if len < self.offset {
+            *self = Self::new(&self.root, checks);
+        }
+        if len > self.offset {
+            let tail = read_from(path, self.offset)?;
+            for (rec, at) in tail.records.iter().zip(&tail.offsets) {
+                logged(rec, *at, ctx, &mut self.found);
+                self.digest.take(rec, *at);
+            }
+            self.offset = tail.next_offset;
+        }
+        self.digest.settle();
+        Ok(())
     }
-    Ok(all)
+}
+
+impl TimelineTracker {
+    pub fn refresh(
+        &mut self,
+        index: &Index,
+        dirs: &Dirs,
+        checks: &[CheckEntry],
+        sessions: &[SessionRecord],
+    ) -> Result<Timeline> {
+        if self.checks != checks {
+            self.checks = checks.to_vec();
+            self.logs.clear();
+        }
+        let cards = CardStore::new(dirs.cards_file()).load()?.cards;
+        let mut out = Timeline::default();
+        for s in sessions {
+            let path = dirs.events_dir().join(format!("{}.jsonl", s.id));
+            let ctx = context_for(index, s);
+            let log = self
+                .logs
+                .entry(s.id.clone())
+                .or_insert_with(|| Log::new(&ctx.root, checks));
+            if log.root != ctx.root {
+                *log = Log::new(&ctx.root, checks);
+            }
+            if log.read(&path, &ctx, checks).is_err() {
+                out.unreadable.push(s.id.clone());
+            }
+            out.entries.extend(of_session(s, log, &cards));
+            out.roots.insert(s.id.clone(), ctx.root);
+        }
+        // Stable: at equal times the order within a Session holds.
+        out.entries.sort_by_key(|e| e.ts);
+        if out.entries.len() > MAX_ENTRIES {
+            out.entries.drain(..out.entries.len() - MAX_ENTRIES);
+        }
+        Ok(out)
+    }
 }
 
 /// One thing that happened, before edits are folded.
+#[derive(Clone)]
 enum Raw {
     Edit(String),
     Other(TimelineKind),
 }
 
-/// The entries of one Session. A missing log leaves what the record and the cards say.
-fn of_session(
-    s: &SessionRecord,
-    ctx: &PathCtx,
-    log: &Path,
-    checks: &[CheckEntry],
-    cards: &[Card],
-) -> Result<Vec<TimelineEntry>> {
-    let mut raw: Vec<(OffsetDateTime, Raw)> =
-        vec![(s.started_at, Raw::Other(TimelineKind::Started))];
-    if log.is_file() {
-        for rec in &read_log(log)?.records {
-            logged(rec, ctx, &mut raw);
-        }
-        let mut digest = DigestTracker::new(&ctx.root, checks.to_vec());
-        digest.refresh(log)?;
-        for run in digest.digest().checks.into_iter().rev() {
-            raw.push((run.started, Raw::Other(TimelineKind::Check(run))));
-        }
+/// A [`Raw`] of a log, with the offset of its line and its number among that line's.
+struct Found {
+    ts: OffsetDateTime,
+    at: u64,
+    n: usize,
+    item: Raw,
+}
+
+/// The entries of one Session.
+fn of_session(s: &SessionRecord, log: &Log, cards: &[Card]) -> Vec<TimelineEntry> {
+    let sid = &s.id;
+    let started = Raw::Other(TimelineKind::Started);
+    let mut raw: Vec<(OffsetDateTime, String, Raw)> =
+        vec![(s.started_at, format!("{sid}:start"), started)];
+    raw.extend(log.found.iter().map(|f| {
+        let id = format!("{sid}:{}:{}", f.at, f.n);
+        (f.ts, id, f.item.clone())
+    }));
+    let mut last = None;
+    let mut n = 0;
+    for (at, run) in log.digest.runs() {
+        n = if last == Some(at) { n + 1 } else { 0 };
+        last = Some(at);
+        let item = Raw::Other(TimelineKind::Check(run.clone()));
+        raw.push((run.started, format!("{sid}:{at}:check{n}"), item));
     }
     let own = cards.iter().filter(|c| {
         c.session.as_ref().is_some_and(|id| id.as_str() == s.id)
@@ -139,14 +242,19 @@ fn of_session(
             card: card.id.clone(),
             title: card.title.clone(),
         };
-        raw.push((card.created, Raw::Other(asked)));
+        raw.push((
+            card.created,
+            format!("{}:asked", card.id),
+            Raw::Other(asked),
+        ));
         if let Some(done) = &card.resolved {
             let answered = TimelineKind::Answered {
                 card: card.id.clone(),
                 title: card.title.clone(),
                 answer: answer_of(card, &done.option_key, done.text.as_deref()),
             };
-            raw.push((done.at, Raw::Other(answered)));
+            let id = format!("{}:answered", card.id);
+            raw.push((done.at, id, Raw::Other(answered)));
         }
     }
     if s.state == SessionState::Ended {
@@ -154,12 +262,12 @@ fn of_session(
         let ended = TimelineKind::Ended {
             reason: s.end_reason.clone(),
         };
-        raw.push((at, Raw::Other(ended)));
+        raw.push((at, format!("{sid}:end"), Raw::Other(ended)));
     }
-    raw.sort_by_key(|(ts, _)| *ts);
+    raw.sort_by_key(|(ts, ..)| *ts);
 
     let mut out: Vec<TimelineEntry> = Vec::new();
-    for (ts, item) in raw {
+    for (ts, id, item) in raw {
         let kind = match item {
             Raw::Edit(path) => {
                 if let Some(TimelineEntry {
@@ -177,13 +285,14 @@ fn of_session(
             Raw::Other(kind) => kind,
         };
         out.push(TimelineEntry {
+            id,
             ts,
             session: s.id.clone(),
             terminal: s.terminal,
             kind,
         });
     }
-    Ok(out)
+    out
 }
 
 fn answer_of(card: &Card, key: &str, text: Option<&str>) -> String {
@@ -203,12 +312,13 @@ fn answer_of(card: &Card, key: &str, text: Option<&str>) -> String {
 }
 
 /// Prompts, edits and commits of one log line.
-fn logged(rec: &Record, ctx: &PathCtx, raw: &mut Vec<(OffsetDateTime, Raw)>) {
+fn logged(rec: &Record, at: u64, ctx: &PathCtx, found: &mut Vec<Found>) {
     let Entry::Hook(h) = &rec.entry else { return };
+    let mut items: Vec<Raw> = Vec::new();
     match &h.kind {
         HookKind::UserPrompt { text } if !h.subagent => {
             let text = clip(text.trim(), PROMPT_CHARS);
-            raw.push((rec.ts, Raw::Other(TimelineKind::Prompt { text })));
+            items.push(Raw::Other(TimelineKind::Prompt { text }));
         }
         HookKind::PostTool { tool, input, .. } => match tool.as_str() {
             "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => {
@@ -217,16 +327,22 @@ fn logged(rec: &Record, ctx: &PathCtx, raw: &mut Vec<(OffsetDateTime, Raw)>) {
                     .find_map(|k| input.get(*k).and_then(Value::as_str))
                     .filter(|p| !p.is_empty());
                 if let Some(path) = path {
-                    raw.push((rec.ts, Raw::Edit(ctx.normalize(path))));
+                    items.push(Raw::Edit(ctx.normalize(path)));
                 }
             }
-            _ => committed(h, tool, input, true, rec.ts, raw),
+            _ => committed(h, tool, input, true, &mut items),
         },
         HookKind::ToolFailed { tool, input, .. } => {
-            committed(h, tool, input, false, rec.ts, raw);
+            committed(h, tool, input, false, &mut items);
         }
         _ => {}
     }
+    found.extend(items.into_iter().enumerate().map(|(n, item)| Found {
+        ts: rec.ts,
+        at,
+        n,
+        item,
+    }));
 }
 
 fn clip(text: &str, max: usize) -> String {
@@ -237,14 +353,7 @@ fn clip(text: &str, max: usize) -> String {
 }
 
 /// The commits a finished shell call made.
-fn committed(
-    h: &HookEvent,
-    tool: &str,
-    input: &Value,
-    succeeded: bool,
-    ts: OffsetDateTime,
-    raw: &mut Vec<(OffsetDateTime, Raw)>,
-) {
+fn committed(h: &HookEvent, tool: &str, input: &Value, succeeded: bool, out: &mut Vec<Raw>) {
     let shell = match tool {
         "Bash" => Shell::Posix,
         "PowerShell" => Shell::PowerShell,
@@ -303,7 +412,7 @@ fn committed(
         }
     }
     for (hash, subject) in found {
-        raw.push((ts, Raw::Other(TimelineKind::Commit { hash, subject })));
+        out.push(Raw::Other(TimelineKind::Commit { hash, subject }));
     }
 }
 

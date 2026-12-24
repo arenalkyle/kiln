@@ -40,6 +40,7 @@ use crate::tickets_model::{
     Badge, BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
     move_selection, parse_quick_create, relations, sessions_for,
 };
+use crate::timeline_view::TimelineView;
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
 use crate::ui::{Pulses, hit_box, paint_probe};
 use crate::usage_line::{Subject, usage_line};
@@ -101,6 +102,7 @@ struct Detail {
     result_cards: bool,
     /// The usage line is grown into its counts.
     usage_open: bool,
+    timeline: Entity<TimelineView>,
 }
 
 /// The Working Doc of `ticket` if its file exists (or it is a link).
@@ -189,7 +191,10 @@ impl TicketsSidebar {
                 }
                 AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
                 AreaEvent::UsageRead => cx.notify(),
-                AreaEvent::ShowDiff | AreaEvent::AskingToQuit => {}
+                AreaEvent::ShowDiff
+                | AreaEvent::AskingToQuit
+                | AreaEvent::ShowCard(_)
+                | AreaEvent::ShowSessionCard(_) => {}
             },
         ));
         // Quitting waits for the Ticket writes still queued.
@@ -369,6 +374,12 @@ impl TicketsSidebar {
 
     pub fn detail_ticket(&self) -> Option<&Ticket> {
         self.detail.as_ref().map(|d| &d.ticket)
+    }
+
+    /// The timeline of the open Ticket (tests).
+    #[cfg(test)]
+    pub fn timeline(&self) -> Option<&Entity<TimelineView>> {
+        self.detail.as_ref().map(|d| &d.timeline)
     }
 
     pub fn detail_error(&self) -> Option<&str> {
@@ -575,7 +586,20 @@ impl TicketsSidebar {
             Ok(ticket) => {
                 self.selected = Some(tid.to_string());
                 let title = ticket.title.clone();
+                // The same Ticket opened again keeps its timeline as it was.
+                let timeline = match &self.detail {
+                    Some(d) if d.id == tid => d.timeline.clone(),
+                    _ => cx.new(|_| {
+                        TimelineView::new(
+                            self.ws.clone(),
+                            self.dirs.clone(),
+                            self.area.clone(),
+                            tid_text.clone(),
+                        )
+                    }),
+                };
                 self.detail = Some(Detail {
+                    timeline,
                     id: tid,
                     path,
                     loaded_title: title.clone(),
@@ -1670,6 +1694,8 @@ impl TicketsSidebar {
                 cx,
             ));
         }
+
+        col = col.child(d.timeline.clone());
 
         // Sessions bound to this Ticket.
         let sessions = sessions_for(&self.snapshot.sessions, &d.id.to_string());

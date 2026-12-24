@@ -5,6 +5,7 @@
 //! [`scroll`] and [`snapshot`].
 
 pub mod colors;
+pub mod find;
 mod input;
 pub mod keys;
 pub mod linktext;

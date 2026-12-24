@@ -92,7 +92,9 @@ impl Env {
     fn timeline(&self, ticket: &str) -> Vec<TimelineEntry> {
         let index = self.index();
         let sessions = sessions_of(&index, ticket).unwrap();
-        timeline(&index, &self.dirs, &[], &sessions).unwrap()
+        timeline(&index, &self.dirs, &[], &sessions)
+            .unwrap()
+            .entries
     }
 }
 
@@ -229,7 +231,7 @@ fn a_missing_log_leaves_start_and_end() {
     let sessions = sessions_of(&index, "kiln-1").unwrap();
     fs::remove_file(e.log(A)).unwrap();
 
-    let got = timeline(&index, &e.dirs, &[], &sessions).unwrap();
+    let got = timeline(&index, &e.dirs, &[], &sessions).unwrap().entries;
     assert_eq!(lines(&got), ["a: started", "a: ended"]);
 }
 
@@ -279,4 +281,45 @@ fn prompts_are_clipped_and_only_the_newest_entries_stay() {
         panic!("the start is the one dropped");
     };
     assert_eq!(text.chars().count(), PROMPT_CHARS + 1);
+}
+
+#[test]
+fn a_tracker_reads_only_what_was_appended_and_ids_hold() {
+    let e = env();
+    e.start(A, 0, "kiln-1");
+    e.prompt(A, 1, "one");
+    e.edit(A, 2, "a.rs");
+    let mut index = Index::open(&e.ws, &e.dirs).unwrap();
+    index.sync_sessions(&e.dirs, &[]).unwrap();
+    let sessions = sessions_of(&index, "kiln-1").unwrap();
+    let mut tracker = TimelineTracker::default();
+    let first = tracker.refresh(&index, &e.dirs, &[], &sessions).unwrap();
+
+    e.edit(A, 3, "b.rs");
+    e.prompt(A, 4, "two");
+    let then = tracker.refresh(&index, &e.dirs, &[], &sessions).unwrap();
+    let ids = |t: &Timeline| t.entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&then)[..3], ids(&first)[..]);
+    assert_eq!(then.entries.len(), 4);
+    assert_eq!(
+        then,
+        timeline(&index, &e.dirs, &[], &sessions).unwrap(),
+        "as read at once"
+    );
+}
+
+#[test]
+fn an_unreadable_log_is_named_and_the_others_are_read() {
+    let e = env();
+    e.start(A, 0, "kiln-1");
+    e.start(B, 1, "kiln-1");
+    e.prompt(B, 2, "still here");
+    let mut index = Index::open(&e.ws, &e.dirs).unwrap();
+    index.sync_sessions(&e.dirs, &[]).unwrap();
+    let sessions = sessions_of(&index, "kiln-1").unwrap();
+    fs::remove_file(e.log(A)).unwrap();
+    fs::create_dir(e.log(A)).unwrap();
+    let got = timeline(&index, &e.dirs, &[], &sessions).unwrap();
+    assert_eq!(got.unreadable, [A]);
+    assert_eq!(got.entries.len(), 3, "both starts and the prompt");
 }

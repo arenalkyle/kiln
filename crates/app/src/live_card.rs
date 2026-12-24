@@ -21,17 +21,18 @@ use kiln_core::digest::{Digest, DigestTracker};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
 use kiln_core::live::{ChangedCache, ChangedFile, LiveCard, PlanState};
+use kiln_core::page_shots::Comparison;
 use kiln_core::session::{SessionRecord, SessionState};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
-use crate::cards_panel::{markdown, quiet, scrolling};
+use crate::cards_panel::{image_width, markdown, quiet, scrolling};
 use crate::chips;
 use crate::motion::{expand, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::usage_line::{Subject, usage_line};
-use crate::{checks_panel, warnings_model};
+use crate::{checks_panel, image_view, page_shots_view, warnings_model};
 
 /// How long an ended Session keeps its card.
 const ENDED_KEPT: Duration = Duration::from_secs(86_400);
@@ -41,6 +42,11 @@ const EVERY: Duration = Duration::from_secs(2);
 pub const FOLD_AFTER: usize = 5;
 /// Tallest the text of a permission gets before it scrolls.
 const PERMISSION_HEIGHT: f32 = 120.0;
+
+/// Running, or ended lately enough to be [`listed`].
+pub fn may_have_card(record: &SessionRecord, now: OffsetDateTime) -> bool {
+    record.state != SessionState::Ended || record.ended_at.is_some_and(|at| now - at <= ENDED_KEPT)
+}
 
 /// The Sessions that have a card: running ones of this process first, by `number`, then those
 /// that ended in the last 24 hours, the latest first. The one `asked` for comes before them all,
@@ -190,6 +196,8 @@ struct Job {
     ended: Vec<SessionRecord>,
     /// The open card's Session and what it touched, when its files are due.
     files: Option<(SessionRecord, Vec<kiln_core::warnings::Touched>)>,
+    /// The open card's Session, when its pages are due.
+    pages: Option<SessionRecord>,
     cache: ChangedCache,
 }
 
@@ -197,6 +205,7 @@ struct Done {
     cache: ChangedCache,
     ended: Vec<(String, Digest)>,
     files: Option<(String, Vec<ChangedFile>)>,
+    pages: Option<(String, Vec<Comparison>)>,
     failed: bool,
 }
 
@@ -205,6 +214,7 @@ impl Job {
         let index = Index::open(&self.ws, &self.dirs);
         let failed = index.is_err();
         let (mut ended, mut files) = (Vec::new(), None);
+        let mut pages = None;
         if let Ok(index) = index {
             let entries = self.ws.checks().0;
             for record in &self.ended {
@@ -222,11 +232,16 @@ impl Job {
                 let read = self.cache.files(&index, record, touched, Instant::now());
                 files = Some((record.id.clone(), read.to_vec()));
             }
+            if let Some(record) = &self.pages {
+                let read = page_shots_view::read(&index, &self.dirs, record);
+                pages = Some((record.id.clone(), read));
+            }
         }
         Done {
             cache: self.cache,
             ended,
             files,
+            pages,
             failed,
         }
     }
@@ -250,6 +265,13 @@ pub struct LivePanel {
     unfolded: HashSet<(String, &'static str)>,
     ended: HashMap<String, Digest>,
     files: HashMap<String, Vec<ChangedFile>>,
+    pages: HashMap<String, Vec<Comparison>>,
+    /// The Session whose pages were last read, and [`TerminalArea::page_shots_kept`] then.
+    pages_read: Option<(String, u64)>,
+    /// The pages whose pictures are grown, by [`page_shots_view::key`].
+    grown: HashSet<String>,
+    /// The Session whose pictures were last drawn.
+    pictured: Option<String>,
     /// `None` while a read is running, so that there is one at a time.
     cache: Option<ChangedCache>,
     _sub: Subscription,
@@ -261,6 +283,8 @@ impl LivePanel {
             if this.showing(cx) {
                 this.refresh(cx);
                 cx.notify();
+            } else {
+                this.release_pictures(None, cx);
             }
         });
         Self {
@@ -275,6 +299,10 @@ impl LivePanel {
             unfolded: HashSet::new(),
             ended: HashMap::new(),
             files: HashMap::new(),
+            pages: HashMap::new(),
+            pages_read: None,
+            grown: HashSet::new(),
+            pictured: None,
             cache: Some(ChangedCache::default()),
             _sub: sub,
         }
@@ -290,6 +318,8 @@ impl LivePanel {
         self.active = on;
         if !on {
             self.shown.clear();
+            self.pages_read = None;
+            self.release_pictures(None, cx);
             let window = self.window;
             self.area.update(cx, |a, _| a.show_usage_card(window, None));
             return;
@@ -378,7 +408,16 @@ impl LivePanel {
                 let touched = digest.map(|d| d.touched.clone());
                 ((*r).clone(), touched.unwrap_or_default())
             });
-        if ended.is_empty() && files.is_none() {
+        let kept = area.page_shots_kept();
+        let pages = records
+            .iter()
+            .find(|r| Some(&r.id) == open.as_ref())
+            .filter(|r| {
+                let read = self.pages_read.as_ref();
+                read.is_none_or(|(id, then)| *id != r.id || *then != kept)
+            })
+            .map(|r| (*r).clone());
+        if ended.is_empty() && files.is_none() && pages.is_none() {
             return;
         }
         let dirs = area.dirs().clone();
@@ -391,8 +430,12 @@ impl LivePanel {
             dirs,
             ended,
             files,
+            pages,
             cache,
         };
+        if let Some(record) = &job.pages {
+            self.pages_read = Some((record.id.clone(), kept));
+        }
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_executor()
@@ -402,6 +445,7 @@ impl LivePanel {
                 this.cache = Some(done.cache);
                 this.ended.extend(done.ended);
                 this.files.extend(done.files);
+                this.pages.extend(done.pages);
                 cx.notify();
                 if !done.failed && this.showing(cx) {
                     this.refresh(cx);
@@ -460,6 +504,44 @@ impl LivePanel {
             .into_iter()
             .map(|c| c.card)
             .find(|c| c.session == open)
+    }
+
+    /// Grows the pictures of the page [`page_shots_view::key`] names, or shrinks them again.
+    pub fn toggle_page(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.grown.remove(key) {
+            self.grown.insert(key.to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Unfolds or folds the pages past [`FOLD_AFTER`] (tests).
+    #[cfg(test)]
+    pub fn toggle_pages_fold(&mut self, session: &str, cx: &mut Context<Self>) {
+        let key = (session.to_owned(), "pages");
+        if !self.unfolded.remove(&key) {
+            self.unfolded.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// Drops the decoded pictures of every Session's pages but `keep`'s.
+    fn release_pictures(&mut self, keep: Option<&str>, cx: &mut App) {
+        if self.pictured.as_deref() == keep {
+            return;
+        }
+        let old = std::mem::replace(&mut self.pictured, keep.map(str::to_owned));
+        let pages = old.and_then(|s| self.pages.get(&s));
+        for page in pages.into_iter().flatten() {
+            let shots = page.before.iter().chain([&page.after]);
+            shots.for_each(|shot| image_view::release(&shot.path, cx));
+        }
+    }
+
+    /// The pages read for a Session's card (tests).
+    #[cfg(test)]
+    pub fn page_keys(&self, session: &str) -> Vec<String> {
+        let pages = self.pages.get(session).into_iter().flatten();
+        pages.map(|p| page_shots_view::key(session, p)).collect()
     }
 
     fn open_diff(&mut self, session: &str, file: &str, cx: &mut Context<Self>) {
@@ -711,6 +793,34 @@ impl LivePanel {
             let changed = section("Changed", &theme);
             body = body.child(self.folded(changed, id, "changed", rows, window, cx));
         }
+        let pages = self.pages.get(id).cloned().unwrap_or_default();
+        if !pages.is_empty() {
+            let full = f32::from(image_width());
+            let unfolded = self.unfolded.contains(&(id.clone(), "pages"));
+            let rows: Vec<AnyElement> = pages
+                .iter()
+                .enumerate()
+                .map(|(n, page)| {
+                    // A folded row would be decoded though nobody sees it.
+                    let pictures = n < FOLD_AFTER || unfolded;
+                    let key = page_shots_view::key(id, page);
+                    let grown = self.grown.contains(&key);
+                    let sized = pages.iter().filter(|p| p.url == page.url).count() > 1;
+                    let toggled = key.clone();
+                    let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.toggle_page(&toggled, cx);
+                    });
+                    let shown = page_shots_view::Shown {
+                        sized,
+                        grown,
+                        pictures,
+                        full,
+                    };
+                    page_shots_view::page(&key, page, shown, toggle, window, cx)
+                })
+                .collect();
+            body = body.child(self.folded(section("Pages", &theme), id, "pages", rows, window, cx));
+        }
         if !card.checks.is_empty() {
             body = body.child(
                 section("Checks", &theme).children(card.checks.iter().map(|run| {
@@ -870,6 +980,7 @@ impl Render for LivePanel {
             window.focus(&focus.clone(), cx);
             self.focus_next = None;
         }
+        self.release_pictures(open.as_deref(), cx);
         let (of, card) = (self.window, open.clone());
         self.area.update(cx, |a, _| a.show_usage_card(of, card));
         let rows: Vec<AnyElement> = cards

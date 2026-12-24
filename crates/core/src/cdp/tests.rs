@@ -261,10 +261,17 @@ const FAST: Timing = Timing {
 
 /// A capture on the fake browser, with a page `a` that is attached.
 fn capture_page(url: &str) -> (tempfile::TempDir, Dirs, FakeBrowser, PageCapture) {
+    capture_page_at(url, FAST)
+}
+
+fn capture_page_at(
+    url: &str,
+    timing: Timing,
+) -> (tempfile::TempDir, Dirs, FakeBrowser, PageCapture) {
     let tmp = tempfile::tempdir().unwrap();
     let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
     let fake = FakeBrowser::start().unwrap();
-    let capture = PageCapture::start(fake.endpoint.clone(), &dirs, "s1", 7, FAST);
+    let capture = PageCapture::start(fake.endpoint.clone(), &dirs, "s1", 7, timing);
     fake.until("Target.setDiscoverTargets").unwrap();
     fake.open_page("a", url);
     fake.until("Page.startScreencast").unwrap();
@@ -318,8 +325,14 @@ fn a_page_loaded_edited_and_loaded_again_gives_one_pair() {
 
 #[test]
 fn a_page_that_never_rests_is_not_taken_until_it_does() {
-    let (_tmp, _dirs, fake, _capture) = capture_page("http://h/");
-    for n in 0..20 {
+    // The page moves for longer than `quiet`, in steps far shorter than it, so a slow runner
+    // that stretches a sleep does not look like a page at rest.
+    let timing = Timing {
+        quiet: Duration::from_secs(2),
+        ..FAST
+    };
+    let (_tmp, _dirs, fake, _capture) = capture_page_at("http://h/", timing);
+    for n in 0..60 {
         fake.frame("a", n, &format!("frame{n}"));
         std::thread::sleep(Duration::from_millis(50));
     }

@@ -98,6 +98,7 @@ Run `cargo run -p kiln-app` with `KILN_CONFIG_DIR` and `KILN_DATA_DIR` pointing 
 | Close tab | `ctrl-shift-w` | `cmd-w` |
 | Close pane (and its tabs) | `ctrl-shift-q` | `cmd-shift-w` |
 | Split right / split down | `ctrl-shift-d` / `ctrl-shift-e` | `cmd-d` / `cmd-shift-d` |
+| Maximise the pane / bring the split back | `ctrl-shift-m` | `cmd-shift-m` |
 | Focus pane left / right / up / down | `alt-shift-` arrows | `cmd-alt-` arrows |
 | Next / previous tab | `ctrl-pagedown` / `ctrl-pageup` | `cmd-shift-]` / `cmd-shift-[` |
 | Paste | `ctrl-shift-v` | `cmd-v` |
@@ -224,11 +225,11 @@ Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. A Workspace is o
 
 ## 6.1 Ticket sidebar
 
-Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. Keys: `Ctrl+Shift+B` (macOS `Cmd+B`) shows or hides the sidebar, `Ctrl+Shift+N` (`Cmd+N`) focuses quick-create, `Ctrl+Shift+F` (`Cmd+Shift+F`) focuses the filter. In the list: Up/Down move, Enter opens the detail, Esc goes back.
+Setup: `cargo build --workspace`, then `cargo run -p kiln-app`. Keys: `Ctrl+Shift+B` (macOS `Cmd+B`) shows or hides the sidebar, `Ctrl+Shift+N` (`Cmd+N`) focuses quick-create, `Ctrl+Shift+L` (`Cmd+Shift+F`) focuses the filter. In the list: Up/Down move, Enter opens the detail, Esc goes back.
 
 1. **List feel with 2,000 Tickets.** Make a Workspace with 2,000 Tickets (for example a shell loop around `kiln create`, or copy generated files into `tickets/` and let the watcher pick them up). Open the sidebar. Pass: it opens without a visible stall, scrolling with the wheel and by holding Down stays smooth, typing in the filter updates the list without lag, and memory stays modest. Creating a Ticket while the list is scrolled keeps the new row selected and in view.
 2. **Groups.** With a mix of states: Ready (Not Started, nothing unfinished blocks it), In Progress, Blocked (collapsed by default, each row says "by <blocker>"), Done (only Tickets closed within the retention days; "show all (+n)" reveals the rest, "recent only" hides them again). Finishing a blocker moves the Ticket from Blocked to Ready within a second or two. A child shows indented under its parent when both are in the same group.
-3. **Keyboard.** `Ctrl+Shift+F`, type, Enter: the first match is selected and the list has focus. Up/Down move the selection (it scrolls into view), Enter opens the detail, Esc returns to the list. Esc in an input also returns to the list. Note whether Up/Down also work from inside the filter or quick-create input (they are not expected to).
+3. **Keyboard.** `Ctrl+Shift+L`, type, Enter: the first match is selected and the list has focus. Up/Down move the selection (it scrolls into view), Enter opens the detail, Esc returns to the list. Esc in an input also returns to the list. Note whether Up/Down also work from inside the filter or quick-create input (they are not expected to).
 4. **Quick-create tokens.** `Ctrl+Shift+N`, type `Fix login #auth !high`, Enter: a Ticket "Fix login" with label `auth` and priority `high`; the new row is selected and the input is empty. `!urgent`, `!medium` and `!low` work; `!bogus` and a lone `#` stay in the title. With a Ticket selected, Shift+Enter creates a child (`<id>.1`); with nothing selected it shows "Select a ticket..." and creates nothing. Open the file in an editor: unknown frontmatter keys and the body of other Tickets are untouched.
 5. **Detail and close reason.** Open a Ticket. Edit the title and press Enter: the file changes. Click "In Progress": the row moves groups. Click "Done": a one-line reason input appears; Enter (or "Close ticket") sets Done with `closed` and `close_reason` in the file, Cancel leaves the state. Moving back from Done clears both. Add and remove labels, change priority, add a comment (author `user`): only those lines change in the file (`git diff` on a Workspace under git). Blocks, blocked by, parent, children and found-from IDs are clickable and open that Ticket.
 6. **Start Session.** In a detail, click "Start Session": a tab opens with the agent bound to that Ticket and, within a couple of seconds, the Ticket's row shows a green dot (and the detail lists the Session with its start time). The dot goes away after the agent exits.
@@ -697,3 +698,9 @@ sequenceDiagram
 2. **Working Doc.** The same button in a Working Doc, in the dark and the light theme. Pass: the diagram follows the theme, and the click starts no edit.
 3. **Error.** Change one block to `flowchart LR` followed by `a --`. Pass: the window shows Mermaid's message.
 4. **Links.** Add `click app "https://example.com"` to the flowchart and click the node. Pass: nothing opens and the window stays on the diagram.
+
+## 37.2 Find in a terminal
+
+1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
+2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
+3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".

@@ -35,6 +35,7 @@ use kiln_core::index::{Index, SyncOptions};
 use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
+use kiln_core::processes;
 use kiln_core::recovery;
 use kiln_core::restore::RestoreStore;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
@@ -67,11 +68,13 @@ use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
 use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
+use crate::processes_panel::{self, Running};
 use crate::session_bar::{Launch, Numbers, kind_of, start_folder};
 use crate::terminal_header::{Branches, HEADER_EVERY, Header, HeaderJob};
 use crate::terminal_view::{OpenPath, TerminalChanged, TerminalNotice, TerminalView};
 use crate::terminal_window::TerminalWindow;
 use crate::ticker_model::{self, ChipKeys, NeedsRow, TickerInput, TickerItem, TicketRow};
+use crate::tokens::motion::PULSE;
 use crate::usage_line::{Subject, Usage};
 use crate::warnings_model::Seen;
 use crate::writes::{QUIT_LIMIT, Writes};
@@ -135,8 +138,20 @@ pub fn drag_source(id: WindowId, at: Point<Pixels>, window: &Window, cx: &App) -
 actions!(
     kiln_terminal,
     [
-        NewTab, CloseTab, ClosePane, SplitRight, SplitDown, FocusLeft, FocusRight, FocusUp,
-        FocusDown, NextTab, PrevTab, DetachTab, RedockTab
+        NewTab,
+        CloseTab,
+        ClosePane,
+        SplitRight,
+        SplitDown,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown,
+        NextTab,
+        PrevTab,
+        DetachTab,
+        RedockTab,
+        MaximisePane
     ]
 );
 
@@ -155,6 +170,10 @@ pub enum AreaEvent {
     AskingToQuit,
     /// The usage lines have new numbers.
     UsageRead,
+    /// Open the card panel on this card.
+    ShowCard(String),
+    /// Open the card panel on the card of this Session.
+    ShowSessionCard(String),
 }
 
 /// What a Working Doc belongs to.
@@ -194,6 +213,8 @@ struct BrowserLink {
     content: bool,
     /// Follows the pages; dropped with the link.
     _watch: Option<Task<()>>,
+    /// Takes the pictures of the Session's pages (42.2); dropped with the link.
+    _capture: Option<Task<()>>,
 }
 
 impl BrowserLink {
@@ -307,7 +328,7 @@ pub const KEYMAP: &[KeyRow] = &[
     },
     KeyRow {
         action: "Filter tickets",
-        other: "ctrl-shift-f",
+        other: "ctrl-shift-l",
         mac: "cmd-shift-f",
     },
     KeyRow {
@@ -320,6 +341,16 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-s",
         mac: "cmd-shift-s",
     },
+    KeyRow {
+        action: "Maximise the pane, or bring the split back",
+        other: "ctrl-shift-m",
+        mac: "cmd-shift-m",
+    },
+    KeyRow {
+        action: "Find in terminal",
+        other: "ctrl-shift-f",
+        mac: "cmd-f",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -329,6 +360,11 @@ pub fn bind_keys(cx: &mut App) {
     let k = |row: usize| {
         let r = &KEYMAP[row];
         if MAC { r.mac } else { r.other }
+    };
+    // Rows added later are looked up by action, so their place can't matter.
+    let by = |action: &str| {
+        let row = KEYMAP.iter().position(|r| r.action == action);
+        k(row.expect("action is in KEYMAP"))
     };
     let area = Some("TerminalArea");
     let app = Some("KilnApp");
@@ -351,6 +387,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(k(15), crate::sidebar::FocusQuickCreate, app),
         KeyBinding::new(k(16), crate::sidebar::FocusFilter, app),
         KeyBinding::new(k(17), crate::diff_sidebar::ToggleDiffPanel, app),
+        KeyBinding::new(
+            by("Maximise the pane, or bring the split back"),
+            MaximisePane,
+            area,
+        ),
+        KeyBinding::new(
+            by("Find in terminal"),
+            crate::find_bar::Find,
+            Some("FindScope"),
+        ),
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(
             "shift-tab",
@@ -405,6 +451,7 @@ pub struct TerminalArea {
     subs: HashMap<TerminalId, Subscription>,
     /// Session browsers (ADR-0008) by terminal, and the screencast panels that are open.
     browsers: HashMap<TerminalId, BrowserLink>,
+    shots_kept: u64,
     browser_panels: HashMap<TerminalId, Entity<BrowserPanel>>,
     /// Working directory of new tabs (the Workspace root).
     cwd: PathBuf,
@@ -415,6 +462,7 @@ pub struct TerminalArea {
     workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
     numbers: Numbers,
+    running: Running,
     /// Sessions being started, for the bar's busy sign.
     starting: usize,
     /// Sessions asked for by [`Self::start_session`] whose tab is not open yet.
@@ -642,6 +690,21 @@ struct PollJob {
     ticker: Arc<Mutex<TickerState>>,
     /// The usage lines on screen.
     wanted: Vec<Subject>,
+    processes: ProcessJob,
+}
+
+/// What one reading of the processes needs.
+struct ProcessJob {
+    watch: Arc<Mutex<processes_panel::Watch>>,
+    agent_command: String,
+    ports: bool,
+    service: TerminalService,
+}
+
+impl ProcessJob {
+    fn run(self) -> processes_panel::Scan {
+        processes_panel::scan(&self.watch, &self.agent_command, self.ports, &self.service)
+    }
 }
 
 struct PollResult {
@@ -656,6 +719,7 @@ struct PollResult {
     totals: Usage,
     digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
+    processes: processes_panel::Scan,
 }
 
 impl PollJob {
@@ -676,6 +740,18 @@ impl PollJob {
             .ok()?;
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
+        if let Some(days) = self.prune_days {
+            // Not those that can have a card.
+            let now = OffsetDateTime::now_utc();
+            let carded: Vec<&str> = sessions
+                .iter()
+                .filter(|s| crate::live_card::may_have_card(s, now))
+                .map(|s| s.id.as_str())
+                .collect();
+            let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
+            let root = self.dirs.page_shots_root();
+            kiln_core::page_shots::prune(&root, age, std::time::SystemTime::now(), &carded);
+        }
         let (attention, usage) =
             lock(&self.ticker).update(&self.ws, &self.dirs, &sessions, OffsetDateTime::now_utc());
         let labels = sessions
@@ -713,6 +789,7 @@ impl PollJob {
         let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
         let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
         Some(PollResult {
+            processes: self.processes.run(),
             totals,
             digests,
             cards,
@@ -779,12 +856,14 @@ impl TerminalArea {
             held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
+            shots_kept: 0,
             browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
             workspace_key: workspace_key_of(&ws),
             context: Some((ws, settings)),
             numbers: Numbers::default(),
+            running: Running::default(),
             starting: 0,
             starting_for: Vec::new(),
             claude_starting: false,
@@ -949,6 +1028,7 @@ impl TerminalArea {
         let prune_days = (!self.pruned).then(|| settings.snapshot_prune_days());
         self.pruned = true;
         Some(PollJob {
+            processes: self.process_job(&settings),
             prune_days,
             ws,
             dirs: self.dirs.clone(),
@@ -957,6 +1037,84 @@ impl TerminalArea {
             ticker: Arc::clone(&self.ticker),
             wanted: self.wanted_usage(),
         })
+    }
+
+    fn process_job(&self, settings: &Settings) -> ProcessJob {
+        ProcessJob {
+            watch: Arc::clone(&self.running.watch),
+            agent_command: settings.agent_command.clone(),
+            ports: self.running.ports_wanted(),
+            service: self.service.clone(),
+        }
+    }
+
+    /// What the Sessions left running (38.2).
+    pub fn left_running(&self) -> &Running {
+        &self.running
+    }
+
+    /// A terminal's number in the Session bar, kept after its tab closed.
+    pub fn terminal_number(&self, id: TerminalId) -> Option<u32> {
+        self.numbers
+            .get(id)
+            .or_else(|| self.running.closed_number(id))
+    }
+
+    /// `window` opened or closed the list of processes: ports are read only while it is open.
+    pub fn want_ports(&mut self, window: WindowId, on: bool, cx: &mut Context<Self>) {
+        if self.running.want_ports(window, on) && on {
+            self.read_processes(cx);
+        }
+    }
+
+    /// Reads the processes now, off the UI thread, without waiting for the next poll.
+    fn read_processes(&mut self, cx: &mut Context<Self>) {
+        let Some((_, settings)) = &self.context else {
+            return;
+        };
+        let job = self.process_job(settings);
+        cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                if a.running.apply(scan) {
+                    acx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The user pressed **Stop** on an entry. Nothing else stops one.
+    pub fn stop_process(&mut self, key: processes_panel::Key, cx: &mut Context<Self>) {
+        let Some(left) = self.running.begin_stop(key) else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { processes::stop(&left).map_err(|e| e.to_string()) })
+                .await;
+            let stopped = result.is_ok();
+            let Ok(()) = this.update(cx, |a, acx| {
+                a.running.end_stop(key, result);
+                a.read_processes(acx);
+                acx.notify();
+            }) else {
+                return;
+            };
+            if stopped {
+                cx.background_executor().timer(PULSE).await;
+                let _ = this.update(cx, |a, acx| {
+                    a.running.remove(key);
+                    acx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The usage lines on screen: the Ticket detail (and a Ticket's cards), and the open
@@ -1054,6 +1212,7 @@ impl TerminalArea {
                 changed = true;
             }
         }
+        changed |= self.running.apply(result.processes) || self.running.ports_wanted();
         changed |= result.digests != self.digests;
         self.digests = result.digests;
         self.deliveries = result.deliveries;
@@ -1252,6 +1411,11 @@ impl TerminalArea {
         )
     }
 
+    /// The Ticket sidebar is collapsed.
+    pub fn sidebar_hidden(&self) -> bool {
+        self.sidebar_hidden
+    }
+
     pub fn cards(&self) -> &[Card] {
         &self.cards
     }
@@ -1402,6 +1566,23 @@ impl TerminalArea {
         self.activate(chip.terminal, cx);
     }
 
+    /// Where a Session's line leads: its terminal while it has one here, else its card.
+    pub fn show_session(&mut self, session: &str, cx: &mut Context<Self>) {
+        // Not `session_terminal`: an ended Session's terminal may host a newer one.
+        match self.living_terminal(session).flatten() {
+            Some(terminal) => self.show_numbered(MAIN_WINDOW, terminal, cx),
+            None => {
+                self.ask_session(session);
+                cx.emit(AreaEvent::ShowSessionCard(session.to_owned()));
+            }
+        }
+    }
+
+    /// Asks the card panel for the card `id`.
+    pub fn show_decision(&mut self, id: &str, cx: &mut Context<Self>) {
+        cx.emit(AreaEvent::ShowCard(id.to_owned()));
+    }
+
     /// Asks the sidebar to open a Ticket's detail.
     pub fn open_ticket(&mut self, id: &str, cx: &mut Context<Self>) {
         cx.emit(AreaEvent::OpenTicket(id.to_owned()));
@@ -1478,7 +1659,15 @@ impl TerminalArea {
     fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
         let width = self.windows.layout(window).and_then(|l| {
             let bounds = self.pane_bounds.borrow();
-            Some(bounds.get(&(window, l.focus()))?.size.width.as_f32())
+            let width = bounds.get(&(window, l.focus()))?.size.width.as_f32();
+            // A maximised pane splits at the size it goes back to.
+            let share = l.maximised().and_then(|m| {
+                l.rects()
+                    .into_iter()
+                    .find(|(p, _)| *p == m)
+                    .map(|(_, r)| r.w)
+            });
+            Some(width * share.unwrap_or(1.0))
         });
         self.windows.set_focused(window);
         self.windows
@@ -2031,6 +2220,7 @@ impl TerminalArea {
             headed: false,
             content: false,
             _watch: Some(watch),
+            _capture: None,
         };
         self.browsers.insert(id, link);
     }
@@ -2061,8 +2251,19 @@ impl TerminalArea {
             // The fake serves one client, the panel: nothing watches its pages.
             content: true,
             _watch: None,
+            _capture: None,
         };
         self.browsers.insert(id, link);
+    }
+
+    /// How many page pictures were kept: a change means the cards read theirs again.
+    pub fn page_shots_kept(&self) -> u64 {
+        self.shots_kept
+    }
+
+    pub fn page_shot_kept(&mut self, cx: &mut Context<Self>) {
+        self.shots_kept += 1;
+        cx.notify();
     }
 
     fn stop_browser_of_ended(&mut self, id: TerminalId, cx: &mut Context<Self>) {
@@ -2078,7 +2279,7 @@ impl TerminalArea {
         }
     }
 
-    /// Pauses the screencasts of panels behind another tab.
+    /// Pauses the screencasts of panels behind another tab or a maximised pane.
     fn sync_browser_panels(&mut self, cx: &mut Context<Self>) {
         for (id, panel) in &self.browser_panels {
             let visible = self
@@ -2088,7 +2289,7 @@ impl TerminalArea {
                 .is_some_and(|l| {
                     l.panes()
                         .iter()
-                        .any(|p| p.active_tab().is_some_and(|t| t.terminal == *id))
+                        .any(|p| l.shows(p.id) && p.active_tab().is_some_and(|t| t.terminal == *id))
                 });
             panel.update(cx, |p, _| p.set_visible(visible));
         }
@@ -2303,6 +2504,9 @@ impl TerminalArea {
         self.restore.background.remove(&id);
         self.notifications.forget(id);
         self.idle.forget(id);
+        if let Some(number) = self.numbers.get(id) {
+            self.running.terminal_closed(id, number);
+        }
         self.numbers.remove(id);
         self.headers.remove(&id);
         self.docs.remove(&id);
@@ -2494,7 +2698,10 @@ impl TerminalArea {
         let layout = self.windows.layout(window)?;
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
-            let b = bounds.get(&(window, p.id)).filter(|b| b.contains(&at))?;
+            // A hidden pane still has the bounds it was last drawn at.
+            let b = bounds
+                .get(&(window, p.id))
+                .filter(|b| layout.shows(p.id) && b.contains(&at))?;
             // An empty pane has nothing to split off.
             let zone = if p.tabs.is_empty() {
                 DropZone::Center
@@ -2941,12 +3148,18 @@ impl TerminalArea {
         }
         if let Some(browser) = &prepared.browser {
             let watch = self.watch_pages(terminal, browser.cdp_endpoint(), cx);
+            let capture = self.context.as_ref().map(|(_, s)| {
+                let (session, days) = (prepared.id.to_string(), s.snapshot_prune_days());
+                let end = browser.cdp_endpoint();
+                crate::page_shots_view::capture(end, &self.dirs, &session, days, cx)
+            });
             let link = BrowserLink {
                 endpoint: browser.cdp_endpoint(),
                 browser: Some(Arc::downgrade(browser)),
                 headed: browser.headed(),
                 content: false,
                 _watch: Some(watch),
+                _capture: capture,
             };
             self.browsers.insert(terminal, link);
         }
@@ -3104,8 +3317,22 @@ impl TerminalArea {
             .layout_mut(window)
             .is_some_and(|l| l.move_focus(dir))
         {
+            // Moving to a hidden pane ended a maximise.
+            self.sync_browser_panels(cx);
             self.focus_active(cx);
             cx.notify();
+        }
+    }
+
+    /// Fills `window`'s terminal area with its focused pane, or brings the split back.
+    pub fn toggle_maximised(&mut self, window: WindowId, cx: &mut Context<Self>) {
+        self.windows.set_focused(window);
+        if self
+            .windows
+            .layout_mut(window)
+            .is_some_and(Layout::toggle_maximised)
+        {
+            self.after_change(cx);
         }
     }
 

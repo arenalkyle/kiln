@@ -49,15 +49,26 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: TimelineArgs) -> Result<()> {
         None => (None, one.into_iter().collect()),
     };
     let (checks, _) = s.ws.checks();
-    let entries = timeline(&s.index, dirs, &checks, &sessions)?;
+    let got = timeline(&s.index, dirs, &checks, &sessions)?;
+    let entries = &got.entries;
+    for id in &got.unreadable {
+        eprintln!(
+            "warning: the event log of Session {} could not be read",
+            short_id(id)
+        );
+    }
     if args.json {
         let items = entries.iter().map(entry_json).collect::<Result<Vec<_>>>()?;
-        return print_json(&json!({"ticket": ticket, "entries": items}));
+        return print_json(&json!({
+            "ticket": ticket,
+            "entries": items,
+            "unreadable": got.unreadable,
+        }));
     }
     if entries.is_empty() {
         println!("no Sessions");
     }
-    for e in &entries {
+    for e in entries {
         println!(
             "{}  {}  {}",
             stamp(e.ts)?,

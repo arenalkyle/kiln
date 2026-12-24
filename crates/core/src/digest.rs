@@ -88,6 +88,8 @@ struct Background {
 #[derive(Debug, Clone)]
 struct Run {
     check: CheckRun,
+    /// Where the log line that started the run is.
+    line: u64,
     repo: String,
     /// The last edit before the run started, and the files edited in `repo` since.
     since: u64,
@@ -364,6 +366,22 @@ impl DigestTracker {
         self.live.read_transcript();
         self.poll();
         Ok(())
+    }
+
+    /// [`Self::push`] for a caller that reads the log itself; `at` is where its line starts.
+    pub(crate) fn take(&mut self, rec: &Record, at: u64) {
+        self.line = at;
+        self.push(rec);
+    }
+
+    /// Looks at background output again, after [`Self::take`].
+    pub(crate) fn settle(&mut self) {
+        self.poll();
+    }
+
+    /// The check runs, oldest first, each with where the line that started it is.
+    pub(crate) fn runs(&self) -> impl Iterator<Item = (u64, &CheckRun)> {
+        self.runs.iter().map(|r| (r.line, &r.check))
     }
 
     /// Takes one event of the log.
@@ -688,6 +706,7 @@ impl DigestTracker {
             .filter(|b| b != ".")
             .unwrap_or_default();
         Run {
+            line: self.line,
             check: CheckRun {
                 started: ts,
                 ended: None,
