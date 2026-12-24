@@ -15,8 +15,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress
 
-- Run branch `ci/phases-44-64` (Phases 44 to 64, local, not pushed). Done on run branch: 44.1.
-- Running: 44.2.
+- Run branch `ci/phases-44-64` (Phases 44 to 64, local, not pushed). Done on run branch: 44.1, 44.2.
+- Running: 48.1, 51.1, 53.1, 57.1.
 
 ## Blocked
 
@@ -24,7 +24,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-- [Phases 44 to 64](docs/phases/README.md): run branch `ci/phases-44-64`. Next: step 2 of [docs/phases/README.md](docs/phases/README.md).
+- [Phases 44 to 64](docs/phases/README.md): run branch `ci/phases-44-64`. Next: 45.1, 45.2, 46.1, 61.1, then step 3 of [docs/phases/README.md](docs/phases/README.md).
 - Local branch `local/dictation` (`1f7bf2a`, dictation and IME text in terminals): goes in with 46.1.
 
 ## User to do
