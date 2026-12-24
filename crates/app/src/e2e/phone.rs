@@ -508,7 +508,7 @@ fn git(dir: &Path, args: &[&str]) {
 
 #[test]
 fn a_phone_stops_a_running_ghost() {
-    let mut h = Harness::new("phone-stop");
+    let mut h = Harness::absolute("phone-stop");
     let ws = h.open_workspace();
     let repo = tempfile::tempdir().expect("folder");
     git(repo.path(), &["init", "-q"]);
@@ -571,12 +571,38 @@ fn no_path_of_this_computer_is_told_to_a_phone() {
             line: None,
         },
     ];
-    raise(&mut h, &[card]);
+    // What a failed review and a stuck Ghost write: app data, repository and home folder.
+    let data = std::path::absolute(h.dirs.data_dir()).expect("data");
+    let home = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).expect("home");
+    let mut review = agent_card(&ws, "card-review", "Review failed", 8);
+    review.body_md = format!("The run's files are in `{}`.", text(data.join("run")));
+    review.meta["dir"] = json!(text(data.join("run")));
+    let mut stuck = agent_card(&ws, "card-stuck", "The Ghost is stuck. Try again?", 7);
+    stuck.body_md = format!(
+        "git: fatal: '{}' and '{home}/elsewhere' are in use",
+        text(data.join("worktrees")).replace('\\', "/"),
+    );
+    raise(&mut h, &[card, review, stuck]);
     let phone = pair(&mut h);
 
     let (status, state) = phone.get(&mut h, "/api/state");
     assert_eq!(status, 200, "{state}");
-    let card = &state["cards"][0];
+    let told = |id: &str| {
+        let cards = state["cards"].as_array().expect("cards");
+        let card = cards.iter().find(|c| c["id"] == id);
+        card.expect("the card").clone()
+    };
+    assert_eq!(told("card-review")["body"], "The run's files are in `run`.");
+    assert_eq!(
+        told("card-stuck")["body"],
+        "git: fatal: 'worktrees' and '~/elsewhere' are in use"
+    );
+    let plain = state.to_string().replace("\\\\", "/").to_lowercase();
+    for folder in [text(data), home] {
+        let folder = folder.replace('\\', "/").to_lowercase();
+        assert!(!plain.contains(&folder), "{plain}");
+    }
+    let card = told("card-paths");
     assert_eq!(
         card["evidence"]["files"],
         json!(["src/main.rs:3", "notes.txt"])

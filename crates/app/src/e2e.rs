@@ -175,10 +175,24 @@ impl Harness {
 
     /// `sized`, with `edit` applied to the temp Settings before the app starts.
     fn sized_with(name: &str, width: f32, edit: Option<fn(&mut Settings)>) -> Self {
+        Self::build(name, width, edit, false)
+    }
+
+    /// With absolute Dirs: for a test that runs git in another folder, which would read a
+    /// relative worktree path from there.
+    fn absolute(name: &str) -> Self {
+        Self::build(name, 1000.0, None, true)
+    }
+
+    fn build(name: &str, width: f32, edit: Option<fn(&mut Settings)>, absolute: bool) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
-        let dirs = Dirs::new(root.join("config"), root.join("data"));
+        let base = match absolute {
+            true => std::path::absolute(&root).expect("absolute root"),
+            false => root.clone(),
+        };
+        let dirs = Dirs::new(base.join("config"), base.join("data"));
         if let Some(edit) = edit {
             let mut settings = Settings::load_from(&dirs).expect("settings");
             edit(&mut settings);

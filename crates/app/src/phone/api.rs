@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use crate::cards_model::is_save;
 use crate::phone::Hub;
 use crate::phone::pair::{Device, hex, random};
+use crate::phone::redact::Roots;
 use crate::terminal_area::{Done, PhoneView, TerminalArea};
 
 /// Work for the UI thread.
@@ -418,7 +419,15 @@ fn without_paths(card: &Card, text: &str) -> String {
         })
 }
 
-fn card_json(card: &Card) -> Value {
+fn card_json(card: &Card, roots: &Roots) -> Value {
+    // The commands a permission card asks about are approved as they are written.
+    let asked: Vec<&str> = card.meta["asked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let told = |text: &str| roots.scrub(&without_paths(card, text), &asked);
     let options: Vec<Value> = offered(card)
         .into_iter()
         .map(|o| {
@@ -456,7 +465,7 @@ fn card_json(card: &Card) -> Value {
                 "failed": f.checks.failed,
                 "pending": f.checks.pending,
             },
-            "note": f.note,
+            "note": f.note.as_deref().map(told),
             "merge_blocked": f.merge_blocked(),
             "before": f.before.is_some(),
             "after": f.after.is_some(),
@@ -467,9 +476,9 @@ fn card_json(card: &Card) -> Value {
         "id": card.id,
         "kind": card.kind.as_str(),
         "label": card.label().as_str(),
-        "title": card.title,
-        "body": without_paths(card, &card.body_md),
-        "answer": card.answer.as_deref().map(|a| without_paths(card, a)),
+        "title": told(&card.title),
+        "body": told(&card.body_md),
+        "answer": card.answer.as_deref().map(told),
         "urgent": card.urgent,
         "ticket": card.ticket,
         "session": card.session.as_ref().map(|s| s.as_str()),
@@ -498,6 +507,7 @@ fn limit_json(limit: Option<Limit>) -> Value {
 /// Everything a phone reads, by section. A section that cannot be read is left out.
 pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
     let mut all = Vec::new();
+    let roots = Roots::of(view);
     if let Ok(log) = CardStore::new(view.dirs.cards_file()).load() {
         let open = log
             .cards
@@ -506,7 +516,7 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
             .collect();
         let cards: Vec<Value> = visible_cards(open, view.tickets)
             .iter()
-            .map(card_json)
+            .map(|c| card_json(c, &roots))
             .collect();
         all.push(("cards", Value::from(cards)));
     }
@@ -534,7 +544,10 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
     let waiting: Vec<Value> = view
         .waiting
         .iter()
-        .map(|w| json!({ "session": w.session, "label": w.label, "asks": w.message }))
+        .map(|w| {
+            let asks = roots.scrub(&w.message, &[]);
+            json!({ "session": w.session, "label": w.label, "asks": asks })
+        })
         .collect();
     all.push(("sessions", Value::from(waiting)));
     if let Ok(doc) = todo::load(&view.ws) {
@@ -649,7 +662,22 @@ pub fn handle(
         },
         _ => Err(missing()),
     };
-    done.unwrap_or_else(|refusal| refusal)
+    let done = done.unwrap_or_else(|refusal| refusal);
+    if method == "POST" {
+        told_without_folders(hub, done)
+    } else {
+        done
+    }
+}
+
+/// `done`, a write's answer, whose errors and notes may name folders of this computer.
+fn told_without_folders(hub: &Hub, mut done: Reply) -> Reply {
+    // Without the app there was no write, so nothing but this module's own words.
+    if let (Ok(view), Ok(mut body)) = (view(hub), serde_json::from_slice::<Value>(&done.body)) {
+        Roots::of(&view).scrub_all(&mut body);
+        done.body = body.to_string().into_bytes();
+    }
+    done
 }
 
 #[cfg(test)]

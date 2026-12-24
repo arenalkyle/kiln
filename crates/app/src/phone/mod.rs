@@ -4,6 +4,7 @@
 pub mod api;
 mod events;
 pub mod pair;
+mod redact;
 pub mod server;
 pub mod tailscale;
 
