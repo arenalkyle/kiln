@@ -453,6 +453,7 @@ fn a_proposed_skill_is_saved_only_once_its_end_was_shown() {
     save(&mut h);
     h.wait_for("the save", |h| !stored(h, &id).is_open());
     assert_eq!(std::fs::read_to_string(&file).expect("saved"), draft);
+    assert!(panel.read_with(&h.cx, |p, _| p.kept(&id)), "no Undo");
 
     let undo = CardCmd::Undo(id.clone());
     h.cx.update(|cx| panel.update(cx, |p, cx| p.handle(undo, cx)));

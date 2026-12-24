@@ -12,12 +12,12 @@
 //! scheme of its own, with a policy that allows nothing but that folder, so it reaches neither
 //! the network, other files nor Kiln. Kiln gives the page no way to call it back. Where the
 //! webview takes a proxy (Windows and Linux) it also gets one that leads nowhere, and a profile
-//! of its own.
+//! of its own. On macOS, which takes none, its scripts do not run ([`mock_scripts`]).
 
 use std::borrow::Cow;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
@@ -195,12 +195,31 @@ fn decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The file a mock-up asks for by the path of a URL: one under `root` (canonical), links
-/// followed, or none.
+/// The file a mock-up asks for by the path of a URL: one under `root` (canonical) that no link
+/// or junction leads to, or none. Each part is checked before the file system sees it, as a
+/// path could otherwise name a server or another drive.
 fn mock_file(root: &Path, url_path: &str) -> Option<PathBuf> {
     let wanted = decode(url_path.trim_start_matches('/'))?;
-    let file = root.join(wanted).canonicalize().ok()?;
-    (file.starts_with(root) && file.is_file()).then_some(file)
+    if wanted.contains(['\\', ':']) {
+        return None;
+    }
+    let mut file = root.to_path_buf();
+    for part in Path::new(&wanted).components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        file.push(part);
+        if file.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    file.is_file().then_some(file)
+}
+
+/// Whether a mock-up's scripts run on `os` ([`std::env::consts::OS`]). Not on macOS: its
+/// webview takes no proxy, so a script could send what it reads out by asking to connect.
+fn mock_scripts(os: &str) -> bool {
+    os != "macos"
 }
 
 fn content_type(file: &Path) -> &'static str {
@@ -353,6 +372,7 @@ pub fn run_window(args: &HelperArgs) -> ! {
     } else {
         file_url(path)
     };
+    let scripts = !mock || mock_scripts(std::env::consts::OS);
     let builder = match &mut context {
         Some(context) => WebViewBuilder::new_with_web_context(context),
         None => WebViewBuilder::new(),
@@ -360,7 +380,8 @@ pub fn run_window(args: &HelperArgs) -> ! {
     let mut builder = builder
         .with_url(url)
         .with_on_page_load_handler(move |ev, _| {
-            if exit_on_load && !diagram && !mock && matches!(ev, PageLoadEvent::Finished) {
+            let ends = !diagram && (!mock || !scripts);
+            if exit_on_load && ends && matches!(ev, PageLoadEvent::Finished) {
                 let _ = proxy.send_event(true);
             }
         });
@@ -382,6 +403,9 @@ pub fn run_window(args: &HelperArgs) -> ! {
                     let _ = title_proxy.send_event(true);
                 }
             });
+        if !scripts {
+            builder = builder.with_javascript_disabled();
+        }
         #[cfg(target_os = "windows")]
         {
             use wry::WebViewBuilderExtWindows;
@@ -564,6 +588,62 @@ mod tests {
             assert_eq!(mock_response(&root, bad).status(), 404, "{bad}");
         }
         assert_eq!(mock_response(&root, &format!("/{outside}")).status(), 404);
+    }
+
+    #[test]
+    fn a_mock_up_path_names_no_server_drive_or_stream() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("img")).unwrap();
+        std::fs::write(tmp.path().join("img").join("p.png"), "png").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let inside = encode(&root.join("img").join("p.png").to_string_lossy());
+
+        assert!(mock_file(&root, "/img/p.png").is_some());
+        for bad in [
+            "/%5C%5Cserver%5Cshare%5Cp.png",
+            "/%2F%2Fserver%2Fshare%2Fp.png",
+            "/%5C%5C%3F%5CUNC%5Cserver%5Cshare",
+            "/img%5Cp.png",
+            "/C%3A%2Fp.png",
+            "/img/p.png%3A%3A$DATA",
+            &format!("/{inside}"),
+        ] {
+            assert!(mock_file(&root, bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_mock_up_reads_nothing_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, outside) = (tmp.path().join("mock"), tmp.path().join("outside"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "s").unwrap();
+        let link = folder.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // A junction, which unlike a symbolic link needs no right to make.
+        #[cfg(windows)]
+        assert!(
+            Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &outside])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let root = folder.canonicalize().unwrap();
+
+        // Not read through here: some Windows setups follow no junction an ordinary user made.
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(mock_file(&root, "/link/secret.txt").is_none());
+    }
+
+    #[test]
+    fn a_mock_up_runs_no_scripts_on_macos() {
+        assert!(!mock_scripts("macos"));
+        assert!(mock_scripts("windows") && mock_scripts("linux"));
     }
 
     #[test]

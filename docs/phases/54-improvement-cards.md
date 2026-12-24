@@ -57,6 +57,6 @@
 - Proposed Scripts follow the same rule as Skills and hooks: save only after the end was on screen. Script candidate cards are unchanged.
 - Proposal cards keep **Later**.
 - A mock-up sits in the evidence fold. It is an `.html` or `.htm` file of at most 2 MB, titled by its `<title>`, else its file name.
-- The mock-up is served over its own scheme with a content policy; Windows and Linux also get a proxy that leads nowhere. macOS has no proxy: the policy, the navigation handler and the sealed script globals are its limits.
+- The mock-up is served over its own scheme with a content policy; Windows and Linux also get a proxy that leads nowhere. macOS has no proxy, so there its scripts are off until a test on a Mac shows a safe way to run them. Links and junctions in the folder are not followed.
 - A resolved card lists what it saved and offers Undo; an undone card says "Taken back."
 - `kiln cards resolve` with a taken name stops before asking and says to use `--text`.

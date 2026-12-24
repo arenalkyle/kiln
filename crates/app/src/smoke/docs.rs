@@ -209,7 +209,8 @@ pub(super) async fn working_docs(
 }
 
 /// A mock-up that runs its own script and asks for the network in every way it has: the
-/// listener it asks sees no connection.
+/// listener it asks sees no connection. On macOS its scripts are off and its
+/// load ends the run.
 async fn mock_up_reaches_nothing(cx: &mut AsyncWindowContext, ws_root: &Path) {
     let listener =
         std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| fail(&e.to_string()));

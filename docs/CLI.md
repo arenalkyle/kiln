@@ -87,7 +87,7 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 | label / gives, gets / effect (of an option) | at most 40 characters / 12 words each / 25 words |
 | files, image, mock | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB; the mock-up is an `.html` or `.htm` file of at most 2 MB |
 
-A mock-up opens from the card in its own window. It has no network and reads only its own folder, so keep its scripts, styles and images beside it.
+A mock-up opens from the card in its own window. It has no network and reads only its own folder, following no link or junction, so keep its scripts, styles and images beside it. On macOS its scripts do not run.
 
 - All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
 - The Session comes from `KILN_SESSION`, which Kiln sets in its agent terminals; without it the command fails (exit 1).

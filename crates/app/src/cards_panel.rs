@@ -960,6 +960,12 @@ impl CardsPanel {
         .detach();
     }
 
+    /// Whether card `id` stays listed although it is resolved.
+    #[cfg(test)]
+    pub(crate) fn kept(&self, id: &str) -> bool {
+        self.state.answered.contains(id)
+    }
+
     /// The fingerprint of what proposal `id` shows, and whether its end was on screen.
     #[cfg(test)]
     pub(crate) fn draft_state(&self, id: &str) -> Option<(u64, bool)> {
@@ -1054,6 +1060,7 @@ impl CardsPanel {
             return;
         }
         let name = preview.name.clone();
+        self.state.answered.insert(id.clone());
         let saved = self
             .area
             .update(cx, |a, acx| a.answer_card_option(&id, &key, name, acx));
@@ -1064,6 +1071,8 @@ impl CardsPanel {
                 this.previews.remove(&id);
                 if saved {
                     this.pulses.fire("counts");
+                } else {
+                    this.state.answered.remove(&id);
                 }
                 cx.notify();
             });

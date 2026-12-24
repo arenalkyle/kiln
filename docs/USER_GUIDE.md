@@ -93,7 +93,7 @@ An agent can propose a Skill, a hook or a Script (`kiln propose`). The card show
 
 A hook's command runs by itself in later Sessions, so read it before saving.
 
-An agent can also attach an HTML mock-up to a Decision card. **Open mock-up** in the card's evidence shows it in its own window, without network access.
+An agent can also attach an HTML mock-up to a Decision card. **Open mock-up** in the card's evidence shows it in its own window, without network access. It reads only the files in its own folder; links and junctions there are not followed. On macOS its scripts do not run (until a test on a Mac shows a safe way), so it draws only what its HTML and CSS draw.
 
 ## Left running
 
