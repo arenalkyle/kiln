@@ -35,6 +35,18 @@ pub(crate) fn account_name(account: &Account) -> String {
     }
 }
 
+/// The name and colour name shown for the account `id` among the `further` accounts of Settings;
+/// `None` is the first account, which has no colour.
+pub(crate) fn account_label(further: &[Account], id: Option<&str>) -> (String, Option<String>) {
+    let Some(id) = id else {
+        return (FIRST_NAME.to_owned(), None);
+    };
+    further.iter().find(|a| a.id == id).map_or_else(
+        || ("A removed account".to_owned(), None),
+        |a| (account_name(a), Some(a.colour.clone())),
+    )
+}
+
 pub enum StartBoxEvent {
     Start {
         launch: Launch,

@@ -58,9 +58,7 @@ impl TickerState {
     ) -> (HashMap<String, SessionAttention>, UsageReport) {
         self.attention.refresh(dirs, sessions, now);
         let states = self.attention.states();
-        let store = self
-            .usage
-            .get_or_insert_with(|| UsageStore::load(&dirs.usage_file()));
+        let store = self.usage.get_or_insert_with(|| UsageStore::open(dirs));
         self.unsaved |= store.refresh_all(&states);
         self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
         store.prune(now);
@@ -478,7 +476,7 @@ impl TerminalArea {
     /// At `changed |= !std::mem::replace(&mut self.polled, …`: The first poll fills the chips;
     /// nothing in it is news.
     ///
-    /// At `let usage = UsageReport`: `now` moves on every poll; the rest is what changed.
+    /// Usage is compared with `UsageReport::same_data`: `now` moves on every poll, nested too.
     pub(super) fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
         let Some(result) = result else { return };
         self.polled_at = Instant::now();
@@ -496,11 +494,7 @@ impl TerminalArea {
             cx.emit(AreaEvent::TicketsChanged);
         }
         changed |= !std::mem::replace(&mut self.polled, true);
-        let usage = UsageReport {
-            now: self.usage.now,
-            ..result.usage.clone()
-        };
-        changed |= result.attention != self.attention || usage != self.usage;
+        changed |= result.attention != self.attention || !result.usage.same_data(&self.usage);
         self.attention = result.attention;
         self.session_signals(&attention_before, cx);
         let cards = self.cards.clone();

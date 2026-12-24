@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use clap::Args;
 use kiln_core::Dirs;
 use kiln_core::attention::AttentionCache;
 use kiln_core::error::Error;
 use kiln_core::restore::is_conversation_id;
 use kiln_core::session::SessionRecord;
+use kiln_core::settings::Account;
 use kiln_core::ticket_usage::{ModelTokens, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::{
@@ -27,6 +28,9 @@ pub struct UsageArgs {
     /// What one Session used, all time (ID or unique prefix).
     #[arg(long)]
     session: Option<String>,
+    /// One account's part: `first`, or a name or ID from Settings.
+    #[arg(long, conflicts_with_all = ["ticket", "session"])]
+    account: Option<String>,
     #[arg(long)]
     json: bool,
 }
@@ -215,45 +219,119 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     }
     let mut attention = AttentionCache::default();
     attention.refresh(dirs, &sessions, now);
-    let mut store = UsageStore::load(&dirs.usage_file());
+    let mut store = UsageStore::open(dirs);
     store.refresh_all(&attention.states());
     store.refresh_reported(&dirs.statusline_dir(), now);
     store.prune(now);
     let _ = store.save(&dirs.usage_file());
     let report = store.report(now);
-    if args.json {
-        let window = match report.window {
-            Some((a, b)) => json!({"start": stamp(a)?, "end": stamp(b)?}),
-            None => Value::Null,
+    let further = &s.settings.accounts;
+    if let Some(text) = &args.account {
+        let part = report.of(account_id(text, further, &report)?.as_deref());
+        return if args.json {
+            print_json(&report_json(&part)?)
+        } else {
+            print_report(&part)
         };
-        let sessions = report
-            .sessions
-            .iter()
-            .map(|u| {
-                let mut v = periods_json(&u.periods);
-                v["session"] = json!(u.session);
-                v["models"] = models_json(&u.models);
-                v
-            })
-            .collect::<Vec<_>>();
-        return print_json(&json!({
-            "now": stamp(report.now)?,
-            "window": window,
-            "total": periods_json(&report.total),
-            "models": total_models_json(&report),
-            "sessions": sessions,
-            "summary": report.has_content().then(|| report.compact()),
-            "limits": {
-                "five_hour": limit_json(report.limits.five_hour)?,
-                "seven_day": limit_json(report.limits.seven_day)?,
-                "spend_limit": limit_json(report.limits.spend)?,
-            },
-            "estimated_cost_usd": {
-                "today": dollars(report.cost.today),
-                "week": dollars(report.cost.week),
-            },
-        }));
     }
+    let mut ids: Vec<Option<&str>> = vec![None];
+    ids.extend(further.iter().map(|a| Some(a.id.as_str())));
+    for id in report.accounts.keys().map(Option::as_deref) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if args.json {
+        let mut all = report_json(&report)?;
+        let parts = ids
+            .into_iter()
+            .map(|id| {
+                let mut part = report_json(&report.of(id))?;
+                part["id"] = json!(id);
+                part["name"] = json!(account_name(further, id));
+                Ok(part)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        all["accounts"] = parts.into();
+        return print_json(&all);
+    }
+    if ids.len() == 1 {
+        return print_report(&report);
+    }
+    for (at, id) in ids.into_iter().enumerate() {
+        if at > 0 {
+            println!();
+        }
+        println!("{}", account_name(further, id));
+        print_report(&report.of(id))?;
+    }
+    Ok(())
+}
+
+/// What an account is called, as the app calls it; `None` is the first.
+fn account_name(further: &[Account], id: Option<&str>) -> String {
+    let Some(id) = id else {
+        return "Your own login".to_owned();
+    };
+    match further.iter().find(|a| a.id == id) {
+        None => "A removed account".to_owned(),
+        Some(a) if a.name.is_empty() => "New account".to_owned(),
+        Some(a) => a.name.clone(),
+    }
+}
+
+/// The account `--account` names: `first`, a name or ID from Settings, or the ID of a removed
+/// account that still has usage.
+fn account_id(text: &str, further: &[Account], report: &UsageReport) -> Result<Option<String>> {
+    if text == "first" {
+        return Ok(None);
+    }
+    let by_id = further.iter().find(|a| a.id == text);
+    if let Some(a) = by_id.or_else(|| further.iter().find(|a| a.name == text)) {
+        return Ok(Some(a.id.clone()));
+    }
+    let id = Some(text.to_owned());
+    if report.accounts.contains_key(&id) {
+        return Ok(id);
+    }
+    bail!("no account `{text}`: give `first`, or a name or ID from Settings")
+}
+
+fn report_json(report: &UsageReport) -> Result<Value> {
+    let window = match report.window {
+        Some((a, b)) => json!({"start": stamp(a)?, "end": stamp(b)?}),
+        None => Value::Null,
+    };
+    let sessions = report
+        .sessions
+        .iter()
+        .map(|u| {
+            let mut v = periods_json(&u.periods);
+            v["session"] = json!(u.session);
+            v["models"] = models_json(&u.models);
+            v
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "now": stamp(report.now)?,
+        "window": window,
+        "total": periods_json(&report.total),
+        "models": total_models_json(report),
+        "sessions": sessions,
+        "summary": report.has_content().then(|| report.compact()),
+        "limits": {
+            "five_hour": limit_json(report.limits.five_hour)?,
+            "seven_day": limit_json(report.limits.seven_day)?,
+            "spend_limit": limit_json(report.limits.spend)?,
+        },
+        "estimated_cost_usd": {
+            "today": dollars(report.cost.today),
+            "week": dollars(report.cost.week),
+        },
+    }))
+}
+
+fn print_report(report: &UsageReport) -> Result<()> {
     let line = |label: &str, p: &Periods| {
         format!(
             "{label:<10} today {:>7}  5h {:>7}  7d {:>7}",

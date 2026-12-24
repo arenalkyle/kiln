@@ -1,4 +1,5 @@
 use super::*;
+use crate::events::KilnEvent;
 use std::io::Write;
 
 fn t(text: &str) -> OffsetDateTime {
@@ -300,7 +301,7 @@ fn the_cache_round_trips_and_ignores_other_versions() {
     store.refresh("s1", &transcript).unwrap();
     store.save(&file).unwrap();
     let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains(r#""v":1"#));
+    assert!(text.contains(r#""v":2"#));
     let mut loaded = UsageStore::load(&file);
     let now = t("2026-12-21T11:00:00Z");
     assert_eq!(loaded.report(now), store.report(now));
@@ -318,7 +319,7 @@ fn the_cache_round_trips_and_ignores_other_versions() {
     loaded.refresh("s1", &transcript).unwrap();
     assert_eq!(loaded.report(now).total.week.total(), 3250);
 
-    fs::write(&file, r#"{"v":2,"transcripts":{}}"#).unwrap();
+    fs::write(&file, r#"{"v":3,"transcripts":{}}"#).unwrap();
     assert_eq!(UsageStore::load(&file).report(now).total.week.total(), 0);
     fs::write(&file, "nope").unwrap();
     assert_eq!(UsageStore::load(&file).report(now).total.week.total(), 0);
@@ -683,4 +684,104 @@ fn a_transcript_named_by_two_sessions_counts_once_for_the_newest() {
         let names: Vec<&str> = report.sessions.iter().map(|s| s.session.as_str()).collect();
         assert_eq!(names, ["s2"]);
     }
+}
+
+/// A Session's log as far as its account goes.
+fn session_in(dirs: &Dirs, id: &str, account: Option<&str>) {
+    let ts = t("2026-12-21T09:00:00Z");
+    let mut text = String::new();
+    if let Some(account) = account {
+        let account = account.to_owned();
+        text = crate::events::kiln_line(id, ts, &KilnEvent::SessionAccount { account }) + "\n";
+    }
+    fs::create_dir_all(dirs.events_dir()).unwrap();
+    fs::write(dirs.events_dir().join(format!("{id}.jsonl")), text).unwrap();
+}
+
+fn reading(percent: u32, cost: f64) -> String {
+    format!(
+        r#"{{"session_id":"claude-{percent}","rate_limits":{{"five_hour":{{"used_percentage":{percent},"resets_at":1924992000}}}},"cost":{{"total_cost_usd":{cost}}}}}"#
+    )
+}
+
+#[test]
+fn a_reading_changes_only_its_own_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "own", None);
+    session_in(&dirs, "work", Some("acct-1"));
+    let now = t("2026-12-21T12:00:00Z");
+    let snapshots = dirs.statusline_dir();
+    let five = |r: &UsageReport, a: Option<&str>| r.of(a).limits.five_hour.unwrap().used_percentage;
+    let mut store = UsageStore::open(&dirs);
+    for (minute, own, work) in [(1, 10, 70), (2, 11, 71), (3, 12, 72)] {
+        let ts = format!("2026-12-21T10:0{minute}:00Z");
+        snapshot(&snapshots, "own", &ts, &reading(own, 1.0));
+        store.refresh_reported(&snapshots, now);
+        let ts = format!("2026-12-21T10:0{minute}:30Z");
+        snapshot(&snapshots, "work", &ts, &reading(work, 2.0));
+        store.refresh_reported(&snapshots, now);
+        let r = store.report(now);
+        assert_eq!((five(&r, None), five(&r, Some("acct-1"))), (own, work));
+        assert_eq!(r.limits.five_hour.unwrap().used_percentage, own);
+    }
+    let transcript = tmp.path().join("work.jsonl");
+    write(
+        &transcript,
+        &[assistant("2026-12-21T10:00:00Z", "msg_1", "r1", FULL)],
+    );
+    store.refresh("work", &transcript).unwrap();
+    store.save(&dirs.usage_file()).unwrap();
+
+    fs::remove_dir_all(dirs.events_dir()).unwrap();
+    let r = UsageStore::open(&dirs).report(now);
+    assert_eq!((five(&r, None), five(&r, Some("acct-1"))), (12, 72));
+    assert_eq!(r.of(None).total.week.total(), 0);
+    assert_eq!(r.of(Some("acct-1")).total.week, r.total.week);
+    assert!(r.total.week.total() > 0);
+    assert_eq!(r.of(Some("acct-1")).sessions.len(), 1);
+    assert_eq!(
+        r.cost.week,
+        r.of(None).cost.week + r.of(Some("acct-1")).cost.week
+    );
+    assert_eq!(r.of(Some("gone")).limits, Limits::default());
+}
+
+#[test]
+fn unchanged_data_read_later_is_the_same_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "own", None);
+    session_in(&dirs, "work", Some("acct-1"));
+    let snapshots = dirs.statusline_dir();
+    snapshot(&snapshots, "own", "2026-12-21T10:01:00Z", &reading(10, 1.0));
+    snapshot(
+        &snapshots,
+        "work",
+        "2026-12-21T10:01:30Z",
+        &reading(70, 2.0),
+    );
+    let mut store = UsageStore::open(&dirs);
+    store.refresh_reported(&snapshots, t("2026-12-21T12:00:00Z"));
+    let first = store.report(t("2026-12-21T12:00:00Z"));
+    let later = store.report(t("2026-12-21T12:00:30Z"));
+    assert_eq!(first.accounts.len(), 2);
+    assert_ne!(first.accounts[&None].now, later.accounts[&None].now);
+    assert_ne!(first, later);
+    assert!(first.same_data(&later));
+}
+
+#[test]
+fn an_old_file_is_the_first_accounts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("usage.json");
+    let now = t("2026-12-21T12:00:00Z");
+    let doc = r#"{"v":1,"transcripts":{"gone.jsonl":{"session":"s1","offset":9,"samples":[[1797847200,1,2,3,4,null,null]]}},"limits":{"five_hour":[1797847200000,23,1924992000]},"costs":{"c":{"total":5,"at":1797847200000,"samples":[[1797847200,5,null]]}}}"#;
+    fs::write(&file, doc).unwrap();
+    let r = UsageStore::load(&file).report(now);
+    assert_eq!(r.accounts.keys().collect::<Vec<_>>(), [&None]);
+    let first = r.of(None);
+    assert_eq!(first.total, r.total);
+    assert_eq!(first.cost, r.cost);
+    assert_eq!(first.limits.five_hour.unwrap().used_percentage, 23);
 }

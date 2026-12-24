@@ -109,6 +109,7 @@ pub fn status_bar(tone: Tone, theme: &Theme) -> Hsla {
         gpui::rgb(if theme.mode.is_dark() { dark } else { light }).into()
     };
     match tone {
+        Tone::Account => theme.foreground,
         Tone::Status => pick(0x00dc_9fe0, 0x008a_3a92),
         Tone::FiveHour => pick(0x005f_d0d6, 0x0000_696e),
         Tone::SevenDay => pick(0x00a9_b1ff, 0x004a_4fb5),

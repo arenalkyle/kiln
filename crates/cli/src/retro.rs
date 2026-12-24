@@ -89,7 +89,7 @@ fn print_spent(total: &Total) {
 /// The percentage of the 5-hour limit that Claude last reported, while that limit stands.
 fn limit(dirs: &Dirs) -> Option<u32> {
     let now = OffsetDateTime::now_utc();
-    let mut usage = UsageStore::load(&dirs.usage_file());
+    let mut usage = UsageStore::open(dirs);
     usage.refresh_reported(&dirs.statusline_dir(), now);
     usage
         .report(now)

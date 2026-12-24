@@ -10,12 +10,15 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Theme};
+use kiln_core::settings::Account;
 use kiln_core::usage::{
     ModelCost, Periods, Tokens, UNKNOWN_MODEL, UsageReport, format_cost, format_tokens,
 };
 use kiln_core::windows::WindowId;
 
+use crate::accounts_model::colour;
 use crate::cards_panel::ClosePanel;
+use crate::start_box::account_label;
 use crate::status_bar_model::{percent_of, short_model};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{radius, space, text};
@@ -38,8 +41,41 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
+    /// The account's name and colour name, on the first section of its part.
+    pub account: Option<(String, Option<String>)>,
     pub title: &'static str,
     pub rows: Vec<Row>,
+}
+
+/// The table with a part per account, headed by its name: the first account's, then the `further`
+/// ones of Settings, then any removed since. One account looks as it did without parts.
+pub fn by_account(
+    report: &UsageReport,
+    further: &[Account],
+    name: impl Fn(&str) -> Option<u32>,
+) -> Vec<Section> {
+    let mut ids: Vec<Option<&str>> = vec![None];
+    ids.extend(further.iter().map(|a| Some(a.id.as_str())));
+    for id in report.accounts.keys().map(Option::as_deref) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let parts: Vec<(Option<&str>, Vec<Section>)> = ids
+        .into_iter()
+        .map(|id| (id, table(&report.of(id), &name)))
+        .filter(|(_, sections)| !sections.is_empty())
+        .collect();
+    let headed = !further.is_empty() || parts.iter().any(|(id, _)| id.is_some());
+    parts
+        .into_iter()
+        .flat_map(|(id, mut sections)| {
+            if headed && let Some(first) = sections.first_mut() {
+                first.account = Some(account_label(further, id));
+            }
+            sections
+        })
+        .collect()
 }
 
 type Pick = fn(&Periods) -> Tokens;
@@ -143,7 +179,11 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                 });
                 rows.extend(model_rows(&s.models, None, pick, pick_cost, true));
             }
-            (!rows.is_empty()).then_some(Section { title, rows })
+            (!rows.is_empty()).then_some(Section {
+                account: None,
+                title,
+                rows,
+            })
         })
         .collect()
 }
@@ -217,7 +257,8 @@ impl UsagePanel {
     pub fn sections(&self, cx: &gpui::App) -> Vec<Section> {
         let area = self.area.read(cx);
         let chips = area.chips();
-        table(area.usage(), |session| {
+        let further = area.settings().map(|s| s.accounts).unwrap_or_default();
+        by_account(area.usage(), &further, |session| {
             let chip = chips.iter().find(|c| c.session == session)?;
             area.numbers().get(chip.terminal)
         })
@@ -258,6 +299,18 @@ impl Render for UsagePanel {
         let sections = self.sections(cx);
         let empty = sections.is_empty();
         let body = sections.into_iter().flat_map(|s| {
+            let account = s.account.map(|(name, edge)| {
+                let edge = edge.and_then(|c| colour(&c, theme.mode.is_dark()));
+                div()
+                    .pt(space::SM)
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .children(edge.map(|c| div().flex_none().w(px(3.0)).h(px(12.0)).bg(c)))
+                    .child(div().truncate().child(name))
+                    .into_any_element()
+            });
             let title = div()
                 .pt(space::SM)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -271,7 +324,11 @@ impl Render for UsagePanel {
             };
             let head = line(head, &theme, true);
             let rows = s.rows.into_iter().map(|r| line(r, &theme, false));
-            [title, head].into_iter().chain(rows).collect::<Vec<_>>()
+            account
+                .into_iter()
+                .chain([title, head])
+                .chain(rows)
+                .collect::<Vec<_>>()
         });
         let body: Vec<AnyElement> = body.collect();
 
@@ -330,6 +387,37 @@ mod tests {
     }
 
     /// At `assert_eq!(titles, ["Today", "7 days"]);`: Nothing in the 5-hour window.
+    #[test]
+    fn a_part_per_account_and_one_account_looks_as_before() {
+        let used = UsageReport {
+            models: [("claude-opus-5-6".to_owned(), periods(100, 100))].into(),
+            ..UsageReport::default()
+        };
+        let plain = by_account(&used, &[], |_| None);
+        assert_eq!(plain, table(&used, |_| None));
+
+        let report = UsageReport {
+            accounts: [
+                (None, used.clone()),
+                (Some("gone".to_owned()), used.clone()),
+            ]
+            .into(),
+            ..used.clone()
+        };
+        let work = Account {
+            id: "work".into(),
+            name: "Work".into(),
+            colour: "teal".into(),
+            dir: None,
+            extra: Default::default(),
+        };
+        let heads: Vec<String> = by_account(&report, &[work], |_| None)
+            .into_iter()
+            .filter_map(|s| s.account.map(|(name, _)| name))
+            .collect();
+        assert_eq!(heads, ["Your own login", "A removed account"]);
+    }
+
     #[test]
     fn rows_per_model_then_per_session_for_each_period_with_use() {
         let models: BTreeMap<String, Periods> = [

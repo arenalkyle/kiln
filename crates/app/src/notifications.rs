@@ -1,7 +1,7 @@
 //! Which terminal wants the user, and whether to say so: feeds what each terminal signals, the
 //! hook events of Kiln's own Sessions and new Decision cards through [`kiln_core::notify`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Instant;
 
 use gpui::Context;
@@ -17,6 +17,7 @@ use kiln_core::windows::WindowId;
 use crate::notifier::{Desktop, Notice};
 use crate::session_bar::Launch;
 use crate::sound::{self, Sound};
+use crate::start_box::{FIRST_NAME, account_name};
 use crate::terminal_area::TerminalArea;
 
 /// What [`TerminalArea`] keeps for this.
@@ -27,7 +28,8 @@ pub struct Notifications {
     active: Option<WindowId>,
     /// Open Decision cards already seen; `None` before the first read, whose cards are old.
     decisions: Option<HashSet<String>>,
-    limit: LimitAlert,
+    /// The 5-hour warning of each account (`None` is the first).
+    limits: BTreeMap<Option<String>, LimitAlert>,
 }
 
 impl Notifications {
@@ -160,22 +162,40 @@ impl TerminalArea {
         }
     }
 
-    /// Warns once per window that the 5-hour limit is nearly used up, after a poll: by a desktop
-    /// notification, or on the notice line when none is sent.
+    /// Warns once per window that an account's 5-hour limit is nearly used up, after a poll: by
+    /// a desktop notification, or on the notice line when none is sent. With more than one
+    /// account the warning names it.
     pub fn check_limit(&mut self, cx: &mut Context<Self>) {
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let limits = self.usage().limits;
-        let Some(used) = self.notifications.limit.check(&limits, now) else {
-            return;
-        };
-        let resets_at = limits.five_hour.and_then(|l| l.resets_at);
-        let (title, body) = limit_alert::message(used, resets_at, now);
-        if self.may_notify() {
-            self.show_notice(None, title, body, false, cx);
-        } else if body.is_empty() {
-            self.set_notice(title, cx);
-        } else {
-            self.set_notice(format!("{title}. {body}"), cx);
+        let further = self.settings().map(|s| s.accounts.clone());
+        let further = further.unwrap_or_default();
+        let several = !further.is_empty();
+        let first = std::iter::once((None, FIRST_NAME.to_owned()));
+        let others = further
+            .iter()
+            .map(|a| (Some(a.id.clone()), account_name(a)));
+        let mut lines = Vec::new();
+        for (id, name) in first.chain(others) {
+            let limits = self.usage().of(id.as_deref()).limits;
+            let alert = self.notifications.limits.entry(id).or_default();
+            let Some(used) = alert.check(&limits, now) else {
+                continue;
+            };
+            let resets_at = limits.five_hour.and_then(|l| l.resets_at);
+            let (mut title, body) = limit_alert::message(used, resets_at, now);
+            if several {
+                title = format!("{name}: {title}");
+            }
+            if self.may_notify() {
+                self.show_notice(None, title, body, false, cx);
+            } else if body.is_empty() {
+                lines.push(title);
+            } else {
+                lines.push(format!("{title}. {body}"));
+            }
+        }
+        if !lines.is_empty() {
+            self.set_notice(lines.join(" \u{b7} "), cx);
         }
     }
 
