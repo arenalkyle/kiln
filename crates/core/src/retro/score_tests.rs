@@ -533,6 +533,21 @@ fn nothing_is_recorded_when_nothing_was_answered() {
 }
 
 #[test]
+fn a_ghost_session_is_due_below_the_limit_and_recorded_as_one() {
+    let mut w = World::new();
+    w.session(A, 0, 5);
+    assert!(w.retro().waiting().is_empty());
+    crate::events::append_line(
+        &w.dirs.events_dir().join(format!("{A}.jsonl")),
+        &crate::events::kiln_line(A, at(1), &crate::events::KilnEvent::SessionGhost),
+    )
+    .unwrap();
+    assert_eq!(w.retro().waiting(), [A]);
+    w.replies(&answer(1.0, "cargo test"), 90);
+    assert!(w.retro().read(A, at(1000)).unwrap().ghost);
+}
+
+#[test]
 fn the_limit_and_the_switch_hold_it_back() {
     let mut w = World::new();
     w.session(A, 0, 500);

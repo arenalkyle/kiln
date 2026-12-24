@@ -17,7 +17,7 @@ use super::{Facts, TokenCounts};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{Entry, Record, format_ts, read_from};
-use crate::session::{SessionRecord, SessionState};
+use crate::session::{SessionId, SessionRecord, SessionState};
 use crate::settings::{Settings, write_atomic};
 use crate::ticket_usage::UsageCounter;
 use crate::workspace::Workspace;
@@ -191,9 +191,9 @@ pub fn due(ended: bool, ghost: bool, used: u64, min_tokens: u64, before: Option<
         }
 }
 
-/// Whether the Session is a Ghost's. Session records do not say so yet (57.2).
-fn is_ghost(_session: &SessionRecord) -> bool {
-    false
+/// Whether the Session is a Ghost's: its log carries the mark.
+fn is_ghost(dirs: &Dirs, session: &SessionRecord) -> bool {
+    SessionId::parse(&session.id).is_ok_and(|id| crate::session::is_ghost(dirs, &id))
 }
 
 /// What [`Retro::run`] did.
@@ -298,7 +298,7 @@ impl<'a> Retro<'a> {
                 .transcripts
                 .iter()
                 .any(|t| PathBuf::from(t).is_file());
-            if there && due(true, is_ghost(s), used, min, before) {
+            if there && due(true, is_ghost(self.dirs, s), used, min, before) {
                 out.push(s.id.clone());
             }
         }
@@ -395,7 +395,7 @@ impl<'a> Retro<'a> {
             v: RECORD_VERSION,
             session: id.to_owned(),
             ticket: session.binding.id().map(str::to_owned),
-            ghost: is_ghost(session),
+            ghost: is_ghost(self.dirs, session),
             read: format_ts(now),
             used,
             difficulty: answer.as_ref().map(|a| a.difficulty),
