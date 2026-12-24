@@ -415,8 +415,25 @@ fn save_stop_requests(dirs: &Dirs, all: &BTreeSet<String>) -> Result<()> {
     write_atomic(&stop_file(dirs), json!(all).to_string().as_bytes())
 }
 
+/// Held while the stop file is read and written again, by any thread or process.
+fn lock_stops(dirs: &Dirs) -> Result<File> {
+    let path = stop_file(dirs).with_extension("lock");
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| Error::io("create", parent, e))?;
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| Error::io("open", &path, e))?;
+    file.lock().map_err(|e| Error::io("lock", &path, e))?;
+    Ok(file)
+}
+
 /// Asks the director, running or to be run, to stop the Ticket `ticket` or [`EVERY`].
 pub fn request_stop(dirs: &Dirs, ticket: &str) -> Result<()> {
+    let _lock = lock_stops(dirs)?;
     let mut all = stop_requests(dirs);
     all.insert(ticket.to_owned());
     save_stop_requests(dirs, &all)
@@ -424,6 +441,7 @@ pub fn request_stop(dirs: &Dirs, ticket: &str) -> Result<()> {
 
 /// Takes back a stop, before a director starts. `None` takes back all.
 pub fn take_back_stop(dirs: &Dirs, ticket: Option<&str>) -> Result<()> {
+    let _lock = lock_stops(dirs)?;
     let mut all = stop_requests(dirs);
     match ticket {
         Some(t) => {
@@ -1158,6 +1176,26 @@ mod tests {
                 }
                 assert!(live.len() <= 4);
             }
+        }
+    }
+
+    #[test]
+    fn stops_asked_for_at_once_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        for round in 0..50 {
+            let both = std::sync::Barrier::new(2);
+            std::thread::scope(|s| {
+                for ticket in ["T-1", "T-2"] {
+                    let (both, dirs) = (&both, &dirs);
+                    s.spawn(move || {
+                        both.wait();
+                        request_stop(dirs, ticket).unwrap();
+                    });
+                }
+            });
+            assert_eq!(stop_requests(&dirs).len(), 2, "round {round}");
+            take_back_stop(&dirs, None).unwrap();
         }
     }
 

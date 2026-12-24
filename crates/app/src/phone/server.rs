@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::phone::Hub;
+use crate::phone::events::{self, Place};
 use crate::phone::pair::{Device, Refused};
+use crate::phone::{Hub, api};
 
 /// What one client may take.
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +113,9 @@ struct Response {
     status: &'static str,
     content_type: &'static str,
     cookie: Option<String>,
-    body: String,
+    body: Vec<u8>,
+    /// In place of the body, a stream of events for the phone with this token.
+    events: Option<(Place, String)>,
 }
 
 impl Response {
@@ -121,7 +124,8 @@ impl Response {
             status,
             content_type: "text/plain; charset=utf-8",
             cookie: None,
-            body: body.into(),
+            body: body.into().into_bytes(),
+            events: None,
         }
     }
 
@@ -144,12 +148,12 @@ impl Response {
              Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; \
              style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; \
              frame-ancestors 'none'\r\n\
-             Connection: close\r\n\r\n{}",
+             Connection: close\r\n\r\n",
             self.status,
             self.content_type,
             self.body.len(),
-            self.body
         )?;
+        to.write_all(&self.body)?;
         to.flush()
     }
 }
@@ -187,13 +191,7 @@ fn answer(request: &Request, hub: &Hub) -> Response {
         return Response::new("403 Forbidden", "Not over Funnel.");
     }
     // Nothing is served unless `tailscale serve` leads here and Funnel does not.
-    let address = hub
-        .link()
-        .route
-        .as_ref()
-        .filter(|r| r.served && r.funnel.is_none())
-        .map(|r| r.address.clone());
-    if !address.is_some_and(|a| from_address(request, &a)) {
+    if !hub.address().is_some_and(|a| from_address(request, &a)) {
         return Response::new("403 Forbidden", "Not from Kiln's address.");
     }
     match (request.method.as_str(), request.path.as_str()) {
@@ -207,7 +205,7 @@ fn answer(request: &Request, hub: &Hub) -> Response {
                 .token()
                 .and_then(|t| hub.pairing().authorise(t, SystemTime::now()));
             match phone {
-                Some(phone) => paired(request, &phone),
+                Some(phone) => paired(request, hub, &phone),
                 None => Response::new("401 Unauthorized", "This phone is not paired."),
             }
         }
@@ -215,8 +213,28 @@ fn answer(request: &Request, hub: &Hub) -> Response {
 }
 
 /// Everything a paired phone can ask for; only reached with its token.
-fn paired(request: &Request, phone: &Device) -> Response {
+fn paired(request: &Request, hub: &Hub, phone: &Device) -> Response {
     match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/api/events") => match (Place::take(&hub.streams), request.token()) {
+            (Some(place), Some(token)) => {
+                let mut response = Response::new("200 OK", "");
+                response.events = Some((place, token.to_string()));
+                response
+            }
+            _ => Response::new("503 Service Unavailable", "Too many streams."),
+        },
+        (method, path) if path.starts_with("/api/") => {
+            let json = request
+                .one("content-type")
+                .is_some_and(|t| t.starts_with("application/json"));
+            let path = &path["/api/".len()..];
+            let reply = api::handle(hub, phone, method, path, json, &request.body);
+            Response {
+                content_type: reply.content_type,
+                body: reply.body,
+                ..Response::new(reply.status, "")
+            }
+        }
         ("GET", "/") => Response::new(
             "200 OK",
             format!(
@@ -365,6 +383,10 @@ fn connection(mut stream: TcpStream, hub: &Hub, limits: Limits, stop: &AtomicBoo
         Ok(Err(refusal)) => refusal,
         _ => return,
     };
+    if let Some((_place, token)) = &response.events {
+        let _ = events::run(stream, hub, token, stop, limits.time);
+        return;
+    }
     let _ = stream.set_write_timeout(Some(limits.time));
     if response.write(&mut stream).is_err() {
         return;
@@ -389,7 +411,7 @@ impl Drop for Slot {
 
 /// The listening server; dropping it frees the port.
 pub struct Server {
-    address: SocketAddr,
+    pub(super) address: SocketAddr,
     stop: Arc<AtomicBool>,
     accept: Option<JoinHandle<()>>,
 }

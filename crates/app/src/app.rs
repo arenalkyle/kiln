@@ -280,6 +280,7 @@ impl AppView {
             None => {
                 let dirs = self.dirs.clone();
                 let area = cx.new(|cx| TerminalArea::new(&dirs, ws, settings, window, cx));
+                crate::phone::api::attach(&area, cx);
                 self.attach_terminals(area, window, cx);
             }
         }

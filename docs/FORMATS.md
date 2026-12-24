@@ -612,6 +612,7 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - An agent Decision card is answered with one of its option keys, `other` (needs `text`) or `decline`. `card_resolved` then may carry `text` (the user's note or own answer, at most 1,000 characters). `{"type":"card_put_aside","id":"...","on":true}` (`false` takes it back) keeps a card open but marked for later; the last record wins. An older Kiln skips it.
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
+- `{"type":"card_answered_from","id":"...","phone":"Pixel"}`, written after `card_resolved`, says the card was answered from a paired phone; it is read into `meta.answered_from`. An older Kiln skips it.
 
 - Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
 
@@ -865,6 +866,23 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailscale serve` adds HTTPS on the user's network. One request per connection; at most 8 connections, 64 KiB per request (head and body) 10 s for it to arrive and 3 s for its head. No `Transfer-Encoding`. No part of a request's path is used as a file name.
 
 A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`. So is everything while the address is unknown or `tailscale serve` does not lead to Kiln, while Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward), and any request with a `Tailscale-Funnel-Request` header. Open without a token: `GET /pair`, `GET /pair.js` and `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`). Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A cookie is per host, not per port, so the browser sends it to every HTTPS port of the computer's name. A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
+
+With a token, a phone has these routes and no others. A `POST` body is a JSON object with `Content-Type: application/json`. A refusal is `{"error":"..."}`.
+
+| Route | Body, or what it gives |
+| --- | --- |
+| `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on the user), `todos` (open ones) and `usage` (a list of limits; only the first account's, with `account` `null`) |
+| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes. At most 4 streams. Token and Funnel are checked before each event |
+| `GET /api/cards/<id>/picture/<image\|before\|after>` | The card's picture: PNG, JPEG, GIF or WebP, at most 4 MiB |
+| `POST /api/cards/<id>/answer` | `{"option","text"?,"head"?,"base"?,"confirm"?}`. `head` and `base` are what a pull request card showed |
+| `POST /api/cards/<id>/aside` | `{"on":true}` |
+| `POST /api/ghosts/stop` | `{"ticket":"..."}` |
+| `POST /api/todos` | `{"text":"..."}`, added as Medium |
+| `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
+
+Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
+
+`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `stop ghost`, `add todo` or `tick todo`.
 
 ## UI state file
 
