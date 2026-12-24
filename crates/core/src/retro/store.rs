@@ -4,14 +4,16 @@
 //! Everything here reads files and [`Retro::run`] and [`Retro::read`] wait for `claude`: keep it
 //! off the UI thread.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
+use super::outside;
 use super::score::{self, Finding, Input, Window};
 use super::{Facts, TokenCounts};
 use crate::dirs::Dirs;
@@ -129,14 +131,14 @@ fn path(ws: &Workspace, session: &str) -> PathBuf {
     folder(ws).join(format!("{session}.json"))
 }
 
-enum Stored {
+pub(super) enum Stored {
     Absent,
     /// Does not parse, or another `v`: left alone.
     Broken,
     Found(Box<RetroRecord>),
 }
 
-fn stored(ws: &Workspace, session: &str) -> Stored {
+pub(super) fn stored(ws: &Workspace, session: &str) -> Stored {
     let text = match fs::read_to_string(path(ws, session)) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stored::Absent,
@@ -171,7 +173,7 @@ pub fn records(ws: &Workspace) -> Vec<RetroRecord> {
     out
 }
 
-fn save(ws: &Workspace, record: &RetroRecord) -> Result<()> {
+pub(super) fn save(ws: &Workspace, record: &RetroRecord) -> Result<()> {
     let dir = folder(ws);
     fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
     let text = serde_json::to_string_pretty(record).map_err(|e| Error::Serialize {
@@ -179,6 +181,26 @@ fn save(ws: &Workspace, record: &RetroRecord) -> Result<()> {
         message: e.to_string(),
     })?;
     write_atomic(&path(ws, &record.session), text.as_bytes())
+}
+
+/// Records whose reading failed in this process: how often, and when they are tried again.
+static FAILED: Mutex<BTreeMap<PathBuf, (u32, OffsetDateTime)>> = Mutex::new(BTreeMap::new());
+
+/// Whether a failed reading still waits, so that it does not block the Sessions behind it.
+pub(super) fn held_back(ws: &Workspace, session: &str, now: OffsetDateTime) -> bool {
+    let failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    failed
+        .get(&path(ws, session))
+        .is_some_and(|(_, again)| now < *again)
+}
+
+/// Doubles the wait with each failure: 10 minutes first, a day at most.
+pub(super) fn failed(ws: &Workspace, session: &str, now: OffsetDateTime) {
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = failed.entry(path(ws, session)).or_insert((0, now));
+    entry.0 += 1;
+    let minutes = (5_i64 << entry.0.min(9)).min(24 * 60);
+    entry.1 = now + Duration::minutes(minutes);
 }
 
 /// Adds what a later call cost to the record of the first of `sessions` that has one.
@@ -211,6 +233,15 @@ fn is_ghost(dirs: &Dirs, session: &SessionRecord) -> bool {
     SessionId::parse(&session.id).is_ok_and(|id| crate::session::is_ghost(dirs, &id))
 }
 
+/// The Session a record is made of.
+pub(super) struct Of {
+    pub id: String,
+    pub ticket: Option<String>,
+    pub ghost: bool,
+    pub account: Option<String>,
+    pub used: u64,
+}
+
 /// What [`Retro::run`] did.
 #[derive(Debug, Clone, Default)]
 pub struct Run {
@@ -221,19 +252,19 @@ pub struct Run {
     pub stopped: Option<String>,
 }
 
-struct Log {
+pub(super) struct Log {
     records: Vec<Record>,
-    transcripts: BTreeSet<String>,
+    pub(super) transcripts: BTreeSet<String>,
 }
 
 /// The retro of one Workspace over its Sessions on this computer.
 pub struct Retro<'a> {
-    ws: &'a Workspace,
-    dirs: &'a Dirs,
-    settings: &'a Settings,
+    pub(super) ws: &'a Workspace,
+    pub(super) dirs: &'a Dirs,
+    pub(super) settings: &'a Settings,
     /// Every Session of the Workspace: which part of a shared conversation is whose depends on
     /// all of them.
-    sessions: &'a [SessionRecord],
+    pub(super) sessions: &'a [SessionRecord],
     usage: UsageCounter,
     logs: HashMap<String, Log>,
 }
@@ -255,7 +286,7 @@ impl<'a> Retro<'a> {
         }
     }
 
-    fn log(&mut self, id: &str) -> &Log {
+    pub(super) fn log(&mut self, id: &str) -> &Log {
         let dirs = self.dirs;
         self.logs.entry(id.to_owned()).or_insert_with(|| {
             let path = dirs.events_dir().join(format!("{id}.jsonl"));
@@ -304,6 +335,10 @@ impl<'a> Retro<'a> {
             if self.log(&s.id).transcripts.is_empty() {
                 continue;
             }
+            let before = before.or_else(|| {
+                let ws = self.ws;
+                outside::read_before(ws, &self.log(&s.id).transcripts).map(|r| r.used)
+            });
             let Some(used) = self.used(&s.id) else {
                 continue;
             };
@@ -346,7 +381,7 @@ impl<'a> Retro<'a> {
             .ok_or_else(|| Error::Session(format!("retro: no transcript of Session {id} is here")))
     }
 
-    fn on(&self) -> Result<()> {
+    pub(super) fn on(&self) -> Result<()> {
         if self.settings.retro.on {
             Ok(())
         } else {
@@ -357,7 +392,7 @@ impl<'a> Retro<'a> {
     }
 
     /// One retro reads at a time on this computer; the lock ends with the returned file.
-    fn lock(&self) -> Result<File> {
+    pub(super) fn lock(&self) -> Result<File> {
         let dir = self.dirs.data_dir();
         fs::create_dir_all(dir).map_err(|e| Error::io("create", dir, e))?;
         let path = dir.join("retro.lock");
@@ -391,14 +426,47 @@ impl<'a> Retro<'a> {
         };
         let used = self.used(id).unwrap_or(0);
         let input = self.input(id)?;
-        let reply = score::ask(self.settings, self.dirs, session.account.as_deref(), &input)?;
+        let transcripts = self.log(id).transcripts.clone();
+        let outside = outside::read_before(self.ws, &transcripts);
+        let of = Of {
+            id: id.to_owned(),
+            ticket: session.binding.id().map(str::to_owned),
+            ghost: is_ghost(self.dirs, session),
+            account: session.account.clone(),
+            used,
+        };
+        let before = match (before, outside.clone()) {
+            (Some(mut mine), Some(theirs)) => {
+                mine.spent.add(&theirs.spent);
+                Some(mine)
+            }
+            (mine, theirs) => mine.or(theirs),
+        };
+        let record = self.keep(of, &input, before, None, now)?;
+        if outside.is_some() {
+            outside::forget(self.ws, &transcripts)?;
+        }
+        Ok(record)
+    }
+
+    /// Asks the model about `input` and writes the record. `outside` is what a record of a
+    /// Session outside Kiln says of it, saved with the record so it is never without.
+    pub(super) fn keep(
+        &self,
+        of: Of,
+        input: &Input,
+        before: Option<RetroRecord>,
+        outside: Option<serde_json::Value>,
+        now: OffsetDateTime,
+    ) -> Result<RetroRecord> {
+        let reply = score::ask(self.settings, self.dirs, of.account.as_deref(), input)?;
         let mut spent = before.as_ref().map(|r| r.spent).unwrap_or_default();
         spent.add(&Spent {
             calls: 1,
             tokens: reply.tokens,
             cost_micros: reply.cost_micros,
         });
-        let mut facts = input.facts;
+        let mut facts = input.facts.clone();
         facts.commands.truncate(KEPT);
         facts.repeats.truncate(KEPT);
         facts.repairs.truncate(KEPT);
@@ -406,22 +474,31 @@ impl<'a> Retro<'a> {
         facts.rewrites.truncate(KEPT);
         facts.subagents.truncate(KEPT);
         let answer = reply.answer;
+        let mut extra = before.map(|r| r.extra).unwrap_or_default();
+        extra.remove(outside::KEY);
+        extra.extend(outside.map(|o| (outside::KEY.to_owned(), o)));
         let record = RetroRecord {
             v: RECORD_VERSION,
-            session: id.to_owned(),
-            ticket: session.binding.id().map(str::to_owned),
-            ghost: is_ghost(self.dirs, session),
+            session: of.id,
+            ticket: of.ticket,
+            ghost: of.ghost,
             read: format_ts(now),
-            used,
+            used: of.used,
             difficulty: answer.as_ref().map(|a| a.difficulty),
             summary: answer.as_ref().map(|a| a.usage.clone()),
             findings: answer.map(|a| a.findings).unwrap_or_default(),
             facts,
             spent,
-            extra: before.map(|r| r.extra).unwrap_or_default(),
+            extra,
         };
         save(self.ws, &record)?;
         Ok(record)
+    }
+
+    /// Reads one ended Session the user asked for: the switch is not asked.
+    pub fn read_asked(&mut self, id: &str, now: OffsetDateTime) -> Result<RetroRecord> {
+        let _lock = self.lock()?;
+        self.read_locked(id, now)
     }
 
     /// Reads one ended Session now, whatever it used and however full the limit is.
@@ -438,6 +515,16 @@ impl<'a> Retro<'a> {
         now: impl Fn() -> OffsetDateTime,
         full: impl Fn() -> Option<u32>,
     ) -> Result<Run> {
+        self.run_while(now, full, || true)
+    }
+
+    /// [`Retro::run`], ending before the next call once `on` says no.
+    pub fn run_while(
+        &mut self,
+        now: impl Fn() -> OffsetDateTime,
+        full: impl Fn() -> Option<u32>,
+        on: impl Fn() -> bool,
+    ) -> Result<Run> {
         self.on()?;
         let _lock = self.lock()?;
         let waiting = self.waiting();
@@ -446,6 +533,9 @@ impl<'a> Retro<'a> {
             ..Run::default()
         };
         for id in waiting {
+            if !on() {
+                break;
+            }
             if let Some(percent) = full().filter(|p| *p > LIMIT_PERCENT) {
                 run.stopped = Some(format!("the 5-hour limit is at {percent}%"));
                 break;
@@ -460,9 +550,13 @@ impl<'a> Retro<'a> {
                 run.stopped = Some(e.to_string());
                 continue;
             }
+            if held_back(self.ws, &id, now()) {
+                continue;
+            }
             match self.read_locked(&id, now()) {
                 Ok(record) => run.read.push(record),
                 Err(e) => {
+                    failed(self.ws, &id, now());
                     run.stopped = Some(e.to_string());
                     break;
                 }

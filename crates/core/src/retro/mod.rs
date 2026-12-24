@@ -6,6 +6,7 @@
 
 mod facts;
 mod normal;
+pub mod outside;
 pub mod patterns;
 pub mod raise;
 #[cfg(test)]

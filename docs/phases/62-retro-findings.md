@@ -21,6 +21,14 @@ Decisions (62.1):
 - A Script card holds the commands as the newest Session ran them.
 - `retro::raise::raise` does the raising; nothing calls it yet.
 
+Decisions (62.2):
+- The queue looks every 30 seconds and makes a pass every 5 minutes; a pass is skipped while the switch is off.
+- Nothing is read or raised while the 5-hour limit is over 80%.
+- The day the outside switch went on is in local app data (`retro-outside.json`), not in Settings.
+- An outside Session has ended once its transcript was quiet for 30 minutes; only conversations started on or after that day are read.
+- The **Retro** tab shows while the switch is on or the Workspace has records.
+- The effect of what was saved waits for 56.2.
+
 ## 62.2 In the app, and Sessions outside Kiln (builder)
 - Files: new `crates/core/src/retro/outside.rs`, `settings_view/sections/retro.rs`, new `crates/app/src/retro_view.rs`, `crates/app/src/live_card.rs`, `crates/app/src/cards_panel.rs`, `e2e/retro.rs` (new), `docs/USER_GUIDE.md`.
 - **Section:** the switch, with what it costs (the average of its own calls so far); the three limits; the smallest Session; **Also read Claude Sessions run outside Kiln**, its own switch, off.

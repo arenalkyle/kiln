@@ -13,14 +13,14 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Sizable as _, Theme};
+use gpui_component::{ActiveTheme, Disableable as _, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
 use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestTracker};
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
-use kiln_core::live::{ChangedCache, ChangedFile, LiveCard, PlanState};
+use kiln_core::live::{CardState, ChangedCache, ChangedFile, LiveCard, PlanState};
 use kiln_core::page_shots::Comparison;
 use kiln_core::session::{SessionRecord, SessionState};
 use kiln_core::time::OffsetDateTime;
@@ -273,6 +273,8 @@ pub struct LivePanel {
     grown: HashSet<String>,
     /// The Session whose pictures were last drawn.
     pictured: Option<String>,
+    /// What the Retro button got for a Session; `None` while it reads.
+    retro: HashMap<String, Option<String>>,
     /// `None` while a read is running, so that there is one at a time.
     cache: Option<ChangedCache>,
     _sub: Subscription,
@@ -304,6 +306,7 @@ impl LivePanel {
             pages_read: None,
             grown: HashSet::new(),
             pictured: None,
+            retro: HashMap::new(),
             cache: Some(ChangedCache::default()),
             _sub: sub,
         }
@@ -544,6 +547,34 @@ impl LivePanel {
     pub fn page_keys(&self, session: &str) -> Vec<String> {
         let pages = self.pages.get(session).into_iter().flatten();
         pages.map(|p| page_shots_view::key(session, p)).collect()
+    }
+
+    /// The Retro button: reads one ended Session off the UI thread.
+    pub fn read_retro(&mut self, session: String, cx: &mut Context<Self>) {
+        let Some((ws, settings, dirs)) = self.area.read(cx).brief_context() else {
+            return;
+        };
+        self.retro.insert(session.clone(), None);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id = session.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { crate::retro_view::read_one(&ws, &dirs, &settings, &id) })
+                .await;
+            let said = match read {
+                Ok(record) => match record.difficulty {
+                    Some(d) => format!("Retro read it: difficulty {d:.1}."),
+                    None => "Retro read it, but the answer could not be used.".to_owned(),
+                },
+                Err(e) => e,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.retro.insert(session, Some(said));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn open_diff(&mut self, session: &str, file: &str, cx: &mut Context<Self>) {
@@ -838,6 +869,26 @@ impl LivePanel {
                         )))
                 })),
             );
+        }
+        if card.state == CardState::Ended {
+            let session = id.clone();
+            let reading = matches!(self.retro.get(id), Some(None));
+            body = body.child(
+                div().flex().child(
+                    Button::new(SharedString::from(format!("live-retro-{id}")))
+                        .small()
+                        .h(HIT_TARGET)
+                        .label(if reading { "Reading\u{2026}" } else { "Retro" })
+                        .disabled(reading)
+                        .tooltip("Read this Session now; Haiku gets excerpts of it")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.read_retro(session.clone(), cx);
+                        })),
+                ),
+            );
+        }
+        if let Some(Some(said)) = self.retro.get(id) {
+            body = body.child(revealed(id, "retro", said, plain(said)));
         }
         body.into_any_element()
     }

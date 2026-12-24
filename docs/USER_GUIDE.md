@@ -112,6 +112,16 @@ A Session card says what a Claude Session is doing without opening its terminal:
 
 A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on an open Session card (the Session's own, then its Ticket's) and above the cards while "Only TIX-1" is on. Click it for input, output, cache write and cache read, then the same per model. `not recorded` means Kiln does not know, not that nothing was used. `kiln usage --ticket TIX-1` prints the same numbers.
 
+### Retro
+
+Switched on under **Settings, Retro** (off by default), Kiln looks back at ended Sessions that were large enough: Claude Haiku scores each, says what the usage went on and names what could be saved. It runs in the background, one Session at a time, and waits while the 5-hour limit is over 80%. **Retro** on an ended Session's card reads one now, however small and also with the switch off; cards are raised only while it is on. The **Retro** tab of the card panel shows the Sessions read, by project and time, with difficulty beside cost, the patterns on their way to a card ("seen 2 of 3 times") and what was saved because of one.
+
+Only what repeats becomes a card: by default 3 times, in 2 Sessions, within 30 days, at most three new cards a day.
+
+**Also read Claude Sessions run outside Kiln** (off by default) covers the Claude folders of all your accounts, for conversations started from the day you switch it on, once one has been quiet for 30 minutes. Kiln only reads those folders. Such a record lacks the permission prompts, and says so.
+
+Nothing of a retro leaves this computer, apart from the text Haiku reads.
+
 ### The Kit: agents Kiln brings
 
 A Claude Session that Kiln starts has four small agents: `kiln:finder` (search), `kiln:runner` (commands), `kiln:builder` and `kiln:reviewer`. Nothing is installed in your Claude setup, and Claude outside Kiln does not change. If you or the project already have an agent with one of these names, yours is used. The models come from `[models]` in the settings file (`search`, `run`, `build`, `review`); the two search and command agents run at low effort.

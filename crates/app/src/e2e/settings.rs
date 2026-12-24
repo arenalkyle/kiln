@@ -7,7 +7,7 @@ use gpui_component::{Theme, ThemeMode};
 use kiln_core::Settings;
 
 use super::{Harness, ScreenKind};
-use crate::settings_view::SettingsView;
+use crate::settings_view::{SettingsView, listed_sections};
 
 const SAVE_KEY: &str = if cfg!(target_os = "macos") {
     "cmd-s"
@@ -189,7 +189,8 @@ fn a_setting_is_found_changed_and_saved_with_the_keyboard_alone() {
     h.open_workspace();
     open(&mut h);
     h.type_text("tickets_enabled");
-    for _ in 0..10 {
+    // Past each button of the section list, onto the control the search found.
+    for _ in 0..=listed_sections() {
         h.press("tab");
     }
     h.press("space");

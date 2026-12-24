@@ -811,6 +811,14 @@ No way to start a Ghost from the app or `kiln` yet; its trial comes with 58.1.
 - [ ] Set `on = true` under `[retro]` in settings.toml, then run `kiln retro run <session>` on ten real ended Sessions, small and large. Pass: each score feels comparable to the others, the sentence says what the usage went on, and the findings are worth doing.
 - [ ] Open the records in `.kiln/retro/`. Pass: no prompt, output, secret or path outside the repository is in them.
 
+## 62.2 Retro in the app
+
+Try in a throwaway Workspace; it makes real Haiku calls.
+
+- [ ] Switch the retro on in Settings and leave Kiln running after a Session ends. Pass: within 5 minutes it appears in the card panel's **Retro** tab.
+- [ ] Switch on the outside switch, run `claude` outside Kiln, wait 30 minutes. Pass: one record appears, and none for older conversations.
+- [ ] Press **Retro** on a small ended Session's card.
+
 ## 63.1 Phone server and pairing
 
 Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTTPS certificates on. None of this has been run against a real tailnet.
