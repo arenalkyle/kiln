@@ -130,11 +130,19 @@ To change an agent, put your copy in `.kiln/kit/agents/<name>.md` in the Workspa
 
 ### Long command output
 
-When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. Its rows under **Settings > Tokens** are not shown yet; until then the keys `trim_output` (on or off) and `trim_output_chars` (the size) in the settings file do it. A change applies to Sessions started afterwards.
+When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. **Settings > Tokens** turns it off (**Trim long output**) or sets the size (**Trimmed length**). A change applies to Sessions started afterwards.
 
 A command that fails (exits with an error) is not shortened: Claude Code does not allow it.
 
 The saved files are in the `output` folder of Kiln's local data, with the same permissions as the event log. They may hold secrets (whatever a command printed). They are removed after 7 days, or sooner when they pass 500 MB.
+
+### Continue fresh
+
+A long conversation is read again with every message. When a Claude Session is idle and its context is over 200,000 tokens, or over 100,000 with its prompt cache expired, **Continue fresh** appears beside the context meter in the status bar and on the Session's card. The `x` next to it closes it for that Session and that reason.
+
+It starts a new Session beside the old one, with the same folder, account, model and Ticket. Kiln puts a message in its prompt and does not send it, so you can add to it: the Ticket and Working Doc, the last three things you asked, Claude's last message, its open tasks, changed files, the latest check and open cards, each with where the rest is. The old Session stays as it is, marked "Continued in Session 4".
+
+The limit, a limit per model and the model per kind of job are under **Settings > Tokens**.
 
 ## Ticket timeline
 

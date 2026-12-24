@@ -299,6 +299,8 @@ pub struct StartOptions {
     pub resume: Option<String>,
     /// The id of the further Claude account to run in; `None` (or blank) means the first.
     pub account: Option<String>,
+    /// The model to start Claude with (`--model`); `None` leaves the agent command's.
+    pub model: Option<String>,
     /// The first account, whose files the other shares; `None` takes it from Kiln's environment.
     pub first_account: Option<accounts::First>,
     /// A Ghost's Session (ADR-0021): no browser, no Primer and no status line, and of the agent
@@ -360,6 +362,7 @@ impl Default for StartOptions {
             shell: None,
             resume: None,
             account: None,
+            model: None,
             first_account: None,
             ghost: false,
         }
@@ -429,6 +432,10 @@ pub fn prepare_session_opts(
             ));
         }
         words.clear();
+    }
+    if claude && let Some(model) = &opts.model {
+        words.push("--model".into());
+        words.push(model.clone());
     }
     if let Some(conversation) = &opts.resume
         && !(claude && crate::restore::is_conversation_id(conversation))

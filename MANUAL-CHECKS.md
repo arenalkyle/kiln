@@ -860,3 +860,10 @@ Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks
 - [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
 - [ ] A check that fails once is fixed in the same conversation.
 - [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
+
+## 55.2 Continue fresh
+
+Needs a real Claude Session with a long conversation (or a low limit under Settings > Tokens).
+
+- [ ] Press **Continue fresh**: the message stands unsent in the new Session's prompt, on several lines.
+- [ ] Send it and ask for the next step: Claude names it without reading the old transcript.

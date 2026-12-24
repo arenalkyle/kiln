@@ -529,6 +529,7 @@ impl TerminalArea {
         self.digests = result.digests;
         self.deliveries = result.deliveries;
         changed |= self.pump_deliveries(None);
+        changed |= self.fresh_tick(cx);
         if changed {
             cx.notify();
         }

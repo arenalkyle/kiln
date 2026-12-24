@@ -17,6 +17,7 @@ pub mod drift;
 pub mod error;
 pub mod events;
 pub mod folders;
+pub mod fresh;
 pub mod ghost;
 pub mod git;
 pub mod github;

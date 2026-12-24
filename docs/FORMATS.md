@@ -921,6 +921,16 @@ A request is taken only when `Host` is the host of the address `tailscale serve`
 
 The offer reads, per Claude tab, the Session's event log: the conversation is the last main-agent `session_id` (only ASCII letters, digits and `-`), its transcript the `transcript_path` sent with it. A resumed Session without a hook event yet has its `resumed_from` as the conversation, and the transcript another Session's log names for it.
 
+## Continue fresh file
+
+`<local app data>/fresh.json` remembers, by Kiln Session ID, which "Continue fresh" suggestions were closed and which Session took over. Written atomically.
+
+```json
+{ "version": 1, "sessions": { "01a297f1437c943970f2": { "closed": ["size"], "continued_in": "01a297f99999943970f2" } } }
+```
+
+`closed` holds `size` and/or `expired`; either key of a Session may be missing. A file that does not parse counts as empty and is replaced by the next write. One with a higher `version` counts as empty and is left as it is. Only the newest 200 Sessions are kept.
+
 ## Usage file
 
 `<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads; one named by several Sessions, after a resume, counts once, for the newest Session ID), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.

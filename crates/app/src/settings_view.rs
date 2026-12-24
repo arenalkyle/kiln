@@ -123,6 +123,7 @@ pub struct SettingsView {
     preview: Previews,
     accounts: sections::accounts::Accounts,
     retro: sections::retro::State,
+    tokens: sections::tokens::State,
     scroll: ScrollHandle,
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
@@ -231,6 +232,7 @@ impl SettingsView {
             query: SharedString::default(),
             preview: Previews::new(cx),
             retro: sections::retro::State::new(&settings, window, cx),
+            tokens: sections::tokens::State::new(&settings, window, cx),
             accounts: Default::default(),
             scroll: ScrollHandle::new(),
             reveal: None,

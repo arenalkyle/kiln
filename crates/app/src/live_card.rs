@@ -8,16 +8,17 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, Render,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Disableable as _, Sizable as _, Theme};
+use gpui_component::{ActiveTheme, Disableable as _, IconName, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
 use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestTracker};
+use kiln_core::fresh;
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
 use kiln_core::live::{CardState, ChangedCache, ChangedFile, LiveCard, PlanState};
@@ -29,10 +30,55 @@ use kiln_core::windows::WindowId;
 use crate::cards_panel::{image_width, markdown, quiet, scrolling};
 use crate::chips;
 use crate::motion::{expand, wipe_in};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{Offer, TerminalArea};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::usage_line::{Subject, usage_line};
 use crate::{checks_panel, image_view, page_shots_view, warnings_model};
+
+/// "Continue fresh" and the button that closes it, shown at the context meter in the status bar
+/// (`place` `"bar"`) and on a Session card.
+pub(crate) fn fresh_suggestion(
+    place: &str,
+    session: &str,
+    offer: Offer,
+    area: &Entity<TerminalArea>,
+    window: WindowId,
+) -> Div {
+    let (go, of) = (area.clone(), session.to_owned());
+    let (close, closing) = (area.clone(), session.to_owned());
+    let why = SharedString::from(fresh::tooltip(offer.tokens));
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(
+            Button::new(SharedString::from(format!("fresh-{place}-{session}")))
+                .ghost()
+                .small()
+                .h(HIT_TARGET)
+                .label(FRESH_LABEL)
+                .tooltip(why)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!("fresh-close-{place}-{session}")))
+                .ghost()
+                .xsmall()
+                .h(HIT_TARGET)
+                .w(HIT_TARGET)
+                .icon(IconName::Close)
+                .tooltip("Not now")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    close.update(cx, |a, acx| a.close_fresh(&closing, acx));
+                }),
+        )
+}
+
+pub(crate) const FRESH_LABEL: &str = "Continue fresh";
 
 /// How long an ended Session keeps its card.
 const ENDED_KEPT: Duration = Duration::from_secs(86_400);
@@ -625,7 +671,23 @@ impl LivePanel {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(line))
             }))
+            .children(self.fresh_line(&shown.card.session, cx))
             .into_any_element()
+    }
+
+    /// The suggestion on a card, or where its Session went on.
+    fn fresh_line(&self, session: &str, cx: &App) -> Option<Div> {
+        let a = self.area.read(cx);
+        if let Some(offer) = a.fresh_offer(session) {
+            let window = a.windows().focused();
+            return Some(fresh_suggestion("card", session, offer, &self.area, window));
+        }
+        a.continued_label(session).map(|label| {
+            div()
+                .text_size(text::CAPTION)
+                .text_color(cx.theme().muted_foreground)
+                .child(SharedString::from(label))
+        })
     }
 
     /// At `let ticket = chips::shown_binding(&shown.binding, …`: The Session's own tokens, then its
@@ -676,7 +738,9 @@ impl LivePanel {
                     }),
             );
         }
-        let mut body = card_box(id, focus, &theme).child(head);
+        let mut body = card_box(id, focus, &theme)
+            .child(head)
+            .children(self.fresh_line(id, cx));
         let ticket = chips::shown_binding(&shown.binding, self.area.read(cx).tickets_enabled())
             .id()
             .map(str::to_owned);
