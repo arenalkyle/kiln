@@ -151,6 +151,40 @@ pub struct Run {
     pub pr: Option<String>,
     #[serde(default)]
     pub merged: bool,
+    /// The commit the last clean review looked at.
+    #[serde(default)]
+    pub reviewed: String,
+    /// The commit Kiln last pushed.
+    #[serde(default)]
+    pub head: String,
+    /// The pull request's repository (`owner/name`) and number.
+    #[serde(default)]
+    pub slug: String,
+    #[serde(default)]
+    pub number: u64,
+    /// The branch the pull request goes into.
+    #[serde(default)]
+    pub target: String,
+    /// The Ticket whose branch this one started from, until that one is merged.
+    #[serde(default)]
+    pub below: Option<String>,
+    /// The parent Ticket whose sub-Tickets share one branch.
+    #[serde(default)]
+    pub group: Option<String>,
+    /// The Ticket whose pull request holds this one's commits.
+    #[serde(default)]
+    pub with: Option<String>,
+    /// When `head` was pushed and when GitHub was last asked, in Unix seconds.
+    #[serde(default)]
+    pub pushed_at: i64,
+    #[serde(default)]
+    pub asked_at: i64,
+    /// Every check of `head` has ended.
+    #[serde(default)]
+    pub settled: bool,
+    /// The open pull request card.
+    #[serde(default)]
+    pub pr_card: Option<String>,
 }
 
 /// How a step ended.
@@ -208,6 +242,18 @@ impl Run {
             body: String::new(),
             pr: None,
             merged: false,
+            reviewed: String::new(),
+            head: String::new(),
+            slug: String::new(),
+            number: 0,
+            target: String::new(),
+            below: None,
+            group: None,
+            with: None,
+            pushed_at: 0,
+            asked_at: 0,
+            settled: false,
+            pr_card: None,
         }
     }
 
@@ -243,7 +289,8 @@ impl Run {
             && self.todo.is_step()
     }
 
-    fn fix(&mut self, failures: String) {
+    /// Sends the run back to Fixing, also from an open pull request.
+    pub fn fix(&mut self, failures: String) {
         self.round += 1;
         self.failures = Some(failures);
         self.pending = None;

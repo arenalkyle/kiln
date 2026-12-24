@@ -3,13 +3,13 @@
 //! with the user's own approval.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use time::OffsetDateTime;
 
 use crate::dirs::Dirs;
 use crate::error::Result;
-use crate::index::Index;
+use crate::index::{Index, IndexedTicket};
 use crate::settings::Settings;
 use crate::ticket::{
     Priority, State, Ticket, is_agent_ready_label, is_agent_ready_with, resolve_repo,
@@ -26,6 +26,10 @@ pub struct Candidate {
     /// The account of the repository's folder; `None` is the first.
     pub account: Option<String>,
     pub repo: PathBuf,
+    /// The Ticket whose branch this one starts from, while that one is not merged.
+    pub below: Option<String>,
+    /// The parent Ticket, where the repository puts its sub-Tickets into one pull request.
+    pub group: Option<String>,
 }
 
 /// The Tickets as the queue sees them now.
@@ -47,6 +51,50 @@ fn rank(priority: Option<Priority>) -> u8 {
         Some(Priority::Low) => 3,
         None => 4,
     }
+}
+
+/// Whether a run's work is on its branch, checked and reviewed, for another to start from. On a
+/// shared branch that is so before the pull request, which waits for the others of the branch.
+fn carries(settings: &Settings, run: &super::stage::Run) -> bool {
+    use super::stage::Todo;
+    let shared = settings
+        .repos
+        .iter()
+        .any(|r| r.path == run.repo && r.one_pr);
+    !run.failed && (run.todo == Todo::Watch || shared && run.todo == Todo::OpenPr)
+}
+
+/// `None` while `ticket` is blocked. A sub-Ticket may start from the branch of a sibling of the
+/// same repository that only waits to be merged: then it says which one. Two such branches
+/// cannot both be started from, unless all sub-Tickets share one.
+fn stacked(
+    index: &Index,
+    settings: &Settings,
+    known: &BTreeMap<String, super::stage::Run>,
+    ticket: &IndexedTicket,
+    repo: &Path,
+) -> Result<Option<Option<String>>> {
+    let mut below = Vec::new();
+    for blocker in index.blockers(&ticket.id)? {
+        if blocker.state == State::Done {
+            continue;
+        }
+        let id = blocker.id.to_string();
+        let sibling = ticket.parent.is_some() && blocker.parent == ticket.parent;
+        match known.get(&id) {
+            Some(run) if sibling && run.repo == repo && carries(settings, run) => {
+                if !run.merged {
+                    below.push(id);
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+    let shared = settings.repos.iter().any(|r| r.path == repo && r.one_pr);
+    if below.len() > 1 && !shared {
+        return Ok(None);
+    }
+    Ok(Some(below.pop()))
 }
 
 /// By priority, then age.
@@ -74,15 +122,23 @@ pub fn read(
         if is_agent_ready_with(dirs, ws, &file, &settings.repos) {
             queue.allowed.insert(ticket.clone());
         }
-        if index
-            .blockers(&found.id)?
-            .iter()
-            .any(|b| b.state != State::Done)
-        {
+        let repo = &known[ticket].repo;
+        if stacked(&index, settings, known, &found, repo)?.is_none() {
             queue.blocked.insert(ticket.clone());
         }
     }
-    for found in index.ready()? {
+    let mut open = index.ready()?;
+    for run in known.values().filter(|r| carries(settings, r)) {
+        let Some(parent) = index.resolve(&run.ticket).ok().and_then(|t| t.parent) else {
+            continue;
+        };
+        for child in index.children(&parent)? {
+            if child.state == State::NotStarted && !open.iter().any(|t| t.id == child.id) {
+                open.push(child);
+            }
+        }
+    }
+    for found in open {
         let id = found.id.to_string();
         if known.contains_key(&id) || !found.labels.iter().any(|l| is_agent_ready_label(l)) {
             continue;
@@ -102,12 +158,26 @@ pub fn read(
         let Ok(repo) = resolve_repo(&settings.repos, &value) else {
             continue;
         };
+        let Some(below) = stacked(&index, settings, known, &found, &repo.path)? else {
+            continue;
+        };
+        let one_pr = settings
+            .repos
+            .iter()
+            .any(|r| r.path == repo.path && r.one_pr);
+        let group = found
+            .parent
+            .as_ref()
+            .filter(|_| one_pr)
+            .map(ToString::to_string);
         queue.ready.push(Candidate {
             ticket: id,
             priority: found.priority,
             created: found.created,
             account: account_for(settings, &repo.path),
             repo: repo.path,
+            below: below.filter(|_| group.is_none()),
+            group,
         });
     }
     order(&mut queue.ready);
@@ -126,6 +196,8 @@ mod tests {
             created: OffsetDateTime::from_unix_timestamp(age).unwrap(),
             account: None,
             repo: PathBuf::new(),
+            below: None,
+            group: None,
         };
         let mut all = vec![
             c("none", None, 1),

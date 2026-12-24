@@ -225,6 +225,18 @@ All the phone can do so far is pair.
 - **Sign in again** for an expired login.
 - **Remove** asks first. It removes the login and that account's conversations on this PC, not the account itself, and is off while one of its Sessions runs.
 
+## Ghost pull requests
+
+After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and opens a pull request with the agent's title and body. It needs `gh`, signed in, and an `origin` on GitHub. It never pushes to `main`, `master`, `development` or `develop`, and runs no git hooks of the repository when it pushes.
+
+- **One per sub-Ticket.** A sub-Ticket that depends on another of the same repository starts from that one's branch, and its pull request says so ("Stacked on ..."). With `one_pr = true` in the repository's `[[repos]]` entry, the sub-Tickets of one repository are commits on one branch with one pull request.
+- **Checks:** Kiln asks GitHub every minute, every five minutes after ten. A failing GitHub Actions job's name and shortened log go back to the Ghost. Passing checks count from five minutes after the push, since a later workflow may not be listed yet.
+- **Merging** needs all of: `merge = "when_green"` for the repository; at least one check that passed (a skipped one does not count), and none failed or pending, on the reviewed commit; GitHub saying it can be merged; and, for the four branches above, this exact line in `CLAUDE.md` or `AGENTS.md` **on the base branch**, with `<branch>` replaced: `Kiln Ghosts may merge pull requests into <branch> when CI passes and the review is clean.` In every other case you get a pull request card, and **Merge** there is your approval. The line does not count in a code block (also one made by indenting) or an HTML comment.
+- **Stacks** merge from the bottom. Kiln then moves the next one onto the base and waits for its checks again. With `method = "squash"` it rebases; a conflict goes back to the Ghost.
+- **After a merge** the Ticket is closed with the pull request's address, the worktree removed and the remote branch deleted unless something is still based on it.
+
+`kiln ghost start` ends when nothing is left to ask GitHub about. A pull request you merge from its card is picked up the next time it runs.
+
 ## Settings
 
 Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool and summary commands, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
