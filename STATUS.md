@@ -17,7 +17,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 - Run branch `ci/phases-44-64`: 31 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 53.1, 53.2, 54.1, 54.2, 55.1, 56.1, 57.1, 57.2, 58.1, 61.1, 61.2, 62.1, 62.2, 63.1. Pushed up to 79199f5, later work is local and passes local checks. No pull request yet.
 - CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally).
-- 58.2: built on `local/p58-2`, not merged. Needs a re-review of its fixes, then a live trial, then the merge.
+- 58.2: built on `local/p58-2`, not merged. Re-review: do not merge yet; with one pull request per parent, a dependency between sub-Tickets deadlocks the queue.
 - Not started: 52.2, 55.2, 56.2, 59.1, 59.2, 60.1, 60.2, 63.2, 64.1, 64.2.
 
 ## Blocked
@@ -27,7 +27,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-1. 58.2: re-review by a different agent; live trial in the private repo `arenalkyle/kiln-ghost-trial` (dummy data only; not run yet); merge.
+1. 58.2: fix the deadlock; re-review by a different agent; live trial in the private repo `arenalkyle/kiln-ghost-trial` (dummy data only; not run yet); merge.
 2. Build the sub-phases not started ([Phases 44 to 64](docs/phases/README.md)).
 3. Push; new screenshot baselines from CI (look at them first; search-box now uses a fixed date); README pictures; package workflow.
 4. One pull request that lists anything unfinished.
@@ -42,6 +42,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 ## Watch
 
 - Open issue: split, new-tab and restored shells of an added account run under the own login (fix before any release).
+- WSL, git-bash and UNC home paths are not recognised (62.2), so the user name can be saved.
+- The shared build cache (sccache) showed no new hits in the last two merge batches.
 - `e2e::notify::a_typed_claude_that_rings_notifies_once` and `e2e::notify::a_permission_prompt_sounds_even_in_front_of_the_user` each timed out once in a full local run (cause not proven).
 - `cdp::tests::the_newest_page_is_followed` failed once in Phase 20 (cause not proven).
 - Rare `windows` smoke failure (`detach moved the scrolled-up viewport`).
