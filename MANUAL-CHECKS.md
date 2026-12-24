@@ -759,3 +759,13 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 47.1 The prompt stays while you scroll up
+
+1. In a Claude Session, ask for a long answer. While it streams, scroll up with the wheel. Pass: the prompt box and what is under it stay at the bottom above a thin line, and the text you are reading does not move by a pixel.
+2. Still scrolled up, type, move with the arrow keys, add a line with `Shift+Enter` and paste. Pass: all of it shows in the pinned box, the cursor with it, and the view does not move.
+3. `Enter` sends and the view goes to the bottom. Scrolled up with an empty prompt, `Esc` goes to the bottom too; with text in the prompt it does not.
+4. Scrolled up, let Claude ask a permission or a question. Pass: the bottom comes into view.
+5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
+6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
+7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.

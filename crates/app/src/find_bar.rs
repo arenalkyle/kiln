@@ -16,6 +16,7 @@ use gpui_component::input::{Escape, Input, InputEvent, InputState, SelectAll};
 use gpui_component::{ActiveTheme, IconName, Sizable};
 use kiln_core::terminal::TermMode;
 use kiln_core::terminal::find::{Counts, Finder, Needle};
+use kiln_core::terminal::prompt_box;
 
 use crate::motion;
 use crate::terminal_view::{GUTTER, TerminalView};
@@ -142,12 +143,14 @@ impl TerminalView {
         let Some(bar) = &mut self.find else { return };
         let moved = {
             let mut finder = lock(&bar.finder);
+            let claude = handle.runs_claude();
             handle.with_model(|m| {
                 match older {
                     Some(older) => finder.step(m, older),
                     None => finder.search(m),
                 }
-                finder.reveal(m, COVERED_ROWS)
+                let pinned = claude.then(|| prompt_box::pinned(m)).flatten();
+                finder.reveal(m, COVERED_ROWS, pinned)
             })
         };
         bar.read(cx.background_executor().now());

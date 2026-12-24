@@ -1,0 +1,14 @@
+100 30 15 29 shown
+01|────────────────────────────────────────────────────────────────────────────────────────────────────
+02| Trust this folder?
+04| ~\project
+06| Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+08|   No, exit
+09| ▐▛███▛█I tClaude Code v2.1.358
+10|▝▜██████▀  Haiku 5.5 with medium effort · plan
+11| ▝▝   ▝▝   ~\project
+14|────────────────────────────────────────────────────────────────────────────────────────────────────
+15|❯ hello there this is a draft
+16|────────────────────────────────────────────────────────────────────────────────────────────────────
+17|  project | model | footer
+18|  ⏸ manual mode on

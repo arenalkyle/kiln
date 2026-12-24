@@ -11,6 +11,7 @@ pub mod keys;
 pub mod linktext;
 mod model;
 pub mod mouse;
+pub mod prompt_box;
 mod run_screen;
 pub mod scroll;
 #[cfg(test)]

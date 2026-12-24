@@ -1,0 +1,8 @@
+100 30 8 1 hidden
+01|────────────────────────────────────────────────────────────────────────────────────────────────────
+02| Trust this folder?
+04| ~\project
+06| Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+08| ❯ No, exit
+09|   Yes, I trust this folder
+11| enter to confirm · esc to cancel
