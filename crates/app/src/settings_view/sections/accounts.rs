@@ -1,12 +1,23 @@
 //! Claude accounts. Not shown yet.
 
-use gpui::{App, Context, Div};
-use kiln_core::Settings;
+use crate::settings_view::registry::{Part, Section, Setting};
 
-use crate::settings_view::{SettingsView, Slot};
-
-pub(super) fn render(_view: &SettingsView, _cx: &mut Context<SettingsView>) -> Vec<(Slot, Div)> {
-    Vec::new()
-}
-
-pub(super) fn apply(_view: &mut SettingsView, _s: &mut Settings, _cx: &App) {}
+pub(in crate::settings_view) const SECTION: Section = Section {
+    title: "Accounts",
+    rows: &[
+        Setting::hidden(
+            "accounts",
+            "Claude accounts",
+            "Claude accounts besides the one of ~/.claude.",
+            "None",
+            Part::Text,
+        ),
+        Setting::hidden(
+            "folder_accounts",
+            "Accounts by folder",
+            "The account last used in each folder.",
+            "None",
+            Part::Text,
+        ),
+    ],
+};

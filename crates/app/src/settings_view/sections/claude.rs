@@ -2,19 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
+use gpui::{Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
 use gpui_component::Disableable;
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::checkbox::Checkbox;
 use gpui_component::input::Input;
-use kiln_core::Settings;
 use kiln_core::git::repo_info;
 use kiln_core::primer::comment_repos_left_out;
 use kiln_core::validate::MAX_NO_COMMENT_REPOS;
 
-use crate::settings_view::{SettingsView, Slot};
-use crate::tokens::{HIT_TARGET, space};
-use crate::ui::{error_text, field, value_box};
+use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::{SettingsView, switch};
+use crate::tokens::space;
+use crate::ui::{error_text, value_box};
 
 /// The settings key of the no-code-comments list, and of its error.
 pub(in crate::settings_view) const REPOS: &str = "no_comment_repos";
@@ -120,7 +119,7 @@ impl SettingsView {
         )
     }
 
-    fn repos_field(&self, cx: &mut Context<Self>) -> Div {
+    fn repos_list(&self, cx: &mut Context<Self>) -> Div {
         let mut list = div().flex().flex_col().gap_2();
         for (i, repo) in self.no_comment_repos.iter().enumerate() {
             list = list.child(
@@ -161,56 +160,83 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, window, cx| this.pick_repo(window, cx))),
             ),
         );
-        field(
-            "No code comments",
-            list,
-            Some(
-                "Agents are told not to write code comments there. Nothing is removed from \
-                 existing code. Applies to Sessions started from now on.",
-            ),
-            self.err(REPOS),
-            cx,
-        )
+        list
     }
 }
 
-pub(super) fn render(view: &SettingsView, cx: &mut Context<SettingsView>) -> Vec<(Slot, Div)> {
-    vec![
-        (
-            Slot::AgentCommand,
-            field(
-                "Agent command",
-                Input::new(&view.agent),
-                Some("Command Kiln runs in a terminal for each Session."),
-                view.err("agent_command"),
-                cx,
-            ),
+pub(in crate::settings_view) const SECTION: Section = Section {
+    title: "Claude",
+    rows: &[
+        Setting {
+            key: "agent_command",
+            name: "Agent command",
+            description: "Command Kiln runs in a terminal for each Session.",
+            default: "claude",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.agent)),
+                store: |view, s, _, cx| {
+                    s.agent_command = view.agent.read(cx).value().trim().to_string();
+                },
+                reset: Some(|view, s, window, cx| {
+                    view.set_agent_command(&s.agent_command, window, cx);
+                }),
+            }),
+        },
+        Setting {
+            key: "claude_scrollback",
+            name: "Keep Claude's conversation in the terminal's scrollback",
+            description: "Starts Claude Code with its classic renderer, so the scrollbar works. \
+                          Applies to terminals opened from now on.",
+            default: "On",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: true,
+                draw: |view, row, cx| {
+                    switch(
+                        row,
+                        view.claude_scrollback,
+                        true,
+                        cx,
+                        SettingsView::set_claude_scrollback,
+                    )
+                },
+                store: |view, s, _, _| s.claude_scrollback = view.claude_scrollback,
+                reset: Some(|view, s, _, cx| view.set_claude_scrollback(s.claude_scrollback, cx)),
+            }),
+        },
+        Setting {
+            key: REPOS,
+            name: "No code comments",
+            description: "Agents are told not to write code comments there. Nothing is removed \
+                          from existing code. Applies to Sessions started from now on.",
+            default: "No repositories",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, cx| view.repos_list(cx),
+                store: |view, s, _, _| s.no_comment_repos = view.no_comment_repos.clone(),
+                reset: Some(|view, s, _, cx| {
+                    view.no_comment_repos = s.no_comment_repos.clone();
+                    view.errors.remove(REPOS);
+                    cx.notify();
+                }),
+            }),
+        },
+        Setting::hidden(
+            "playwright_mcp_command",
+            "Browser command",
+            "Command that starts the Playwright MCP server, so a Claude Session gets a browser.",
+            "Off",
+            Part::Text,
         ),
-        (
-            Slot::Scrollback,
-            field(
-                "Claude scrollback",
-                Checkbox::new("claude-scrollback")
-                    .min_h(HIT_TARGET)
-                    .py(space::XS)
-                    .label("Keep Claude's conversation in the terminal's scrollback")
-                    .checked(view.claude_scrollback)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_claude_scrollback(*checked, cx);
-                    })),
-                Some(
-                    "Starts Claude Code with its classic renderer, so the scrollbar works. Applies to terminals opened from now on.",
-                ),
-                None,
-                cx,
-            ),
+        Setting::hidden(
+            "summary_command",
+            "Summary command",
+            "Command that writes the summaries of the Catch-up brief.",
+            "claude -p",
+            Part::Text,
         ),
-        (Slot::Repos, view.repos_field(cx)),
-    ]
-}
-
-pub(super) fn apply(view: &mut SettingsView, s: &mut Settings, cx: &App) {
-    s.agent_command = view.agent.read(cx).value().trim().to_string();
-    s.claude_scrollback = view.claude_scrollback;
-    s.no_comment_repos = view.no_comment_repos.clone();
-}
+    ],
+};

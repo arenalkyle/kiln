@@ -14,6 +14,14 @@ Asked: Settings needs a massive improvement. Today it is one long column with Sa
 - Done when: every setting of today can be found by search, changed and saved without scrolling.
 - The view shows `Settings::unusable_keys()`: each value of the file that was refused, by name (44.2 reports them through validation, and nothing displays them yet).
 
+Decisions (48.1):
+- Every key of `Settings` has a row; one the page does not show yet has no control, so it is neither listed nor searched. A later sub-phase gives it one.
+- Each switch is its own row under its own name, as is each sound.
+- "Reset to default" shows on a value that differs from the default, saved or not. Workspace and ID prefix have none.
+- The footer says nothing when there is nothing unsaved. Close asks with Save, Keep editing and Discard; Keep editing has the keyboard.
+- Unusable values are named by their key, under the search box.
+- Kiln sets no smallest window size; the footer is tested at 480 x 320.
+
 ## 48.2 Previews (builder)
 - Files: new `crates/app/src/settings_view/preview.rs`, `settings_view/sections/*.rs`, `e2e/settings.rs`, `docs/UI.md`.
 - **Right side**, 300 px, from a window width of 1,100 px: a preview of the setting under the pointer or with the keyboard focus, else the one last changed. Narrower, it opens under the row on focus.

@@ -1,12 +1,14 @@
 //! The phone. Not shown yet.
 
-use gpui::{App, Context, Div};
-use kiln_core::Settings;
+use crate::settings_view::registry::{Part, Section, Setting};
 
-use crate::settings_view::{SettingsView, Slot};
-
-pub(super) fn render(_view: &SettingsView, _cx: &mut Context<SettingsView>) -> Vec<(Slot, Div)> {
-    Vec::new()
-}
-
-pub(super) fn apply(_view: &mut SettingsView, _s: &mut Settings, _cx: &App) {}
+pub(in crate::settings_view) const SECTION: Section = Section {
+    title: "Phone",
+    rows: &[Setting::hidden(
+        "phone",
+        "Phone",
+        "Access from a phone.",
+        "Off",
+        Part::Text,
+    )],
+};
