@@ -442,19 +442,21 @@ impl<'a> Retro<'a> {
             }
             (mine, theirs) => mine.or(theirs),
         };
-        let record = self.keep(of, &input, before, now)?;
+        let record = self.keep(of, &input, before, None, now)?;
         if outside.is_some() {
             outside::forget(self.ws, &transcripts)?;
         }
         Ok(record)
     }
 
-    /// Asks the model about `input` and writes the record.
+    /// Asks the model about `input` and writes the record. `outside` is what a record of a
+    /// Session outside Kiln says of it, saved with the record so it is never without.
     pub(super) fn keep(
         &self,
         of: Of,
         input: &Input,
         before: Option<RetroRecord>,
+        outside: Option<serde_json::Value>,
         now: OffsetDateTime,
     ) -> Result<RetroRecord> {
         let reply = score::ask(self.settings, self.dirs, of.account.as_deref(), input)?;
@@ -474,6 +476,7 @@ impl<'a> Retro<'a> {
         let answer = reply.answer;
         let mut extra = before.map(|r| r.extra).unwrap_or_default();
         extra.remove(outside::KEY);
+        extra.extend(outside.map(|o| (outside::KEY.to_owned(), o)));
         let record = RetroRecord {
             v: RECORD_VERSION,
             session: of.id,

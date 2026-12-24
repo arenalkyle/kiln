@@ -168,7 +168,30 @@ fn keep_folder(dirs: &Dirs, id: &str, cwd: &str) -> Result<()> {
     write_atomic(&dir.join(FOLDERS_FILE), text.as_bytes())
 }
 
+/// Whether `cwd` is the user's home directory, or anyone's under the usual roots.
+fn is_home(cwd: &str) -> bool {
+    let bare = |p: &str| {
+        p.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    let cwd = bare(cwd);
+    let own = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    if own.is_ok_and(|home| bare(&home) == cwd) {
+        return true;
+    }
+    match cwd.split('/').collect::<Vec<_>>()[..] {
+        ["", "home" | "users", _] => true,
+        [drive, "users", _] => drive.ends_with(':'),
+        _ => false,
+    }
+}
+
+/// The name the record keeps for `cwd`: none for a home directory, whose name is the user's.
 fn folder_name(cwd: &str) -> &str {
+    if is_home(cwd) {
+        return "";
+    }
     Path::new(cwd)
         .file_name()
         .and_then(|n| n.to_str())
@@ -349,17 +372,10 @@ impl Retro<'_> {
                         used,
                     };
                     let id = of.id.clone();
+                    let outside = json!({"folder": folder_name(&cwd), "account": account,
+                        "ended": format_ts(ended), "missing": MISSING});
                     let kept = keep_folder(self.dirs, &id, &cwd)
-                        .and_then(|()| self.keep(of, &input, before, now()))
-                        .and_then(|mut record| {
-                            record.extra.insert(
-                                KEY.to_owned(),
-                                json!({"folder": folder_name(&cwd), "account": account,
-                                    "ended": format_ts(ended), "missing": MISSING}),
-                            );
-                            store::save(self.ws, &record)?;
-                            Ok(record)
-                        });
+                        .and_then(|()| self.keep(of, &input, before, Some(outside), now()));
                     match kept {
                         Ok(record) => run.read.push(record),
                         Err(e) => {
@@ -455,6 +471,35 @@ mod tests {
         let record = store::record(&w.ws, ID).unwrap();
         assert_eq!(record.extra[KEY]["missing"][0], "permission prompts");
         assert_eq!(sessions(&w.ws, &w.dirs)[0].cwd, "work");
+    }
+
+    #[test]
+    fn a_home_directory_is_not_named() {
+        let own = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        for home in [
+            own.as_str(),
+            r"C:\Users\alice",
+            "d:/users/alice/",
+            "/home/alice",
+            "/Users/alice/",
+        ] {
+            assert_eq!(folder_name(home), "", "{home}");
+        }
+        for (cwd, name) in [("/home/alice/repo", "repo"), ("/srv/users/alice", "alice")] {
+            assert_eq!(folder_name(cwd), name);
+        }
+
+        let w = World::new();
+        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        let path = w.transcript(500);
+        let text = fs::read_to_string(&path).unwrap();
+        let text = text.replace(r#""cwd":"work""#, r#""cwd":"/home/alice""#);
+        fs::write(&path, text).unwrap();
+        assert_eq!(w.run(&[], true), 1);
+        assert_eq!(store::record(&w.ws, ID).unwrap().extra[KEY]["folder"], "");
+        assert_eq!(sessions(&w.ws, &w.dirs)[0].cwd, "/home/alice");
+        let elsewhere = Dirs::new(w.tmp.path().join("c2"), w.tmp.path().join("d2"));
+        assert_eq!(sessions(&w.ws, &elsewhere)[0].cwd, "");
     }
 
     #[test]
