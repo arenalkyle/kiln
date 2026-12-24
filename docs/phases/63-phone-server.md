@@ -54,4 +54,5 @@ Left over (all minor, `crates/app/src/phone/`):
 - The event log of what a phone did is `<local app data>/phone.jsonl`: the Session event files are read as Sessions, so it is kept apart.
 - A phone's picture requests name a card and a slot; the file is sent only if it begins as a PNG, JPEG, GIF or WebP.
 - A phone offers only Merge and Discard on a pull request card (Chat opens a terminal) and no save option on a proposed Skill, hook or Script.
-- Not done: answering a Session's own permission or question (the app has no function for it, and nothing may type at such a prompt); starting a Ghost (needs 59.1's director in the app); limits of further accounts (needs 52.2).
+- 2026-12-24, asked by the user: the phone is to answer a Session's permission prompt or question. **Blocked**, not built: hook events do not show that a prompt is still the one on screen (a permission answered on the computer is reported only when its tool ends) or what its choices are, so typed keys could land on something else; a hook that waits for the answer would break "`kiln-hook` never blocks". The user chooses.
+- Not done: answering a Session's own permission or question (see above); starting a Ghost (needs 59.1's director in the app); limits of further accounts (needs 52.2).
