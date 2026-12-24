@@ -109,6 +109,12 @@ A Session card says what a Claude Session is doing without opening its terminal:
 
 A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on an open Session card (the Session's own, then its Ticket's) and above the cards while "Only TIX-1" is on. Click it for input, output, cache write and cache read, then the same per model. `not recorded` means Kiln does not know, not that nothing was used. `kiln usage --ticket TIX-1` prints the same numbers.
 
+### The Kit: agents Kiln brings
+
+A Claude Session that Kiln starts has four small agents: `kiln:finder` (search), `kiln:runner` (commands), `kiln:builder` and `kiln:reviewer`. Nothing is installed in your Claude setup, and Claude outside Kiln does not change. If you or the project already have an agent with one of these names, yours is used. The models come from `[models]` in the settings file (`search`, `run`, `build`, `review`); the two search and command agents run at low effort.
+
+To change an agent, put your copy in `.kiln/kit/agents/<name>.md` in the Workspace. It replaces Kiln's file, its model too. The copies Kiln wrote last are in the `kit` folder of Kiln's local data. When an update changes a file you copied, a card shows both.
+
 ### Long command output
 
 When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. Its rows under **Settings > Tokens** are not shown yet; until then the keys `trim_output` (on or off) and `trim_output_chars` (the size) in the settings file do it. A change applies to Sessions started afterwards.

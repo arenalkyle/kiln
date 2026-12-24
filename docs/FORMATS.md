@@ -440,6 +440,18 @@ The first account is `CLAUDE_CONFIG_DIR` of Kiln's environment, else `~/.claude`
 
 Local app data: `<local app data>/primers/<session id>.md` (`KILN_DATA_DIR` overrides the data folder). Kiln writes it (atomically, best effort) before it spawns the agent's terminal, from the Session's binding; files older than 7 days are removed when a Session starts. Markdown, UTF-8, at most about 3 KiB. Sections, in order: a first line naming the Ticket (or External ticket, or saying the Session is Scratch); for a Ticket Session its state, priority, labels, unfinished blockers and parent, then `## Ticket` with the first 1024 characters of the body (the `## Comments` section is left out; a cut body says `run kiln show <id>`); `## Working Doc` with `tickets/<id>/doc.md` or `doc.html` when that file exists, else the URL of the Ticket's `working_doc: <url>` frontmatter key (read-only for now, unknown to the Ticket model and preserved as any unknown key); `## Scripts` with `<name>: <description> (machine: <tag>)` per `scripts/*.md` (from its frontmatter; the section is omitted when the folder is empty) and the paths of the Scripts and the `kiln-scripts` skill; `## How to use Kiln` (`kiln show`, `kiln ready`, `kiln update`, `kiln comment`, `kiln close --reason`). `## Code comments` (only when `no_comment_repos` names an existing folder, for any Session) lists those folders, after the Scripts and before `## How to use Kiln`; it counts towards the cap like that section. Over the cap the body shrinks first, then the Scripts list, and as a last resort the text is cut with a note. External ticket Sessions get the ID and URL; Scratch Sessions a short note and the Scripts.
 
+A Session with the [Kit](#the-kit) also gets three lines, before `## Code comments`: which agent to use for search, commands, building and reviewing, to report repeated work with `kiln propose`, and to keep reports short.
+
+### The Kit
+
+A Claude Code plugin named `kiln`, built into Kiln (`crates/core/kit/`): `.claude-plugin/plugin.json` and `agents/finder.md`, `runner.md`, `builder.md`, `reviewer.md`. Kiln writes it when it starts a Claude Session and passes it with `--plugin-dir`; a Ghost's step gets none. Nothing is installed in the user's Claude setup.
+
+- Folder: `<local app data>/kit/<version>/` when every file is as built, else `<version>-<hash of the contents>/`.
+- Each agent's `model:` is its job's `[models]` key: `search`, `run`, `build`, `review`.
+- An agent is left out when the account's `agents/` folder, or a `.claude/agents/` from the Session's folder up to its repository root, has one of the same `name:`. The Primer then names that one (`finder`), else the Kit's (`kiln:finder`).
+- `<Workspace>/.kiln/kit/agents/<name>.md`, the user's copy, replaces Kiln's file as a whole, `model:` included ([ADR-0025](adr/0025-kit-copies.md)). It needs frontmatter with that `name:` and a `description:`, else it is reported and Kiln's file is used. The manifest cannot be replaced.
+- `<local app data>/kit/overrides.json` holds Kiln's own text of each copied file as last seen: `{"version":1,"bases":{"<workspace>":{"agents/finder.md":"<text>"}}}`. A damaged file counts as empty; a newer version is left alone. When Kiln's text differs from it, an info card (`meta`: `{"type":"kit_override","file":...,"base":...}`) shows both.
+
 At `SessionStart` (matched by `"hook_event_name":"SessionStart"` in the payload) `kiln-hook`, after spooling the event, prints one line to stdout, the Claude Code shape for added context, and exits 0 as always:
 
 ```json

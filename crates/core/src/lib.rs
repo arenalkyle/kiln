@@ -24,6 +24,7 @@ pub mod gitinfo;
 pub mod idle;
 pub mod index;
 pub mod instance;
+pub mod kit;
 pub mod layout;
 pub mod limit_alert;
 pub mod live;

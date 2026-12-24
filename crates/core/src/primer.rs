@@ -177,7 +177,20 @@ pub fn build_primer(
     ticket: Option<&PrimerTicket>,
     scripts: &[PrimerScript],
 ) -> String {
-    build_with(binding, ticket, scripts, true, &[])
+    build_with(binding, ticket, scripts, true, &[], &[])
+}
+
+/// The three lines about the Kit ([`crate::kit`]); empty without one. `agents` are the names of
+/// the agents for search, commands, building and reviewing.
+fn kit_section(agents: &[String]) -> String {
+    let [search, run, build, review] = agents else {
+        return String::new();
+    };
+    format!(
+        "\n- For search use the agent `{search}`, for commands `{run}`, to build `{build}`, to review `{review}`; not a general one.\n\
+         - Report work that keeps repeating with `kiln propose`.\n\
+         - Keep reports short.\n"
+    )
 }
 
 /// Every Primer ends with this (ADR-0014); the rest is cut to leave room for it.
@@ -241,10 +254,11 @@ fn build_with(
     scripts: &[PrimerScript],
     tickets: bool,
     repos: &[PathBuf],
+    agents: &[String],
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
-    let comments = comments_section(repos);
+    let comments = kit_section(agents) + &comments_section(repos);
     let cap = PRIMER_CAP
         .saturating_sub(ASKING.len())
         .saturating_sub(comments.len());
@@ -381,12 +395,18 @@ fn primer_ticket(ws: &Workspace, index: &Index, id: &str) -> Result<PrimerTicket
 
 /// The Primer for a Session bound to `binding`, read from the Workspace.
 pub fn primer_for(ws: &Workspace, dirs: &Dirs, binding: &Binding) -> Result<String> {
-    primer_with(ws, dirs, binding, true)
+    primer_with(ws, dirs, binding, true, &[])
 }
 
 /// At `let repos: Vec<PathBuf> = …`: Read per Session, whatever folder it starts in; gone folders
 /// are left out. A settings file that does not parse must not cost the Session its Primer.
-fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) -> Result<String> {
+fn primer_with(
+    ws: &Workspace,
+    dirs: &Dirs,
+    binding: &Binding,
+    tickets: bool,
+    agents: &[String],
+) -> Result<String> {
     let ticket = match binding {
         Binding::Ticket(id) => {
             let mut index = Index::open(ws, dirs)?;
@@ -409,6 +429,7 @@ fn primer_with(ws: &Workspace, dirs: &Dirs, binding: &Binding, tickets: bool) ->
         &scripts,
         tickets,
         &repos,
+        agents,
     ))
 }
 
@@ -433,8 +454,20 @@ pub fn write_primer_for(
     binding: &Binding,
     tickets: bool,
 ) -> bool {
+    write_primer_with_agents(ws, dirs, session, binding, tickets, &[])
+}
+
+/// [`write_primer_for`] for a Session with the Kit, whose agents it names.
+pub fn write_primer_with_agents(
+    ws: &Workspace,
+    dirs: &Dirs,
+    session: &SessionId,
+    binding: &Binding,
+    tickets: bool,
+    agents: &[String],
+) -> bool {
     let _ = crate::scripts::skill::refresh(ws);
-    primer_with(ws, dirs, binding, tickets)
+    primer_with(ws, dirs, binding, tickets, agents)
         .and_then(|text| write_primer(dirs, session, &text))
         .is_ok()
 }
@@ -464,7 +497,7 @@ mod tests {
 
     #[test]
     fn with_tickets_off_a_scratch_primer_does_not_mention_them() {
-        let text = build_with(&Binding::Scratch, None, &[], false, &[]);
+        let text = build_with(&Binding::Scratch, None, &[], false, &[], &[]);
         assert!(
             !text.contains("Ticket") && !text.contains("kiln create"),
             "{text}"
@@ -603,7 +636,17 @@ mod comments_budget_tests {
         let long: Vec<PathBuf> = (0..10)
             .map(|i| PathBuf::from(format!("C:/{}{i}", "p".repeat(250))))
             .collect();
-        let text = build_with(&Binding::Scratch, None, &[], false, &long);
+        let text = build_with(&Binding::Scratch, None, &[], false, &long, &[]);
+        let agents = [
+            "kiln:finder",
+            "kiln:runner",
+            "kiln:builder",
+            "kiln:reviewer",
+        ]
+        .map(str::to_owned);
+        let with_kit = build_with(&Binding::Scratch, None, &[], false, &long, &agents);
+        assert!(with_kit.len() <= PRIMER_CAP);
+        assert!(with_kit.contains("`kiln:reviewer`") && with_kit.contains("`kiln propose`"));
         assert!(text.len() <= PRIMER_CAP, "{}", text.len());
         assert!(text.contains("## Code comments"));
         assert!(text.contains("and "), "{text}");
