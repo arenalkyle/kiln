@@ -147,9 +147,20 @@ pub(super) fn wait_kind(
     id: TerminalId,
     kind: Launch,
 ) {
-    h.wait_for(&format!("{kind:?}"), |h| {
-        area.read_with(&h.cx, |a, _| a.kind(id)) == kind
-    });
+    let terminal = area.read_with(&h.cx, |a, _| a.terminal(id));
+    h.wait_for_or(
+        &format!("{kind:?}"),
+        |h| area.read_with(&h.cx, |a, _| a.kind(id)) == kind,
+        || {
+            terminal.as_ref().map_or_else(String::new, |t| {
+                format!(
+                    ": agent {:?}, screen:\n{}",
+                    t.agent_phase(),
+                    screen_rows(t).join("\n")
+                )
+            })
+        },
+    );
 }
 
 #[test]

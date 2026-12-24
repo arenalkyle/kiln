@@ -282,6 +282,13 @@ fn a_session_moves_to_its_new_folders_group_and_keeps_the_focus() {
         area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != Some(first))
     });
     let (second, t) = active(&mut h, &area);
+    // Until both are polled, a symlinked start folder (macOS) can put them in two groups.
+    h.wait_for("one folder for both terminals", |h| {
+        area.read_with(&h.cx, |a, _| {
+            let folder = |id| a.header(id).and_then(|x| x.folder.as_ref());
+            folder(first).is_some() && folder(first) == folder(second)
+        })
+    });
     h.settle();
     let gap = |a, b| row(b).top() - row(a).bottom();
     let together = gap(first, second);

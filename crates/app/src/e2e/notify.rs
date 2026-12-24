@@ -13,7 +13,9 @@ use kiln_core::time::format_description::well_known::Rfc3339;
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
 use super::Harness;
-use super::sessions::{active, area, fake_claude, hook_beside_this_test, wait_agent, wait_kind};
+use super::sessions::{
+    active, area, fake_claude, hook_beside_this_test, screen_rows, wait_agent, wait_kind,
+};
 use crate::awake::{Awake, Holder};
 use crate::notifier::{Desktop, Notice, Notifier};
 use crate::session_bar::Launch;
@@ -131,10 +133,22 @@ impl Setup {
         });
         t.write(line.as_bytes());
         let mark = format!("mark-{}", 1000 + n);
-        self.h.wait_for(&mark, |_| {
-            t.with_model(|m| m.has_line_anywhere(&mark)) && !t.has_signals()
-        });
+        self.h.wait_for_or(
+            &mark,
+            |_| t.with_model(|m| m.has_line_anywhere(&mark)) && !t.has_signals(),
+            || state(t),
+        );
     }
+}
+
+/// What a timed-out wait on `t` says about it.
+fn state(t: &TerminalHandle) -> String {
+    format!(
+        ": agent {:?}, unread signals {}, screen:\n{}",
+        t.agent_phase(),
+        t.has_signals(),
+        screen_rows(t).join("\n")
+    )
 }
 
 /// `OSC 7501` with `body`, in the notation of [`Setup::print`].
@@ -520,12 +534,14 @@ fn a_typed_claude_that_rings_notifies_once() {
         b"ring\r"
     };
     t.write(ring);
-    s.h.wait_for("the notice", |_| !s.fake.bodies().is_empty());
+    s.h.wait_for_or("the notice", |_| !s.fake.bodies().is_empty(), || state(&t));
     let before = t.generation();
     t.write(ring);
-    s.h.wait_for("the second ring", |_| {
-        t.generation() > before && !t.has_signals()
-    });
+    s.h.wait_for_or(
+        "the second ring",
+        |_| t.generation() > before && !t.has_signals(),
+        || state(&t),
+    );
     assert_eq!(s.fake.bodies(), ["Claude wants your attention."]);
 }
 

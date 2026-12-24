@@ -1,5 +1,6 @@
 //! The live Session card with a fake Claude: its transcript and hook events written by hand.
 
+use std::cell::RefCell;
 use std::process::Command;
 
 use gpui_component::{Theme, ThemeMode};
@@ -51,6 +52,8 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
     let ws = h.root.join("ws");
     let repo = h.neutral().join("repo");
     std::fs::create_dir_all(&repo).expect("repo");
+    // One left by an earlier run would be in the Session's start snapshot, so not a change.
+    let _ = std::fs::remove_file(repo.join("limit.rs"));
     for args in [
         &["init", "-q"][..],
         &["commit", "-q", "--allow-empty", "-m", "start"][..],
@@ -150,14 +153,32 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         });
     });
     let card = |h: &Harness| live.read_with(&h.cx, |l, cx| l.open_card(cx));
-    h.wait_for("what it does", |h| {
-        card(h).is_some_and(|c| {
-            c.live.asked.as_deref() == Some("Limit the sign-in attempts")
-                && !c.live.why.is_empty()
-                && c.live.doing.is_some()
-                && !c.changed.is_empty()
-        })
-    });
+    let seen = RefCell::new(String::new());
+    h.wait_for_or(
+        "what it does",
+        |h| {
+            let card = card(h);
+            *seen.borrow_mut() = card.as_ref().map_or_else(
+                || "no card".to_owned(),
+                |c| {
+                    format!(
+                        "asked {:?}, why empty {}, doing {}, changed files {}",
+                        c.live.asked,
+                        c.live.why.is_empty(),
+                        c.live.doing.is_some(),
+                        c.changed.len()
+                    )
+                },
+            );
+            card.is_some_and(|c| {
+                c.live.asked.as_deref() == Some("Limit the sign-in attempts")
+                    && !c.live.why.is_empty()
+                    && c.live.doing.is_some()
+                    && !c.changed.is_empty()
+            })
+        },
+        || format!(": {}", seen.borrow()),
+    );
     assert_eq!(
         live.read_with(&h.cx, |l, cx| l.headers(cx)),
         ["Session 2 \u{b7} Working"]
