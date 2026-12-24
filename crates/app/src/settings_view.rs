@@ -79,6 +79,7 @@ pub struct SettingsView {
     notify_when_finished: bool,
     claude_scrollback: bool,
     keep_awake: bool,
+    phone_on: bool,
     idle_minutes: Entity<InputState>,
     sounds: bool,
     sound_permission: bool,
@@ -164,6 +165,7 @@ impl SettingsView {
             notify_when_finished: settings.notify_when_finished,
             claude_scrollback: settings.claude_scrollback,
             keep_awake: settings.keep_awake,
+            phone_on: settings.phone.on,
             idle_minutes: cx.new(|cx| InputState::new(window, cx).default_value(idle_value)),
             sounds: settings.sounds,
             sound_permission: settings.sound_permission,
@@ -218,6 +220,7 @@ impl SettingsView {
         }
         view.baseline = baseline;
         view.watch_rows(window, cx);
+        Self::watch_phone(cx);
         cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
             .detach();
         view.focus_search(window, cx);

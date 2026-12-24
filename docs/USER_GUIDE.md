@@ -168,6 +168,16 @@ Each Claude Code Session then gets its own headless Chrome, Edge or Chromium (in
 
 The browser's debug port is on your machine only but has no password: another program on the machine could drive that browser.
 
+## Phone
+
+Off until you switch it on under **Settings > Phone** and save. It needs [Tailscale](https://tailscale.com) on the PC and on the phone, signed in to your own network, with MagicDNS and HTTPS certificates on.
+
+1. Kiln then listens on `127.0.0.1` only and shows the command that makes it reachable on your network: `tailscale serve --bg --https=443 http://127.0.0.1:<port>`. **Run it** runs exactly that; you can also copy it and run it yourself, then press **Check again**. A `tailscale serve` setting you already have is never overwritten: Kiln takes port 8443 or 10000 instead. Kiln never uses Funnel, and offers no pairing while Funnel is on for its port.
+2. **Pair a phone** shows a QR code. It works once, for 5 minutes, and 10 wrong codes end it. Scan it, give the phone a name and press **Pair**. You can also open the address shown and type the code.
+3. **Unpair** ends a phone's access at once. Unpair a lost phone.
+
+Switching Phone off stops the server but leaves the `tailscale serve` setting; remove it with the command Settings shows, `tailscale serve --https=443 off`, so that no other program can be reached through it. All the phone can do so far is pair.
+
 ## Settings
 
 Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.

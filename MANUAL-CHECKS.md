@@ -753,3 +753,14 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 63.1 Phone server and pairing
+
+Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTTPS certificates on. None of this has been run against a real tailnet.
+
+- [ ] Windows, signed in as a user who is not an administrator: **Run it** under Settings > Phone succeeds. If it does not, note the message shown and whether the copied command works in a terminal.
+- [ ] With HTTPS certificates off for the tailnet, **Run it** ends within 20 s and shows what Tailscale said, with the link to switch them on.
+- [ ] `tailscale serve status` afterwards shows one new entry. With another `serve` entry on 443 made first, that entry is unchanged and Kiln takes 8443.
+- [ ] `tailscale funnel` on for the port: Settings says so and offers no pairing.
+- [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
+- [ ] With the phone on mobile data and Tailscale off, the address does not load.

@@ -743,6 +743,22 @@ One Kiln runs per data folder ([ADR-0016](adr/0016-closing-the-window-keeps-sess
 
 A second start that finds the lock held sends `show <token>\n` to the port and waits for `ok\n`, then exits 0; the first brings its window to the front. Any other line or a wrong token closes the connection. There is no other command. Without an answer within 5 s the second starts as if it were alone. Helper processes and smoke runs take no part.
 
+## Phones file
+
+`<local app data>/phones.json`: the phones paired with this Kiln ([ADR-0023](adr/0023-phone-access.md)). Written atomically (temp file, then rename), readable by its user only as the instance file is. No token is stored, only its hash. Times are Unix seconds; `last_seen` is written at most once a minute. `user` is the `Tailscale-User-Login` of the pairing request: shown in Settings, never used to allow anything. Unknown keys are kept. A missing or unreadable file means no phones; a file of a newer `version` reads as none and is not overwritten.
+
+```json
+{ "version": 1, "phones": [
+  { "id": "5b0c9a7d2e41f6a3", "name": "Pixel", "token_hash": "9f86d081…", "paired_at": 1798100000, "last_seen": 1798103600, "user": "someone@example.com" }
+] }
+```
+
+## Phone server
+
+While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailscale serve` adds HTTPS on the user's network. One request per connection; at most 8 connections, 64 KiB per request (head and body) and 10 s for it to arrive. No `Transfer-Encoding`. No part of a request's path is used as a file name.
+
+A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`, and so is everything while the address is unknown. Open without a token: `GET /pair`, `GET /pair.js` and `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`). Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
+
 ## UI state file
 
 `<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.

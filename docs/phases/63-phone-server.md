@@ -12,6 +12,22 @@
 - Tests: every route without a token, with an old one, a foreign `Host` or `Origin`; a code used twice or late; an oversized request; the port taken.
 - A reviewer looks at this sub-phase for security alone, besides the usual review.
 
+### Check first (63.1)
+- HTTP: `tiny_http` has no read time limit and no connection limit, so it cannot keep the limits above; Kiln parses with `httparse` (hyperium, already in the tree) over its own `std` listener.
+- QR: `qrcodegen`, complete, no dependencies.
+- `tailscale serve` as a Windows user who is not an administrator: **not checked**, the dev PC's Tailscale was not to be touched. A failure shows Tailscale's message and the command to copy; see `MANUAL-CHECKS.md`.
+- An existing `serve` setting: read from `tailscale serve status --json` (`TCP`, `Web`, `AllowFunnel`, `Foreground`), from Tailscale's documented format, not from a real tailnet.
+
+### Decisions (63.1)
+- Kiln takes HTTPS port 443, else 8443, else 10000; a port with any other entry or with Funnel on is left alone, and if Tailscale's answer cannot be read nothing is run.
+- The server's port is a free one picked when first switched on. Switching off leaves the `serve` setting; Settings shows the command that removes it.
+- Pairing needs no token by nature: `GET /pair`, `GET /pair.js`, `POST /pair` are the only such routes. The code travels in the URL's fragment, not in a request line, and can be typed (8 characters), as an installed web app may not share the browser's cookies.
+- Without a known address (Tailscale off, or not serving Kiln) every request is refused. Tailscale is asked again every minute and on **Check again**.
+- "The Tailscale name is shown, not trusted": the `Tailscale-User-Login` header is listed beside the phone and allows nothing.
+- While Funnel is on for Kiln's port, Settings says so and offers no pairing.
+- Paired phones are in `<local app data>/phones.json`.
+- Under the Phone switch, **Run it**, pairing and **Unpair** act at once; the switch itself takes effect on Save.
+
 ## 63.2 What the phone can do (builder)
 - Files: new `crates/app/src/phone/api.rs`, `phone/events.rs`, `crates/app/src/terminal_area/cards.rs`, `docs/FORMATS.md`.
 - Reading: Ghosts with stage and tokens, cards with their evidence as text and pictures, waiting Sessions with what they ask, todos, limits per account. Changes come as server-sent events.

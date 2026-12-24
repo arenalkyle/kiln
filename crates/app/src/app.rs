@@ -150,6 +150,7 @@ impl AppView {
                 std::future::ready(())
             }),
         ];
+        crate::phone::sync(&dirs, &mut settings, cx);
         let sidebar_state = SidebarState::load(&dirs);
         let diff_state = DiffSidebarState::load(&dirs);
         let mut this = Self {
@@ -597,6 +598,7 @@ impl AppView {
         let muted = self.settings.muted;
         let stale = saved.muted != muted;
         self.settings = Settings { muted, ..saved };
+        crate::phone::sync(&self.dirs, &mut self.settings, cx);
         if stale {
             self.save_muted(cx);
         }
