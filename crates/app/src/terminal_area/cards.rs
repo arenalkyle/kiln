@@ -1,7 +1,10 @@
 //! Opening, answering and putting aside cards, and delivering the answers.
 
+use kiln_core::cards::ANSWERED_FROM;
 use kiln_core::github::{GhCli, GitHub};
 use kiln_core::pr_card::{self, Seen};
+use kiln_core::todo::{self, Op};
+use kiln_core::usage::Limits;
 
 use super::*;
 
@@ -76,6 +79,49 @@ fn answer_pr(
     }
     // The user answered in the app, so this is not by an agent.
     pr_card::answer_shown(store, &card, option, seen, gh)
+}
+
+/// What the phone's pages need from the running app; the rest they read from disk.
+pub struct PhoneView {
+    pub ws: Workspace,
+    pub dirs: Dirs,
+    /// [`workspace_key_of`] `ws`.
+    pub workspace: String,
+    pub tickets: bool,
+    /// Sessions that wait on the user, longest wait first.
+    pub waiting: Vec<NeedsRow>,
+    pub limits: Limits,
+}
+
+/// Told what a write asked for by [`TerminalArea`] came to.
+pub(crate) type Done<T> = Box<dyn FnOnce(Result<T, String>)>;
+
+/// `card`, or why a phone's answer to it came too late.
+fn still_open(store: &CardStore, id: &str) -> Result<(), String> {
+    let log = store.load().map_err(|e| e.to_string())?;
+    let card = log.find(id).map_err(|e| e.to_string())?;
+    if card.is_open() {
+        Ok(())
+    } else {
+        Err(format!("card {id} is already resolved"))
+    }
+}
+
+/// Marks the resolved card as answered from the phone `from`, on disk and in `done`.
+fn mark_answered(store: &CardStore, done: &mut Card, from: &str) {
+    // The answer counts whether or not the mark can be written.
+    let _ = store.append_answered_from(&done.id, from);
+    kiln_core::cards::set_answered_from(done, from);
+}
+
+/// `error`, or who answered first when that was a phone.
+fn answered_elsewhere(store: &CardStore, id: &str, error: String) -> String {
+    let log = store.load().ok();
+    let card = log.as_ref().and_then(|l| l.find(id).ok());
+    match card.and_then(|c| c.meta[ANSWERED_FROM].as_str()) {
+        Some(phone) => format!("it was already answered from {phone}"),
+        None => error,
+    }
 }
 
 /// Resolved cards kept for the panel's "show resolved" list.
@@ -297,8 +343,53 @@ impl TerminalArea {
         }
     }
 
+    /// What a phone's pages show from here; `None` before a Workspace is open.
+    pub fn phone_view(&self) -> Option<PhoneView> {
+        let (ws, _) = self.context.as_ref()?;
+        Some(PhoneView {
+            ws: ws.clone(),
+            dirs: self.dirs.clone(),
+            workspace: self.workspace_key.clone(),
+            tickets: self.tickets_enabled(),
+            waiting: self.needs_you(),
+            limits: self.usage.limits,
+        })
+    }
+
+    /// Adds or ticks a todo, in line with the other writes. `done` is not called when the same
+    /// write is already waiting.
+    pub(crate) fn change_todo(&mut self, op: Op, done: Done<()>, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return done(Err("no Workspace is open".into()));
+        };
+        let Some(turn) = self.card_writes.begin("todo.md", &format!("{op:?}")) else {
+            return;
+        };
+        let write = turn.id;
+        let job = cx.background_spawn(
+            turn.run(move || todo::change(&ws, &op).map(drop).map_err(|e| e.to_string())),
+        );
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |a, _| a.card_writes.finish(write));
+            done(result);
+        })
+        .detach();
+    }
+
     /// Puts the open card `id` aside, or brings it back. Not an answer: it stays open.
     pub fn put_card_aside(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
+        self.put_card_aside_telling(id, on, Box::new(|_| ()), cx);
+    }
+
+    /// [`Self::put_card_aside`], telling `done` how it went.
+    pub(crate) fn put_card_aside_telling(
+        &mut self,
+        id: &str,
+        on: bool,
+        told: Done<()>,
+        cx: &mut Context<Self>,
+    ) {
         let op = if on { "put aside" } else { "bring back" };
         let Some(turn) = self.card_writes.begin(id, op) else {
             return;
@@ -312,6 +403,7 @@ impl TerminalArea {
         }));
         cx.spawn(async move |this, cx| {
             let result = job.await;
+            told(result.as_ref().map(drop).map_err(String::clone));
             let _ = this.update(cx, |a, cx| {
                 a.card_writes.finish(write);
                 match result {
@@ -355,18 +447,40 @@ impl TerminalArea {
             return self.answer_pr_card(id, option, Seen::default(), cx);
         }
         let (tx, rx) = flume::bounded(1);
+        let told: Done<Card> = Box::new(move |result| {
+            let _ = tx.send(result.is_ok_and(|done| !done.is_open()));
+        });
+        self.answer_card_telling(id, option, text, None, told, cx);
+        rx
+    }
+
+    /// The one way a card other than a pull request's is answered, here and from a phone (`from`,
+    /// its name). `told` is not called when the same answer is already on its way.
+    pub(crate) fn answer_card_telling(
+        &mut self,
+        id: &str,
+        option: &str,
+        text: Option<String>,
+        from: Option<String>,
+        told: Done<Card>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((ws, _)) = self.context.clone() else {
-            return rx;
+            return told(Err("no Workspace is open".into()));
         };
         let Some(turn) = self.card_writes.begin(id, option) else {
-            return rx;
+            return;
         };
         let write = turn.id;
         let (dirs, card, key) = (self.dirs.clone(), id.to_owned(), option.to_owned());
         let job = cx.background_spawn(turn.run(move || {
-            // The user answered in the app, whatever environment Kiln was started from.
-            let done = answer_card(&ws, &dirs, &card, &key, text.as_deref(), false)
-                .map_err(|e| e.to_string())?;
+            let store = CardStore::new(dirs.cards_file());
+            // The user answered, whatever environment Kiln was started from.
+            let mut done = answer_card(&ws, &dirs, &card, &key, text.as_deref(), false)
+                .map_err(|e| answered_elsewhere(&store, &card, e.to_string()))?;
+            if let Some(from) = &from {
+                mark_answered(&store, &mut done, from);
+            }
             let deliveries = DeliveryStore::for_dirs(&dirs).load().unwrap_or_default();
             Ok::<_, String>((done, deliveries))
         }));
@@ -375,7 +489,12 @@ impl TerminalArea {
             let result = job.await;
             let _ = this.update(cx, |a, cx| {
                 a.card_writes.finish(write);
-                let _ = tx.send(result.as_ref().is_ok_and(|(done, _)| !done.is_open()));
+                told(
+                    result
+                        .as_ref()
+                        .map(|(done, _)| done.clone())
+                        .map_err(String::clone),
+                );
                 match result {
                     Ok((done, deliveries)) => {
                         let accepted =
@@ -408,7 +527,6 @@ impl TerminalArea {
         })
         .detach();
         cx.notify();
-        rx
     }
 
     /// Merge or Discard on the pull request card `id`, by a user who saw `seen`.
@@ -423,22 +541,50 @@ impl TerminalArea {
         cx: &mut Context<Self>,
     ) -> flume::Receiver<bool> {
         let (tx, rx) = flume::bounded(1);
+        let told: Done<Card> = Box::new(move |result| {
+            // The card may come back open, with a note.
+            let _ = tx.send(result.is_ok_and(|done| !done.is_open()));
+        });
+        self.answer_pr_telling(id, option, seen, None, told, cx);
+        rx
+    }
+
+    /// The one way a pull request card is answered, here and from a phone (`from`, its name).
+    /// `told` is not called when a call for the card is already on its way.
+    pub(crate) fn answer_pr_telling(
+        &mut self,
+        id: &str,
+        option: &str,
+        seen: Seen,
+        from: Option<String>,
+        told: Done<Card>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.pr_sends.insert(id.to_owned()) {
-            return rx;
+            return;
         }
         let (dirs, gh) = (self.dirs.clone(), github(cx));
         let (id, option) = (id.to_owned(), option.to_owned());
-        let card = id.clone();
+        let (card, key) = (id.clone(), option.clone());
         let job = cx.background_spawn(async move {
             let store = CardStore::new(dirs.cards_file());
-            answer_pr(&store, &card, &option, &seen, gh.as_ref()).map_err(|e| e.to_string())
+            if from.is_some() {
+                still_open(&store, &card).map_err(|e| answered_elsewhere(&store, &card, e))?;
+            }
+            let mut done =
+                answer_pr(&store, &card, &key, &seen, gh.as_ref()).map_err(|e| e.to_string())?;
+            // Not when GitHub turns out to have ended it some other way.
+            let chosen = done.resolved.as_ref().is_some_and(|r| r.option_key == key);
+            if let Some(from) = from.filter(|_| chosen) {
+                mark_answered(&store, &mut done, &from);
+            }
+            Ok::<_, String>(done)
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
+            told(result.clone());
             let _ = this.update(cx, |a, cx| {
                 a.pr_sends.remove(&id);
-                // The card may come back open, with a note.
-                let _ = tx.send(result.as_ref().is_ok_and(|done| !done.is_open()));
                 match result {
                     Ok(done) => {
                         let facts = pr_card::PrFacts::of(&done);
@@ -457,7 +603,6 @@ impl TerminalArea {
         })
         .detach();
         cx.notify();
-        rx
     }
 
     /// Brings the open pull request card `id` up to date with GitHub, off the UI thread and

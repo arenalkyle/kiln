@@ -47,6 +47,7 @@ mod no_comments;
 mod notify;
 mod page_shots;
 mod panels;
+mod phone;
 mod processes;
 mod restore;
 mod retro;

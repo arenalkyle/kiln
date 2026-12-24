@@ -49,3 +49,9 @@ Left over (all minor, `crates/app/src/phone/`):
 - A card answered on both sides: the first counts, the other is told who answered what.
 - What was done from a phone is in the event log and on the card: "Answered from Pixel".
 - Tests: every action against its app counterpart; the second step; both sides at once; nothing of the last list is reachable.
+
+### Decisions (63.2)
+- The event log of what a phone did is `<local app data>/phone.jsonl`: the Session event files are read as Sessions, so it is kept apart.
+- A phone's picture requests name a card and a slot; the file is sent only if it begins as a PNG, JPEG, GIF or WebP.
+- A phone offers only Merge and Discard on a pull request card (Chat opens a terminal) and no save option on a proposed Skill, hook or Script.
+- Not done: answering a Session's own permission or question (the app has no function for it, and nothing may type at such a prompt); starting a Ghost (needs 59.1's director in the app); limits of further accounts (needs 52.2).

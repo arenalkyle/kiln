@@ -1,13 +1,16 @@
 //! Looking after Kiln from a phone (ADR-0023). The server runs while `[phone] on` is set, for as
 //! long as Kiln runs, whether or not a window is open. Calls to Tailscale stay off the UI thread.
 
+pub mod api;
+mod events;
 pub mod pair;
 pub mod server;
 pub mod tailscale;
 
 use std::net::{Ipv4Addr, TcpListener};
+#[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -37,6 +40,11 @@ pub struct Hub {
     pairing: Arc<Mutex<Pairing>>,
     link: Mutex<Link>,
     changes: AtomicU64,
+    /// The way to the app on the UI thread.
+    door: api::Door,
+    confirms: api::Confirms,
+    /// Event streams that are open.
+    streams: Arc<AtomicUsize>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -44,17 +52,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
+    #[cfg(test)]
     pub fn new(phones: &Path) -> Self {
-        Self::with(Arc::new(Mutex::new(Pairing::load(phones))))
+        Self::with(
+            Arc::new(Mutex::new(Pairing::load(phones))),
+            api::Door::default(),
+        )
     }
 
-    /// The paired phones outlive a server, so that one file has one writer.
-    fn with(pairing: Arc<Mutex<Pairing>>) -> Self {
+    /// The paired phones outlive a server, so that one file has one writer; so does the way to
+    /// the app.
+    fn with(pairing: Arc<Mutex<Pairing>>, door: api::Door) -> Self {
         Self {
             pairing,
             link: Mutex::default(),
             changes: AtomicU64::new(0),
+            door,
+            confirms: api::Confirms::default(),
+            streams: Arc::default(),
         }
+    }
+
+    /// The address requests are taken for: none unless `tailscale serve` leads here and Funnel
+    /// does not.
+    pub fn address(&self) -> Option<String> {
+        self.link()
+            .route
+            .as_ref()
+            .filter(|r| r.served && r.funnel.is_none())
+            .map(|r| r.address.clone())
     }
 
     pub fn pairing(&self) -> MutexGuard<'_, Pairing> {
@@ -150,15 +176,20 @@ struct Phone {
     running: Option<Running>,
     error: Option<String>,
     tailscale: Option<Arc<dyn Tailscale>>,
+    door: api::Door,
 }
 
 impl Global for Phone {}
 
 impl Phone {
     fn sync(&mut self, dirs: &Dirs, settings: &mut Settings, tailscale: Arc<dyn Tailscale>) {
+        let door = &self.door;
         let hub = self
             .hub
-            .get_or_insert_with(|| Arc::new(Hub::new(&dirs.data_dir().join("phones.json"))))
+            .get_or_insert_with(|| {
+                let pairing = Pairing::load(&dirs.data_dir().join("phones.json"));
+                Arc::new(Hub::with(Arc::new(Mutex::new(pairing)), door.clone()))
+            })
             .clone();
         self.tailscale = Some(tailscale);
         if !settings.phone.on {
@@ -205,7 +236,7 @@ impl Phone {
             self.error = Some("No free port.".into());
             return;
         }
-        let hub = Arc::new(Hub::with(last.pairing.clone()));
+        let hub = Arc::new(Hub::with(last.pairing.clone(), self.door.clone()));
         match start(hub.clone(), tailscale.clone(), port) {
             Ok(running) => {
                 self.running = Some(running);
@@ -292,6 +323,64 @@ pub fn sync(dirs: &Dirs, settings: &mut Settings, cx: &mut App) {
 fn sync_with(dirs: &Dirs, settings: &mut Settings, tailscale: Arc<dyn Tailscale>, cx: &mut App) {
     cx.default_global::<Phone>();
     cx.update_global(|phone: &mut Phone, _| phone.sync(dirs, settings, tailscale));
+}
+
+/// A real server on a free port, for the tests that drive the app.
+#[cfg(test)]
+pub(crate) struct TestServer {
+    server: server::Server,
+    hub: Arc<Hub>,
+}
+
+#[cfg(test)]
+impl TestServer {
+    pub const HOST: &str = "pc.tail.ts.net";
+
+    /// A server that keeps its phones in `dir`, and a code to pair one with.
+    pub fn start(dir: &Path, cx: &mut App) -> (Self, String) {
+        let pairing = Arc::new(Mutex::new(Pairing::load(&dir.join("phones.json"))));
+        let hub = Arc::new(Hub::with(pairing, door(cx)));
+        hub.link().route = Some(Route {
+            address: format!("https://{}", Self::HOST),
+            https_port: 443,
+            served: true,
+            funnel: None,
+        });
+        let (now, clock) = (std::time::Instant::now(), std::time::SystemTime::now());
+        let code = {
+            let mut pairing = hub.pairing();
+            pairing.begin(now, clock).expect("a code");
+            pairing.code(now, clock).expect("a code").to_string()
+        };
+        let server =
+            server::Server::start(0, hub.clone(), server::Limits::default()).expect("a free port");
+        (Self { server, hub }, code)
+    }
+
+    pub fn address(&self) -> std::net::SocketAddr {
+        self.server.address
+    }
+
+    /// As when every phone is unpaired on the computer.
+    pub fn unpair(&self) {
+        let mut pairing = self.hub.pairing();
+        let ids: Vec<String> = pairing.phones().iter().map(|p| p.id.clone()).collect();
+        for id in ids {
+            pairing.unpair(&id).expect("unpair");
+        }
+    }
+
+    /// As when `tailscale funnel` is switched on.
+    pub fn funnel(&self) {
+        if let Some(route) = self.hub.link().route.as_mut() {
+            route.funnel = Some("on".into());
+        }
+    }
+}
+
+/// The way to the app that every server of this Kiln uses.
+fn door(cx: &mut App) -> api::Door {
+    cx.default_global::<Phone>().door.clone()
 }
 
 fn hub(cx: &App) -> Option<&Arc<Hub>> {

@@ -1,0 +1,356 @@
+//! What a paired phone reads and does, over a real connection to the running app (ADR-0023):
+//! each action against what the app itself does, the second press, both sides at once, and what
+//! is not there at all.
+
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kiln_core::cards::{Card, CardStore};
+use kiln_core::github::Checks;
+use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::session::workspace_key_of;
+use kiln_core::todo;
+use serde_json::{Value, json};
+
+use super::Harness;
+use super::cards::{FakeGitHub, agent_card, raise, stored};
+use super::sessions::area;
+use crate::phone::TestServer;
+use crate::terminal_area::PrLinks;
+
+struct Paired {
+    server: TestServer,
+    cookie: String,
+}
+
+/// Sends `raw` from another thread and runs the app until the answer is whole.
+fn send(h: &mut Harness, to: SocketAddr, raw: String) -> String {
+    let call = std::thread::spawn(move || {
+        let mut stream = TcpStream::connect(to).expect("the server");
+        stream.write_all(raw.as_bytes()).expect("a request");
+        let mut answer = Vec::new();
+        let _ = stream.read_to_end(&mut answer);
+        String::from_utf8_lossy(&answer).into_owned()
+    });
+    h.wait_for("the answer", |_| call.is_finished());
+    call.join().expect("the call")
+}
+
+fn request(method: &str, path: &str, headers: &str, body: &str) -> String {
+    format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\n{headers}\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len(),
+        host = TestServer::HOST,
+    )
+}
+
+fn pair(h: &mut Harness) -> Paired {
+    let dir = h.root.join("phone");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let (server, code) = h.cx.update(|cx| TestServer::start(&dir, cx));
+    let body = json!({ "code": code, "name": "Pixel" }).to_string();
+    let headers = "Content-Type: application/json\r\n\
+                   Tailscale-User-Login: someone@example.com\r\n";
+    let answer = send(
+        h,
+        server.address(),
+        request("POST", "/pair", headers, &body),
+    );
+    let cookie = answer
+        .lines()
+        .find_map(|l| l.strip_prefix("Set-Cookie: "))
+        .and_then(|c| c.split(';').next())
+        .unwrap_or_else(|| panic!("{answer}"))
+        .to_owned();
+    Paired { server, cookie }
+}
+
+impl Paired {
+    /// The status and the JSON (or text) of the answer.
+    fn call(&self, h: &mut Harness, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let mut headers = format!("Cookie: {}\r\n", self.cookie);
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            headers.push_str("Content-Type: application/json\r\n");
+            body.to_string()
+        };
+        let answer = send(
+            h,
+            self.server.address(),
+            request(method, path, &headers, &body),
+        );
+        let status = answer.split(' ').nth(1).and_then(|s| s.parse().ok());
+        let text = answer.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (
+            status.unwrap_or_else(|| panic!("{answer}")),
+            serde_json::from_str(text).unwrap_or_else(|_| text.into()),
+        )
+    }
+
+    fn get(&self, h: &mut Harness, path: &str) -> (u16, Value) {
+        self.call(h, "GET", path, &Value::Null)
+    }
+
+    fn post(&self, h: &mut Harness, path: &str, body: Value) -> (u16, Value) {
+        self.call(h, "POST", path, &body)
+    }
+
+    /// An open event stream and what has arrived on it; the thread ends with the stream.
+    fn events(&self) -> (std::thread::JoinHandle<()>, Arc<Mutex<String>>) {
+        let mut stream = TcpStream::connect(self.server.address()).expect("the server");
+        let headers = format!("Cookie: {}\r\n", self.cookie);
+        stream
+            .write_all(request("GET", "/api/events", &headers, "").as_bytes())
+            .expect("a request");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .expect("a time out");
+        let got = Arc::new(Mutex::new(String::new()));
+        let into = got.clone();
+        let reading = std::thread::spawn(move || {
+            let mut chunk = [0; 4096];
+            while let Ok(n @ 1..) = stream.read(&mut chunk) {
+                let text = String::from_utf8_lossy(&chunk[..n]);
+                into.lock().expect("lock").push_str(&text);
+            }
+        });
+        (reading, got)
+    }
+}
+
+fn wait_for_text(h: &mut Harness, got: &Arc<Mutex<String>>, text: &str) {
+    h.wait_for(text, |_| got.lock().expect("lock").contains(text));
+}
+
+/// What the app and a phone write, less what differs between any two answers.
+fn outcome(card: &Card) -> (Option<String>, Option<String>, bool) {
+    let resolved = card.resolved.as_ref();
+    (
+        resolved.map(|r| r.option_key.clone()),
+        resolved.and_then(|r| r.text.clone()),
+        card.is_open(),
+    )
+}
+
+#[test]
+fn a_phone_answers_puts_aside_and_writes_todos_as_the_app_does() {
+    let mut h = Harness::new("phone-actions");
+    let ws = h.open_workspace();
+    let cards = [
+        agent_card(&ws, "card-app", "Add the backoff now?", 9),
+        agent_card(&ws, "card-phone", "Log each failed attempt?", 4),
+    ];
+    raise(&mut h, &cards);
+    let area = area(&mut h);
+    let phone = pair(&mut h);
+
+    let (status, state) = phone.get(&mut h, "/api/state");
+    assert_eq!(status, 200, "{state}");
+    assert_eq!(state["cards"].as_array().map(Vec::len), Some(2));
+    assert_eq!(state["usage"][0]["account"], Value::Null);
+    for part in ["ghosts", "sessions", "todos"] {
+        assert!(state[part].is_array(), "{part}: {state}");
+    }
+
+    let text = Some("after the release".to_owned());
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            drop(a.answer_card_option("card-app", "2", text, cx));
+        });
+    });
+    h.wait_for("the app's answer", |h| !stored(h, "card-app").is_open());
+    let body = json!({ "option": "2", "text": "after the release" });
+    let (status, said) = phone.post(&mut h, "/api/cards/card-phone/answer", body);
+    assert_eq!(status, 200, "{said}");
+    let (by_app, by_phone) = (stored(&h, "card-app"), stored(&h, "card-phone"));
+    assert_eq!(outcome(&by_app), outcome(&by_phone));
+    assert_eq!(by_phone.meta["answered_from"], "Pixel");
+    assert!(by_app.meta["answered_from"].is_null());
+
+    // The other side is told who answered what.
+    let body = json!({ "option": "1" });
+    let (status, said) = phone.post(&mut h, "/api/cards/card-app/answer", body.clone());
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(said["answered"]["by"], "Kiln on the computer");
+    assert_eq!(said["answered"]["option"], "Add the backoff now");
+    let (_, said) = phone.post(&mut h, "/api/cards/card-phone/answer", body);
+    assert_eq!(said["answered"]["by"], "Pixel");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            drop(a.answer_card_option("card-phone", "1", None, cx));
+        });
+    });
+    h.settle();
+    assert_eq!(outcome(&stored(&h, "card-phone")), outcome(&by_phone));
+
+    let third = agent_card(&ws, "card-aside", "Rename the module?", 1);
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&third)
+        .expect("card");
+    for on in [true, false] {
+        let (status, said) = phone.post(&mut h, "/api/cards/card-aside/aside", json!({ "on": on }));
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(stored(&h, "card-aside").put_aside, on);
+    }
+
+    let (status, said) = phone.post(&mut h, "/api/todos", json!({ "text": "  buy a cable " }));
+    assert_eq!(status, 200, "{said}");
+    let doc = todo::load(&ws).expect("todos");
+    let item = doc.open()[0].key.clone();
+    assert_eq!(item.text, "buy a cable");
+    let body = json!({ "text": item.text, "nth": item.nth });
+    let (status, said) = phone.post(&mut h, "/api/todos/tick", body);
+    assert_eq!(status, 200, "{said}");
+    assert!(todo::load(&ws).expect("todos").open().is_empty());
+
+    let log = std::fs::read_to_string(h.dirs.data_dir().join("phone.jsonl")).expect("event log");
+    for what in ["answer", "put aside", "add todo", "tick todo"] {
+        assert!(
+            log.contains(&format!("\"what\":\"{what}\"")),
+            "{what}: {log}"
+        );
+    }
+    assert!(log.contains("\"phone\":\"Pixel\""), "{log}");
+
+    let (status, _) = phone.post(&mut h, "/api/ghosts/stop", json!({ "ticket": "nope" }));
+    assert_eq!(status, 404);
+    drop(phone);
+    h.finish();
+}
+
+fn pull_request(h: &mut Harness, ws: &kiln_core::Workspace, id: &str) {
+    let facts = PrFacts {
+        repo: "owner/sample".to_owned(),
+        number: 7,
+        title: "Add a backoff to the retry loop".to_owned(),
+        base: "main".to_owned(),
+        head: "abc123".to_owned(),
+        checks: Checks {
+            passed: 3,
+            failed: 0,
+            pending: 0,
+        },
+        ..PrFacts::default()
+    };
+    let mut card = pr_card::new_card(workspace_key_of(ws), &facts);
+    card.id = id.to_owned();
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+}
+
+#[test]
+fn a_phone_merges_and_discards_only_on_a_second_request() {
+    let mut h = Harness::new("phone-merge");
+    let ws = h.open_workspace();
+    let github = Arc::new(FakeGitHub::default());
+    h.cx.update(|cx| {
+        cx.default_global::<PrLinks>().github = Some(github.clone());
+    });
+    pull_request(&mut h, &ws, "card-pr");
+    let phone = pair(&mut h);
+    let merged = || github.merged.lock().expect("lock").clone();
+    let path = "/api/cards/card-pr/answer";
+
+    let merge = json!({ "option": "merge", "head": "abc123", "base": "main" });
+    let (status, first) = phone.post(&mut h, path, merge.clone());
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["within"], 30);
+    assert!(merged().is_empty() && stored(&h, "card-pr").is_open());
+
+    let with = |mut body: Value, value: &Value| {
+        body["confirm"] = value.clone();
+        body
+    };
+    let (status, _) = phone.post(&mut h, path, with(merge.clone(), &json!("guess")));
+    assert_eq!(status, 403);
+    // The value of one choice allows no other.
+    let discard = json!({ "option": "discard", "head": "abc123", "base": "main" });
+    let (status, _) = phone.post(&mut h, path, with(discard.clone(), &first["confirm"]));
+    assert_eq!(status, 403);
+    assert!(merged().is_empty());
+
+    let (status, said) = phone.post(&mut h, path, with(merge.clone(), &first["confirm"]));
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(said["resolved"], true);
+    assert_eq!(merged(), ["abc123"]);
+    assert_eq!(stored(&h, "card-pr").meta["answered_from"], "Pixel");
+    let (status, said) = phone.post(&mut h, path, with(merge, &first["confirm"]));
+    assert_eq!(status, 409, "{said}");
+    assert_eq!(merged().len(), 1);
+
+    github.merged.lock().expect("lock").clear();
+    pull_request(&mut h, &ws, "card-drop");
+    let path = "/api/cards/card-drop/answer";
+    let (_, first) = phone.post(&mut h, path, discard.clone());
+    assert!(!github.closed.load(std::sync::atomic::Ordering::SeqCst));
+    let (status, said) = phone.post(&mut h, path, with(discard, &first["confirm"]));
+    assert_eq!(status, 200, "{said}");
+    assert!(github.closed.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!stored(&h, "card-drop").is_open());
+    drop(phone);
+    h.finish();
+}
+
+#[test]
+fn a_phone_reaches_nothing_else_and_its_stream_ends_with_its_right_to_it() {
+    let mut h = Harness::new("phone-limits");
+    let ws = h.open_workspace();
+    let mut card = agent_card(&ws, "card-first", "Add the backoff now?", 9);
+    let secret = h.root.join("secret.png");
+    std::fs::write(&secret, "token = 1").expect("file");
+    card.evidence.image = Some(secret.to_string_lossy().into_owned());
+    raise(&mut h, &[card]);
+    let phone = pair(&mut h);
+
+    for path in [
+        "/api/terminals",
+        "/api/sessions/sample-session-1/prompt",
+        "/api/files",
+        "/api/settings",
+        "/api/skills",
+        "/api/hooks",
+        "/api/cards/card-first/picture/image",
+        "/api/cards/card-first/picture/..%2Fsecret.png",
+        "/api/cards/card-fir/picture/image",
+    ] {
+        assert_eq!(phone.get(&mut h, path).0, 404, "{path}");
+        assert_eq!(phone.post(&mut h, path, json!({})).0, 404, "{path}");
+    }
+    let stranger = Paired {
+        cookie: "a=b".to_owned(),
+        ..pair(&mut h)
+    };
+    assert_eq!(stranger.get(&mut h, "/api/state").0, 401);
+    assert_eq!(stranger.get(&mut h, "/api/events").0, 401);
+    let body = json!({ "option": "1" });
+    let (status, _) = stranger.post(&mut h, "/api/cards/card-first/answer", body);
+    assert_eq!(status, 401);
+    assert!(stored(&h, "card-first").is_open());
+    drop(stranger);
+
+    let (reading, got) = phone.events();
+    for part in ["cards", "ghosts", "sessions", "todos", "usage"] {
+        wait_for_text(&mut h, &got, &format!("event: {part}\ndata: "));
+    }
+    let next = agent_card(&ws, "card-next", "Log each failed attempt?", 4);
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&next)
+        .expect("card");
+    wait_for_text(&mut h, &got, "card-next");
+    phone.server.funnel();
+    h.wait_for("the stream's end", |_| reading.is_finished());
+    drop(phone);
+
+    let phone = pair(&mut h);
+    let (reading, got) = phone.events();
+    wait_for_text(&mut h, &got, "event: cards");
+    phone.server.unpair();
+    h.wait_for("the stream's end", |_| reading.is_finished());
+    drop(phone);
+    h.finish();
+}

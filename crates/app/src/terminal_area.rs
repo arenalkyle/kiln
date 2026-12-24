@@ -97,6 +97,7 @@ use browser::BrowserLink;
 #[cfg(test)]
 pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
+pub(crate) use cards::{Done, PhoneView};
 use files::DOC_TAB_BASE;
 pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
 pub(crate) use launch::{found_shells, missing_shell};
