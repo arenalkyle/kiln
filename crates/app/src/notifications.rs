@@ -64,13 +64,15 @@ impl TerminalArea {
     }
 
     /// Takes what terminal `id` signalled since the last call.
+    ///
+    /// At `if signal == Signal::Bell && (t.reports_status() …`: Only Claude's bells: a shell rings
+    /// on a failed completion. None from a program that reports its status, which would say the
+    /// same twice.
     pub fn terminal_signals(&mut self, id: TerminalId, cx: &mut Context<Self>) {
         let Some(t) = self.service().get(id) else {
             return;
         };
         for signal in t.take_signals() {
-            // Only Claude's bells: a shell rings on a failed completion. None from a program
-            // that reports its status, which would say the same twice.
             if signal == Signal::Bell && (t.reports_status() || self.kind(id) != Launch::Claude) {
                 continue;
             }
@@ -103,6 +105,12 @@ impl TerminalArea {
     }
 
     /// The hook events of Kiln's own Sessions, after a poll; `before` is the previous one.
+    ///
+    /// At `if s.state == SessionState::Ended`: An ended Session's last event is its exit, not a
+    /// finished turn.
+    ///
+    /// At `if !self.service().get(id).is_some_and(|t| …`: A status report is prompter and already
+    /// came.
     pub fn session_signals(
         &mut self,
         before: &HashMap<String, SessionAttention>,
@@ -111,7 +119,6 @@ impl TerminalArea {
         let none = SessionAttention::default();
         let mut due = Vec::new();
         for s in self.sessions() {
-            // An ended Session's last event is its exit, not a finished turn.
             if s.state == SessionState::Ended {
                 continue;
             }
@@ -124,7 +131,6 @@ impl TerminalArea {
             }
         }
         for (id, signal) in due {
-            // A status report is prompter and already came.
             if !self.service().get(id).is_some_and(|t| t.reports_status()) {
                 self.signal(id, signal, cx);
             }
@@ -202,6 +208,7 @@ impl TerminalArea {
         }
     }
 
+    /// At `let silent = sound_of(reason).is_some_and(|s| …`: Silent where Kiln chimes itself.
     fn notify_user(&mut self, id: TerminalId, reason: Reason, cx: &mut Context<Self>) {
         let Some(settings) = self.settings() else {
             return;
@@ -209,7 +216,6 @@ impl TerminalArea {
         if reason.is_finish() && !settings.notify_when_finished {
             return;
         }
-        // Silent where Kiln chimes itself.
         let silent = sound_of(reason).is_some_and(|s| s.enabled(&settings));
         self.send_notice(id, silent, cx, |number, folder| {
             message(reason, number, folder)

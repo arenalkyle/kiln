@@ -19,6 +19,7 @@ fn now() -> String {
     OffsetDateTime::now_utc().format(&Rfc3339).expect("a time")
 }
 
+/// At `h.update(|window, cx|`: With the panel closed only the Ticket detail is on screen.
 #[test]
 fn a_running_sessions_count_goes_up_on_its_card_and_its_ticket() {
     hook_beside_this_test();
@@ -134,7 +135,6 @@ fn a_running_sessions_count_goes_up_on_its_card_and_its_ticket() {
     said("two", 3_000);
     h.wait_for("the counts to go up", |h| lines(h) == both("5k"));
 
-    // With the panel closed only the Ticket detail is on screen.
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| {
             p.toggle_session(session.clone(), SESSION_CARD, None, window, pcx);

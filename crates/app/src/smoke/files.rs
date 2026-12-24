@@ -3,6 +3,8 @@ use crate::file_view::{FileView, Prompt};
 
 /// 18.1, File tabs: a CRLF file with a BOM is edited and saved with both kept; a change on disk
 /// is not overwritten without asking; closing with unsaved changes asks first.
+///
+/// At `edit(cx, "fn mine() {}\n");`: Somebody else writes the file while the tab has edits.
 pub(super) async fn file_tabs(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -54,7 +56,6 @@ pub(super) async fn file_tabs(
     }
     println!("smoke: File tab saved, BOM and CRLF kept");
 
-    // Somebody else writes the file while the tab has edits.
     edit(cx, "fn mine() {}\n");
     fs::write(&path, "fn theirs() {}\n").unwrap_or_else(|e| fail(&e.to_string()));
     view.update(cx, |v, cx| v.save(false, cx));

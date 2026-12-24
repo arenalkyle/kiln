@@ -247,8 +247,8 @@ pub struct DiffView {
     focus: FocusHandle,
 }
 
+/// At `if let Some(load) = …`: A repository diff needs git only, not the Session index.
 fn load(ws: &Workspace, dirs: &Dirs, target: &DiffTarget) -> Result<PatchLoad, String> {
-    // A repository diff needs git only, not the Session index.
     if let Some(load) = load_range_patch(target).map_err(|e| e.to_string())? {
         return Ok(load);
     }
@@ -257,6 +257,7 @@ fn load(ws: &Workspace, dirs: &Dirs, target: &DiffTarget) -> Result<PatchLoad, S
 }
 
 impl DiffView {
+    /// At `this.selection = None;`: Row numbers differ between the views.
     pub fn new(
         target: DiffTarget,
         ws: Option<Workspace>,
@@ -269,7 +270,6 @@ impl DiffView {
             cx.set_global(SplitDiff(split));
         }
         cx.observe_global::<SplitDiff>(|this, cx| {
-            // Row numbers differ between the views.
             this.selection = None;
             cx.notify();
         })
@@ -332,6 +332,7 @@ impl DiffView {
         .detach();
     }
 
+    /// At `if self.selected_text() != selected`: The same rows may hold other lines after a reload.
     fn apply(&mut self, result: Result<PatchLoad, String>, cx: &mut Context<Self>) {
         self.loading = false;
         self.loaded_at = Some(Instant::now());
@@ -354,13 +355,13 @@ impl DiffView {
             Err(e) => ViewState::Unavailable(e),
         };
         self.rebuild_rows();
-        // The same rows may hold other lines after a reload.
         if self.selected_text() != selected {
             self.selection = None;
         }
         cx.notify();
     }
 
+    /// At `if rows != self.rows`: A live reload that changed nothing keeps what is selected.
     fn rebuild_rows(&mut self) {
         let (rows, split_rows, longest) = match &self.state {
             ViewState::Ready(l) => (
@@ -376,7 +377,6 @@ impl DiffView {
             ),
             _ => (Vec::new(), Vec::new(), 0),
         };
-        // A live reload that changed nothing keeps what is selected.
         if rows != self.rows {
             self.selection = None;
         }
@@ -599,9 +599,13 @@ impl DiffView {
         cx.notify();
     }
 
+    /// At `let row = if self.two_columns(cx)`: The list may still hold the count of the view before
+    /// a switch.
+    ///
+    /// At `Row::Gap { hunk, line, .. } => div()`: The target reaches over the plain lines around
+    /// the row.
     fn render_row(&self, ix: usize, loaded: &Loaded, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        // The list may still hold the count of the view before a switch.
         let row = if self.two_columns(cx) {
             match self.split_rows.get(ix) {
                 Some(&SplitRow::Pair { hunk, left, right }) => {
@@ -618,7 +622,6 @@ impl DiffView {
             }
         };
         match row {
-            // The target reaches over the plain lines around the row.
             Row::Gap { hunk, line, .. } => div()
                 .relative()
                 .child(patch_row(
@@ -691,6 +694,8 @@ impl DiffView {
             .into_any_element()
     }
 
+    /// At `list.style().restrict_scroll_to_axis = Some(true);`: A sideways wheel moves the text,
+    /// not the list.
     fn render_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let note = |text: String| {
@@ -747,7 +752,6 @@ impl DiffView {
         if !split {
             return list.into_any_element();
         }
-        // A sideways wheel moves the text, not the list.
         list.style().restrict_scroll_to_axis = Some(true);
         div()
             .size_full()
@@ -764,6 +768,7 @@ impl Focusable for DiffView {
 }
 
 impl Render for DiffView {
+    /// At `let measure = canvas`: The width decides between one column and two.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.painted_at = Some(Instant::now());
         let theme = cx.theme().clone();
@@ -845,7 +850,6 @@ impl Render for DiffView {
         let body = self.render_body(cx);
         let view = cx.entity();
         let known = self.width;
-        // The width decides between one column and two.
         let measure = canvas(
             move |bounds, _, cx| {
                 let width = f32::from(bounds.size.width);

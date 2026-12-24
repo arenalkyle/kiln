@@ -27,6 +27,9 @@ pub struct Turn {
 
 impl Writes {
     /// `None` when `op` is already the latest write waiting for `target`.
+    ///
+    /// At `let (done, wait) = flume::bounded(0);`: Nothing is ever sent: the receiver wakes when
+    /// the sender is dropped.
     pub fn begin(&mut self, target: &str, op: &str) -> Option<Turn> {
         let latest = self.pending.iter().rev().find(|p| p.1 == target);
         if latest.is_some_and(|p| p.2 == op) {
@@ -35,7 +38,6 @@ impl Writes {
         self.next += 1;
         self.pending
             .push((self.next, target.to_owned(), op.to_owned()));
-        // Nothing is ever sent: the receiver wakes when the sender is dropped.
         let (done, wait) = flume::bounded(0);
         Some(Turn {
             id: self.next,
@@ -59,9 +61,11 @@ impl Writes {
 
     /// Blocks until every write asked so far is over, so that quitting does not lose one. Each
     /// [`Turn`] must already be running on a background thread. Gives up after `limit`.
+    ///
+    /// At `let _ = tail.recv_timeout(limit);`: Nothing is sent: this returns when the newest write
+    /// drops its sender.
     pub fn drain(&self, limit: Duration) {
         if let Some(tail) = self.tail.as_ref().filter(|_| self.busy()) {
-            // Nothing is sent: this returns when the newest write drops its sender.
             let _ = tail.recv_timeout(limit);
         }
     }
@@ -86,6 +90,8 @@ mod tests {
 
     use super::*;
 
+    /// At `let back = w.begin("kiln-1", …`: Back again: it is not the latest any more, so it must
+    /// be written.
     #[test]
     fn only_a_repeat_of_the_latest_waiting_write_is_refused() {
         let mut w = Writes::default();
@@ -93,7 +99,6 @@ mod tests {
         assert!(w.begin("kiln-1", "state:todo").is_none());
         assert!(w.begin("kiln-2", "state:todo").is_some());
         assert!(w.begin("kiln-1", "state:doing").is_some());
-        // Back again: it is not the latest any more, so it must be written.
         let back = w.begin("kiln-1", "state:todo").unwrap();
         assert!(w.pending("kiln-1") && w.busy());
         w.finish(todo.id);

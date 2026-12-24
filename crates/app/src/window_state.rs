@@ -16,6 +16,9 @@ fn id_of(display: &Rc<dyn PlatformDisplay>) -> Option<String> {
 }
 
 /// Where to open the main window: as it was last, moved onto a connected display if needed.
+///
+/// At `let primary = cx.primary_display().map(|d| …`: The primary display first: that is where a
+/// lost window is centred.
 pub fn restore(dirs: &Dirs, cx: &App) -> (WindowBounds, Option<DisplayId>) {
     let Some(saved) = WindowState::load(dirs) else {
         let size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
@@ -25,7 +28,6 @@ pub fn restore(dirs: &Dirs, cx: &App) -> (WindowBounds, Option<DisplayId>) {
         );
     };
     let mut all = cx.displays();
-    // The primary display first: that is where a lost window is centred.
     let primary = cx.primary_display().map(|d| d.id());
     all.sort_by_key(|d| Some(d.id()) != primary);
     let displays: Vec<Display> = all

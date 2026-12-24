@@ -176,6 +176,7 @@ fn claude_typed_into_a_shell_marks_it_until_it_exits() {
     assert!(t.is_alive(), "the shell is gone");
 }
 
+/// At `let ask = if cfg!(windows)`: The answer differs from the typed line in every shell.
 #[test]
 fn a_claude_session_that_exits_leaves_a_usable_shell() {
     hook_beside_this_test();
@@ -185,7 +186,6 @@ fn a_claude_session_that_exits_leaves_a_usable_shell() {
     let area = area(&mut h);
     let settings = Settings {
         agent_command: format!("\"{}\"", fake.display()),
-        // No browser for the Session.
         playwright_mcp_command: String::new(),
         ..Settings::load_from(&h.dirs).expect("settings")
     };
@@ -210,7 +210,6 @@ fn a_claude_session_that_exits_leaves_a_usable_shell() {
     t.write(b"exit\r");
     wait_kind(&mut h, &area, id, Launch::Shell);
     assert!(t.is_alive(), "the shell is gone");
-    // The answer differs from the typed line in every shell.
     let ask = if cfg!(windows) {
         "echo \"still-$(40+2)\"\r"
     } else {
@@ -248,6 +247,8 @@ pub(super) fn click(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
+/// At `let print = if cfg!(windows)`: The shell then waits for input, so no late line lands under
+/// the scrolled view.
 #[test]
 fn only_the_unfocused_pane_is_darkened_and_it_still_takes_the_mouse() {
     let mut h = Harness::new("dim");
@@ -267,7 +268,6 @@ fn only_the_unfocused_pane_is_darkened_and_it_still_takes_the_mouse() {
     let first = focused(&mut h);
     assert_eq!(dimmed(&mut h), [], "a single pane is never darkened");
 
-    // The shell then waits for input, so no late line lands under the scrolled view.
     let print = if cfg!(windows) {
         "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {

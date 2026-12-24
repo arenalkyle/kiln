@@ -60,11 +60,12 @@ fn resolve(
     })
 }
 
+/// At `WaitKind::Input => a`: The reminder that a turn ended is no activity, so it is newer than
+/// the last one.
 fn from_hooks(a: &SessionAttention) -> Option<WaitingFor> {
     let w = a.waiting.as_ref()?;
     match w.kind {
         WaitKind::Permission => Some(WaitingFor::Permission),
-        // The reminder that a turn ended is no activity, so it is newer than the last one.
         WaitKind::Input => a
             .last_activity
             .is_some_and(|at| at >= w.since)
@@ -146,6 +147,7 @@ mod tests {
         (card, name)
     }
 
+    /// At `assert_eq!`: Answered by its own report: stale hook events do not count.
     #[test]
     fn each_source_and_which_one_wins() {
         let (card, session) = card();
@@ -161,7 +163,6 @@ mod tests {
             of(Some(Signal::NeedsPermission), None),
             Some(WaitingFor::Permission)
         );
-        // Answered by its own report: stale hook events do not count.
         assert_eq!(
             of(Some(Signal::Busy), Some(&asks)),
             Some(WaitingFor::Decision)

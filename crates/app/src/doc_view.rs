@@ -116,8 +116,9 @@ impl DocView {
         }
     }
 
+    /// At `let Some(input) = self.input.as_ref().filter(|_| …`: `pending` means the editor does not
+    /// have this edit's text yet.
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
-        // `pending` means the editor does not have this edit's text yet.
         let Some(input) = self.input.as_ref().filter(|_| self.pending.is_none()) else {
             return;
         };
@@ -418,6 +419,7 @@ impl Focusable for DocView {
 }
 
 impl Render for DocView {
+    /// At `(Some(t), Some(input)) =>`: The editor is uncovered where the block was.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.editing.is_some() && self.input.is_none() {
             let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 14));
@@ -446,7 +448,6 @@ impl Render for DocView {
             this.update(cx, |v, cx| v.act(a, cx));
         });
         let editing = match (self.editing, self.input.clone()) {
-            // The editor is uncovered where the block was.
             (Some(t), Some(input)) => {
                 let editor = self.editor(&input, cx);
                 Some((t, wipe_in("doc-editor", editor).into_any_element()))

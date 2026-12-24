@@ -130,9 +130,11 @@ fn stays_on(url: &str, page: &str) -> bool {
 }
 
 /// `file://` URL for a local path (percent-encodes what a URL needs).
+///
+/// At `if let Some(rest) = s.strip_prefix("`: Strip the Windows verbatim prefix from canonicalized
+/// paths.
 pub fn file_url(path: &Path) -> String {
     let mut s = path.to_string_lossy().replace('\\', "/");
-    // Strip the Windows verbatim prefix from canonicalized paths.
     if let Some(rest) = s.strip_prefix("//?/") {
         s = rest.to_string();
     }
@@ -351,6 +353,8 @@ mod tests {
         assert_eq!(page.matches("alert(1)").count(), 1);
     }
 
+    /// At `let lower = MERMAID.to_ascii_lowercase();`: Nothing is referred to by address, and the
+    /// library cannot end its own element.
     #[test]
     fn diagram_page_has_the_policy() {
         let page = diagram_page("graph TD", true, "abc");
@@ -359,7 +363,6 @@ mod tests {
              img-src data:; font-src data:; base-uri 'none'; form-action 'none'\""
         ));
         assert!(page.contains(r#"securityLevel: "strict""#) && page.contains(r#"theme: "dark""#));
-        // Nothing is referred to by address, and the library cannot end its own element.
         let lower = MERMAID.to_ascii_lowercase();
         assert!(!lower.contains("</script") && !lower.contains("<!--"));
         assert_eq!(page.matches("<script nonce=\"abc\">").count(), 2);

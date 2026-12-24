@@ -31,6 +31,17 @@ pub fn stream_child() -> ! {
 /// that runs the real `kiln-hook` with Claude Code style payloads, under the env Kiln set. In a
 /// Ticket Session (`KILN_TICKET`) it checks that the hook printed the Primer at `SessionStart`
 /// (exit code 3 when it did not) and then prompts about `other-ticket`.
+///
+/// At `let edit = || -> std::io::Result<()>`: Like an agent working in its checkout: change a
+/// tracked file and create a new one.
+///
+/// At `let edit = || -> std::io::Result<()>`: Like an agent that reads a.txt, edits b.txt, writes a
+/// new c.txt and searches.
+///
+/// At `std::thread::sleep(Duration::from_secs(25));`: Stay alive (Session running) until Kiln
+/// closes the terminal.
+///
+/// At `code = 4;`: only SessionStart may print
 pub fn agent_child() -> ! {
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -58,7 +69,6 @@ pub fn agent_child() -> ! {
         echo_agent(&hook, Path::new(dir));
     }
     if args.iter().any(|a| a == "--smoke-edit") {
-        // Like an agent working in its checkout: change a tracked file and create a new one.
         let edit = || -> std::io::Result<()> {
             let mut f = fs::OpenOptions::new().append(true).open("tracked.txt")?;
             f.write_all(b"edited by the agent\n")?;
@@ -72,7 +82,6 @@ pub fn agent_child() -> ! {
     let result = args.iter().any(|a| a == "--smoke-result");
     let work_dir = std::env::current_dir().unwrap_or_default();
     if tools {
-        // Like an agent that reads a.txt, edits b.txt, writes a new c.txt and searches.
         let edit = || -> std::io::Result<()> {
             let mut f = fs::OpenOptions::new().append(true).open("b.txt")?;
             f.write_all(b"edited by tool\n")?;
@@ -142,7 +151,6 @@ pub fn agent_child() -> ! {
     let mut code = 0;
     for (n, payload) in payloads.iter().enumerate() {
         if hold && n > 0 {
-            // Stay alive (Session running) until Kiln closes the terminal.
             std::thread::sleep(Duration::from_secs(25));
             std::process::exit(code);
         }
@@ -166,7 +174,7 @@ pub fn agent_child() -> ! {
             code = 3;
         }
         if n > 0 && !text.is_empty() {
-            code = 4; // only SessionStart may print
+            code = 4;
         }
     }
     std::process::exit(code);

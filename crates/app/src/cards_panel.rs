@@ -143,6 +143,21 @@ pub struct CardUi<'a> {
 }
 
 /// The card component: compact, focusable, with its options as buttons.
+///
+/// At `.border_color`: An open Decision wears the accent: it is the card that asks something.
+///
+/// At `.when(v.resolved.is_some(), |d| …`: A resolved card steps back by colour: fading it whole
+/// would cost its contrast.
+///
+/// At `if !v.body.text.is_empty()`: Body: the core markdown block model, condensed unless expanded.
+///
+/// At `card = if v.expanded`: The full body is uncovered in place.
+///
+/// At `if matches!(event, ClickEvent::Mouse(_))`: After a click Enter sends; a keyboard user stays
+/// on the row.
+///
+/// At `let leads = match &v.primary`: One primary action per card: the recommended one, which Enter
+/// also picks. A Script card has no Enter, so its first button leads.
 pub fn render_card<V: 'static>(
     v: &CardView,
     ui: CardUi<'_>,
@@ -213,7 +228,6 @@ pub fn render_card<V: 'static>(
         .p(space::LG)
         .rounded(radius::LG)
         .border_1()
-        // An open Decision wears the accent: it is the card that asks something.
         .border_color(
             if focused || (v.kind == CardKind::Decision && v.resolved.is_none()) {
                 theme.primary
@@ -223,7 +237,6 @@ pub fn render_card<V: 'static>(
         )
         .bg(theme.popover);
 
-    // Session and Ticket, age; then the title and the answer.
     let muted = theme.muted_foreground;
     let mut head = div()
         .flex()
@@ -268,7 +281,6 @@ pub fn render_card<V: 'static>(
             .min_w_0()
             .text_size(text::TITLE)
             .font_weight(gpui::FontWeight::SEMIBOLD)
-            // A resolved card steps back by colour: fading it whole would cost its contrast.
             .when(v.resolved.is_some(), |d| d.text_color(muted))
             .child(v.title.clone()),
     );
@@ -276,13 +288,11 @@ pub fn render_card<V: 'static>(
         card = card.child(div().text_size(text::BODY).child(answer.clone()));
     }
 
-    // Body: the core markdown block model, condensed unless expanded.
     if !v.body.text.is_empty() {
         let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
         if v.body.truncated {
             body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
         }
-        // The full body is uncovered in place.
         card = if v.expanded {
             card.child(wipe_in(
                 SharedString::from(format!("card-full-{}", v.id)),
@@ -312,7 +322,6 @@ pub fn render_card<V: 'static>(
             let card_focus = focus.clone();
             rows = rows.child(render_row(&v.id, row, chosen, theme).on_click(cx.listener(
                 move |this, event: &ClickEvent, w, cx| {
-                    // After a click Enter sends; a keyboard user stays on the row.
                     if matches!(event, ClickEvent::Mouse(_)) {
                         w.focus(&card_focus, cx);
                     }
@@ -370,7 +379,6 @@ pub fn render_card<V: 'static>(
     }
 
     let compared = !v.rows.is_empty();
-    // A small button that asks for `cmd`.
     let act = |name: &str, label: SharedString, cmd: CardCmd, cx: &mut Context<V>| {
         Button::new(SharedString::from(format!("card-{name}-{}", v.id)))
             .small()
@@ -407,7 +415,6 @@ pub fn render_card<V: 'static>(
         }
     }
 
-    // Buttons.
     let mut row = div()
         .flex()
         .flex_wrap()
@@ -460,8 +467,6 @@ pub fn render_card<V: 'static>(
             .small()
             .h(HIT_TARGET)
             .label(o.label.clone());
-        // One primary action per card: the recommended one, which Enter also picks. A Script
-        // card has no Enter, so its first button leads.
         let leads = match &v.primary {
             Some(key) => *key == o.key,
             None => n == 0 && o.key != script::DISMISS,
@@ -654,6 +659,9 @@ fn short_file(path: &str, line: Option<u32>) -> String {
 }
 
 /// The folded part, in place: the detail, a button per file, the diff and the image.
+///
+/// At `if e.diff && !session_open`: The sidebar would show other work than this card's once its
+/// Session is gone.
 fn render_evidence<V: 'static>(
     card: &str,
     e: &EvidenceView,
@@ -681,7 +689,6 @@ fn render_evidence<V: 'static>(
                 })),
         );
     }
-    // The sidebar would show other work than this card's once its Session is gone.
     if e.diff && !session_open {
         links = links.child(
             div()
@@ -877,8 +884,9 @@ impl CardsPanel {
         }
     }
 
+    /// At `if target == PanelTarget::CatchUp && …`: The facts are read each time the view comes up,
+    /// not while it stays.
     fn switch(&mut self, target: PanelTarget, cx: &mut Context<Self>) {
-        // The facts are read each time the view comes up, not while it stays.
         if target == PanelTarget::CatchUp && !self.showing(target, cx) {
             self.brief.update(cx, BriefPanel::refresh);
         }
@@ -939,13 +947,14 @@ impl CardsPanel {
     }
 
     /// The Cards view with the keyboard on the card `id`, open, put aside or answered.
+    ///
+    /// At `Some(c) if !c.is_open() =>`: Listed although it is resolved, like one answered here.
     pub fn show_card(&mut self, id: String, cx: &mut Context<Self>) {
         self.pressed_at = None;
         self.show(PanelTarget::Cards(CardFilter::All), None, cx);
         let card = self.area.read(cx).cards().iter().find(|c| c.id == id);
         match card {
             Some(c) if is_put_aside(c) => self.state.show_put_aside = true,
-            // Listed although it is resolved, like one answered here.
             Some(c) if !c.is_open() => {
                 self.state.answered.insert(id.clone());
             }
@@ -965,8 +974,6 @@ impl CardsPanel {
         }
         self.close(cx);
     }
-
-    // ---- view model (smoke and tests) ----
 
     /// The card views the panel draws in its Cards view, in order.
     pub fn views(&self, cx: &App) -> Vec<CardView> {
@@ -1027,11 +1034,16 @@ impl CardsPanel {
     }
 
     /// Runs what a card button or key asked for.
+    ///
+    /// At `let shown = matches!(self.scripts.remove(&id), …`: Read again next time, so a refused
+    /// save shows what is there now.
+    ///
+    /// At `this.pulses.fire("counts");`: The card usually leaves the list, so the open count
+    /// confirms it.
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
             CardCmd::Option { id, key } => {
                 if key == script::SAVE {
-                    // Read again next time, so a refused save shows what is there now.
                     let shown = matches!(self.scripts.remove(&id), Some(Ok(_)));
                     if !shown {
                         return;
@@ -1043,7 +1055,6 @@ impl CardsPanel {
                 cx.spawn(async move |this, cx| {
                     if resolved.recv_async().await == Ok(true) {
                         let _ = this.update(cx, |this, cx| {
-                            // The card usually leaves the list, so the open count confirms it.
                             this.pulses.fire("counts");
                             cx.notify();
                         });
@@ -1249,9 +1260,10 @@ impl CardsPanel {
         .detach();
     }
 
+    /// At `let focus = match &cmd`: What answers a card leaves the keyboard on it; a card put away
+    /// takes it with it.
     pub(crate) fn on_card(&mut self, cmd: CardCmd, window: &mut Window, cx: &mut Context<Self>) {
         let escape = matches!(cmd, CardCmd::Escape(_));
-        // What answers a card leaves the keyboard on it; a card put away takes it with it.
         let focus = match &cmd {
             CardCmd::Later(_) | CardCmd::ShowSession(_) => Some(self.focus.clone()),
             _ => self
@@ -1412,6 +1424,17 @@ impl CardsPanel {
     }
 
     /// The Cards view: filters, the "show resolved" and "this ticket only" switches, the cards.
+    ///
+    /// At `let reading = !self.focus_first`: The card being read never moves: new ones wait at the
+    /// end.
+    ///
+    /// At `let (aside, mut drawn): (Vec<&Card>, Vec<&Card>)`: Put-aside cards wait under their
+    /// fold, after the open ones.
+    ///
+    /// At `let usage = open_ticket`: Under the header of a Ticket's cards: what its Sessions used.
+    ///
+    /// At `for (rank, c) in (0_u32..).zip(&drawn)`: Decisions come first in `shown`, so the leading
+    /// card is also staged first.
     fn render_cards(
         &mut self,
         listed: &HashSet<String>,
@@ -1427,7 +1450,6 @@ impl CardsPanel {
         let now = OffsetDateTime::now_utc();
         self.drop_stale_notes(&cards, cx);
         let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
-        // The card being read never moves: new ones wait at the end.
         let reading = !self.focus_first
             && self
                 .card_focus
@@ -1441,7 +1463,6 @@ impl CardsPanel {
             shown[..=i].rotate_right(1);
         }
         self.shown = shown.iter().map(|c| c.id.clone()).collect();
-        // Put-aside cards wait under their fold, after the open ones.
         let (aside, mut drawn): (Vec<&Card>, Vec<&Card>) =
             shown.iter().copied().partition(|c| is_put_aside(c));
         let after_open = drawn.iter().rposition(|c| c.is_open()).map_or(0, |i| i + 1);
@@ -1516,7 +1537,6 @@ impl CardsPanel {
             );
         }
 
-        // Under the header of a Ticket's cards: what its Sessions used.
         let usage = open_ticket
             .as_ref()
             .filter(|_| self.state.ticket_only)
@@ -1583,7 +1603,6 @@ impl CardsPanel {
                     .into_any_element(),
             );
         }
-        // Decisions come first in `shown`, so the leading card is also staged first.
         for (rank, c) in (0_u32..).zip(&drawn) {
             self.read_script(c, cx);
             let note = self.note_for(c, window, cx);
@@ -1666,6 +1685,8 @@ pub(crate) fn scrolling(children: Vec<AnyElement>) -> impl IntoElement {
 }
 
 impl Render for CardsPanel {
+    /// At `if std::mem::take(&mut self.focus_first)`: No card took the keyboard: the panel does, so
+    /// that Esc closes it.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let listed = self.listed(cx);
@@ -1689,7 +1710,6 @@ impl Render for CardsPanel {
             PanelTarget::CatchUp => self.brief.clone().into_any_element(),
             PanelTarget::Sessions => self.live.clone().into_any_element(),
         };
-        // No card took the keyboard: the panel does, so that Esc closes it.
         if std::mem::take(&mut self.focus_first) {
             self.prior = window.focused(cx);
             window.focus(&self.focus, cx);

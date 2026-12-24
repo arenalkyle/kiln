@@ -144,10 +144,11 @@ pub fn one_line(card: &LiveCard) -> Option<String> {
 }
 
 /// How long `record` has been in its phase and how full its context is, as of the last poll.
+///
+/// At `let context = area`: A cleared conversation's last reading is the old one's.
 pub fn vitals_of(area: &TerminalArea, record: &SessionRecord) -> (Option<Clock>, Option<u32>) {
     let attention = area.attention().get(&record.id);
     let clock = attention.and_then(|a| clock::of_record(record, a));
-    // A cleared conversation's last reading is the old one's.
     let context = area
         .usage()
         .statuses
@@ -314,6 +315,8 @@ impl LivePanel {
     }
 
     /// The panel shows this view, or another one.
+    ///
+    /// At `cx.notify();`: The clocks move on without new events.
     pub fn set_active(&mut self, on: bool, cx: &mut Context<Self>) {
         self.active = on;
         if !on {
@@ -333,7 +336,6 @@ impl LivePanel {
                         let go = this.showing(cx);
                         if go {
                             this.refresh(cx);
-                            // The clocks move on without new events.
                             cx.notify();
                         }
                         this.ticking = go;
@@ -595,6 +597,11 @@ impl LivePanel {
             .into_any_element()
     }
 
+    /// At `let ticket = chips::shown_binding(&shown.binding, …`: The Session's own tokens, then its
+    /// Ticket's.
+    ///
+    /// At `let pictures = n < FOLD_AFTER || unfolded;`: A folded row would be decoded though nobody
+    /// sees it.
     fn open_card_view(
         &self,
         shown: &Shown,
@@ -639,7 +646,6 @@ impl LivePanel {
             );
         }
         let mut body = card_box(id, focus, &theme).child(head);
-        // The Session's own tokens, then its Ticket's.
         let ticket = chips::shown_binding(&shown.binding, self.area.read(cx).tickets_enabled())
             .id()
             .map(str::to_owned);
@@ -801,7 +807,6 @@ impl LivePanel {
                 .iter()
                 .enumerate()
                 .map(|(n, page)| {
-                    // A folded row would be decoded though nobody sees it.
                     let pictures = n < FOLD_AFTER || unfolded;
                     let key = page_shots_view::key(id, page);
                     let grown = self.grown.contains(&key);

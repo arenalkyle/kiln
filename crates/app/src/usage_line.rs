@@ -64,6 +64,9 @@ pub fn details(total: &TicketTotal) -> (Vec<String>, Vec<(String, String)>) {
 
 /// The line, and under it what a click grows it into. `prefix` names the Ticket where the line
 /// could be taken for something else. With nothing to grow it is plain text.
+///
+/// At `let line = …`: A label never wraps, and the narrowest sidebar is narrower than the longest
+/// line: the words are a child that does, and the button grows with them.
 #[allow(clippy::too_many_arguments)]
 pub fn usage_line(
     id: &str,
@@ -104,8 +107,6 @@ pub fn usage_line(
                 .child(div().text_color(cx.theme().foreground).child(model))
                 .child(div().child(line))
         }));
-    // A label never wraps, and the narrowest sidebar is narrower than the longest line: the
-    // words are a child that does, and the button grows with them.
     let line = Button::new(SharedString::from(id.to_owned()))
         .ghost()
         .xsmall()

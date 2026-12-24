@@ -109,13 +109,15 @@ fn screen_scale(window: &Window) -> f32 {
 }
 
 /// The content rectangle of a window, in screen units.
+///
+/// At `let top = (bounds.size.height - …`: The title bar, on the platforms whose window bounds
+/// include it.
 fn screen_rect(window: &Window) -> Rect {
     let (bounds, view, k) = (
         window.bounds(),
         window.viewport_size(),
         screen_scale(window),
     );
-    // The title bar, on the platforms whose window bounds include it.
     let top = (bounds.size.height - view.height).max(px(0.0));
     Rect {
         x: bounds.origin.x.as_f32() * k,
@@ -126,8 +128,10 @@ fn screen_rect(window: &Window) -> Rect {
 }
 
 /// The pointer at `at` in `window`, as a [`DragSource`].
+///
+/// At `let screen = (cx.compositor_name() != …`: Wayland does not tell a client where its windows
+/// are.
 pub fn drag_source(id: WindowId, at: Point<Pixels>, window: &Window, cx: &App) -> DragSource {
-    // Wayland does not tell a client where its windows are.
     let screen = (cx.compositor_name() != "Wayland").then(|| {
         let (r, k) = (screen_rect(window), screen_scale(window));
         point(r.x + at.x.as_f32() * k, r.y + at.y.as_f32() * k)
@@ -354,6 +358,9 @@ pub const KEYMAP: &[KeyRow] = &[
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
+///
+/// At `let by = |action: &str|`: Rows added later are looked up by action, so their place can't
+/// matter.
 pub fn bind_keys(cx: &mut App) {
     crate::file_view::bind_keys(cx);
     crate::close_prompt::bind_keys(cx);
@@ -361,7 +368,6 @@ pub fn bind_keys(cx: &mut App) {
         let r = &KEYMAP[row];
         if MAC { r.mac } else { r.other }
     };
-    // Rows added later are looked up by action, so their place can't matter.
     let by = |action: &str| {
         let row = KEYMAP.iter().position(|r| r.action == action);
         k(row.expect("action is in KEYMAP"))
@@ -589,6 +595,9 @@ fn lock(state: &Mutex<TickerState>) -> MutexGuard<'_, TickerState> {
 impl TickerState {
     /// Reads the new log lines and transcript lines of the recent Sessions and returns what the
     /// Ticker needs: each Session's state and the usage totals.
+    ///
+    /// At `let _ = store.save(&dirs.usage_file());`: A cache: failing to write it only costs a
+    /// re-read at the next start.
     fn update(
         &mut self,
         ws: &Workspace,
@@ -610,7 +619,6 @@ impl TickerState {
             .saved_at
             .is_none_or(|at| at.elapsed() >= USAGE_SAVE_EVERY);
         if self.unsaved && due {
-            // A cache: failing to write it only costs a re-read at the next start.
             let _ = store.save(&dirs.usage_file());
             self.unsaved = false;
             self.saved_at = Some(Instant::now());
@@ -619,6 +627,9 @@ impl TickerState {
     }
 
     /// The digest of each of `sessions` (ID and repository root) from its event log.
+    ///
+    /// At `for (id, root) in sessions`: A collision shows only against cached Sessions, so all are
+    /// read before any digest.
     fn digests(
         &mut self,
         dirs: &Dirs,
@@ -628,7 +639,6 @@ impl TickerState {
         self.digests
             .retain(|id| sessions.iter().any(|(s, _)| s == id));
         let log = |id: &str| dirs.events_dir().join(format!("{id}.jsonl"));
-        // A collision shows only against cached Sessions, so all are read before any digest.
         for (id, root) in sessions {
             let _ = self.digests.refreshed(id, &log(id), root, entries);
         }
@@ -723,6 +733,7 @@ struct PollResult {
 }
 
 impl PollJob {
+    /// At `let now = OffsetDateTime::now_utc();`: Not those that can have a card.
     fn run(self) -> Option<PollResult> {
         let mut index = Index::open(&self.ws, &self.dirs).ok()?;
         let tickets_changed = index.sync().ok()?.changed();
@@ -741,7 +752,6 @@ impl PollJob {
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
         if let Some(days) = self.prune_days {
-            // Not those that can have a card.
             let now = OffsetDateTime::now_utc();
             let carded: Vec<&str> = sessions
                 .iter()
@@ -813,6 +823,9 @@ impl TerminalArea {
     /// Creates the hub and reopens the remembered document, diff and File tabs. No terminal is
     /// started: the last run's are only offered (ADR-0017).
     /// Call [`TerminalArea::sync_windows`] afterwards (the constructor already schedules it).
+    ///
+    /// At `let tickets = this.tickets_enabled();`: Only documents, diffs and files come back by
+    /// themselves; terminals wait for a click.
     pub fn new(
         dirs: &Dirs,
         ws: Workspace,
@@ -911,7 +924,6 @@ impl TerminalArea {
             restore: Restoring::new(RestoreStore::new(dirs)),
             _quit: quit,
         };
-        // Only documents, diffs and files come back by themselves; terminals wait for a click.
         let tickets = this.tickets_enabled();
         let (open, held) = restorable_tabs(load_open_tabs(&this.dirs), tickets);
         this.held_tabs = held;
@@ -997,11 +1009,13 @@ impl TerminalArea {
 
     /// Every [`POLL_EVERY`]: reads new Session events (raising drift cards, ending stale
     /// Sessions) off the UI thread, then refreshes tab titles and the card badge.
+    ///
+    /// At `let Ok(job) = this.update(cx, |a, acx|`: Here and not after the poll, which may keep
+    /// failing.
     fn start_polling(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_EVERY).await;
-                // Here and not after the poll, which may keep failing.
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.check_awake(Instant::now());
                     a.check_closing(acx);
@@ -1165,6 +1179,10 @@ impl TerminalArea {
         self.sidebar_hidden = hidden;
     }
 
+    /// At `changed |= !std::mem::replace(&mut self.polled, …`: The first poll fills the chips;
+    /// nothing in it is news.
+    ///
+    /// At `let usage = UsageReport`: `now` moves on every poll; the rest is what changed.
     fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
         let Some(result) = result else { return };
         self.polled_at = Instant::now();
@@ -1181,9 +1199,7 @@ impl TerminalArea {
         if result.tickets_changed {
             cx.emit(AreaEvent::TicketsChanged);
         }
-        // The first poll fills the chips; nothing in it is news.
         changed |= !std::mem::replace(&mut self.polled, true);
-        // `now` moves on every poll; the rest is what changed.
         let usage = UsageReport {
             now: self.usage.now,
             ..result.usage.clone()
@@ -1292,6 +1308,12 @@ impl TerminalArea {
     /// Types `text` into the focused terminal of `window` without submitting it, when that
     /// terminal is a Claude Session's agent and the text cannot answer a prompt (see
     /// [`deliver::decide`]). Returns the terminal, or why nothing was typed.
+    ///
+    /// At `force: true`: Nothing is submitted, so a busy agent or a draft is no reason to hold
+    /// back.
+    ///
+    /// At `terminal.paste(&deliver::clean(text, …`: A paste by the user: it counts as their draft,
+    /// so no finding is sent on top of it.
     pub fn type_into_claude(
         &mut self,
         window: WindowId,
@@ -1316,14 +1338,12 @@ impl TerminalArea {
             own_pid,
             now: OffsetDateTime::now_utc(),
             last_sent: None,
-            // Nothing is submitted, so a busy agent or a draft is no reason to hold back.
             force: true,
         });
         if verdict != Verdict::Send {
             return Err(verdict.label());
         }
         let terminal = self.service.get(id).ok_or("the terminal is closed")?;
-        // A paste by the user: it counts as their draft, so no finding is sent on top of it.
         terminal.paste(&deliver::clean(text, deliver::FINDING_CHARS).replace('\n', " "));
         Ok(id)
     }
@@ -1486,9 +1506,11 @@ impl TerminalArea {
     }
 
     /// The number and terminal of a Session of this process whose terminal is still open.
+    ///
+    /// At `let own = std::process::id();`: An ended Session without a process could name another
+    /// run's terminal.
     pub fn session_terminal(&self, session: &str) -> Option<(u32, TerminalId)> {
         let s = self.sessions.iter().find(|s| s.id == session)?;
-        // An ended Session without a process could name another run's terminal.
         let own = std::process::id();
         if s.pid.is_some_and(|p| p != own) || (s.pid.is_none() && s.state == SessionState::Ended) {
             return None;
@@ -1567,8 +1589,10 @@ impl TerminalArea {
     }
 
     /// Where a Session's line leads: its terminal while it has one here, else its card.
+    ///
+    /// At `match self.living_terminal(session).flatten()`: Not `session_terminal`: an ended
+    /// Session's terminal may host a newer one.
     pub fn show_session(&mut self, session: &str, cx: &mut Context<Self>) {
-        // Not `session_terminal`: an ended Session's terminal may host a newer one.
         match self.living_terminal(session).flatten() {
             Some(terminal) => self.show_numbered(MAIN_WINDOW, terminal, cx),
             None => {
@@ -1628,12 +1652,14 @@ impl TerminalArea {
 
     /// Shows a text file in a File tab, or selects the tab that already shows it. It never
     /// covers a terminal: see [`Layout::open_beside`].
+    ///
+    /// At `.is_some_and(|f| path_inside(f, path) && …`: Inside each other: the same file, however
+    /// it is spelled.
     pub fn open_file(&mut self, path: &Path, cx: &mut Context<Self>) -> Result<(), String> {
         let existing = self.windows.terminal_ids().into_iter().find(|id| {
             self.windows
                 .tab(*id)
                 .and_then(|t| t.spec.file.as_deref())
-                // Inside each other: the same file, however it is spelled.
                 .is_some_and(|f| path_inside(f, path) && path_inside(path, f))
         });
         if let Some(id) = existing {
@@ -1656,11 +1682,12 @@ impl TerminalArea {
         Ok(())
     }
 
+    /// At `let share = l.maximised().and_then(|m|`: A maximised pane splits at the size it goes
+    /// back to.
     fn open_beside(&mut self, window: WindowId, tab: Tab) -> bool {
         let width = self.windows.layout(window).and_then(|l| {
             let bounds = self.pane_bounds.borrow();
             let width = bounds.get(&(window, l.focus()))?.size.width.as_f32();
-            // A maximised pane splits at the size it goes back to.
             let share = l.maximised().and_then(|m| {
                 l.rects()
                     .into_iter()
@@ -1677,6 +1704,9 @@ impl TerminalArea {
 
     /// Moves a viewer tab that a terminal covers (dragged or restored into its pane) to where a
     /// new one would open.
+    ///
+    /// At `self.windows.close_tab(id);`: The pane keeps its terminal, so neither it nor its window
+    /// goes away.
     fn uncover(&mut self, id: TerminalId) {
         let Some(window) = self.windows.window_of(id) else {
             return;
@@ -1686,7 +1716,6 @@ impl TerminalArea {
             .layout(window)
             .is_some_and(|l| l.is_behind_terminal(id));
         if let Some(tab) = self.windows.tab(id).filter(|_| covered).cloned() {
-            // The pane keeps its terminal, so neither it nor its window goes away.
             self.windows.close_tab(id);
             self.open_beside(window, tab);
         }
@@ -1725,8 +1754,9 @@ impl TerminalArea {
 
     /// A clicked notification: its terminal, in front, or the main window for one without a
     /// terminal. Nothing when the terminal was closed meanwhile.
+    ///
+    /// At `if self.hidden`: A click on any notification brings a closed window back.
     fn open_clicked(&mut self, id: Option<TerminalId>, cx: &mut Context<Self>) {
-        // A click on any notification brings a closed window back.
         if self.hidden {
             cx.defer(|cx| crate::background::show(cx).detach());
         }
@@ -1753,11 +1783,12 @@ impl TerminalArea {
     }
 
     /// Brings the window `shown_in` to the front.
+    ///
+    /// At `let handle = handle.or_else(||`: The main window is the only one not held here.
     pub(crate) fn raise_window(&self, shown_in: Option<WindowId>, cx: &mut Context<Self>) {
         let handle = shown_in.and_then(|w| self.handles.get(&w).copied());
         let detached: Vec<AnyWindowHandle> = self.handles.values().copied().collect();
         cx.defer(move |cx| {
-            // The main window is the only one not held here.
             let handle = handle.or_else(|| {
                 (shown_in == Some(MAIN_WINDOW))
                     .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
@@ -1916,6 +1947,9 @@ impl TerminalArea {
     }
 
     /// Shows a markdown file in a doc tab of `window`, or selects the tab that already shows it.
+    ///
+    /// At `self.held_tabs.retain(|t| t.doc.as_deref() != …`: Open again: from now on it is
+    /// remembered as an open tab, and closing it forgets it.
     pub fn open_doc_tab(
         &mut self,
         window: WindowId,
@@ -1932,7 +1966,6 @@ impl TerminalArea {
             self.activate(id, cx);
             return Some(id);
         }
-        // Open again: from now on it is remembered as an open tab, and closing it forgets it.
         self.held_tabs.retain(|t| t.doc.as_deref() != Some(path));
         let spec = TabSpec::document(path, title);
         self.open_tab(window, spec, cx)
@@ -2023,6 +2056,8 @@ impl TerminalArea {
     }
 
     /// [`Self::resolve_card_option`] with the user's note, or their own answer.
+    ///
+    /// At `a.pump_deliveries(None);`: One pass first, so the notice says what the card says.
     pub fn answer_card_option(
         &mut self,
         id: &str,
@@ -2061,7 +2096,6 @@ impl TerminalArea {
                         let answered = done.meta["type"] == DECISION_META;
                         a.deliveries = deliveries;
                         a.notice = if answered || accepted {
-                            // One pass first, so the notice says what the card says.
                             a.pump_deliveries(None);
                             let said = if answered { "Answered" } else { "Accepted" };
                             Some(resolved_notice(said, a.delivery_view(&id).as_ref()))
@@ -2171,6 +2205,9 @@ impl TerminalArea {
     }
 
     /// Follows the pages of a tab's browser, for [`Self::has_browser`].
+    ///
+    /// At `let _ = this.update(cx, |a, cx|`: Connection lost: no button, but an open panel stays to
+    /// say why.
     fn watch_pages(&self, id: TerminalId, endpoint: Endpoint, cx: &mut Context<Self>) -> Task<()> {
         let watch = PageWatch::connect(endpoint);
         cx.spawn(async move |this, cx| {
@@ -2183,7 +2220,6 @@ impl TerminalArea {
                     return;
                 }
             }
-            // Connection lost: no button, but an open panel stays to say why.
             let _ = this.update(cx, |a, cx| {
                 if let Some(link) = a.browsers.get_mut(&id) {
                     link.content = false;
@@ -2243,12 +2279,13 @@ impl TerminalArea {
     }
 
     /// `--smoke` only: gives a tab a browser at `endpoint` (a fake one).
+    ///
+    /// At `content: true`: The fake serves one client, the panel: nothing watches its pages.
     pub fn smoke_link_browser(&mut self, id: TerminalId, endpoint: Endpoint) {
         let link = BrowserLink {
             endpoint,
             browser: None,
             headed: false,
-            // The fake serves one client, the panel: nothing watches its pages.
             content: true,
             _watch: None,
             _capture: None,
@@ -2305,7 +2342,6 @@ impl TerminalArea {
     }
 
     pub fn summary(&self) -> AreaSummary {
-        // Document tabs have no terminal.
         let ids: Vec<TerminalId> = self
             .windows
             .terminal_ids()
@@ -2543,6 +2579,8 @@ impl TerminalArea {
         cx.notify();
     }
 
+    /// At `if active.is_some_and(|id| self.asked_about(id))`: The question about closing that
+    /// terminal keeps the keyboard.
     pub(crate) fn focus_active(&mut self, cx: &mut Context<Self>) {
         let focused = self.windows.focused();
         let active = self.windows.layout(focused).and_then(|l| {
@@ -2550,7 +2588,6 @@ impl TerminalArea {
                 .and_then(kiln_core::layout::Pane::active_tab)
                 .map(|t| t.terminal)
         });
-        // The question about closing that terminal keeps the keyboard.
         if active.is_some_and(|id| self.asked_about(id)) {
             return;
         }
@@ -2562,10 +2599,10 @@ impl TerminalArea {
         }
     }
 
-    // ---- OS windows ----
-
     /// Opens an OS window for every detached window in the model that has none, and closes the
     /// OS windows of detached windows that left the model.
+    ///
+    /// At `self.set_window_active(id, false);`: A window torn down reports no loss of the keyboard.
     pub fn sync_windows(&mut self, cx: &mut Context<Self>) {
         if self.hidden {
             return;
@@ -2579,7 +2616,6 @@ impl TerminalArea {
             .collect();
         for id in gone {
             if let Some(handle) = self.handles.remove(&id) {
-                // A window torn down reports no loss of the keyboard.
                 self.set_window_active(id, false);
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
@@ -2595,6 +2631,7 @@ impl TerminalArea {
         }
     }
 
+    /// At `if self.hidden`: Kiln's windows closed while this one was on its way.
     fn window_opened(
         &mut self,
         id: WindowId,
@@ -2603,7 +2640,6 @@ impl TerminalArea {
     ) {
         self.opening.remove(&id);
         let Some(h) = handle else { return };
-        // Kiln's windows closed while this one was on its way.
         if self.hidden {
             cx.defer(move |cx| {
                 let _ = h.update(cx, |_, window, _| window.remove_window());
@@ -2619,6 +2655,8 @@ impl TerminalArea {
 
     /// Closes the detached windows and forgets what only a window has. Layouts, terminals and
     /// the polls stay.
+    ///
+    /// At `a.set_window_active(id, false);`: A window torn down reports no loss of the keyboard.
     pub(crate) fn enter_background(&mut self, cx: &mut Context<Self>) {
         self.hidden = true;
         self.closing = None;
@@ -2637,7 +2675,6 @@ impl TerminalArea {
                     bounds
                 });
                 area.update(cx, |a, _| {
-                    // A window torn down reports no loss of the keyboard.
                     a.set_window_active(id, false);
                     if let Ok(bounds) = bounds {
                         a.kept_bounds.insert(id, bounds);
@@ -2676,8 +2713,6 @@ impl TerminalArea {
         self.recent.insert(0, id);
     }
 
-    // ---- dragging tabs ----
-
     pub fn pane_bounds(&self) -> PaneBounds {
         Rc::clone(&self.pane_bounds)
     }
@@ -2694,15 +2729,15 @@ impl TerminalArea {
     }
 
     /// The drop target under `at` of window `window`.
+    ///
+    /// At `let zone = if p.tabs.is_empty()`: An empty pane has nothing to split off.
     pub fn target_in(&self, window: WindowId, at: Point<Pixels>) -> Option<DropTarget> {
         let layout = self.windows.layout(window)?;
         let bounds = self.pane_bounds.borrow();
         layout.panes().into_iter().find_map(|p| {
-            // A hidden pane still has the bounds it was last drawn at.
             let b = bounds
                 .get(&(window, p.id))
                 .filter(|b| layout.shows(p.id) && b.contains(&at))?;
-            // An empty pane has nothing to split off.
             let zone = if p.tabs.is_empty() {
                 DropZone::Center
             } else {
@@ -2711,7 +2746,6 @@ impl TerminalArea {
                     (at.y - b.origin.y).as_f32(),
                     b.size.width.as_f32(),
                     b.size.height.as_f32(),
-                    // No tab bar: every edge of a pane splits it.
                     0.0,
                 )
             };
@@ -2721,6 +2755,8 @@ impl TerminalArea {
 
     /// The other Kiln window under the pointer of a drag that left its own window, and the
     /// pointer in that window's coordinates.
+    ///
+    /// At `let handle = …`: The main window's handle is the one not held here.
     fn window_under(
         &self,
         source: DragSource,
@@ -2736,7 +2772,6 @@ impl TerminalArea {
             if id == source.window || rects.iter().any(|r| r.0 == id) {
                 continue;
             }
-            // The main window's handle is the one not held here.
             let handle = self.handles.get(&id).copied().or_else(|| {
                 (id == MAIN_WINDOW)
                     .then(|| cx.windows().into_iter().find(|w| !detached.contains(w)))
@@ -2828,8 +2863,6 @@ impl TerminalArea {
         Some(id)
     }
 
-    // ---- operations ----
-
     pub fn new_tab(&mut self, window: WindowId, cx: &mut Context<Self>) {
         let spec = self.default_spec();
         self.open_tab(window, spec, cx);
@@ -2861,6 +2894,9 @@ impl TerminalArea {
     /// Starts a Session from the bar in `window`: in `folder`, else in the focused terminal's
     /// current folder, else in the Workspace root. Finding that folder reads the process list,
     /// off the UI thread.
+    ///
+    /// At `if launch == Launch::Claude && …`: A second click while the first is still starting is
+    /// the same request.
     pub fn start(
         &mut self,
         window: WindowId,
@@ -2868,7 +2904,6 @@ impl TerminalArea {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        // A second click while the first is still starting is the same request.
         if launch == Launch::Claude && std::mem::replace(&mut self.claude_starting, true) {
             return;
         }
@@ -2907,6 +2942,11 @@ impl TerminalArea {
 
     /// A number of the bar was clicked: focuses its terminal where it is shown, else brings it
     /// into the current pane of `window`.
+    ///
+    /// At `let viewer = self.windows.tab(id).is_some_and(|t| …`: A viewer tab stays out of the
+    /// terminals' pane; `activate` shows it.
+    ///
+    /// At `self.raise_window_of(id, cx);`: The terminal may be in another OS window.
     pub fn show_numbered(&mut self, window: WindowId, id: TerminalId, cx: &mut Context<Self>) {
         let Some((at, pane)) = self.windows.pane_of(id) else {
             return;
@@ -2917,7 +2957,6 @@ impl TerminalArea {
             .and_then(|l| l.pane(pane))
             .and_then(kiln_core::layout::Pane::active_tab)
             .is_some_and(|t| t.terminal == id);
-        // A viewer tab stays out of the terminals' pane; `activate` shows it.
         let viewer = self.windows.tab(id).is_some_and(|t| t.spec.is_viewer());
         if !shown && !viewer {
             if at == window {
@@ -2929,7 +2968,6 @@ impl TerminalArea {
             }
         }
         self.activate(id, cx);
-        // The terminal may be in another OS window.
         self.raise_window_of(id, cx);
     }
 
@@ -3012,6 +3050,9 @@ impl TerminalArea {
     }
 
     /// Starts a Session with the app's Settings: the agent command in a new tab of `window`.
+    ///
+    /// At `let (cwd, shell) = (self.cwd.clone(), …`: Typed into a shell, as from the bar: the
+    /// terminal is still usable when Claude exits.
     pub fn start_session(
         &mut self,
         window: WindowId,
@@ -3022,7 +3063,6 @@ impl TerminalArea {
             return Ok(id.clone());
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        // Typed into a shell, as from the bar: the terminal is still usable when Claude exits.
         let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
         let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, cx)?;
         self.starting_for.push((binding, id.clone()));
@@ -3168,11 +3208,16 @@ impl TerminalArea {
 
     /// Splits the focused pane with a new shell, started like any other: in the focused
     /// terminal's folder.
+    ///
+    /// At `if layout.terminal_ids().is_empty()`: Nothing to split yet: the new shell fills the
+    /// empty pane.
+    ///
+    /// At `let pane = if l.pane(pane).is_some()`: The pane may have closed while the folder was
+    /// looked up.
     pub fn split(&mut self, window: WindowId, axis: Axis, cx: &mut Context<Self>) {
         let Some(layout) = self.windows.layout(window) else {
             return;
         };
-        // Nothing to split yet: the new shell fills the empty pane.
         if layout.terminal_ids().is_empty() {
             return self.new_tab(window, cx);
         }
@@ -3187,7 +3232,6 @@ impl TerminalArea {
             };
             let tab = Tab { terminal, spec };
             let split = a.windows.layout_mut(window).and_then(|l| {
-                // The pane may have closed while the folder was looked up.
                 let pane = if l.pane(pane).is_some() {
                     pane
                 } else {
@@ -3310,6 +3354,7 @@ impl TerminalArea {
         self.after_change(cx);
     }
 
+    /// At `self.sync_browser_panels(cx);`: Moving to a hidden pane ended a maximise.
     pub fn move_focus(&mut self, window: WindowId, dir: Direction, cx: &mut Context<Self>) {
         self.windows.set_focused(window);
         if self
@@ -3317,7 +3362,6 @@ impl TerminalArea {
             .layout_mut(window)
             .is_some_and(|l| l.move_focus(dir))
         {
-            // Moving to a hidden pane ended a maximise.
             self.sync_browser_panels(cx);
             self.focus_active(cx);
             cx.notify();
@@ -3417,6 +3461,14 @@ impl TerminalArea {
     }
 }
 
+/// At `if let Some((at, _)) = place`: A dragged-out tab opens where it was let go, its tab bar near
+/// the pointer.
+///
+/// At `window.on_window_should_close(cx, move |_, cx|`: The title-bar X re-docks the tabs into the
+/// main window instead of closing them.
+///
+/// At `a.sync_windows(cx);`: The model may have changed while the window opened (re-docked in the
+/// meantime).
 fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) {
     if area.read(cx).hidden || !area.read(cx).windows.contains(id) {
         area.update(cx, |a, cx| a.window_opened(id, None, cx));
@@ -3427,7 +3479,6 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         .and_then(|(_, dims)| dims)
         .unwrap_or_else(|| size(px(DETACHED_SIZE.0), px(DETACHED_SIZE.1)));
     let mut bounds = Bounds::centered(None, dims, cx);
-    // A dragged-out tab opens where it was let go, its tab bar near the pointer.
     if let Some((at, _)) = place {
         let k = cx
             .windows()
@@ -3453,7 +3504,6 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         },
         move |window, cx| {
             let hub2 = hub.clone();
-            // The title-bar X re-docks the tabs into the main window instead of closing them.
             window.on_window_should_close(cx, move |_, cx| {
                 hub2.update(cx, |a, cx| a.window_closed(id, cx));
                 true
@@ -3472,7 +3522,6 @@ fn open_detached_window(area: Entity<TerminalArea>, id: WindowId, cx: &mut App) 
         let handle = opened.await.ok().map(AnyWindowHandle::from);
         area.update(cx, |a, cx| {
             a.window_opened(id, handle, cx);
-            // The model may have changed while the window opened (re-docked in the meantime).
             a.sync_windows(cx);
         });
     })

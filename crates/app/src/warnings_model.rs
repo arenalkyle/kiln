@@ -82,6 +82,8 @@ pub fn count_tip(n: usize) -> String {
 }
 
 /// The step of the activity list is one a warning is about.
+///
+/// At `&& (w.ts == entry.ts`: Repeats of one command share an entry.
 pub fn marks(entry: &ActivityEntry, warnings: &[Warning]) -> bool {
     entry.kind == ActivityKind::Command
         && warnings.iter().any(|w| {
@@ -93,7 +95,6 @@ pub fn marks(entry: &ActivityEntry, warnings: &[Warning]) -> bool {
                         ..
                     }
             ) && w.subagent == entry.subagent
-                // Repeats of one command share an entry.
                 && (w.ts == entry.ts
                     || (entry.count > 1 && entry.ts <= w.ts && w.ts <= entry.last_ts))
         })

@@ -28,8 +28,13 @@ use crate::terminal_area::TerminalArea;
 
 /// A folder for a shell to sit in. Its name is drawn (the Session bar), so off Windows
 /// it is the same on every machine rather than under the checkout.
+///
+/// At `let root = if cfg!(windows)`: Absolute, as agents name files; `PUBLIC` has no user's name in
+/// it.
+///
+/// At `let _ = fs::remove_dir_all(&dir);`: Git's object files are read-only, which Windows will not
+/// remove; a rerun reuses them.
 pub(super) fn fixture(name: &str) -> PathBuf {
-    // Absolute, as agents name files; `PUBLIC` has no user's name in it.
     let root = if cfg!(windows) {
         let public = std::env::var_os("PUBLIC").unwrap_or_else(|| r"C:\Users\Public".into());
         PathBuf::from(public).join("kiln-shots")
@@ -38,7 +43,6 @@ pub(super) fn fixture(name: &str) -> PathBuf {
     };
     lock_fixture(&root, name);
     let dir = root.join(name);
-    // Git's object files are read-only, which Windows will not remove; a rerun reuses them.
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("fixture dir");
     dir
@@ -169,9 +173,10 @@ impl Harness {
     }
 
     /// A tab whose "shell" prints `lines` and then waits, in `cwd`.
+    ///
+    /// At `let echo: String = lines`: `echo.` is an empty line; a bare `>` would redirect.
     pub(super) fn fake_shell(&mut self, cwd: &Path, lines: &[&str]) -> TerminalId {
         let (program, args) = if cfg!(windows) {
-            // `echo.` is an empty line; a bare `>` would redirect.
             let echo: String = lines
                 .iter()
                 .map(|l| format!("echo.{}&", l.replace('>', "^>")))
@@ -213,6 +218,8 @@ impl Harness {
     }
 
     /// Tickets on, with a few in the sidebar, and a few cards about them.
+    ///
+    /// At `card.created`: Half a minute past, so that the age shown holds while the test runs.
     fn seed_cards(&mut self, ws: &Workspace) {
         self.enable_tickets();
         let sidebar = self
@@ -250,7 +257,6 @@ impl Harness {
             let mut card = Card::new(kind, title, key.clone());
             card.id = format!("sample-card-{n}");
             card.ticket = Some(ticket.to_owned());
-            // Half a minute past, so that the age shown holds while the test runs.
             card.created =
                 OffsetDateTime::now_utc() - kiln_core::time::Duration::seconds(minutes * 60 + 30);
             card.body_md = body.to_owned();
@@ -325,6 +331,12 @@ fn light_theme() {
     h.finish();
 }
 
+/// At `let pass = |h: &mut Harness, millis: u64|`: The log is read on a timer of its own.
+///
+/// At `area.read_with(&h.cx, |a, _| a.terminal(terminal))`: The fake shell stands in for Claude
+/// Code.
+///
+/// At `let cards_open = |h: &Harness| …`: The log and the card panel take each other's place.
 #[test]
 fn activity_feed_of_a_running_session() {
     let mut h = Harness::new("activity-feed");
@@ -391,7 +403,6 @@ fn activity_feed_of_a_running_session() {
         .expect("main window");
     let (feed, ticker) = window.read_with(&h.cx, |w, _| (w.feed().clone(), w.ticker().clone()));
     let is_open = |h: &Harness| feed.read_with(&h.cx, |f, _| f.is_open());
-    // The log is read on a timer of its own.
     let pass = |h: &mut Harness, millis: u64| {
         for _ in 0..millis / 100 {
             h.cx.advance_clock(Duration::from_millis(100));
@@ -407,7 +418,6 @@ fn activity_feed_of_a_running_session() {
     pass(&mut h, 1000);
     assert!(!is_open(&h), "a new step does not bring it up");
 
-    // The fake shell stands in for Claude Code.
     area.read_with(&h.cx, |a, _| a.terminal(terminal))
         .expect("the terminal")
         .set_claude_seen(true);
@@ -433,7 +443,6 @@ fn activity_feed_of_a_running_session() {
     h.press("escape");
     assert!(!is_open(&h), "Esc closes it");
 
-    // The log and the card panel take each other's place.
     let cards_open = |h: &Harness| area.read_with(&h.cx, |a, _| a.cards_open());
     press(&mut h);
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
@@ -452,7 +461,6 @@ fn activity_feed_of_a_running_session() {
     pass(&mut h, 2000);
     assert!(!is_open(&h), "it goes away by itself");
 
-    // Over the card, at the bottom right above the status bar.
     press(&mut h);
     pass(&mut h, 500);
     let strip = ticker
@@ -525,11 +533,12 @@ fn diff_sidebar_with_changes() {
     h.finish();
 }
 
+/// At `let source = h.root.join("shop/src/main.rs");`: Relative, as the File tab's header shows the
+/// path it was given.
 #[test]
 fn file_tabs_edit_and_preview() {
     let mut h = Harness::new("file-tabs");
     h.open_workspace();
-    // Relative, as the File tab's header shows the path it was given.
     let source = h.root.join("shop/src/main.rs");
     let readme = h.root.join("shop/README.md");
     write(&source, MAIN_RS);
@@ -580,6 +589,9 @@ fn todo() {
 }
 
 /// One card alone in the panel, pictured in both themes.
+///
+/// At `h.press(if key == "1" { "1" } else { "2" });`: By key, so that the answered card stays in
+/// the panel.
 fn card_shots(name: &str, card: impl FnOnce(&Workspace) -> Card, answer: Option<&str>) {
     let mut h = Harness::new(name);
     let ws = h.open_workspace();
@@ -595,7 +607,6 @@ fn card_shots(name: &str, card: impl FnOnce(&Workspace) -> Card, answer: Option<
     h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
     h.settle();
     if let Some(key) = answer {
-        // By key, so that the answered card stays in the panel.
         h.press(if key == "1" { "1" } else { "2" });
         h.press("enter");
         h.wait_for("the answer", |h| {

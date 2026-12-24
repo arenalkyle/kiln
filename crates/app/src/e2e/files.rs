@@ -16,12 +16,13 @@ use crate::file_view::{FileView, Prompt};
 use crate::terminal_area::TerminalArea;
 
 /// A left click on the `x` at the right end of the header of the File tab `file`.
+///
+/// At `let at = point(pane.right() - px(22.0), …`: The header's padding, then half of the button.
 fn click_x(h: &mut Harness, area: &Entity<TerminalArea>, file: TerminalId) {
     let pane = area.read_with(&h.cx, |a, _| {
         let pane = a.layout().pane_of(file).expect("a pane");
         a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
     });
-    // The header's padding, then half of the button.
     let at = point(pane.right() - px(22.0), pane.top() + px(18.0));
     for event in [
         PlatformInput::MouseDown(MouseDownEvent {
@@ -44,6 +45,12 @@ fn click_x(h: &mut Harness, area: &Entity<TerminalArea>, file: TerminalId) {
 
 /// Ctrl+clicks a path in a terminal of a window `width` wide, closes the file with its `x`, and
 /// returns whether the file's pane was at the right of the terminal (else below it).
+///
+/// At `h.wait_for("the prompt", |_|`: Input ahead of the prompt is echoed twice, which the
+/// screenshot would show.
+///
+/// At `let cell_h = gutter.size.height / rows as f32;`: The height holds a little more than the
+/// rows, so aim high in the row.
 fn open_and_close(name: &str, width: f32) -> bool {
     let mut h = Harness::sized(name, width);
     h.open_workspace();
@@ -65,7 +72,6 @@ fn open_and_close(name: &str, width: f32) -> bool {
             a.terminal(shell).expect("terminal"),
         )
     });
-    // Input ahead of the prompt is echoed twice, which the screenshot would show.
     h.wait_for("the prompt", |_| {
         t.with_model(|m| {
             (0..m.size().lines).any(|l| {
@@ -90,7 +96,6 @@ fn open_and_close(name: &str, width: f32) -> bool {
     });
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
     let left = view.read_with(&h.cx, |v, _| v.origin_x());
-    // The height holds a little more than the rows, so aim high in the row.
     let cell_h = gutter.size.height / rows as f32;
     let at = point(left + px(12.0), gutter.top() + cell_h * (row as f32 + 0.4));
     h.update(|window, cx| {
@@ -130,7 +135,6 @@ fn open_and_close(name: &str, width: f32) -> bool {
     });
     h.screenshot_pending(name);
 
-    // Unsaved edits: the `x` asks.
     h.update(|window, cx| view.update(cx, |v, cx| v.set_text("two\n", window, cx)));
     h.settle();
     click_x(&mut h, &area, file);
@@ -166,6 +170,7 @@ fn a_narrow_window_opens_it_below() {
     assert!(!open_and_close("file-below", 800.0));
 }
 
+/// At `h.cx.update(|cx| area.update(cx, |a, cx| …`: The Session bar.
 #[test]
 fn a_tab_brought_up_never_covers_a_terminal() {
     let mut h = Harness::sized("file-uncover", 1600.0);
@@ -176,7 +181,6 @@ fn a_tab_brought_up_never_covers_a_terminal() {
         path
     });
     let area = area(&mut h);
-    // As restored files: in the main pane, then a terminal joins them.
     let (file, shell) = h.cx.update(|cx| {
         area.update(cx, |a, cx| {
             let file = a.open_tab(MAIN_WINDOW, TabSpec::file_tab(&one), cx);
@@ -197,12 +201,10 @@ fn a_tab_brought_up_never_covers_a_terminal() {
             assert_eq!(a.summary().panes, 2);
         });
     };
-    // The Session bar.
     h.cx.update(|cx| area.update(cx, |a, cx| a.show_numbered(MAIN_WINDOW, file, cx)));
     h.settle();
     check(&mut h, file);
 
-    // A tab behind another file, with the terminal's pane focused, stays in its pane.
     h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(&two, cx)))
         .expect("a second File tab");
     h.cx.update(|cx| {
@@ -284,7 +286,6 @@ fn a_formatted_file_reloads_without_a_jump() {
     });
     assert!(h.update(|window, cx| window.focused(cx)) == focused);
 
-    // Deleted, then back as it was: nothing is left to ask.
     std::fs::remove_file(&path).expect("removed");
     h.wait_for("the question", |h| {
         view.read_with(&h.cx, |v, _| v.prompt()) == Some(Prompt::Missing)
@@ -322,7 +323,6 @@ fn a_raw_file_reloads_at_its_cursor_and_scroll() {
     assert!(!view.read_with(&h.cx, |v, _| v.formatted()));
     assert!(h.update(|window, cx| window.focused(cx)) == focused);
 
-    // Shorter than the cursor's line: the last line.
     rewrite(&mut h, &view, &path, "one\ntwo\nthree");
     assert_eq!(at(&h).0.line, 2);
     h.finish();
@@ -353,6 +353,8 @@ fn edits_outlive_a_change_on_disk_and_a_line_opens_raw() {
     h.finish();
 }
 
+/// At `let large = "word\n\n".repeat(50_000);`: Growing past the cap on disk, then asking for
+/// Formatted.
 #[test]
 fn a_large_file_is_raw_and_the_key_switches_a_small_one() {
     let mut h = Harness::new("file-cap");
@@ -365,11 +367,9 @@ fn a_large_file_is_raw_and_the_key_switches_a_small_one() {
     };
     h.press(key);
     assert!(!view.read_with(&h.cx, |v, _| v.formatted()));
-    // From the editor.
     h.press(key);
     assert!(view.read_with(&h.cx, |v, _| v.formatted()));
 
-    // Growing past the cap on disk, then asking for Formatted.
     let large = "word\n\n".repeat(50_000);
     rewrite(&mut h, &view, &path, &large);
     h.cx.update(|cx| view.update(cx, |v, cx| v.set_formatted(true, cx)));

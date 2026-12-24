@@ -199,6 +199,8 @@ mod tests {
         assert_eq!(line.tooltip, Some(folder.display().to_string()));
     }
 
+    /// At `assert_eq!(short("/home/meg", "/home/me"), …`: Another user's folder that only starts
+    /// with the same letters.
     #[test]
     fn folders_are_shortened() {
         assert_eq!(short("/home/me", "/home/me"), "~");
@@ -207,7 +209,6 @@ mod tests {
         assert_eq!(short("/home/me/a/b/c/d/e", "/home/me"), "~/a/\u{2026}/d/e");
         assert_eq!(short("/srv/a/b/c/d", "/home/me"), "/srv/\u{2026}/c/d");
         assert_eq!(short("/", "/home/me"), "/");
-        // Another user's folder that only starts with the same letters.
         assert_eq!(short("/home/meg", "/home/me"), "/home/meg");
     }
 

@@ -11,6 +11,14 @@ use kiln_core::windows::MAIN_WINDOW;
 use super::Harness;
 use crate::terminal_window::drop_on_pane;
 
+/// At `let one = std::env::temp_dir().join("kiln drop …`: One file, with a space in its name: typed
+/// quoted, no Enter, so the line is still pending.
+///
+/// At `let two = …`: Several, and one whose name has a line break: that one is left out, the others
+/// are typed.
+///
+/// At `let two = …`: Both pastes are still on one input line, the first one quoted: no Enter went
+/// in between.
 #[test]
 fn copied_files_are_typed_as_their_paths_one_several_and_one_refused() {
     let mut h = Harness::new("drop-files");
@@ -38,7 +46,6 @@ fn copied_files_are_typed_as_their_paths_one_several_and_one_refused() {
         ClipboardEntry::ExternalPaths(ExternalPaths(paths.into_iter().collect()))
     };
 
-    // One file, with a space in its name: typed quoted, no Enter, so the line is still pending.
     let one = std::env::temp_dir().join("kiln drop one.txt");
     let quoted = type_path(one.to_str().expect("utf-8"), t.path_reader()).expect("typed");
     h.cx.update(|cx| {
@@ -51,7 +58,6 @@ fn copied_files_are_typed_as_their_paths_one_several_and_one_refused() {
         t.with_model(|m| screen(m).contains("one.txt"))
     });
 
-    // Several, and one whose name has a line break: that one is left out, the others are typed.
     let two = std::env::temp_dir().join("kiln-two.txt");
     let bad = PathBuf::from("bad\nname.txt");
     h.cx.update(|cx| {
@@ -64,7 +70,6 @@ fn copied_files_are_typed_as_their_paths_one_several_and_one_refused() {
         t.with_model(|m| screen(m).contains("two.txt"))
     });
     t.with_model(|m| assert!(!screen(m).contains("bad")));
-    // Both pastes are still on one input line, the first one quoted: no Enter went in between.
     let two = std::env::temp_dir().join("kiln-two.txt");
     let two = type_path(two.to_str().expect("utf-8"), t.path_reader()).expect("typed");
     let line = t.with_model(screen);

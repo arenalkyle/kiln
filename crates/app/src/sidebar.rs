@@ -156,6 +156,8 @@ impl TicketsSidebar {
         self.writes.drain(QUIT_LIMIT);
     }
 
+    /// At `subs.push(cx.on_app_quit(|this: &mut Self, _|`: Quitting waits for the Ticket writes
+    /// still queued.
     pub fn new(
         ws: Workspace,
         dirs: Dirs,
@@ -197,7 +199,6 @@ impl TicketsSidebar {
                 | AreaEvent::ShowSessionCard(_) => {}
             },
         ));
-        // Quitting waits for the Ticket writes still queued.
         subs.push(cx.on_app_quit(|this: &mut Self, _| {
             this.writes.drain(QUIT_LIMIT);
             std::future::ready(())
@@ -284,8 +285,6 @@ impl TicketsSidebar {
         }
     }
 
-    // ---- loading ----
-
     /// Re-reads the index (syncing it first) on a background thread.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.loading {
@@ -354,8 +353,6 @@ impl TicketsSidebar {
         cx.notify();
     }
 
-    // ---- view model access (smoke and tests) ----
-
     pub fn groups(&self) -> &Groups {
         &self.groups
     }
@@ -395,8 +392,6 @@ impl TicketsSidebar {
                 .any(|r| r.id.eq_ignore_ascii_case(id) && r.running)
         })
     }
-
-    // ---- input events ----
 
     fn input_event(&mut self, input: &Entity<InputState>, ev: &InputEvent, cx: &mut Context<Self>) {
         match ev {
@@ -441,8 +436,6 @@ impl TicketsSidebar {
         cx.notify();
     }
 
-    // ---- list actions ----
-
     fn move_by(&mut self, delta: i32, cx: &mut Context<Self>) {
         if let Some(ix) = move_selection(&self.items, self.selected.as_deref(), delta)
             && let Some(Item::Row(r)) = self.items.get(ix)
@@ -465,14 +458,20 @@ impl TicketsSidebar {
         self.regroup(cx);
     }
 
-    // ---- quick-create ----
-
     fn set_input(&mut self, input: &Entity<InputState>, value: &str) {
         self.pending_values.push((input.clone(), value.to_owned()));
     }
 
     /// Creates a Ticket from a quick-create line (`Title #label !high`). With `as_child` it
     /// becomes a child of the open (or else selected) Ticket. The new Ticket is selected.
+    ///
+    /// At `self.notice = Some("Still saving the last ticket; …`: The selection still names the
+    /// Ticket before the one being written.
+    ///
+    /// At `if this.quick.read(cx).value().trim() == typed`: Not when the next line is already being
+    /// typed.
+    ///
+    /// At `this.collapsed.clear();`: A collapsed group would hide the new row.
     pub fn quick_create(&mut self, text: &str, as_child: bool, cx: &mut Context<Self>) {
         let Some(parsed) = parse_quick_create(text) else {
             self.notice = Some("Type a title first.".into());
@@ -480,7 +479,6 @@ impl TicketsSidebar {
             return;
         };
         if as_child && self.detail.is_none() && self.writes.pending("create") {
-            // The selection still names the Ticket before the one being written.
             self.notice = Some("Still saving the last ticket; try again.".into());
             cx.notify();
             return;
@@ -520,7 +518,6 @@ impl TicketsSidebar {
                     this.pulses.fire(format!("row:{}", t.id));
                     this.selected = Some(t.id.to_string());
                     this.scroll_to_selected = true;
-                    // Not when the next line is already being typed.
                     if this.quick.read(cx).value().trim() == typed {
                         let quick = this.quick.clone();
                         this.set_input(&quick, "");
@@ -529,7 +526,6 @@ impl TicketsSidebar {
                         let filter = this.filter.clone();
                         this.set_input(&filter, "");
                     }
-                    // A collapsed group would hide the new row.
                     this.collapsed.clear();
                     this.refresh(cx);
                 }
@@ -565,9 +561,10 @@ impl TicketsSidebar {
         cx.notify();
     }
 
-    // ---- detail ----
-
     /// Opens the detail view of the Ticket `id` (a no-op when the index does not know it).
+    ///
+    /// At `let timeline = match &self.detail`: The same Ticket opened again keeps its timeline as
+    /// it was.
     pub fn open_detail(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(found) = self
             .snapshot
@@ -586,7 +583,6 @@ impl TicketsSidebar {
             Ok(ticket) => {
                 self.selected = Some(tid.to_string());
                 let title = ticket.title.clone();
-                // The same Ticket opened again keeps its timeline as it was.
                 let timeline = match &self.detail {
                     Some(d) if d.id == tid => d.timeline.clone(),
                     _ => cx.new(|_| {
@@ -676,6 +672,9 @@ impl TicketsSidebar {
 
     /// Applies `change` to the open Ticket through core (round-trip safe) off the UI thread,
     /// then syncs the index. On success the detail element `done` pulses and `after` runs.
+    ///
+    /// At `(Err(e), None) => this.notice = …`: Another Ticket is open by now: say so where it can
+    /// be seen.
     fn edit(
         &mut self,
         done: &'static str,
@@ -709,7 +708,6 @@ impl TicketsSidebar {
                         d.error = Some(e.to_string());
                         this.refresh(cx);
                     }
-                    // Another Ticket is open by now: say so where it can be seen.
                     (Err(e), None) => this.notice = Some(format!("Could not save {id}: {e}")),
                 }
             },
@@ -846,9 +844,10 @@ impl TicketsSidebar {
 
     /// The Done button: asks for a close reason first.
     /// Turns the "Result cards" toggle of the open Ticket on or off.
+    ///
+    /// At `d.result_cards = on;`: The checkbox follows the click; a failed save puts it back.
     pub fn set_result_cards(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(d) = &mut self.detail else { return };
-        // The checkbox follows the click; a failed save puts it back.
         d.result_cards = on;
         let (dirs, ws, id) = (self.dirs.clone(), self.ws.clone(), d.id.to_string());
         let written = d.id.clone();
@@ -976,13 +975,17 @@ pub fn open_command(path: &Path) -> (&'static str, Vec<String>) {
     }
 }
 
+/// `cmd` reads `&` and friends in an unquoted path as its own syntax; a Windows file name cannot
+/// hold a quote, so quoting it is enough.
+///
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
+///
+/// At `std::thread::spawn(move ||`: Reap the launcher so it does not linger as a zombie.
 pub(crate) fn open_in_default_app(path: &Path) -> Result<(), String> {
     let (program, args) = open_command(path);
     let mut cmd = Command::new(program);
     #[cfg(not(windows))]
     cmd.args(args);
-    // `cmd` reads `&` and friends in an unquoted path as its own syntax; a Windows file name
-    // cannot hold a quote, so quoting it is enough.
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -995,10 +998,9 @@ pub(crate) fn open_in_default_app(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
-    // Reap the launcher so it does not linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
     });
@@ -1022,8 +1024,6 @@ fn body_text(body: &str) -> String {
     }
     out.trim().to_owned()
 }
-
-// ---- rendering ----
 
 impl Render for TicketsSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1381,6 +1381,10 @@ impl TicketsSidebar {
         }
     }
 
+    /// At `let subject = Subject::Ticket(d.id.to_string());`: What its Sessions used, as of the
+    /// last poll.
+    ///
+    /// At `s = s.child`: Running Sessions lead; ended ones stay quiet.
     fn render_detail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let Some(d) = &self.detail else {
@@ -1397,7 +1401,6 @@ impl TicketsSidebar {
             .gap(space::SM)
             .p(space::SM);
 
-        // Title.
         let mut title = pulsing(&self.pulses, "title", &theme, div())
             .flex()
             .flex_col()
@@ -1413,7 +1416,6 @@ impl TicketsSidebar {
         }
         col = col.child(title);
 
-        // State.
         let mut states = pulsing(&self.pulses, "state", &theme, div())
             .flex()
             .flex_wrap()
@@ -1475,7 +1477,6 @@ impl TicketsSidebar {
                             })),
                     ),
             );
-        // No gap of its own while collapsed.
         let mut close = div().flex().flex_col();
         close = close.child(expand("close-reason", d.closing, reason, window, cx));
         if !d.closing
@@ -1490,7 +1491,6 @@ impl TicketsSidebar {
         }
         col = col.child(close);
 
-        // Priority.
         let mut prio = pulsing(&self.pulses, "priority", &theme, div())
             .flex()
             .flex_wrap()
@@ -1525,7 +1525,6 @@ impl TicketsSidebar {
         }
         col = col.child(prio);
 
-        // Result cards: an Info card with the agent's final message when a Session ends.
         col = col.child(
             pulsing(&self.pulses, "result-cards", &theme, div()).child(
                 Checkbox::new("result-cards")
@@ -1539,7 +1538,6 @@ impl TicketsSidebar {
             ),
         );
 
-        // Labels.
         let mut labels = pulsing(&self.pulses, "labels", &theme, div())
             .flex()
             .flex_wrap()
@@ -1569,7 +1567,6 @@ impl TicketsSidebar {
             .child(labels)
             .child(div().w(px(150.0)).child(Input::new(&self.label)));
 
-        // Relations.
         let groups: [(&'static str, Vec<String>); 5] = [
             ("Blocks", t.blocks.iter().map(ToString::to_string).collect()),
             ("Blocked by", rel.blocked_by),
@@ -1603,7 +1600,6 @@ impl TicketsSidebar {
             col = col.child(r);
         }
 
-        // Actions.
         col = col.child(
             div()
                 .flex()
@@ -1674,7 +1670,6 @@ impl TicketsSidebar {
             );
         }
 
-        // What its Sessions used, as of the last poll.
         let subject = Subject::Ticket(d.id.to_string());
         if let Some(total) = self.area.read(cx).usage_totals().get(&subject).cloned() {
             let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1697,7 +1692,6 @@ impl TicketsSidebar {
 
         col = col.child(d.timeline.clone());
 
-        // Sessions bound to this Ticket.
         let sessions = sessions_for(&self.snapshot.sessions, &d.id.to_string());
         if !sessions.is_empty() {
             let mut s = div()
@@ -1711,7 +1705,6 @@ impl TicketsSidebar {
                     SessionState::Running => "running",
                     SessionState::Ended => "ended",
                 };
-                // Running Sessions lead; ended ones stay quiet.
                 s = s.child(
                     div()
                         .text_size(text::SMALL)
@@ -1728,7 +1721,6 @@ impl TicketsSidebar {
             col = col.child(s);
         }
 
-        // Body as markdown (links open in the browser; edits happen in the Working Doc viewer).
         if !d.body.blocks.is_empty() {
             let mut r = DocRender {
                 theme: &theme,
@@ -1750,7 +1742,6 @@ impl TicketsSidebar {
             );
         }
 
-        // Comments.
         let mut comments = pulsing(&self.pulses, "comments", &theme, div())
             .flex()
             .flex_col()

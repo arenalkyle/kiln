@@ -430,10 +430,10 @@ mod time_like {
     pub struct Stamp(pub i64);
 
     impl fmt::Display for Stamp {
+        /// At `let z = days + 719_468;`: Civil-from-days (Howard Hinnant).
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             let days = self.0.div_euclid(86_400);
             let secs = self.0.rem_euclid(86_400);
-            // Civil-from-days (Howard Hinnant).
             let z = days + 719_468;
             let era = z.div_euclid(146_097);
             let doe = z.rem_euclid(146_097);
@@ -714,7 +714,6 @@ mod tests {
             ..Snapshot::default()
         };
         let items = flatten(&build(&s, &opts("")), &HashSet::new(), false);
-        // Header, kiln-1, Header, kiln-2
         assert_eq!(move_selection(&items, None, 1), Some(1));
         assert_eq!(move_selection(&items, None, -1), Some(3));
         assert_eq!(move_selection(&items, Some("KILN-1"), 1), Some(3));
@@ -733,6 +732,8 @@ mod tests {
         assert_eq!((shown.len(), more), (2, 1));
     }
 
+    /// At `let q = parse_quick_create("Wow !great # …`: Unknown tokens stay in the title; a lone #
+    /// is not a label.
     #[test]
     fn quick_create_tokens() {
         let q = parse_quick_create("Fix login #auth !high").unwrap();
@@ -745,7 +746,6 @@ mod tests {
         assert_eq!(q.labels, ["a", "b"]);
         assert_eq!(q.priority, Some(Priority::Low));
 
-        // Unknown tokens stay in the title; a lone # is not a label.
         let q = parse_quick_create("Wow !great # now").unwrap();
         assert_eq!(q.title, "Wow !great # now");
         assert!(q.labels.is_empty() && q.priority.is_none());

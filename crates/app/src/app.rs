@@ -92,9 +92,16 @@ pub struct AppView {
 }
 
 impl AppView {
+    /// At `let living = background::take_area(cx);`: The terminals that went on without a window,
+    /// if Kiln had none (ADR-0016).
+    ///
+    /// At `let area = area.read(cx);`: What the terminals already run in wins over a file that no
+    /// longer reads.
+    ///
+    /// At `_quit: cx.on_app_quit(|this: &mut Self, _|`: Quitting waits for a write of the settings
+    /// still queued.
     pub fn new(dirs: Dirs, window: &mut Window, cx: &mut Context<Self>) -> Self {
         background::register(dirs.clone(), window, cx.weak_entity(), cx);
-        // The terminals that went on without a window, if Kiln had none (ADR-0016).
         let living = background::take_area(cx);
         let (mut settings, mut notice) = match Settings::load_from(&dirs) {
             Ok(s) => (s, None),
@@ -105,7 +112,6 @@ impl AppView {
         };
         let mut workspace = None;
         if let Some(area) = &living {
-            // What the terminals already run in wins over a file that no longer reads.
             let area = area.read(cx);
             workspace = area.workspace().cloned();
             if notice.take().is_some()
@@ -176,7 +182,6 @@ impl AppView {
             window_save: Task::ready(()),
             focus: cx.focus_handle(),
             writes: Writes::default(),
-            // Quitting waits for a write of the settings still queued.
             _quit: cx.on_app_quit(|this: &mut Self, _| {
                 this.writes.drain(QUIT_LIMIT);
                 std::future::ready(())
@@ -197,18 +202,20 @@ impl AppView {
         this
     }
 
+    /// At `self.window_save = cx.spawn(async move |this, cx|`: Replacing the task cancels the one
+    /// waiting.
     fn window_moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.window_state = Some(window_state::current(window, cx));
-        // Replacing the task cancels the one waiting.
         self.window_save = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WINDOW_SAVE_AFTER).await;
             let _ = this.update(cx, |this, _| this.save_window_state());
         });
     }
 
+    /// At `let _ = state.save(&self.dirs);`: A convenience only: a failed write loses the
+    /// remembered window.
     fn save_window_state(&mut self) {
         if let Some(state) = self.window_state.take() {
-            // A convenience only: a failed write loses the remembered window.
             let _ = state.save(&self.dirs);
         }
     }
@@ -231,6 +238,15 @@ impl AppView {
     }
 
     /// Builds the main window's views onto `area`.
+    ///
+    /// At `self.area_sub = Some(cx.subscribe(&area, |this, …`: A header chip's "Open ticket" shows
+    /// the sidebar (the sidebar opens the detail).
+    ///
+    /// At `cx.defer(|cx| background::show(cx).detach());`: Asked from a detached window, the
+    /// question is behind it.
+    ///
+    /// At `let panel = main.read(cx).cards_panel().clone();`: The Catch up button shows whether its
+    /// view is open.
     fn attach_terminals(
         &mut self,
         area: Entity<TerminalArea>,
@@ -241,14 +257,12 @@ impl AppView {
             let area = area.clone();
             cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
         };
-        // A header chip's "Open ticket" shows the sidebar (the sidebar opens the detail).
         self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
             if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                 this.set_sidebar_collapsed(false, cx);
             }
             if matches!(ev, AreaEvent::AskingToQuit) {
                 this.show_main(cx);
-                // Asked from a detached window, the question is behind it.
                 cx.defer(|cx| background::show(cx).detach());
             }
             if matches!(ev, AreaEvent::ShowDiff) {
@@ -266,7 +280,6 @@ impl AppView {
                 _ => {}
             }
         }));
-        // The Catch up button shows whether its view is open.
         let panel = main.read(cx).cards_panel().clone();
         self.panel_sub = Some(cx.observe(&panel, |_, _, cx| cx.notify()));
         self.restore_bar = Some(cx.new(|cx| RestoreBar::new(area.clone(), cx)));
@@ -279,6 +292,11 @@ impl AppView {
 
     /// Creates the diff and Todo panels for the open Workspace (again when the Workspace changed)
     /// and, while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
+    ///
+    /// At `self.diff_sub = Some(cx.observe(&diff, |_, _, cx| …`: Unfolding a file widens the
+    /// sidebar, which the layout here decides.
+    ///
+    /// At `cx.observe(&todo, |_, _, cx| cx.notify())`: The button shows how many are open.
     fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(ws), Some(area)) = (&self.workspace, &self.terminals) else {
             return;
@@ -293,7 +311,6 @@ impl AppView {
                 let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
                 cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx))
             };
-            // Unfolding a file widens the sidebar, which the layout here decides.
             self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
             self.diff_panel = Some(diff);
             let todo = {
@@ -302,7 +319,6 @@ impl AppView {
             };
             todo.update(cx, |p, cx| p.set_visible(self.todo_open, cx));
             self.todo_subs = Some([
-                // The button shows how many are open.
                 cx.observe(&todo, |_, _, cx| cx.notify()),
                 cx.subscribe_in(&todo, window, |this, _, _: &CloseTodo, window, cx| {
                     this.set_todo_open(false, window, cx);
@@ -325,10 +341,11 @@ impl AppView {
         self.diff_panel.as_ref()
     }
 
+    /// At `let _ = self.diff_state.save(&self.dirs);`: A convenience only: a failed write loses the
+    /// remembered state.
     pub fn set_diff_panel_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
         if self.diff_state.collapsed != collapsed {
             self.diff_state.collapsed = collapsed;
-            // A convenience only: a failed write loses the remembered state.
             let _ = self.diff_state.save(&self.dirs);
             if let Some(p) = &self.diff_panel {
                 p.update(cx, |p, cx| p.set_visible(!collapsed, cx));
@@ -384,8 +401,9 @@ impl AppView {
         self.sidebar_state.collapsed
     }
 
+    /// At `let _ = self.sidebar_state.save(&self.dirs);`: UI state is a convenience; a failed write
+    /// only loses the remembered width.
     fn save_sidebar_state(&self) {
-        // UI state is a convenience; a failed write only loses the remembered width.
         let _ = self.sidebar_state.save(&self.dirs);
     }
 
@@ -493,12 +511,13 @@ impl AppView {
     }
 
     /// Whether the app may quit now; unsaved File tabs and running work ask first.
+    ///
+    /// At `if !quit && area.read(cx).asking_to_quit()`: The question is above the terminals.
     pub fn confirm_quit(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(area) = self.terminals.clone() else {
             return true;
         };
         let quit = area.update(cx, |a, cx| a.confirm_quit(cx));
-        // The question is above the terminals.
         if !quit && area.read(cx).asking_to_quit() {
             self.show_main(cx);
         }
@@ -532,6 +551,8 @@ impl AppView {
         background::keep_area(area, cx);
     }
 
+    /// At `self._subs.truncate(1);`: Keep only the first subscription (first-run); replace any
+    /// settings one.
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ws) = &self.workspace else { return };
         if self.screen == ScreenKind::Settings {
@@ -551,7 +572,6 @@ impl AppView {
                 SettingsEvent::Cancelled => this.close_settings(cx),
             },
         );
-        // Keep only the first subscription (first-run); replace any settings one.
         self._subs.truncate(1);
         self._subs.push(sub);
         self.settings_view = Some(view);
@@ -559,22 +579,27 @@ impl AppView {
         cx.notify();
     }
 
+    /// At `if self.workspace.as_ref().map(Workspace::root) …`: Re-open the Workspace when the path
+    /// changed; fall back to the old one on failure.
+    ///
+    /// At `let muted = self.settings.muted;`: The page's copy may be from before the bell was
+    /// pressed.
+    ///
+    /// At `cx.set_global(TerminalFontSize(self.settings.termi …`: Every open terminal measures its
+    /// cells again on its next paint; scrollback stays.
     fn settings_saved(&mut self, saved: Settings, window: &mut Window, cx: &mut Context<Self>) {
-        // Re-open the Workspace when the path changed; fall back to the old one on failure.
         if self.workspace.as_ref().map(Workspace::root) != saved.workspace_path.as_deref()
             && let Some(path) = &saved.workspace_path
             && let Ok(ws) = Workspace::open(path)
         {
             self.workspace = Some(ws);
         }
-        // The page's copy may be from before the bell was pressed.
         let muted = self.settings.muted;
         let stale = saved.muted != muted;
         self.settings = Settings { muted, ..saved };
         if stale {
             self.save_muted(cx);
         }
-        // Every open terminal measures its cells again on its next paint; scrollback stays.
         cx.set_global(TerminalFontSize(self.settings.terminal_font_size));
         cx.refresh_windows();
         self.ensure_sidebar(window, cx);
@@ -666,6 +691,12 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
+    /// At `let widened = if unfolded`: Unfolded changes need room, but never more than most of the
+    /// window.
+    ///
+    /// At `.occlude()`: Keeps clicks here from moving the window.
+    ///
+    /// At `.on_close_window`: Linux draws this button itself and skips `on_window_should_close`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.screen == ScreenKind::FirstRun && !self.focus.contains_focused(window, cx) {
             // Let first-run inputs take focus themselves; only claim it when nothing has it.
@@ -682,7 +713,6 @@ impl Render for AppView {
             .diff_panel
             .as_ref()
             .is_some_and(|p| p.read(cx).is_unfolded());
-        // Unfolded changes need room, but never more than most of the window.
         let widened = if unfolded {
             UNFOLDED_WIDTH.min(window.viewport_size().width.as_f32() * 0.6)
         } else {
@@ -735,7 +765,6 @@ impl Render for AppView {
                         .items_center()
                         .gap(space::XS)
                         .pr(space::SM)
-                        // Keeps clicks here from moving the window.
                         .occlude()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
@@ -914,7 +943,6 @@ impl Render for AppView {
             .child(
                 TitleBar::new()
                     .bg(cx.theme().title_bar)
-                    // Linux draws this button itself and skips `on_window_should_close`.
                     .on_close_window({
                         let view = cx.entity();
                         move |_, window, cx| {

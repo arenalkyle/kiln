@@ -79,6 +79,8 @@ impl ToolbarButton {
 }
 
 impl RenderOnce for ToolbarButton {
+    /// At `let variant = ButtonCustomVariant::new(cx)`: The variant's own colour is its border
+    /// under the pointer.
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (surface, border, hover, pressed, ink) = if self.active {
@@ -98,7 +100,6 @@ impl RenderOnce for ToolbarButton {
                 theme.muted_foreground,
             )
         };
-        // The variant's own colour is its border under the pointer.
         let variant = ButtonCustomVariant::new(cx)
             .color(border)
             .foreground(theme.foreground)

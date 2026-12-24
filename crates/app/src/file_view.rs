@@ -190,11 +190,13 @@ impl FileView {
     }
 
     /// The editor's text while it has unsaved changes.
+    ///
+    /// At `self.pending.clone().or_else(|| self.text(cx))`: `pending` holds the text while the
+    /// editor moves to another window.
     pub fn unsaved_text(&self, cx: &App) -> Option<String> {
         if !self.dirty {
             return None;
         }
-        // `pending` holds the text while the editor moves to another window.
         self.pending.clone().or_else(|| self.text(cx))
     }
 
@@ -225,12 +227,13 @@ impl FileView {
     }
 
     /// Puts the cursor at `line` and `column` (1-based) once the text is there.
+    ///
+    /// At `self.formatted = false;`: Lines are those of the source.
     pub fn goto(&mut self, line: u32, column: u32, cx: &mut Context<Self>) {
         self.goto = Some(Position::new(
             line.saturating_sub(1),
             column.saturating_sub(1),
         ));
-        // Lines are those of the source.
         self.formatted = false;
         self.doc = None;
         self.focus_pending = true;
@@ -336,10 +339,16 @@ impl FileView {
         .detach();
     }
 
+    /// At `if let (Some(editor), None) = (&self.editor, …`: With text still pending, the editor
+    /// does not yet hold the position to keep.
+    ///
+    /// At `if is_markdown(&self.path) && file.text.len() > …`: The next render parses it, once the
+    /// editor has the text.
+    ///
+    /// At `if image_view::is_svg(&self.path)`: An SVG too large or odd to edit can still be seen.
     fn apply(&mut self, loaded: kiln_core::Result<Loaded>, cx: &mut Context<Self>) {
         self.prompt = None;
         self.error = None;
-        // With text still pending, the editor does not yet hold the position to keep.
         if let (Some(editor), None) = (&self.editor, &self.pending) {
             let editor = editor.read(cx);
             self.keep = Some((editor.cursor_position(), editor.scroll_offset()));
@@ -347,7 +356,6 @@ impl FileView {
         match loaded {
             Ok(Loaded::Text(file)) => {
                 self.pending = Some(file.text.clone());
-                // The next render parses it, once the editor has the text.
                 if is_markdown(&self.path) && file.text.len() > FORMAT_CAP {
                     self.formatted = false;
                     self.doc = None;
@@ -358,7 +366,6 @@ impl FileView {
                 self.keep = None;
                 self.editor = None;
                 self.state = State::Unreadable(unreadable(&other).unwrap_or_default());
-                // An SVG too large or odd to edit can still be seen.
                 if image_view::is_svg(&self.path) {
                     self.state = State::Image;
                     self.load_picture(None, cx);
@@ -416,6 +423,12 @@ impl FileView {
     }
 
     /// The file's time or size changed: reload it, or ask when there are edits to lose.
+    ///
+    /// At `if loaded.is_err() && stamp.is_some() && …`: A writer can hold the file for a moment:
+    /// keep what is shown and try again.
+    ///
+    /// At `Ok(Loaded::Text(new)) if new.disk == file.disk =>`: Back as it was read: nothing to ask
+    /// about any more.
     fn disk_changed(
         &mut self,
         stamp: Option<Stamp>,
@@ -425,7 +438,6 @@ impl FileView {
         if self.saving {
             return;
         }
-        // A writer can hold the file for a moment: keep what is shown and try again.
         if loaded.is_err() && stamp.is_some() && matches!(self.state, State::Text(_)) {
             return;
         }
@@ -435,7 +447,6 @@ impl FileView {
             return;
         };
         match &loaded {
-            // Back as it was read: nothing to ask about any more.
             Ok(Loaded::Text(new)) if new.disk == file.disk => {
                 if matches!(self.prompt, Some(Prompt::Changed | Prompt::Missing)) {
                     self.dismiss(cx);
@@ -454,6 +465,8 @@ impl FileView {
     }
 
     /// Writes the editor's text. Without `force`, only while the file is as it was read.
+    ///
+    /// At `v.refresh_dirty(cx);`: The user may have typed while the file was written.
     pub fn save(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.saving || (!force && !self.dirty) {
             return;
@@ -487,7 +500,6 @@ impl FileView {
                             file.disk = bytes;
                         }
                         v.pulses.fire("saved");
-                        // The user may have typed while the file was written.
                         v.refresh_dirty(cx);
                         if close && !v.dirty {
                             cx.emit(FileEvent::Close);
@@ -575,6 +587,9 @@ impl FileView {
 
     /// Makes the editor for this window (again after the tab moved to another one) and hands
     /// it the pending text.
+    ///
+    /// At `let focused = window.focused(cx);`: Moving the cursor focuses the editor; a reload must
+    /// not take the focus.
     fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.state, State::Text(_)) {
             return;
@@ -615,7 +630,6 @@ impl FileView {
                 && self.goto.is_none()
             {
                 position.line = position.line.min(u32::try_from(last).unwrap_or(u32::MAX));
-                // Moving the cursor focuses the editor; a reload must not take the focus.
                 let focused = window.focused(cx);
                 editor.update(cx, |s, cx| {
                     s.set_cursor_position(position, window, cx);
@@ -772,6 +786,7 @@ impl FileView {
         }
     }
 
+    /// At `.child`: Cut off before the `x` in a narrow pane.
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let editable = matches!(self.state, State::Text(_));
@@ -811,7 +826,6 @@ impl FileView {
                 ),
                 _ => None,
             })
-            // Cut off before the `x` in a narrow pane.
             .child(
                 div()
                     .flex()
@@ -924,6 +938,8 @@ fn settled(waiting: &mut Option<Option<Stamp>>, read: Option<Stamp>, now: Option
 }
 
 /// Runs the Settings editor command, else the system's default application.
+///
+/// At `cmd.creation_flags(0x0800_0000);`: CREATE_NO_WINDOW
 fn open_externally(path: &Path, dirs: &Dirs) -> Result<(), String> {
     let settings = Settings::load_from(dirs).map_err(|e| e.to_string())?;
     let Some((program, args)) = textfile::editor_command(&settings.editor_command, path) else {
@@ -937,7 +953,7 @@ fn open_externally(path: &Path, dirs: &Dirs) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.creation_flags(0x0800_0000);
     }
     let mut child = cmd.spawn().map_err(|e| format!("{program}: {e}"))?;
     std::thread::spawn(move || {
@@ -978,6 +994,7 @@ impl Focusable for FileView {
 }
 
 impl Render for FileView {
+    /// At `cx.propagate();`: Without a preview the key is the pane's: it maximises.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_editor(window, cx);
         if self.focus_pending && !matches!(self.state, State::Loading) {
@@ -1054,7 +1071,6 @@ impl Render for FileView {
                 if v.has_preview() {
                     v.set_formatted(!v.formatted, cx);
                 } else {
-                    // Without a preview the key is the pane's: it maximises.
                     cx.propagate();
                 }
             }))
@@ -1091,6 +1107,7 @@ mod tests {
         assert!(is_markdown(Path::new("x.MD")) && !is_markdown(Path::new("x.rs")));
     }
 
+    /// At `assert!(!settled(&mut waiting, second, None));`: Deleting it waits the same.
     #[test]
     fn a_change_is_read_once_the_file_holds_still() {
         let dir = tempfile::tempdir().unwrap();
@@ -1107,7 +1124,6 @@ mod tests {
         let second = write("abc");
         assert!(!settled(&mut waiting, read, second));
         assert!(settled(&mut waiting, read, second));
-        // Deleting it waits the same.
         assert!(!settled(&mut waiting, second, None));
         assert!(settled(&mut waiting, second, None));
     }

@@ -21,6 +21,11 @@ use crate::ticker::Ticker;
 use crate::tokens::space;
 
 /// A window `width` wide with a Claude Session whose statusline has reported.
+///
+/// At `tickets_enabled: binding != Binding::Scratch`: Without Tickets every Session reads as
+/// Scratch.
+///
+/// At `let now = …`: Times that round to the same words for the next minute.
 fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Entity<Ticker>) {
     hook_beside_this_test();
     let mut h = Harness::sized(name, width);
@@ -30,7 +35,6 @@ fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Enti
     let settings = Settings {
         agent_command: format!("\"{}\"", fake.display()),
         playwright_mcp_command: String::new(),
-        // Without Tickets every Session reads as Scratch.
         tickets_enabled: binding != Binding::Scratch,
         ..Settings::load_from(&h.dirs).expect("settings")
     };
@@ -61,7 +65,6 @@ fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Enti
     });
     let session = area.read_with(&h.cx, |a, _| a.chips()[0].session.clone());
 
-    // Times that round to the same words for the next minute.
     let now = OffsetDateTime::now_utc().unix_timestamp();
     let payload = format!(
         r#"{{"session_id":"c1","model":{{"id":"claude-opus-5-6","display_name":"Opus 5.6"}},"context_window":{{"used_percentage":78}},"cost":{{"total_cost_usd":1.25,"total_lines_added":156,"total_lines_removed":23}},"prompt_cache":{{"warm":true,"ttl":"1h","expires_at":{}}},"rate_limits":{{"five_hour":{{"used_percentage":93,"resets_at":{}}},"seven_day":{{"used_percentage":41,"resets_at":{}}}}}}}"#,
@@ -93,9 +96,12 @@ fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Enti
     (h, ticker)
 }
 
+/// At `let binding = Binding::External`: Bound, so that the bar has its place buttons, and with a
+/// card, so that it has a chip.
+///
+/// At `h.settle();`: What fits is decided from the last paint.
 #[test]
 fn a_900_px_window_has_no_overlap() {
-    // Bound, so that the bar has its place buttons, and with a card, so that it has a chip.
     let binding = Binding::External {
         id: "EXT-1".to_owned(),
         url: "https://example.com/1".to_owned(),
@@ -111,7 +117,6 @@ fn a_900_px_window_has_no_overlap() {
             !t.items(cx).is_empty() && t.painted("places").is_some()
         })
     });
-    // What fits is decided from the last paint.
     h.settle();
     h.settle();
     let painted = |key: &str| {
@@ -140,6 +145,14 @@ fn a_900_px_window_has_no_overlap() {
     h.finish();
 }
 
+/// At `let panel = ticker.read_with(&h.cx, |t, _| …`: The models open the usage table; Esc, and
+/// then a press elsewhere, close it.
+///
+/// At `h.focus_app();`: By keyboard: Tab to it, then Enter.
+///
+/// At `let key = …`: A keyboard click is the key going down and up.
+///
+/// At `if !is_open(&h)`: What another stop opened is closed again, so the walk goes on past it.
 #[test]
 fn usage_of_the_focused_claude_session_is_in_the_bar() {
     let (mut h, ticker) = claude_with_usage("status-bar", 1000.0, Binding::Scratch);
@@ -156,7 +169,6 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     assert_eq!(resets.as_deref(), Some("resets in 2h 15m"));
     h.screenshot_pending("status-bar");
 
-    // The models open the usage table; Esc, and then a press elsewhere, close it.
     let panel = ticker.read_with(&h.cx, |t, _| t.usage_panel().clone());
     let is_open = |h: &Harness| panel.read_with(&h.cx, |p, _| p.is_open());
     let models = ticker
@@ -178,14 +190,12 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     click(&mut h, point(px(500.0), px(200.0)));
     assert!(!is_open(&h), "a press outside closes it");
 
-    // By keyboard: Tab to it, then Enter.
     h.focus_app();
     let mut tabs = 0;
     while !is_open(&h) {
         assert!(tabs < 40, "the models are no tab stop");
         h.update(|window, cx| window.focus_next(cx));
         h.settle();
-        // A keyboard click is the key going down and up.
         let key = gpui::Keystroke::parse("enter").expect("keystroke");
         h.update(|window, cx| {
             window.dispatch_event(
@@ -200,7 +210,6 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
         });
         h.settle();
         tabs += 1;
-        // What another stop opened is closed again, so the walk goes on past it.
         if !is_open(&h) {
             h.press("escape");
         }
@@ -239,6 +248,8 @@ fn a_cleared_conversation_shows_no_context_in_the_bar_or_on_the_card() {
     h.finish();
 }
 
+/// At `for (id, terminal) in [&first, &second]`: The line takes its height off the top of the grid
+/// and off its rows. The pane bounds are those inside its border.
 #[test]
 fn each_pane_shows_its_folder_above_the_terminal() {
     let mut h = Harness::new("place-line");
@@ -282,8 +293,6 @@ fn each_pane_shows_its_folder_above_the_terminal() {
         "no folder in the status bar: {bar:?}"
     );
 
-    // The line takes its height off the top of the grid and off its rows. The pane bounds are
-    // those inside its border.
     for (id, terminal) in [&first, &second] {
         let (pane, view) = area.read_with(&h.cx, |a, _| {
             let pane = a.layout().pane_of(*id).expect("pane");

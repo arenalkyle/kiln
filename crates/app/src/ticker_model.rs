@@ -163,6 +163,7 @@ pub fn tickets_awaiting(input: &TickerInput<'_>) -> Vec<TicketRow> {
     rows.into_values().collect()
 }
 
+/// At `let aside = input.cards.iter().filter(|c| …`: Not counted as open, but the way back to them.
 pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
     let mut items: Vec<TickerItem> = Vec::new();
     let waiting = needs_you(input.chips, input.attention);
@@ -205,7 +206,6 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
             emphasis: false,
         });
     }
-    // Not counted as open, but the way back to them.
     let aside = input.cards.iter().filter(|c| is_put_aside(c)).count();
     if aside > 0 {
         items.push(TickerItem {
@@ -462,6 +462,8 @@ mod tests {
         assert!(tickets_awaiting(&i).is_empty());
     }
 
+    /// At `let again = HashMap::from([("a".to_owned(), …`: The same Session asking again is news
+    /// again.
     #[test]
     fn only_new_items_pulse_their_chip() {
         let chips = [chip("a", "Scratch", 1)];
@@ -480,7 +482,6 @@ mod tests {
         assert!(arrivals.update(keys(&one, &none)).is_empty(), "one left");
         let first = HashMap::from([("a".to_owned(), waiting(10, "Allow?"))]);
         assert_eq!(arrivals.update(keys(&one, &first)), [NEEDS]);
-        // The same Session asking again is news again.
         let again = HashMap::from([("a".to_owned(), waiting(20, "Allow?"))]);
         assert_eq!(arrivals.update(keys(&one, &again)), [NEEDS]);
     }

@@ -433,6 +433,9 @@ impl SettingsView {
     }
 
     /// Validate and save atomically; emits `Saved` on success, shows inline errors otherwise.
+    ///
+    /// At `s.terminal_font_size = self.font_size;`: Out of range only when the file held one:
+    /// validate_settings below reports it.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.errors.clear();
         self.banner = None;
@@ -482,7 +485,6 @@ impl SettingsView {
                 self.errors.insert(e.field.into(), e.message);
             }
         }
-        // Out of range only when the file held one: validate_settings below reports it.
         s.terminal_font_size = self.font_size;
         let rows: Vec<ExternalPrefix> = self
             .rows
@@ -492,7 +494,6 @@ impl SettingsView {
                 url_template: r.template.read(cx).value().trim().to_string(),
             })
             .collect();
-        // Fully blank rows are dropped; row indexes below refer to `self.rows`.
         let blank: Vec<bool> = rows
             .iter()
             .map(|r| r.prefix.is_empty() && r.url_template.is_empty())
@@ -547,6 +548,8 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
+    /// At `.when(!cfg!(target_os = "macos"), |row|`: macOS has Cmd+Q; elsewhere closing the window
+    /// no longer quits.
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ws_path = self
             .workspace_path
@@ -853,7 +856,6 @@ impl Render for SettingsView {
                                     cx.emit(SettingsEvent::Cancelled)
                                 })),
                         )
-                        // macOS has Cmd+Q; elsewhere closing the window no longer quits.
                         .when(!cfg!(target_os = "macos"), |row| {
                             row.child(
                                 Button::new("quit")

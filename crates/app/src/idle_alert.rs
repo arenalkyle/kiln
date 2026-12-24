@@ -56,6 +56,17 @@ impl TerminalArea {
     }
 
     /// Raises and clears the idle alerts as of `now`.
+    ///
+    /// At `if self.kind(id) != Launch::Claude`: A shell, also one whose Claude is gone, never
+    /// alerts.
+    ///
+    /// At `let typed = terminal`: With hooks a message is a prompt they report; text typed and not
+    /// sent is none. Without them what the user typed is the best there is.
+    ///
+    /// At `if !due.is_empty() && …`: One chime for all that fall due together.
+    ///
+    /// At `let cache_left = session.and_then(|s|`: Only a Session with Kiln's statusline says when
+    /// its cache ends.
     pub fn check_idle(&mut self, now: OffsetDateTime, cx: &mut Context<Self>) {
         let Some(settings) = self.settings() else {
             return;
@@ -66,7 +77,6 @@ impl TerminalArea {
         let mut due = Vec::new();
         let mut changed = false;
         for id in ids {
-            // A shell, also one whose Claude is gone, never alerts.
             if self.kind(id) != Launch::Claude {
                 if let Some(e) = self.idle.entries.get_mut(&id) {
                     changed |= e.watch.alerted();
@@ -96,8 +106,6 @@ impl TerminalArea {
             let reported = entry
                 .signal
                 .filter(|_| terminal.as_ref().is_some_and(|t| t.reports_status()));
-            // With hooks a message is a prompt they report; text typed and not sent is none.
-            // Without them what the user typed is the best there is.
             let typed = terminal
                 .filter(|_| hooks.is_none())
                 .and_then(|t| t.text_inputs().last().map(|i| i.at));
@@ -119,13 +127,11 @@ impl TerminalArea {
             }
             changed |= before != entry.watch.alerted();
         }
-        // One chime for all that fall due together.
         if !due.is_empty() && Sound::Idle.enabled(&settings) {
             sound::play(Sound::Idle, cx);
         }
         let silent = Sound::Idle.enabled(&settings);
         for (id, session) in due {
-            // Only a Session with Kiln's statusline says when its cache ends.
             let cache_left = session.and_then(|s| {
                 let file = self.dirs().statusline_dir().join(format!("{s}.json"));
                 cache_minutes_left(&std::fs::read_to_string(file).ok()?, now)

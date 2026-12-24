@@ -153,6 +153,7 @@ struct ExecutionState {
 
 #[cfg(all(windows, not(test)))]
 impl ExecutionState {
+    /// At `let _ = thread.send(on);`: Fails only without the thread, which was reported above.
     fn set(&mut self, on: bool) {
         let thread = self.thread.get_or_insert_with(|| {
             let (send, receive) = std::sync::mpsc::channel();
@@ -168,7 +169,6 @@ impl ExecutionState {
             }
             send
         });
-        // Fails only without the thread, which was reported above.
         let _ = thread.send(on);
     }
 }
@@ -268,10 +268,10 @@ impl Holder for ChildHolder {
         false
     }
 
+    /// At `let _ = child.kill();`: Both fail only when it already ended.
     fn release(&mut self) {
         if let Some(mut child) = self.child.take() {
             drop(child.stdin.take());
-            // Both fail only when it already ended.
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -415,6 +415,9 @@ mod tests {
     const HELPER: &str = "KILN_TEST_AWAKE_HELPER";
 
     /// Not a test by itself: run again as a process of its own, it stands in for Kiln.
+    ///
+    /// At `let command = Command::new("cat");`: The program `systemd-inhibit` runs; CI may have no
+    /// login service to ask.
     #[test]
     fn helper() {
         let Ok(role) = std::env::var(HELPER) else {
@@ -424,7 +427,6 @@ mod tests {
         let _holder = (role == "kiln").then(|| {
             #[cfg(target_os = "macos")]
             let command = caffeinate(std::process::id());
-            // The program `systemd-inhibit` runs; CI may have no login service to ask.
             #[cfg(not(target_os = "macos"))]
             let command = Command::new("cat");
             let mut holder = ChildHolder::new(command);

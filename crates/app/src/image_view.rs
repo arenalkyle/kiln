@@ -157,6 +157,12 @@ pub fn load(path: &Path, svg: &SvgRenderer) -> Result<Picture, String> {
 
 /// Decodes a picture already in memory. GPUI's `img` is not given the file: it would animate
 /// every frame of a GIF or WebP, with no limit on their size.
+///
+/// At `let drawn = data.size(0);`: Rendered at twice its size.
+///
+/// At `let mut picture = …`: The first frame of an animation.
+///
+/// At `for pixel in rgba.pixels_mut()`: `RenderImage` wants BGRA.
 pub fn decode(bytes: &[u8], svg: bool, renderer: &SvgRenderer) -> Result<Picture, String> {
     check_bytes(bytes.len() as u64)?;
     let len = bytes.len() as u64;
@@ -166,7 +172,6 @@ pub fn decode(bytes: &[u8], svg: bool, renderer: &SvgRenderer) -> Result<Picture
             check_pixels(w, h)?;
         }
         let data = renderer.render_single_frame(bytes, 1.0).map_err(broken)?;
-        // Rendered at twice its size.
         let drawn = data.size(0);
         let (width, height) = declared.unwrap_or_else(|| {
             let half = |v: i32| (u32::try_from(v).unwrap_or(0) / 2).max(1);
@@ -200,7 +205,6 @@ pub fn decode(bytes: &[u8], svg: bool, renderer: &SvgRenderer) -> Result<Picture
     check_pixels(w, h)?;
     let mut decoder = reader().into_decoder().map_err(broken)?;
     let orientation = decoder.orientation().map_err(broken)?;
-    // The first frame of an animation.
     let mut picture = DynamicImage::from_decoder(decoder).map_err(broken)?;
     picture.apply_orientation(orientation);
     let (width, height) = (picture.width(), picture.height());
@@ -210,7 +214,6 @@ pub fn decode(bytes: &[u8], svg: bool, renderer: &SvgRenderer) -> Result<Picture
     let alpha = picture.color().has_alpha();
     let mut rgba = picture.into_rgba8();
     let transparent = alpha && rgba.pixels().any(|p| p.0[3] < 255);
-    // `RenderImage` wants BGRA.
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -231,6 +234,11 @@ fn check_svg(bytes: &[u8]) -> Result<Option<(u32, u32)>, String> {
     check_nested_svg(bytes, 0, &mut 0)
 }
 
+/// At `let options = roxmltree::ParsingOptions`: As the renderer parses it, so that entities expand
+/// alike.
+///
+/// At `let Ok(url) = DataUrl::process(href.value()) else`: Told apart as the renderer does it:
+/// anything else is a file name to it.
 fn check_nested_svg(
     bytes: &[u8],
     depth: u8,
@@ -243,7 +251,6 @@ fn check_nested_svg(
         return Err(broken("compressed SVG is not shown"));
     }
     let text = std::str::from_utf8(bytes).map_err(broken)?;
-    // As the renderer parses it, so that entities expand alike.
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()
@@ -258,7 +265,6 @@ fn check_nested_svg(
         if href.value().starts_with('#') {
             continue;
         }
-        // Told apart as the renderer does it: anything else is a file name to it.
         let Ok(url) = DataUrl::process(href.value()) else {
             return Err("This SVG is not shown: it links to another file.".into());
         };
@@ -352,18 +358,22 @@ fn percent_decode(s: &str) -> String {
 /// relative path to a picture inside the repository or workspace of the document (else inside
 /// `dir`), with no link on the way. Anything else (a URL, a drive or `\\server` path) is turned
 /// down before the file system is touched.
+///
+/// At `if url.starts_with(['/', '\\']) || …`: ':' is a scheme, a drive or a stream.
+///
+/// At `[".git", ".kiln"]`: Not `exists`, which follows a link.
+///
+/// At `if …`: A link could point anywhere, a server included.
 pub fn local_image(url: &str, dir: &Path) -> Option<PathBuf> {
     let url = url.trim();
     let url = url.split(['#', '?']).next().unwrap_or_default();
     let url = percent_decode(url);
-    // ':' is a scheme, a drive or a stream.
     if url.starts_with(['/', '\\']) || url.contains([':', '\0']) {
         return None;
     }
     let root = dir
         .ancestors()
         .find(|a| {
-            // Not `exists`, which follows a link.
             [".git", ".kiln"]
                 .iter()
                 .any(|n| std::fs::symlink_metadata(a.join(n)).is_ok())
@@ -382,7 +392,6 @@ pub fn local_image(url: &str, dir: &Path) -> Option<PathBuf> {
     let mut path = root.to_path_buf();
     for part in parts {
         path.push(part);
-        // A link could point anywhere, a server included.
         if std::fs::symlink_metadata(&path).ok()?.is_symlink() {
             return None;
         }
@@ -402,6 +411,8 @@ fn fit(w: f32, h: f32, area: Bounds<Pixels>) -> Bounds<Pixels> {
 }
 
 /// The picture in the space given to it, on a checked ground where it is transparent.
+///
+/// At `let seen = …`: Only the squares in sight: a full size picture can be far larger.
 pub fn surface(picture: &Picture) -> impl IntoElement + use<> {
     let p = picture.clone();
     canvas(
@@ -412,7 +423,6 @@ pub fn surface(picture: &Picture) -> impl IntoElement + use<> {
                 let theme = cx.theme();
                 let (light, dark) = (theme.background, theme.muted);
                 window.paint_quad(fill(at, light));
-                // Only the squares in sight: a full size picture can be far larger.
                 let seen = at.intersect(&window.content_mask().bounds);
                 let tile = 10.0;
                 let index = |v: Pixels| (f32::from(v).max(0.0) / tile) as u32;
@@ -684,13 +694,14 @@ mod tests {
         assert_eq!(p.data.frame_count(), 1);
     }
 
+    /// At `let mut bmp = encoded(ImageFormat::Bmp, 1, 1);`: A BMP header that claims 20000 x 20000
+    /// pixels and holds none of them.
     #[test]
     fn limits_are_checked_from_the_header() {
         assert!(check_bytes(MAX_BYTES).is_ok());
         assert!(check_bytes(MAX_BYTES + 1).unwrap_err().contains("50 MB"));
         assert!(check_pixels(10_000, 10_000).is_ok());
         assert!(check_pixels(10_001, 10_000).is_err());
-        // A BMP header that claims 20000 x 20000 pixels and holds none of them.
         let mut bmp = encoded(ImageFormat::Bmp, 1, 1);
         bmp[18..22].copy_from_slice(&20_000i32.to_le_bytes());
         bmp[22..26].copy_from_slice(&20_000i32.to_le_bytes());

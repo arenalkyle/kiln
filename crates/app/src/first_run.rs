@@ -198,6 +198,9 @@ impl FirstRunView {
 }
 
 impl Render for FirstRunView {
+    /// At `.child(staged`: The primary action leads; the other follows.
+    ///
+    /// At `.child(wipe_in`: Each step is uncovered in place.
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut card = div()
             .w(px(520.0))
@@ -237,7 +240,6 @@ impl Render for FirstRunView {
                                 this.open_existing(window, cx);
                             })),
                     )
-                    // The primary action leads; the other follows.
                     .child(staged(
                         div().flex().flex_col().child(
                             Button::new("create-new")
@@ -360,7 +362,6 @@ impl Render for FirstRunView {
         screen(cx)
             .items_center()
             .justify_center()
-            // Each step is uncovered in place.
             .child(wipe_in(
                 match self.step {
                     Step::Choose => "first-run-choose",

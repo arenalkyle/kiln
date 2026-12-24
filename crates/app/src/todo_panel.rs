@@ -187,6 +187,7 @@ impl TodoPanel {
         self.writes.drain(QUIT_LIMIT);
     }
 
+    /// At `cx.on_app_quit(|this: &mut Self, _|`: Quitting waits for the writes still queued.
     pub fn new(
         ws: Workspace,
         area: Entity<TerminalArea>,
@@ -216,7 +217,6 @@ impl TodoPanel {
                     _ => {}
                 },
             ),
-            // Quitting waits for the writes still queued.
             cx.on_app_quit(|this: &mut Self, _| {
                 this.writes.drain(QUIT_LIMIT);
                 std::future::ready(())
@@ -271,19 +271,22 @@ impl TodoPanel {
     }
 
     /// Reads the file again, off the UI thread.
+    ///
+    /// At `let at = stamp(&todo::path(&ws));`: Taken first, so that a write during the read is read
+    /// again.
+    ///
+    /// At `if this.writes.busy()`: Our own writes in flight report what they wrote.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let ws = self.ws.clone();
         cx.spawn(async move |this, cx| {
             let (read, at) = cx
                 .background_executor()
                 .spawn(async move {
-                    // Taken first, so that a write during the read is read again.
                     let at = stamp(&todo::path(&ws));
                     (todo::load(&ws).map_err(|e| e.to_string()), at)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                // Our own writes in flight report what they wrote.
                 if this.writes.busy() {
                     return;
                 }
@@ -300,9 +303,9 @@ impl TodoPanel {
         .detach();
     }
 
-    // ---- edits ----
-
     /// Makes `op` on the list shown and queues it for the file.
+    ///
+    /// At `self.next_write += 1;`: Every write is its own: two equal steps are two moves.
     fn run(&mut self, op: Op, cx: &mut Context<Self>) -> Option<Outcome> {
         cx.notify();
         let outcome = match self.doc.apply(&op) {
@@ -313,7 +316,6 @@ impl TodoPanel {
             }
         };
         self.notice = None;
-        // Every write is its own: two equal steps are two moves.
         self.next_write += 1;
         let turn = self.writes.begin("todo", &self.next_write.to_string())?;
         let (id, ws) = (turn.id, self.ws.clone());
@@ -446,13 +448,13 @@ impl TodoPanel {
         cx.notify();
     }
 
+    /// At `if text.is_empty() || text == item.text`: An emptied line keeps the old text.
     fn commit_edit(&mut self, cx: &mut Context<Self>) {
         let Some(item) = self.editing.take() else {
             return;
         };
         let text = todo::clean_text(&self.edit.read(cx).value());
         cx.notify();
-        // An emptied line keeps the old text.
         if text.is_empty() || text == item.text {
             return;
         }
@@ -514,8 +516,6 @@ impl TodoPanel {
         }
         cx.notify();
     }
-
-    // ---- selection and view state ----
 
     /// The items with a row on screen, top to bottom.
     fn rows(&self) -> Vec<ItemRef> {
@@ -610,8 +610,6 @@ impl TodoPanel {
         self.add.update(cx, |i, cx| i.focus(window, cx));
     }
 
-    // ---- painting ----
-
     fn icon_button(
         id: impl Into<gpui::ElementId>,
         icon: &'static str,
@@ -626,6 +624,7 @@ impl TodoPanel {
             .tooltip(tip)
     }
 
+    /// At `let target = key.clone();`: Where the dragged item lands: this row's place.
     fn render_row(&self, ix: usize, item: Item, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (accent, muted, hover) = (theme.primary, theme.muted_foreground, theme.list_hover);
@@ -727,7 +726,6 @@ impl TodoPanel {
             )));
         }
         if !done {
-            // Where the dragged item lands: this row's place.
             let target = key.clone();
             let drag = DragTodo { key: key.clone() };
             row = row
@@ -746,6 +744,9 @@ impl TodoPanel {
     }
 
     /// The priority of the next item: one control of three segments, H, M and L.
+    ///
+    /// At `.on_mouse_down(MouseButton::Left, |_, window, _| …`: A click leaves the cursor in the
+    /// line.
     fn render_bands(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (dark, muted, hover) = (theme.is_dark(), theme.muted_foreground, theme.list_hover);
@@ -757,7 +758,6 @@ impl TodoPanel {
             .rounded(radius::MD)
             .border(px(BANDS_BORDER))
             .border_color(border)
-            // A click leaves the cursor in the line.
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         for band in Band::ALL {
             let name: SharedString = format!("{} priority", band.title()).into();
@@ -907,6 +907,17 @@ impl Focusable for TodoPanel {
 }
 
 impl Render for TodoPanel {
+    /// At `.on_action(cx.listener(|this, _: &MoveUp, _, cx| …`: A one-line input leaves Up and Down
+    /// to whatever is around it.
+    ///
+    /// At `let input = gpui::Styled::h`: As tall as the selector: its segments and its border.
+    /// `Input::h` is for multi-line inputs only, so the style is set.
+    ///
+    /// At `.key_context(if self.editing.is_some()`: Not while editing: the list's keys would take
+    /// Enter, Space and Backspace from the input inside it.
+    ///
+    /// At `.on_action(cx.listener(|this, _: &InputEscape, …`: Escape in the quick-add line goes to
+    /// the list; in an edit it drops the edit.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = self.render_list(cx);
         let bands = self.render_bands(cx);
@@ -941,14 +952,11 @@ impl Render for TodoPanel {
                     .gap(space::XS)
                     .px(space::SM)
                     .py(space::XS)
-                    // A one-line input leaves Up and Down to whatever is around it.
                     .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.step_add_band(true, cx)))
                     .on_action(
                         cx.listener(|this, _: &MoveDown, _, cx| this.step_add_band(false, cx)),
                     )
                     .child({
-                        // As tall as the selector: its segments and its border. `Input::h` is for
-                        // multi-line inputs only, so the style is set.
                         let input = gpui::Styled::h(
                             Input::new(&self.add).small(),
                             HIT_TARGET + px(2.0 * BANDS_BORDER),
@@ -974,8 +982,6 @@ impl Render for TodoPanel {
             .child(
                 div()
                     .id("todo-list")
-                    // Not while editing: the list's keys would take Enter, Space and
-                    // Backspace from the input inside it.
                     .key_context(if self.editing.is_some() {
                         "TodoEditing"
                     } else {
@@ -1046,7 +1052,6 @@ impl Render for TodoPanel {
             .size_full()
             .bg(sidebar)
             .text_color(foreground)
-            // Escape in the quick-add line goes to the list; in an edit it drops the edit.
             .on_action(cx.listener(|this, _: &InputEscape, window, cx| {
                 this.editing = None;
                 window.focus(&this.list_focus, cx);

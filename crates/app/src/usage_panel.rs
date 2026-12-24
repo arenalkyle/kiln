@@ -100,6 +100,9 @@ fn model_rows(
 
 /// The table: for each period with anything in it, a row per model and then a row per Session
 /// with its models. `name` is a Session's number in the bar, else its short ID.
+///
+/// At `let status = report.statuses.get(&s.session);`: Claude Code reports a Session's cost as one
+/// total, not by period.
 pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Section> {
     let periods: [(&str, Pick, PickCost); 3] = [
         ("Today", |p| p.today, |c| c.today),
@@ -127,7 +130,6 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                             format!("Session {}", s.session.chars().take(8).collect::<String>())
                         }
                     };
-                    // Claude Code reports a Session's cost as one total, not by period.
                     let status = report.statuses.get(&s.session);
                     let cost = status.and_then(|s| s.cost_micros);
                     let note = cost.map(|c| format!("{} in all", format_cost(c)));
@@ -250,6 +252,8 @@ fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
 }
 
 impl Render for UsagePanel {
+    /// At `if this.open && !(this.on_opener)(ev.position)`: The keyboard goes back first: what is
+    /// pressed may then take it.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let sections = self.sections(cx);
@@ -278,7 +282,6 @@ impl Render for UsagePanel {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ClosePanel, window, cx| this.dismiss(window, cx)))
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                // The keyboard goes back first: what is pressed may then take it.
                 if this.open && !(this.on_opener)(ev.position) {
                     this.dismiss(window, cx);
                 }
@@ -327,6 +330,7 @@ mod tests {
         }
     }
 
+    /// At `assert_eq!(titles, ["Today", "7 days"]);`: Nothing in the 5-hour window.
     #[test]
     fn rows_per_model_then_per_session_for_each_period_with_use() {
         let models: BTreeMap<String, Periods> = [
@@ -369,7 +373,6 @@ mod tests {
         };
         let got = table(&report, |s| (s == "numbered").then_some(3));
         let titles: Vec<&str> = got.iter().map(|s| s.title).collect();
-        // Nothing in the 5-hour window.
         assert_eq!(titles, ["Today", "7 days"]);
         let today: Vec<(&str, bool)> = got[0]
             .rows

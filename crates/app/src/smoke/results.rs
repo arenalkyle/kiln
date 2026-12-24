@@ -4,6 +4,21 @@ use super::*;
 /// ends (next to a Decision drift card), the panel lists Decisions first and condenses the Info
 /// body, resolving the Decision works from the panel, and attaching the result appends a section
 /// to the Working Doc without touching the bytes before it.
+///
+/// At `let sidebar = view`: The toggle in the Ticket detail writes the preference file (off by
+/// default).
+///
+/// At `wait_for(cx, "the result and drift cards in the …`: The poll raises the Info card and the
+/// drift Decision card; the app list picks them up.
+///
+/// At `let result_id = area.read_with(cx, |a, _|`: By ID: the title names the Session by its
+/// terminal's number while that is open.
+///
+/// At `panel.update(cx, |p, cx|`: "Show full" expands in place; filters and the Ticket filter
+/// narrow the list.
+///
+/// At `panel.update(cx, |p, cx|`: Resolve the Decision card through the panel, then attach the
+/// result from the Info card.
 pub(super) async fn result_cards(
     cx: &mut AsyncWindowContext,
     view: &Entity<AppView>,
@@ -31,7 +46,6 @@ pub(super) async fn result_cards(
     fs::create_dir_all(doc.parent().unwrap_or(ws_root)).unwrap_or_else(|e| fail(&e.to_string()));
     let original = "# Smoke result\r\n\r\nmy own notes, no final newline";
     fs::write(&doc, original).unwrap_or_else(|e| fail(&e.to_string()));
-    // The toggle in the Ticket detail writes the preference file (off by default).
     let sidebar = view
         .read_with(cx, |v, _| v.sidebar().cloned())
         .unwrap_or_else(|| fail("the sidebar is missing"));
@@ -67,7 +81,6 @@ pub(super) async fn result_cards(
         .unwrap_or_else(|e| fail(&format!("could not start the result Session: {e}")));
     let id = id.as_str().to_owned();
 
-    // The poll raises the Info card and the drift Decision card; the app list picks them up.
     wait_for(cx, "the result and drift cards in the app", |cx| {
         area.read_with(cx, |a, _| {
             let mine = |c: &&kiln_core::cards::Card| {
@@ -97,7 +110,6 @@ pub(super) async fn result_cards(
     if first_info.zip(last_decision).is_none_or(|(i, d)| d > i) {
         fail(&format!("Decisions must come before Info cards: {kinds:?}"));
     }
-    // By ID: the title names the Session by its terminal's number while that is open.
     let result_id = area.read_with(cx, |a, _| {
         a.cards()
             .iter()
@@ -137,7 +149,6 @@ pub(super) async fn result_cards(
     if !facts.contains(want) {
         fail(&format!("facts line {facts:?} lacks {want:?}"));
     }
-    // "Show full" expands in place; filters and the Ticket filter narrow the list.
     panel.update(cx, |p, cx| {
         p.handle(CardCmd::ToggleExpand(info.id.clone()), cx)
     });
@@ -180,7 +191,6 @@ pub(super) async fn result_cards(
         "smoke: result Info card and drift Decision card listed (Decisions first, condensed, filters work)"
     );
 
-    // Resolve the Decision card through the panel, then attach the result from the Info card.
     panel.update(cx, |p, cx| {
         p.handle(
             CardCmd::Option {
@@ -250,6 +260,8 @@ pub(super) async fn result_cards(
 
 /// Step 11.2: a long multi-line command in an ended Session's log raises a Script card; the
 /// panel draws the whole of it before offering to save, and saving writes that text.
+///
+/// At `let lines = format!`: One write, so no sync sees the Session half logged.
 async fn script_card(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -285,7 +297,6 @@ async fn script_card(
     let ended = KilnEvent::SessionEnded {
         reason: "exit".into(),
     };
-    // One write, so no sync sees the Session half logged.
     let lines = format!(
         "{}{ran}\n{}",
         kiln_line(id.as_str(), now, &started),

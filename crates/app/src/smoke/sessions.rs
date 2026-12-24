@@ -4,6 +4,9 @@ use kiln_core::terminal::TerminalId;
 
 /// Step 7, Sessions: a Scratch Session whose agent is `--smoke-agent` reaches Ended and binds to the
 /// External ticket named in its prompt.
+///
+/// At `wait_for(cx, "the Scratch tab", |cx|`: The tab opens once the start snapshot (git, off the
+/// UI thread) is done.
 pub(super) async fn sessions(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -18,7 +21,6 @@ pub(super) async fn sessions(
             a.start_session_with(MAIN_WINDOW, &settings, Binding::Scratch, acx)
         })
         .unwrap_or_else(|e| fail(&format!("could not start the Session: {e}")));
-    // The tab opens once the start snapshot (git, off the UI thread) is done.
     wait_for(cx, "the Scratch tab", |cx| {
         area.read_with(cx, |a, _| {
             let l = a.layout();
@@ -38,7 +40,6 @@ pub(super) async fn sessions(
             .is_ok_and(|s| s.state == SessionState::Ended && s.exit_code.is_some())
     })
     .await;
-    // The tab title follows the binding (Scratch became UX-12), picked up by the app's poll.
     wait_for(cx, "the tab title to follow the binding", |cx| {
         area.read_with(cx, |a, _| {
             let l = a.layout();
@@ -65,7 +66,6 @@ pub(super) async fn sessions(
         s.binding.label(),
         s.events
     );
-    // The stub the Scratch Session made when it bound to UX-12 (url from the template).
     let stub = ws_root.join("external").join("UX-12.md");
     let text = fs::read_to_string(&stub).unwrap_or_else(|e| fail(&format!("no UX-12 stub: {e}")));
     if !text.contains("id: UX-12") || !text.contains("url: 'https://linear.app/acme/issue/UX-12'") {
@@ -78,6 +78,14 @@ pub(super) async fn sessions(
 
 /// The Session bar: numbers are not reused, a Session starts in the focused terminal's folder,
 /// and Claude is typed into a shell that stays when the agent exits.
+///
+/// At `async fn start`: Starts from the bar and returns the new focused terminal and its number.
+///
+/// At `let (second, n2) = start(cx, area, Launch::Shell, …`: The same folder without being told: it
+/// is where the focused terminal is.
+///
+/// At `wait_for(cx, "the second shell to close", |cx|`: Nothing was entered in it, so whatever its
+/// startup files still run is not asked about.
 async fn session_bar(
     cx: &mut AsyncWindowContext,
     area: &Entity<TerminalArea>,
@@ -88,7 +96,6 @@ async fn session_bar(
     let here = ws_root.join("some folder");
     fs::create_dir_all(&here).unwrap_or_else(|e| fail(&e.to_string()));
     let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|e| fail(&e.to_string()));
-    // Starts from the bar and returns the new focused terminal and its number.
     async fn start(
         cx: &mut AsyncWindowContext,
         area: &Entity<TerminalArea>,
@@ -109,7 +116,6 @@ async fn session_bar(
     }
 
     let (first, n1) = start(cx, area, Launch::Shell, Some(here.clone())).await;
-    // The same folder without being told: it is where the focused terminal is.
     let (second, n2) = start(cx, area, Launch::Shell, None).await;
     let cwd = area
         .read_with(cx, |a, _| a.terminal(second))
@@ -121,7 +127,6 @@ async fn session_bar(
         ));
     }
     area.update(cx, |a, acx| a.close_tab(second, acx));
-    // Nothing was entered in it, so whatever its startup files still run is not asked about.
     wait_for(cx, "the second shell to close", |cx| {
         area.read_with(cx, |a, _| {
             if let Some(text) = a
@@ -140,7 +145,6 @@ async fn session_bar(
     if n3 != n2 + 1 {
         fail(&format!("number {n3} after closing {n2}"));
     }
-    // `first` is now a hidden tab; its number brings it back.
     area.update(cx, |a, acx| a.show_numbered(MAIN_WINDOW, first, acx));
     if area.read_with(cx, |a, _| a.active_terminal(MAIN_WINDOW)) != Some(first) {
         fail("the number did not show its terminal");

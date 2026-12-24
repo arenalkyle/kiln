@@ -97,6 +97,10 @@ pub(super) fn up(h: &mut Harness, position: Point<Pixels>) {
     );
 }
 
+/// At `let print = if cfg!(windows)`: The shell then waits for input: a newline or prompt still on
+/// its way after the last row would add a line of history under the scrolled view.
+///
+/// At `if cfg!(unix)`: Typed before the prompt, the line would be echoed twice.
 #[test]
 fn shell_scrollback_by_wheel_and_scrollbar() {
     let mut h = Harness::new("scroll-shell");
@@ -109,14 +113,11 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
         view.read_with(&h.cx, |v, _| v.thumb().is_none()),
         "no history yet"
     );
-    // The shell then waits for input: a newline or prompt still on its way after the last row
-    // would add a line of history under the scrolled view.
     let print = if cfg!(windows) {
         "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
     } else {
         "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
     };
-    // Typed before the prompt, the line would be echoed twice.
     if cfg!(unix) {
         h.wait_for("the prompt", |_| t.with_model(|m| m.has_line_anywhere("$")));
     }
@@ -135,7 +136,6 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
     wheel(&mut h, over_text, -3.0, false);
     assert_eq!(offset(), 0, "wheel down");
 
-    // Drag the thumb from the bottom to past the top, leaving the terminal on the way.
     let thumb = view.read_with(&h.cx, |v, _| v.thumb().expect("a scrollbar"));
     let grab = point(
         gutter.center().x,
@@ -149,7 +149,6 @@ fn shell_scrollback_by_wheel_and_scrollbar() {
     drag_to(&mut h, grab);
     assert_eq!(offset(), history, "a released thumb does not follow");
 
-    // A click on the track below the thumb pages towards the bottom.
     let rows = t.with_model(|m| m.size().lines);
     let below = point(gutter.center().x, gutter.bottom() - px(2.0));
     down(&mut h, below);
@@ -205,13 +204,15 @@ fn full_screen_program_gets_wheel_reports() {
 }
 
 /// A program with mouse reporting on the primary screen: Shift+wheel is Kiln's scrollback.
+///
+/// At `t.write(b"1..200 | % { \"row $_\" }; $null = …`: The shell then waits for input, so no late
+/// line lands under the scrolled view.
 #[cfg(windows)]
 #[test]
 fn shift_wheel_scrolls_kiln_while_the_program_reads_the_mouse() {
     let mut h = Harness::new("scroll-shift");
     h.open_workspace();
     let (view, t) = open(&mut h, None);
-    // The shell then waits for input, so no late line lands under the scrolled view.
     t.write(b"1..200 | % { \"row $_\" }; $null = Read-Host done\r");
     h.wait_for("200 lines", |_| {
         t.with_model(|m| m.has_line_anywhere("done:"))
@@ -313,7 +314,6 @@ fn a_claude_run_swaps_the_scrollback() {
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
     let over_text = point(gutter.left() - px(100.0), gutter.center().y);
 
-    // A selection dragged in the shell, still held when the run starts.
     down(&mut h, over_text);
     drag_to(&mut h, over_text - point(px(100.0), px(40.0)));
     assert!(view.read_with(&h.cx, |v, _| v.selection_text().is_some()));
@@ -335,7 +335,6 @@ fn a_claude_run_swaps_the_scrollback() {
     assert!(!t.with_model(|m| m.has_line_anywhere("shell 100")));
     assert!(history() < shell_history, "only the run");
 
-    // A split resizes the terminal while the run is in front.
     let area = h
         .view
         .read_with(&h.cx, |v, _| v.terminals().cloned())
@@ -347,7 +346,6 @@ fn a_claude_run_swaps_the_scrollback() {
     });
     assert!(t.with_model(|m| m.has_line_anywhere("run 60")));
 
-    // Scrolled up with the thumb held when the run ends.
     let gutter = view.read_with(&h.cx, |v, _| v.gutter());
     let thumb_at = view.read_with(&h.cx, |v, _| v.thumb().expect("a scrollbar"));
     let grab = point(

@@ -247,6 +247,8 @@ fn token_parts(today: &Tokens) -> Vec<Part> {
 
 /// The models used today, most tokens first, at most three, then "+n". The focused Session's
 /// model is marked, and takes the last place if it would not be named.
+///
+/// At `if focused.is_none()`: A reading without a model ID still names the model.
 fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Part> {
     let mut used: Vec<(&str, u64)> = report
         .models
@@ -283,7 +285,6 @@ fn model_parts(report: &UsageReport, session: Option<&SessionStatus>) -> Vec<Par
             }
         })
         .collect();
-    // A reading without a model ID still names the model.
     if focused.is_none()
         && let Some(name) = session.and_then(|s| s.model.as_deref())
     {
@@ -309,9 +310,10 @@ const CACHE_TOOLTIP: &str = "Time left on the prompt cache. The next message aft
                              re-reads the whole conversation at full input price.";
 
 /// "resets in 2h 14m", "resets in 3d 4h", "resets in 9m"; `None` once the time has passed.
+///
+/// At `let minutes = (left + 59) / 60;`: Rounded up, so that the last minute does not read as none.
 pub fn resets_in(resets_at: i64, now: i64) -> Option<String> {
     let left = resets_at.checked_sub(now).filter(|s| *s > 0)?;
-    // Rounded up, so that the last minute does not read as none.
     let minutes = (left + 59) / 60;
     let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
     let text = if days > 0 {
@@ -330,6 +332,9 @@ fn dollars(micros: u64) -> String {
 
 /// The section's segments, in display order. `session` is the focused Claude Session's latest
 /// statusline reading.
+///
+/// At `(format!("cache {}m", (left + 59) / 60), level)`: Rounded up, so that the last minute does
+/// not read as none.
 pub fn segments(
     report: &UsageReport,
     session: Option<&SessionStatus>,
@@ -402,7 +407,6 @@ pub fn segments(
             } else {
                 Level::Normal
             };
-            // Rounded up, so that the last minute does not read as none.
             (format!("cache {}m", (left + 59) / 60), level)
         };
         let mut text = part(text);
@@ -459,6 +463,7 @@ mod tests {
         assert_eq!(level(130), Level::Danger);
     }
 
+    /// At `assert_eq!(K::Context.tone(level(50)), …`: Context is green until its meter warns.
     #[test]
     fn every_section_has_its_own_colour() {
         use SegmentKey as K;
@@ -480,7 +485,6 @@ mod tests {
         }
         assert_eq!(K::SessionCost.tone(Level::Normal), Tone::Cost);
         assert_eq!(K::Cache.tone(Level::Warning), Tone::Level(Level::Warning));
-        // Context is green until its meter warns.
         assert_eq!(K::Context.tone(level(50)), Tone::Level(Level::Normal));
         assert_eq!(K::Context.tone(level(75)), Tone::Level(Level::Warning));
         assert_eq!(K::Context.tone(level(90)), Tone::Level(Level::Danger));
@@ -621,6 +625,7 @@ mod tests {
         assert_eq!(short_model("claude-"), "claude-");
     }
 
+    /// At `assert_eq!`: Not used today: named all the same, and the others are counted without it.
     #[test]
     fn three_models_are_named_and_the_focused_one_among_them() {
         let report = UsageReport {
@@ -665,7 +670,6 @@ mod tests {
                 "Haiku 5.5".to_owned()
             )
         );
-        // Not used today: named all the same, and the others are counted without it.
         assert_eq!(
             named(Some("claude-new-9")),
             (
@@ -700,10 +704,10 @@ mod tests {
         assert!(segments(&UsageReport::default(), Some(&session), at(0)).is_empty());
     }
 
+    /// At `let order =`: Lines first, then down to the 5-hour box.
     #[test]
     fn a_narrow_bar_drops_parts_in_the_agreed_order() {
         use SegmentKey as K;
-        // Lines first, then down to the 5-hour box.
         let order = [
             K::Lines.priority(),
             K::SessionCost.priority(),
@@ -727,12 +731,13 @@ mod tests {
         }
     }
 
+    /// At `assert_eq!(fit(&items, 70.0), [false, true, …`: The narrow last item does not jump the
+    /// queue.
     #[test]
     fn the_least_important_drop_first() {
         let items = [(20, 10.0), (90, 50.0), (60, 30.0), (30, 5.0)];
         assert_eq!(fit(&items, 100.0), [true, true, true, true]);
         assert_eq!(fit(&items, 85.0), [false, true, true, true]);
-        // The narrow last item does not jump the queue.
         assert_eq!(fit(&items, 70.0), [false, true, false, false]);
         assert_eq!(fit(&items, 10.0), [false; 4]);
     }

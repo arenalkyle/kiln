@@ -92,11 +92,13 @@ fn init_app(cx: &mut App) {
 /// A desktop launch has a bare `PATH`; take the login shell's, so `claude` is found. A start
 /// from a terminal already has the user's, and there an interactive shell in the background would
 /// be stopped by job control until the time limit.
+///
+/// At `if std::fs::File::open("/dev/tty").is_ok()`: Opens only for a process with a controlling
+/// terminal.
 #[cfg(unix)]
 #[allow(unsafe_code)]
 fn adopt_shell_path() {
     use std::time::Duration;
-    // Opens only for a process with a controlling terminal.
     if std::fs::File::open("/dev/tty").is_ok() {
         return;
     }
@@ -113,10 +115,35 @@ fn adopt_shell_path() {
     }
 }
 
+/// At `let args: Vec<String> = …`: The HTML helper: a webview window in its own process, never
+/// reaching GPUI (ADR-0003).
+///
+/// At `match args.get(1).map(String::as_str)`: The runner of a review's background terminal, and
+/// the fake reviewer for smoke runs.
+///
+/// At `let primary = match scenario`: One Kiln per data folder (ADR-0016). Helpers have left above;
+/// smoke runs take no part.
+///
+/// At `console::allow_foreground(_first);`: Without this Windows only flashes the first one's
+/// taskbar button.
+///
+/// At `let pasted = dirs.pasted_dir();`: Also after `adopt_shell_path`, for the thread.
+///
+/// At `let (show, shows) = …`: After `adopt_shell_path`: its `set_var` needs a process without
+/// other threads. Each request carries the sender that confirms it.
+///
+/// At `app.on_reopen(|cx| background::show(cx).detach());`: The Dock icon on macOS.
+///
+/// At `if scenario.is_none()`: Smoke runs show none.
+///
+/// At `let (bounds, display_id) = if scenario.is_some()`: A smoke scenario has its own place on
+/// screen; the user's window is where it was.
+///
+/// At `while let Ok(shown) = shows.recv_async().await`: A second start asks for the window.
+///
+/// At `let _ = shown.send(());`: The asker may have given up.
 fn main() {
-    // The HTML helper: a webview window in its own process, never reaching GPUI (ADR-0003).
     let args: Vec<String> = std::env::args().collect();
-    // The runner of a review's background terminal, and the fake reviewer for smoke runs.
     match args.get(1).map(String::as_str) {
         Some(kiln_core::review::exec::EXEC_FLAG) => {
             std::process::exit(kiln_core::review::exec::exec_main());
@@ -153,10 +180,8 @@ fn main() {
             smoke::fail("overall timeout");
         });
     }
-    // One Kiln per data folder (ADR-0016). Helpers have left above; smoke runs take no part.
     let primary = match scenario {
         None => match instance::claim(&dirs, instance::ANSWER_TIMEOUT, |_first| {
-            // Without this Windows only flashes the first one's taskbar button.
             #[cfg(windows)]
             console::allow_foreground(_first);
         }) {
@@ -173,13 +198,10 @@ fn main() {
     if scenario.is_none() {
         adopt_shell_path();
     }
-    // Also after `adopt_shell_path`, for the thread.
     let pasted = dirs.pasted_dir();
     std::thread::spawn(move || {
         kiln_core::pasted::clean_up(&pasted, std::time::SystemTime::now());
     });
-    // After `adopt_shell_path`: its `set_var` needs a process without other threads.
-    // Each request carries the sender that confirms it.
     let (show, shows) = flume::unbounded::<flume::Sender<()>>();
     let _held = primary.and_then(|primary| {
         primary
@@ -192,12 +214,10 @@ fn main() {
     });
     let reachable = _held.is_some();
     let app = application().with_assets(assets::Assets);
-    // The Dock icon on macOS.
     app.on_reopen(|cx| background::show(cx).detach());
     app.run(move |cx: &mut App| {
         init_app(cx);
         background::set_reachable(reachable, cx);
-        // Smoke runs show none.
         if scenario.is_none() {
             #[cfg(windows)]
             console::adopt_app_id(notifier::WINDOWS_APP_ID);
@@ -206,7 +226,6 @@ fn main() {
                 dir: dirs.data_dir().join("sounds"),
             })));
         }
-        // A smoke scenario has its own place on screen; the user's window is where it was.
         let (bounds, display_id) = if scenario.is_some() {
             (WindowBounds::Windowed(smoke::window_bounds(&args)), None)
         } else {
@@ -233,10 +252,8 @@ fn main() {
                 eprintln!("kiln: {e:#}");
                 return cx.update(|cx| cx.quit());
             }
-            // A second start asks for the window.
             while let Ok(shown) = shows.recv_async().await {
                 if cx.update(background::show).await {
-                    // The asker may have given up.
                     let _ = shown.send(());
                 }
             }

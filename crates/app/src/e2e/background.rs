@@ -95,13 +95,14 @@ fn shows(t: &TerminalHandle, text: &str) -> bool {
     screen_rows(t).iter().any(|r| r.contains(text))
 }
 
+/// At `h.cx.update(|cx|`: What reading the processes finds while the shell still runs its startup
+/// files.
 #[test]
 fn a_shell_still_starting_does_not_keep_kiln_running() {
     let mut h = Harness::new("background-startup");
     h.open_workspace();
     let area = area(&mut h);
     let (id, _) = new_tab(&mut h, &area);
-    // What reading the processes finds while the shell still runs its startup files.
     h.cx.update(|cx| {
         area.update(cx, |a, _| {
             a.found_commands(vec![(id, Some("path_helper -s".to_owned()))]);
@@ -112,6 +113,7 @@ fn a_shell_still_starting_does_not_keep_kiln_running() {
     wait(&mut h, "Kiln to quit", has_quit);
 }
 
+/// At `assert!(close(&mut h));`: Closed again, Kiln quits once the Claude has ended.
 #[test]
 fn closing_keeps_a_working_claude_until_it_ends() {
     let mut h = Harness::new("background-claude");
@@ -142,7 +144,6 @@ fn closing_keeps_a_working_claude_until_it_ends() {
     });
     assert!(shows(&t, "CAME-MEANWHILE"));
 
-    // Closed again, Kiln quits once the Claude has ended.
     assert!(close(&mut h));
     wait(&mut h, "every window to close", |h| windows(h) == 0);
     assert!(!has_quit(&mut h));
@@ -150,6 +151,9 @@ fn closing_keeps_a_working_claude_until_it_ends() {
     wait(&mut h, "the quit", has_quit);
 }
 
+/// At `t.write(b"\r");`: Only a shell that was used is looked at.
+///
+/// At `assert!(!close(&mut h));`: The window waits while the shells are looked at.
 #[test]
 fn closing_with_nothing_running_quits_and_muted_says_nothing() {
     let mut h = Harness::new("background-empty");
@@ -157,9 +161,7 @@ fn closing_with_nothing_running_quits_and_muted_says_nothing() {
     let area = area(&mut h);
     let fake = notices(&mut h);
     let (_, t) = new_tab(&mut h, &area);
-    // Only a shell that was used is looked at.
     t.write(b"\r");
-    // The window waits while the shells are looked at.
     assert!(!close(&mut h));
     wait(&mut h, "the quit", has_quit);
     assert!(fake.titles().is_empty());

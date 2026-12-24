@@ -25,6 +25,11 @@ fn git(repo: &Path, args: &[&str]) {
     assert!(done.status.success(), "git {args:?}: {done:?}");
 }
 
+/// At `h.wait_for("the other Session named", |h|`: Session 2 is in front: the other one's command
+/// shows on its entry.
+///
+/// At `assert!(!feed.read_with(&h.cx, |f, _| …`: Warnings come up by themselves, without the log
+/// being opened.
 #[test]
 fn two_sessions_on_one_file_name_each_other() {
     hook_beside_this_test();
@@ -112,7 +117,6 @@ fn two_sessions_on_one_file_name_each_other() {
     let pinned = |h: &Harness| feed.read_with(&h.cx, |f, cx| f.pinned(cx).0);
     let says =
         |pins: &[(String, String)], words: &str| pins.iter().any(|(_, text)| text.contains(words));
-    // Session 2 is in front: the other one's command shows on its entry.
     h.wait_for("the other Session named", |h| {
         says(&pinned(h), "Session 1 also changed a.rs")
     });
@@ -129,7 +133,6 @@ fn two_sessions_on_one_file_name_each_other() {
     h.settle();
     assert!(says(&pinned(&h), "Session 2 also changed a.rs"));
     assert!(says(&pinned(&h), "Ran `git reset --hard`"));
-    // Warnings come up by themselves, without the log being opened.
     assert!(!feed.read_with(&h.cx, |f, _| f.is_open()));
 
     h.cx.update(|cx| {
@@ -151,7 +154,6 @@ fn two_sessions_on_one_file_name_each_other() {
     });
     h.screenshot_pending("warnings");
 
-    // "Seen" for every one of them.
     for _ in 0..3 {
         for (id, _) in pinned(&h) {
             h.cx.update(|cx| area.update(cx, |a, cx| a.mark_warning_seen(&id, cx)));

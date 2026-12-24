@@ -49,6 +49,7 @@ impl Notifier for OsNotifier {
     }
 }
 
+/// At `let _ = clicked.send(terminal);`: Nobody listening means Kiln is quitting.
 #[cfg(windows)]
 fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
     let terminal = notice.terminal;
@@ -60,7 +61,6 @@ fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Resu
         .title(&notice.title)
         .text1(&notice.body)
         .on_activated(move |_| {
-            // Nobody listening means Kiln is quitting.
             let _ = clicked.send(terminal);
             Ok(())
         })
@@ -69,6 +69,8 @@ fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Resu
 }
 
 /// Waits, on its own thread, until the notification is clicked or closed.
+///
+/// At `.action("default", "Open")`: The action a click on the notification itself invokes.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
     let mut toast = notify_rust::Notification::new();
@@ -81,7 +83,6 @@ fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Resu
         .body(&notice.body)
         .icon(crate::ui::APP_ID)
         .hint(notify_rust::Hint::DesktopEntry(crate::ui::APP_ID.into()))
-        // The action a click on the notification itself invokes.
         .action("default", "Open")
         .show()
         .map_err(|e| e.to_string())?;
@@ -93,11 +94,11 @@ fn show_now(notice: &Notice, clicked: flume::Sender<Option<TerminalId>>) -> Resu
     Ok(())
 }
 
+/// At `let _ = …`: No sound name is set, so it is silent either way. Files it under Kiln's bundle,
+/// so a click opens Kiln. Fails outside the installed app (and on every call but the first): the
+/// notification still shows.
 #[cfg(target_os = "macos")]
 fn show_now(notice: &Notice, _clicked: flume::Sender<Option<TerminalId>>) -> Result<(), String> {
-    // No sound name is set, so it is silent either way.
-    // Files it under Kiln's bundle, so a click opens Kiln. Fails outside the installed app (and
-    // on every call but the first): the notification still shows.
     let _ = notify_rust::set_application("dev.kiln.app");
     notify_rust::Notification::new()
         .summary(&notice.title)

@@ -41,15 +41,21 @@ struct Background {
 
 impl Global for Background {}
 
+/// At `set_reachable(cfg!(test), cx);`: Tests have no instance channel and act as if they had one.
+///
+/// At `cx.set_quit_mode(QuitMode::Explicit);`: Otherwise the last window to close would end every
+/// terminal.
+///
+/// At `cx.on_action(|_: &QuitKiln, cx| cx.defer(quit));`: Deferred: the window that sent it is
+/// still being updated.
+///
+/// At `cx.on_window_closed(|cx, _|`: A window that went without asking, with nothing kept: nothing
+/// would ever end Kiln.
 pub fn init(cx: &mut App) {
-    // Tests have no instance channel and act as if they had one.
     set_reachable(cfg!(test), cx);
-    // Otherwise the last window to close would end every terminal.
     cx.set_quit_mode(QuitMode::Explicit);
     cx.bind_keys([KeyBinding::new(QUIT_KEY, QuitKiln, None)]);
-    // Deferred: the window that sent it is still being updated.
     cx.on_action(|_: &QuitKiln, cx| cx.defer(quit));
-    // A window that went without asking, with nothing kept: nothing would ever end Kiln.
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() && cx.global::<Background>().area.is_none() {
             cx.quit();
@@ -91,6 +97,7 @@ pub fn keep_area(area: Entity<TerminalArea>, cx: &mut App) {
     background.area = Some(area);
 }
 
+/// At `..TitleBar::window_options()`: Kiln draws its own title bar (`AppView`).
 pub fn open_main_window(
     dirs: Dirs,
     bounds: WindowBounds,
@@ -104,7 +111,6 @@ pub fn open_main_window(
             display_id,
             app_id: Some(ui::APP_ID.to_owned()),
             icon: ui::window_icon(),
-            // Kiln draws its own title bar (`AppView`).
             ..TitleBar::window_options()
         },
         move |window, cx| {
@@ -160,6 +166,8 @@ pub fn show(cx: &mut App) -> Task<bool> {
 }
 
 /// The Quit action: ends everything, after asking about what is unsaved or still works.
+///
+/// At `let shown = show(cx);`: The questions need a window.
 pub fn quit(cx: &mut App) {
     let background = cx.default_global::<Background>();
     let front = background.front.clone();
@@ -181,7 +189,6 @@ pub fn quit(cx: &mut App) {
     if !hidden {
         return quit_now(cx);
     }
-    // The questions need a window.
     let shown = show(cx);
     cx.spawn(async move |cx| {
         if shown.await {
@@ -231,12 +238,16 @@ fn kept_message(count: usize) -> (String, String) {
 impl AppView {
     /// The main window is asked to close. True when it may go now: Kiln quits, or goes on
     /// without it.
+    ///
+    /// At `if !may_hide(cx)`: Closing quits then, and asks as Quit does.
+    ///
+    /// At `if !std::mem::replace(&mut self.closing_window, …`: A command younger than the last
+    /// header read looks like none.
     pub fn close_main(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> bool {
         let Some(area) = self.terminals().cloned() else {
             quit_now(cx);
             return true;
         };
-        // Closing quits then, and asks as Quit does.
         if !may_hide(cx) {
             let quit = self.confirm_quit(cx);
             if quit {
@@ -257,7 +268,6 @@ impl AppView {
             quit_now(cx);
             return true;
         }
-        // A command younger than the last header read looks like none.
         if !std::mem::replace(&mut self.closing_window, true) {
             let found = look_for_commands(shells, cx);
             cx.spawn_in(window, async move |this, cx| {
@@ -284,12 +294,14 @@ impl AppView {
 impl TerminalArea {
     /// The terminals that closing the window keeps: all that are not [`Work::Nothing`]. A shell
     /// still starting counts as that.
+    ///
+    /// At `.filter(|&id| match self.work(id, false)`: Whether it works or idles does not matter
+    /// here, so stale hooks do not either.
     pub(crate) fn kept_count(&self) -> usize {
         self.service()
             .ids()
             .into_iter()
             .filter(|&id| self.service().get(id).is_some_and(|t| t.is_alive()))
-            // Whether it works or idles does not matter here, so stale hooks do not either.
             .filter(|&id| match self.work(id, false) {
                 Work::Nothing => false,
                 Work::Command => !self.at_startup(id),

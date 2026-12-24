@@ -42,6 +42,7 @@ pub struct BrowserPanel {
     pulses: Pulses,
 }
 
+/// At `for pixel in rgba.pixels_mut()`: `RenderImage` wants BGRA.
 fn decode(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
     let mut reader = image::ImageReader::with_format(Cursor::new(jpeg), image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
@@ -50,7 +51,6 @@ fn decode(jpeg: &[u8]) -> Option<Arc<RenderImage>> {
     limits.max_alloc = Some(64 << 20);
     reader.limits(limits);
     let mut rgba = reader.decode().ok()?.into_rgba8();
-    // `RenderImage` wants BGRA.
     for pixel in rgba.pixels_mut() {
         pixel.0.swap(0, 2);
     }
@@ -76,10 +76,11 @@ fn button(b: MouseButton) -> Option<cdp::Button> {
 }
 
 impl BrowserPanel {
+    /// At `cx.spawn(async move |this, cx|`: Decodes one frame at a time; frames that arrive
+    /// meanwhile replace each other.
     pub fn new(endpoint: Endpoint, headed: bool, cx: &mut Context<Self>) -> Self {
         let cast = Screencast::connect(endpoint);
         let wake = cast.wake();
-        // Decodes one frame at a time; frames that arrive meanwhile replace each other.
         cx.spawn(async move |this, cx| {
             let mut seen = 0;
             loop {
@@ -145,9 +146,9 @@ impl BrowserPanel {
         }
     }
 
+    /// At `cx.drop_image(old, None);`: Or the GPU atlas keeps every frame.
     fn show(&mut self, image: Arc<RenderImage>, meta: FrameMeta, cx: &mut Context<Self>) {
         if let Some((old, _)) = self.image.replace((image, meta)) {
-            // Or the GPU atlas keeps every frame.
             cx.drop_image(old, None);
         }
         cx.notify();
@@ -223,13 +224,14 @@ impl BrowserPanel {
         )
     }
 
+    /// At `cx.read_from_clipboard()`: The headless browser has no clipboard of the user's: hand it
+    /// the text.
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.takes_keys(window) {
             return;
         }
         let k = &ev.keystroke;
         let commands = if k.modifiers.secondary(cx) && k.key == "v" {
-            // The headless browser has no clipboard of the user's: hand it the text.
             cx.read_from_clipboard()
                 .and_then(|c| c.text())
                 .map(|t| InputState::insert_text(&t))
@@ -279,8 +281,9 @@ impl BrowserPanel {
         }
     }
 
+    /// At `if let (Some(b), Some(at)) = (button(ev.button), …`: Only releases what was pressed, so
+    /// it needs no gate.
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        // Only releases what was pressed, so it needs no gate.
         if let (Some(b), Some(at)) = (button(ev.button), self.page_point(ev.position)) {
             let commands = self
                 .input
@@ -298,11 +301,12 @@ impl BrowserPanel {
         }
     }
 
+    /// At `let d = ev.delta.pixel_delta(px(40.0));`: CDP counts down and right as positive, GPUI
+    /// the other way round.
     fn on_wheel(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.takeover
             && let Some(at) = self.page_point(ev.position)
         {
-            // CDP counts down and right as positive, GPUI the other way round.
             let d = ev.delta.pixel_delta(px(40.0));
             let commands = self.input.wheel(
                 at,
@@ -335,8 +339,9 @@ impl Focusable for BrowserPanel {
 }
 
 impl Render for BrowserPanel {
+    /// At `if self.input.is_holding() && …`: Focus moved elsewhere: nothing stays held down in the
+    /// page.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Focus moved elsewhere: nothing stays held down in the page.
         if self.input.is_holding() && !self.focus.is_focused(window) {
             self.release_input();
         }
