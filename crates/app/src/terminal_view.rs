@@ -32,13 +32,16 @@ use kiln_core::terminal::keys::{
 };
 use kiln_core::terminal::linktext::{CharCell, LineAt, line_at};
 use kiln_core::terminal::mouse::{self, Cell as MCell, MouseAction, MouseButtonKind, MouseMods};
+use kiln_core::terminal::prompt_box;
 use kiln_core::terminal::scroll::{
     RelativeDrag, RelativeThumb, Thumb, WheelOutcome, WheelRouter, wheel_reports,
 };
 use kiln_core::terminal::select::{SelectAt, SelectBy};
-use kiln_core::terminal::snapshot::Snapshot;
+use kiln_core::terminal::snapshot::{Snapshot, snapshot_live};
 use kiln_core::terminal::type_path::type_paths;
-use kiln_core::terminal::{CursorShape, GridSize, Rgb, TermMode, TerminalHandle, default_shell};
+use kiln_core::terminal::{
+    CursorShape, GridSize, Rgb, TermMode, TermModel, TerminalHandle, default_shell,
+};
 
 use crate::find_bar::{Find, FindBar};
 use crate::motion;
@@ -109,6 +112,28 @@ enum Drag {
     Relative(RelativeDrag),
     Select,
 }
+
+/// Claude's prompt drawn over the bottom of a view that is scrolled up.
+struct Pinned {
+    /// The rows of the live screen that are shown.
+    live: Range<usize>,
+    /// The row of the pane the first of them is drawn on.
+    top: usize,
+    /// How far the view is scrolled.
+    offset: usize,
+}
+
+impl Pinned {
+    fn in_model(m: &TermModel, frac: f32) -> Option<Self> {
+        let offset = m.display_offset();
+        if offset == 0 && frac == 0.0 {
+            return None;
+        }
+        let live = prompt_box::pinned(m)?;
+        let top = m.size().lines.checked_sub(live.len())?;
+        Some(Self { live, top, offset })
+    }
+}
 /// Bundled (see `tokens::fonts`).
 pub const FONT_FAMILY: &str = "JetBrains Mono";
 
@@ -151,6 +176,10 @@ pub struct TerminalView {
     /// The text an IME or dictation is still composing, drawn at the cursor. It is not sent until
     /// it is committed.
     composing: String,
+    /// The selection was started in the pinned prompt, which it then does not leave.
+    select_pinned: bool,
+    /// Claude waited on a choice at the last output.
+    asked: bool,
     _wake: Task<()>,
 }
 
@@ -237,6 +266,8 @@ impl TerminalView {
             probed: None,
             epoch: handle_epoch,
             composing: String::new(),
+            select_pinned: false,
+            asked: false,
             _wake: wake,
         }
     }
@@ -261,9 +292,40 @@ impl TerminalView {
             self.reported = state;
             cx.emit(TerminalChanged);
         }
+        self.show_a_new_question();
         self.check_hover();
         self.find_output(cx);
         cx.notify();
+    }
+
+    /// A permission prompt or question that appears always brings the bottom into view.
+    fn show_a_new_question(&mut self) {
+        let asks = self.handle.runs_claude() && self.handle.with_model(|m| prompt_box::asks(m));
+        if !mem::replace(&mut self.asked, asks) && asks {
+            self.handle.with_model(|t| t.scroll_to_bottom());
+            self.router.pixel.reset();
+        }
+    }
+
+    /// The pinned prompt: a Claude Session, scrolled up, with a box that is found.
+    fn pinned(&self) -> Option<Pinned> {
+        if !self.handle.runs_claude() {
+            return None;
+        }
+        let frac = self.router.pixel.frac;
+        self.handle.with_model(|m| Pinned::in_model(m, frac))
+    }
+
+    /// What a wake from the terminal does, for output fed to the model directly.
+    #[cfg(test)]
+    pub fn output_arrived(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
+    }
+
+    /// The pane row the pinned prompt starts on and the live rows it shows.
+    #[cfg(test)]
+    pub fn pinned_at(&self) -> Option<(usize, Range<usize>)> {
+        self.pinned().map(|p| (p.top, p.live))
     }
 
     /// Find moved the view: a part of a line scrolled before no longer applies.
@@ -280,9 +342,13 @@ impl TerminalView {
         let m = self.metrics.get();
         let x = (pos.x - m.origin.x).as_f32().max(0.0);
         let y = (pos.y - m.origin.y).as_f32().max(0.0);
+        let mut row = ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1));
+        if let Some(p) = self.pinned().filter(|p| row >= p.top) {
+            row = p.live.start + (row - p.top) + p.offset;
+        }
         MCell {
             col: ((x / m.cell_w.max(1.0)) as usize).min(m.cols.saturating_sub(1)),
-            row: ((y / m.cell_h.max(1.0)) as usize).min(m.rows.saturating_sub(1)),
+            row,
         }
     }
 
@@ -417,6 +483,13 @@ impl TerminalView {
         mods: MouseMods,
         cell: MCell,
     ) {
+        let cell = match self.pinned() {
+            Some(p) if cell.row >= p.top => MCell {
+                row: cell.row - p.offset,
+                ..cell
+            },
+            _ => cell,
+        };
         let sgr = self.mode().contains(TermMode::SGR_MOUSE);
         if let Some(bytes) = mouse::encode(sgr, button, action, mods, cell) {
             self.handle.write(&bytes);
@@ -451,6 +524,9 @@ impl TerminalView {
         }
         if m.platform {
             return;
+        }
+        if self.ends_reading(&ks.key, mods) {
+            self.go_live();
         }
         let key_char = ks.key_char.as_deref();
         // macOS holds a repeated key back for its accent panel: a terminal repeats it.
@@ -503,11 +579,23 @@ impl TerminalView {
         line_key(key, mods, cmd, ctx)
     }
 
-    /// What the user typed: the view goes to the live screen and the selection goes.
+    /// Enter that submits the prompt, or Esc on an empty one: what follows is at the bottom.
+    fn ends_reading(&self, key: &str, mods: KeyMods) -> bool {
+        if mods.ctrl || mods.alt || mods.shift {
+            return false;
+        }
+        self.handle.with_model(|m| match key {
+            "enter" => !prompt_box::enter_adds_a_line(m),
+            "escape" => prompt_box::prompt_is_empty(m),
+            _ => false,
+        })
+    }
+
+    /// What the user typed: see [`Self::before_input`].
     fn send(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         // A key that was sent ends any composition: its underlined text must not stay.
         self.composing.clear();
-        self.go_live();
+        self.before_input();
         self.handle.write_user(bytes);
         cx.notify();
     }
@@ -576,7 +664,7 @@ impl TerminalView {
         if text.is_none() && image.is_none() && files.is_empty() {
             return;
         }
-        self.go_live();
+        self.before_input();
         match (text, image) {
             _ if !files.is_empty() => self.type_files(&files, cx),
             (Some(text), _) => self.handle.paste(&text),
@@ -586,7 +674,17 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Before input goes in: the live screen, without a selection.
+    /// Before input goes in: the selection goes, and the view goes to the live screen unless the
+    /// pinned prompt shows where the input lands.
+    fn before_input(&mut self) {
+        if self.pinned().is_some() {
+            self.handle.with_model(|t| t.clear_selection());
+        } else {
+            self.go_live();
+        }
+    }
+
+    /// The live screen, without a selection.
     fn go_live(&mut self) {
         self.handle.with_model(|t| {
             t.clear_selection();
@@ -656,7 +754,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        self.go_live();
+        self.before_input();
         self.type_files(files, cx);
     }
 
@@ -680,8 +778,11 @@ impl TerminalView {
     fn press_selection(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let at = self.select_at(ev.position);
         let by = SelectBy::clicks(ev.click_count);
+        let pinned = self.pinned().is_some_and(|p| at.row >= p.top);
+        let same_side = mem::replace(&mut self.select_pinned, pinned) == pinned;
+        let extend = same_side && ev.modifiers.shift && ev.click_count < 2;
         self.handle.with_model(|t| {
-            if !(ev.modifiers.shift && ev.click_count < 2 && t.extend_selection(at)) {
+            if !(extend && t.extend_selection(at)) {
                 t.start_selection(at, by);
             }
         });
@@ -694,12 +795,17 @@ impl TerminalView {
         let m = self.metrics.get();
         let lh = m.cell_h.max(1.0);
         let y = (pos.y - m.origin.y).as_f32();
+        let rule = self.pinned().map(|p| p.top as f32 * lh);
+        let pinned = rule.filter(|_| self.select_pinned);
+        let end = rule.filter(|_| !self.select_pinned).unwrap_or(m.height);
         // A display-sized count of lines.
         #[allow(clippy::cast_possible_truncation)]
-        let lines = if y < 0.0 {
+        let lines = if pinned.is_some() {
+            0
+        } else if y < 0.0 {
             (-y / lh).ceil() as i32
-        } else if y > m.height {
-            -(((y - m.height) / lh).ceil() as i32)
+        } else if y > end {
+            -(((y - end) / lh).ceil() as i32)
         } else {
             0
         };
@@ -707,7 +813,15 @@ impl TerminalView {
             self.router.pixel.reset();
             self.handle.with_model(|t| t.scroll_lines(lines));
         }
-        let at = self.select_at(pos);
+        let mut to = pos;
+        match self.pinned() {
+            Some(p) if self.select_pinned => {
+                to.y = to.y.max(m.origin.y + px(p.top as f32 * lh));
+            }
+            Some(p) => to.y = to.y.min(m.origin.y + px(p.top as f32 * lh - 1.0)),
+            None => {}
+        }
+        let at = self.select_at(to);
         self.handle.with_model(|t| t.extend_selection(at));
         cx.notify();
     }
@@ -1054,6 +1168,8 @@ struct Prepared {
     thumb: Option<(f32, f32)>,
     /// What Find tints.
     marks: Vec<Mark>,
+    /// The pinned prompt and its rows.
+    pinned: Option<(Pinned, Snapshot)>,
 }
 
 impl Render for TerminalView {
@@ -1147,6 +1263,17 @@ impl Render for TerminalView {
                         );
                         let GridSize { cols, lines: rows } = grid;
                         handle.resize(grid);
+                        let pinned = handle
+                            .runs_claude()
+                            .then(|| {
+                                handle.with_model(|m| {
+                                    Pinned::in_model(m, frac).map(|p| {
+                                        let rows = snapshot_live(m, p.live.clone(), &pal);
+                                        (p, rows)
+                                    })
+                                })
+                            })
+                            .flatten();
                         metrics.set(Metrics {
                             origin: bounds.origin,
                             cell_w,
@@ -1176,6 +1303,7 @@ impl Render for TerminalView {
                             handle.with_model(|m| needle.borrow_mut().visible(m, *mark))
                         });
                         Prepared {
+                            pinned,
                             marks,
                             snap,
                             cell_w,
@@ -1191,16 +1319,67 @@ impl Render for TerminalView {
                         let color = rgb_to_hsla(prep.fg);
                         let under = rgb_to_hsla(prep.bg);
                         let thumb = prep.thumb;
+                        let cells = (cw, ch);
+                        let above = prep.pinned.as_ref().map_or(bounds, |(p, _)| {
+                            let height = px(p.top as f32 * ch);
+                            Bounds::new(bounds.origin, size(bounds.size.width, height))
+                        });
                         // Takes text that comes as no key press: dictation, an IME, the emoji
                         // panel. The bounds are where their windows open.
-                        let caret = prep.snap.cursor.as_ref().map_or(bounds.origin, |c| {
-                            bounds.origin + point(px(c.col as f32 * cw), px(c.row as f32 * ch))
+                        let cursor = match &prep.pinned {
+                            Some((_, rows)) => rows.cursor.map(|c| (c, above.bottom())),
+                            None => prep.snap.cursor.map(|c| (c, bounds.origin.y)),
+                        };
+                        let caret = cursor.map_or(bounds.origin, |(c, top)| {
+                            point(
+                                bounds.origin.x + px(c.col as f32 * cw),
+                                top + px(c.row as f32 * ch),
+                            )
                         });
                         let caret = Bounds::new(caret, size(px(cw), px(ch)));
                         let at = caret.origin;
                         window.handle_input(&focus, ElementInputHandler::new(caret, input), cx);
-                        paint_snapshot(bounds, prep, frac, focused, window, cx);
-                        paint_underline(bounds, &link, (cw, ch), frac, color, window);
+                        paint_snapshot(
+                            above,
+                            &prep.snap,
+                            &prep.marks,
+                            cells,
+                            prep.fg,
+                            frac,
+                            focused,
+                            window,
+                            cx,
+                        );
+                        let (mut scrolled, mut live) = (link, Vec::new());
+                        if let Some((p, rows)) = &prep.pinned {
+                            let top = above.bottom();
+                            let area = Bounds::new(
+                                point(bounds.origin.x, top),
+                                size(bounds.size.width, bounds.bottom() - top),
+                            );
+                            window.paint_quad(fill(area, under));
+                            paint_snapshot(
+                                area,
+                                rows,
+                                &[],
+                                cells,
+                                prep.fg,
+                                0.0,
+                                focused,
+                                window,
+                                cx,
+                            );
+                            let rule = Bounds::new(area.origin, size(area.size.width, px(1.0)));
+                            window.paint_quad(fill(rule, Hsla { a: 0.28, ..color }));
+                            let top = p.top as i32;
+                            (scrolled, live) = scrolled.into_iter().partition(|c| c.row < top);
+                            let shift = top - (p.offset + p.live.start) as i32;
+                            for c in &mut live {
+                                c.row += shift;
+                            }
+                        }
+                        paint_underline(above, &scrolled, cells, frac, color, window);
+                        paint_underline(bounds, &live, cells, 0.0, color, window);
                         if !composing.is_empty() {
                             paint_composing(
                                 bounds,
@@ -1279,7 +1458,7 @@ impl EntityInputHandler for TerminalView {
             Committed::Nothing => cx.notify(),
             Committed::Typed(text) => self.send(text.as_bytes(), cx),
             Committed::Pasted(text) => {
-                self.go_live();
+                self.before_input();
                 self.handle.paste(text);
                 cx.notify();
             }
@@ -1295,9 +1474,9 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         self.composing = new_text.to_owned();
-        // The cursor it is drawn at is on the live screen.
+        // The cursor it is drawn at must be in view.
         if !new_text.is_empty() {
-            self.go_live();
+            self.before_input();
         }
         cx.notify();
     }
@@ -1459,23 +1638,18 @@ fn paint_underline(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_snapshot(
     bounds: Bounds<Pixels>,
-    prep: Prepared,
+    snap: &Snapshot,
+    marks: &[Mark],
+    (cell_w, cell_h): (f32, f32),
+    fg: Rgb,
     frac: f32,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Prepared {
-        snap,
-        cell_w,
-        cell_h,
-        fg,
-        bg: _,
-        thumb: _,
-        marks,
-    } = prep;
     let found = cx.theme().primary;
     let (cw, ch) = (px(cell_w), px(cell_h));
     let fsize = px(font_size(cx));
@@ -1502,7 +1676,7 @@ fn paint_snapshot(
                 window.paint_quad(fill(b, tint));
             }
         }
-        for mark in &marks {
+        for mark in marks {
             let b = Bounds::new(
                 point(x_of(mark.col), y_of(mark.row)),
                 size(cw * mark.cells as f32, ch),

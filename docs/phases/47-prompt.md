@@ -15,6 +15,14 @@ Both change `terminal_view.rs`, so one after the other.
 - Tests: the recordings as fixtures; a resize while pinned; output streaming while scrolled up does not move the text being read.
 - Done when: with a real Claude streaming, the read position holds to the pixel while a prompt is typed and sent.
 
+Decisions:
+
+- Prototype (Claude Code 2.1.358): the text cursor is shown and stands in the box, between two rules as wide as the screen, the first row starting with `❯` or `!`; dialogs hide the cursor. Found on 14 of 14 recorded prompts, so the fallback is not used.
+- A choice is waiting when the cursor is hidden and the screen ends in "esc to cancel"; read from the screen, so the view needs no Session state.
+- A box taller than half the pane shows its end, or from the cursor's row where that is higher.
+- `Enter` after a backslash adds a line and holds the view; so does every key but `Enter` and `Esc` without modifiers.
+- Besides the listed files: `terminal/snapshot.rs` (rows of the live screen), `terminal/select.rs` and `terminal/linktext.rs` (a row below a scrolled viewport is a live one).
+
 ## 47.2 Ctrl+click moves the cursor (builder)
 - Files: `crates/app/src/terminal_view.rs`, `crates/core/src/terminal/prompt_box.rs`, `docs/USER_GUIDE.md`.
 - Ctrl+click (macOS Cmd+click) in Claude's prompt text moves the text cursor there. On a link or path it opens it, as today.

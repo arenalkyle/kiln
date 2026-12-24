@@ -42,7 +42,8 @@ pub struct SelectAt {
 impl TermModel {
     fn grid_point(&self, at: SelectAt) -> (Point, Side) {
         let size = self.size();
-        let line = at.row.min(size.lines.saturating_sub(1)) as i32 - self.display_offset() as i32;
+        let lowest = size.lines.saturating_sub(1) + self.display_offset();
+        let line = at.row.min(lowest) as i32 - self.display_offset() as i32;
         let column = at.col.min(size.cols.saturating_sub(1));
         let side = if at.right_half {
             Side::Right

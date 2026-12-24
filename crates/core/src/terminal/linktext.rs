@@ -32,7 +32,7 @@ pub struct LineAt {
 /// At `out.text`: Tabs and empty cells separate words like spaces.
 pub fn line_at(model: &TermModel, row: usize, col: usize) -> Option<LineAt> {
     let size = model.size();
-    if row >= size.lines || col >= size.cols {
+    if row >= size.lines + model.display_offset() || col >= size.cols {
         return None;
     }
     let grid = model.term().grid();

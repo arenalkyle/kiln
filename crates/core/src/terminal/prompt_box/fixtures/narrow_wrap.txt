@@ -1,0 +1,12 @@
+46 30 9 6 shown
+00|           Claude Code v2.1.358
+01| ▐▛███▛█   Haiku 5.5 with medium effort
+02|▝▜██████▀  plan
+03| ▝▝   ▝▝   ~\AppData\Local\Temp\claude\s\…
+06|──────────────────────────────────────────────
+07|❯ this is a long draft that has to wrap over
+08|  more than one row in a narrow pane for
+09|  sure
+10|──────────────────────────────────────────────
+11|  project | model | footer
+12|  ⏸ manual mode on

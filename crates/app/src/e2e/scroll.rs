@@ -369,3 +369,101 @@ fn a_claude_run_swaps_the_scrollback() {
     up(&mut h, grab);
     h.finish();
 }
+
+/// Claude's prompt as it draws it: conversation, then the box with `draft` and the footer. The
+/// cursor ends after the draft.
+fn prompt_screen(cols: usize, draft: &str) -> String {
+    let rule = "─".repeat(cols);
+    let history: String = (0..100).map(|i| format!("row {i}\r\n")).collect();
+    let back = format!("\x1b[2A\r\x1b[{}C", 2 + draft.chars().count());
+    format!("\x1b[2J\x1b[H\x1b[?25h{history}{rule}\r\n❯ {draft}\r\n{rule}\r\n  footer{back}")
+}
+
+/// Scrolled up in a Claude Session, the prompt stays at the bottom: typing and the cursor keys
+/// leave the text being read where it is, Enter and Esc on an empty prompt go back down, and a
+/// question that appears brings the bottom into view.
+#[test]
+fn prompt_stays_pinned_while_scrolled_up() {
+    let mut h = Harness::new("scroll-pinned");
+    h.open_workspace();
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        (
+            "powershell.exe",
+            &["-NoProfile", "-Command", "'ready'; Start-Sleep 600"],
+        )
+    } else {
+        ("/bin/sh", &["-c", "stty -echo; echo ready; sleep 600"])
+    };
+    let spec = TabSpec {
+        title: "claude".into(),
+        program: Some(program.into()),
+        args: args.iter().map(|a| (*a).to_string()).collect(),
+        ..TabSpec::default()
+    };
+    let (view, t) = open(&mut h, Some(spec));
+    h.wait_for("the program", |_| {
+        t.with_model(|m| m.has_line_anywhere("ready"))
+    });
+    h.settle();
+    let feed = |h: &mut Harness, text: String| {
+        t.set_claude_seen(true);
+        t.with_model(|m| m.feed(text.as_bytes()));
+        view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
+        h.settle();
+    };
+    let cols = t.with_model(|m| m.size().cols);
+    feed(&mut h, prompt_screen(cols, ""));
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let over_text = point(gutter.left() - px(100.0), gutter.center().y);
+    let offset = || t.with_model(|m| m.display_offset());
+    let top = || t.with_model(|m| m.visible_top_line());
+    let pinned = |h: &Harness| view.read_with(&h.cx, |v, _| v.pinned_at());
+    assert_eq!(pinned(&h), None, "at the bottom there is nothing to pin");
+
+    wheel(&mut h, over_text, 12.0, false);
+    let (read_at, read) = (offset(), top());
+    let (row, live) = pinned(&h).expect("the box");
+    assert_eq!(live.len(), 4, "two rules, the prompt and the footer");
+
+    t.set_claude_seen(true);
+    h.type_text("draft");
+    h.press("left");
+    assert_eq!((offset(), top()), (read_at, read.clone()), "typing");
+
+    let (y, ch) = view.read_with(&h.cx, |v, _| v.rows_at());
+    let x = view.read_with(&h.cx, |v, _| v.origin_x());
+    let footer = y + px(ch * (row as f32 + 3.5));
+    down(&mut h, point(x + px(1.0), footer));
+    drag_to(&mut h, point(x + px(200.0), y));
+    up(&mut h, point(x + px(200.0), y));
+    let picked = view
+        .read_with(&h.cx, |v, _| v.selection_text())
+        .expect("a selection");
+    assert!(!picked.contains("row "), "{picked}");
+    assert_eq!(offset(), read_at, "a pinned drag does not scroll");
+
+    t.set_claude_seen(true);
+    h.press("enter");
+    assert_eq!(offset(), 0, "Enter submits");
+
+    feed(&mut h, prompt_screen(cols, ""));
+    wheel(&mut h, over_text, 12.0, false);
+    assert!(offset() > 0);
+    t.set_claude_seen(true);
+    h.press("escape");
+    assert_eq!(offset(), 0, "Esc on an empty prompt");
+
+    feed(&mut h, prompt_screen(cols, "kept"));
+    wheel(&mut h, over_text, 12.0, false);
+    let read_at = offset();
+    t.set_claude_seen(true);
+    h.press("escape");
+    assert_eq!(offset(), read_at, "Esc on a prompt with text");
+
+    let dialog = "\x1b[?25l\x1b[2J\x1b[H Do it?\r\n ❯ 1. Yes\r\n esc to cancel";
+    feed(&mut h, dialog.to_string());
+    assert_eq!(offset(), 0, "a question");
+    wheel(&mut h, over_text, 12.0, false);
+    assert_eq!(pinned(&h), None, "no box while it asks");
+    h.finish();
+}

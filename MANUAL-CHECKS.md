@@ -739,3 +739,12 @@ In a throwaway repository on GitHub, with `gh` signed in and a card made for one
 1. In Claude, type two lines (`Shift+Enter` between them). `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line the cursor is on; `Ctrl+Left` and `Ctrl+Right` (macOS `Option`) move by word.
 2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
 3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
+
+## 47.1 The prompt stays while you scroll up
+
+1. In a Claude Session, ask for a long answer. While it streams, scroll up with the wheel. Pass: the prompt box and what is under it stay at the bottom above a thin line, and the text you are reading does not move by a pixel.
+2. Still scrolled up, type, move with the arrow keys, add a line with `Shift+Enter` and paste. Pass: all of it shows in the pinned box, the cursor with it, and the view does not move.
+3. `Enter` sends and the view goes to the bottom. Scrolled up with an empty prompt, `Esc` goes to the bottom too; with text in the prompt it does not.
+4. Scrolled up, let Claude ask a permission or a question. Pass: the bottom comes into view.
+5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
+6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.

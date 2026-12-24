@@ -1,0 +1,19 @@
+100 30 15 2 shown
+01| ~\project
+03| Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+05|   No, exit
+06| ▐▛███▛█I tClaude Code v2.1.358
+07|▝▜██████▀  Haiku 5.5 with medium effort · plan
+08| ▝▝   ▝▝   ~\project
+11|❯ /model
+12|  ⎿  Kept model as Haiku 5.5
+14|────────────────────────────────────────────────────────────────────────────────────────────────────
+15|❯
+16|────────────────────────────────────────────────────────────────────────────────────────────────────
+17|  ! for shell mode        esc twice to clear input           ctrl+shift+_ to undo
+18|  / for commands          shift+tab to cycle modes           alt+v to paste images
+19|  @ for file paths        shift+↑/↓ to change effort         alt+p to switch model
+20|  /btw for side question  ctrl+o to see full transcript      ctrl+s to stash prompt
+21|                          ctrl+t to toggle tasks             ctrl+g to edit in $EDITOR
+22|                          backslash (\) then enter to add a  /keybindings to customize
+23|                          line

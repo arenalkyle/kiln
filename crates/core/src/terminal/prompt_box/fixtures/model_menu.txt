@@ -1,0 +1,19 @@
+100 30 21 2 hidden
+01| ~\project
+03| Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+05|   No, exit
+06| ▐▛███▛█I tClaude Code v2.1.358
+07|▝▜██████▀  Haiku 5.5 with medium effort · plan
+08| ▝▝   ▝▝   ~\project
+11|❯ /model
+13|────────────────────────────────────────────────────────────────────────────────────────────────────
+14|  Select model
+15|  Your pick is the default for new sessions. For other models, use --model.
+17|    1.  Default (recommended)  Opus 5.6 · For complex work and everyday tasks
+18|    2.  Opus 5.6               For complex work and everyday tasks
+19|    3.  Sonnet 5.6             Most efficient for simpler tasks
+20|    4.  Fable 5.2              For your toughest challenges
+21|  ❯ 5.  Haiku 5.5 ✔            Fastest for quick answers
+22|    ▸   More models
+24|  ◐ Medium effort (default) ←/→ to adjust
+26|  ↑/↓ to navigate · s to use this session only · enter to save · esc to cancel

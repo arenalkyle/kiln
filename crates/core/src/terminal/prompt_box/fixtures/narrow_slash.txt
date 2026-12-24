@@ -1,0 +1,23 @@
+46 30 7 3 shown
+00|           Claude Code v2.1.358
+01| ▐▛███▛█   Haiku 5.5 with medium effort
+02|▝▜██████▀  plan
+03| ▝▝   ▝▝   ~\AppData\Local\Temp\claude\s\…
+06|──────────────────────────────────────────────
+07|❯ /
+08|──────────────────────────────────────────────
+09|  ❯ /command          What it does
+10|                    and more of it
+11|    /command          What it does
+12|    /command          What it does
+13|    /command          What it does
+14|    /command          What it does
+15|    /command          What it does
+16|    /command          What it does
+17|    /command          What it does
+18|    /command          What it does
+19|    /command          What it does
+20|    /command          What it does
+21|    /command          What it does
+22|    /command          What it does
+23|    ↓ 153 more
