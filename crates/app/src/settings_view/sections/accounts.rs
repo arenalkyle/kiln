@@ -12,12 +12,12 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Selectable as _};
 use kiln_core::Settings;
-use kiln_core::accounts::{self, First, SignIn};
+use kiln_core::accounts::{self, First, SignIn, share};
 use kiln_core::settings::Account;
 
 use crate::accounts_model::{
-    COLOURS, Login, Row, RowState, colour, free_colour, holds, new_id, program, removal_text, row,
-    runs_in,
+    COLOURS, Login, Row, RowState, colour, free_colour, new_id, program, put_back, removal_text,
+    row, runs_in, take_out,
 };
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -27,11 +27,14 @@ use crate::tokens::{HIT_TARGET, space, text};
 /// How often a waiting sign-in is looked at.
 const POLL: Duration = Duration::from_millis(200);
 
+/// The key of the section's one row, which takes the keyboard when a button of it goes.
+const ROW: &str = "accounts";
+
 pub(in crate::settings_view) const SECTION: Section = Section {
     title: "Accounts",
     rows: &[
         Setting {
-            key: "accounts",
+            key: ROW,
             name: "Claude accounts",
             description: "Your own login and further ones. Changes here apply at once, not on \
                           Save.",
@@ -299,7 +302,10 @@ impl SettingsView {
             .transpose();
         let program = self.claude();
         let started = folder.and_then(|folder| {
-            if folder.as_deref().is_some_and(|f| holds(&first.dir, f)) {
+            if folder
+                .as_deref()
+                .is_some_and(|f| share::overlap(&first.dir, f))
+            {
                 return Err(kiln_core::Error::Session(
                     "that account's folder holds your own".to_owned(),
                 ));
@@ -365,6 +371,11 @@ impl SettingsView {
             return;
         };
         pending.running = None;
+        // Cancel goes now.
+        self.keep_row_focus(ROW, window, cx);
+        let Some(pending) = self.accounts.pending.as_ref() else {
+            return;
+        };
         let (turn, id, account) = (pending.turn, pending.id.clone(), pending.new.clone());
         if !ok {
             self.sign_in_failed(id, cx);
@@ -443,13 +454,8 @@ impl SettingsView {
             return;
         };
         let folder = accounts::folder(&self.dirs, &account);
-        let removed = self.change_accounts(
-            |s| {
-                s.accounts.retain(|a| a.id != id);
-                s.folder_accounts.retain(|_, of| *of != id);
-            },
-            cx,
-        );
+        let mut folders = Vec::new();
+        let removed = self.change_accounts(|s| folders = take_out(s, &id), cx);
         if !removed {
             return;
         }
@@ -459,7 +465,7 @@ impl SettingsView {
         let (dirs, program, gone) = (self.dirs.clone(), self.claude(), account.clone());
         let job = cx.background_spawn(async move {
             let signed_out = match folder {
-                Ok(f) if f.exists() && !holds(&first.dir, &f) => {
+                Ok(f) if f.exists() && !share::overlap(&first.dir, &f) => {
                     accounts::sign_out(&program, Some(&f))
                 }
                 _ => Ok(()),
@@ -472,7 +478,7 @@ impl SettingsView {
                 match folder {
                     Err(e) => {
                         let back = account.clone();
-                        if this.change_accounts(|s| s.accounts.push(back), cx) {
+                        if this.change_accounts(|s| put_back(s, back, folders), cx) {
                             this.name_input(&account, window, cx);
                             this.check_login(Some(account.id.clone()), cx);
                         }
@@ -588,10 +594,12 @@ impl SettingsView {
         }
         let mut buttons = div().flex().flex_wrap().items_center().gap(space::SM);
         if row.waiting {
-            buttons = buttons.child(
-                button("cancel", "Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))),
-            );
+            buttons = buttons.child(button("cancel", "Cancel").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.keep_row_focus(ROW, window, cx);
+                    this.cancel_sign_in(cx);
+                },
+            )));
         }
         if row.can_sign_in {
             let id = row.id.clone();
@@ -601,14 +609,20 @@ impl SettingsView {
                 "Sign in"
             };
             buttons = buttons.child(button("sign-in", label).on_click(cx.listener(
-                move |this, _, window, cx| this.sign_in_again(id.as_deref(), window, cx),
+                move |this, _, window, cx| {
+                    this.keep_row_focus(ROW, window, cx);
+                    this.sign_in_again(id.as_deref(), window, cx);
+                },
             )));
         }
         if row.can_remove && !row.confirming {
             let id = row.id.clone();
-            buttons = buttons.child(button("remove", "Remove").on_click(
-                cx.listener(move |this, _, _, cx| this.ask_remove_account(id.as_deref(), cx)),
-            ));
+            buttons = buttons.child(button("remove", "Remove").on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.keep_row_focus(ROW, window, cx);
+                    this.ask_remove_account(id.as_deref(), cx);
+                },
+            )));
         }
         col = col.child(buttons);
         if row.in_use {
@@ -633,12 +647,16 @@ impl SettingsView {
                             .gap(space::SM)
                             .child(button("confirm", "Remove account").danger().on_click(
                                 cx.listener(|this, _, window, cx| {
+                                    this.keep_row_focus(ROW, window, cx);
                                     this.remove_account(window, cx);
                                 }),
                             ))
-                            .child(button("keep", "Keep").on_click(
-                                cx.listener(|this, _, _, cx| this.ask_remove_account(None, cx)),
-                            )),
+                            .child(button("keep", "Keep").on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.keep_row_focus(ROW, window, cx);
+                                    this.ask_remove_account(None, cx);
+                                },
+                            ))),
                     );
         }
         col
@@ -660,7 +678,10 @@ fn draw(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div
     let add = Button::new("account-add")
         .h(HIT_TARGET)
         .label("Add account")
-        .on_click(cx.listener(|this, _, window, cx| this.add_account(window, cx)));
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.keep_row_focus(ROW, window, cx);
+            this.add_account(window, cx);
+        }));
     let add = if view.accounts.pending.is_some() {
         gpui_component::Disableable::disabled(add, true)
     } else {

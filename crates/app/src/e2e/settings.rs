@@ -31,7 +31,7 @@ pub(super) fn resize(h: &mut Harness, width: f32, height: f32) {
 }
 
 /// The key coming up, which is when a focused control is pressed.
-fn release(h: &mut Harness, key: &'static str) {
+pub(super) fn release(h: &mut Harness, key: &'static str) {
     let keystroke = Keystroke::parse(key).expect("keystroke");
     h.update(|window, cx| {
         window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);

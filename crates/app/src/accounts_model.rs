@@ -1,9 +1,8 @@
 //! The logic of the Accounts section of Settings, with no window: the eight account colours, what
 //! a row says, new ids, and when an account may be removed.
 
-use std::path::Path;
-
 use gpui::{Hsla, hsla};
+use kiln_core::Settings;
 use kiln_core::accounts::Status;
 use kiln_core::session::{SessionRecord, SessionState, split_command};
 use kiln_core::settings::Account;
@@ -75,11 +74,28 @@ pub fn runs_in(sessions: &[SessionRecord], id: &str, own_pid: u32) -> bool {
     })
 }
 
-/// Whether `folder` is, holds or is inside the first account's folder.
-pub fn holds(first: &Path, folder: &Path) -> bool {
-    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (first, folder) = (real(first), real(folder));
-    first.starts_with(&folder) || folder.starts_with(&first)
+/// Takes the account `id` out of the settings. Gives the folders that had it as theirs.
+pub fn take_out(settings: &mut Settings, id: &str) -> Vec<String> {
+    settings.accounts.retain(|a| a.id != id);
+    let folders: Vec<String> = settings
+        .folder_accounts
+        .iter()
+        .filter(|(_, of)| *of == id)
+        .map(|(folder, _)| folder.clone())
+        .collect();
+    settings.folder_accounts.retain(|_, of| of != id);
+    folders
+}
+
+/// Undoes `take_out`. A folder that has another account by now keeps that one.
+pub fn put_back(settings: &mut Settings, account: Account, folders: Vec<String>) {
+    for folder in folders {
+        settings
+            .folder_accounts
+            .entry(folder)
+            .or_insert_with(|| account.id.clone());
+    }
+    settings.accounts.push(account);
 }
 
 /// What is known of an account's login.
@@ -310,6 +326,33 @@ mod tests {
         let waiting = row(Some("a"), "Work", "teal", None, waiting);
         assert_eq!(waiting.line, "Waiting for the browser");
         assert!(!waiting.can_sign_in && !waiting.can_remove);
+    }
+
+    #[test]
+    fn a_removed_account_is_put_back_with_its_folders() {
+        let account = Account {
+            id: "a".into(),
+            ..Account::default()
+        };
+        let mut settings = Settings {
+            accounts: vec![account.clone()],
+            ..Settings::default()
+        };
+        for (folder, of) in [("one", "a"), ("two", "a"), ("three", "b")] {
+            settings.folder_accounts.insert(folder.into(), of.into());
+        }
+        let before = settings.clone();
+        let folders = take_out(&mut settings, "a");
+        assert!(settings.accounts.is_empty());
+        assert_eq!(settings.folder_accounts.len(), 1);
+        put_back(&mut settings, account.clone(), folders.clone());
+        assert_eq!(settings, before);
+
+        take_out(&mut settings, "a");
+        settings.folder_accounts.insert("one".into(), "b".into());
+        put_back(&mut settings, account, folders);
+        assert_eq!(settings.folder_accounts["one"], "b");
+        assert_eq!(settings.folder_accounts["two"], "a");
     }
 
     #[test]

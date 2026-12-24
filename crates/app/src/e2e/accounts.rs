@@ -9,7 +9,8 @@ use kiln_core::Settings;
 use kiln_core::accounts::{First, share};
 
 use super::Harness;
-use crate::accounts_model::Row;
+use super::settings::release;
+use crate::accounts_model::{COLOURS, Row};
 use crate::settings_view::SettingsView;
 
 const SIGNED_IN: &str = "a@example.com · Max plan · Signed in";
@@ -186,6 +187,88 @@ fn a_failed_sign_in_leaves_nothing_behind() {
     assert_eq!(saved(&h).accounts, []);
     assert_eq!(folders(&h), 0);
     h.finish();
+}
+
+/// Presses the button `tabs` steps after the section's row.
+fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+    let of = page.clone();
+    h.update(|window, cx| of.update(cx, |p, cx| p.focus_row("accounts", window, cx)));
+    h.settle();
+    for _ in 0..tabs {
+        h.press("tab");
+    }
+    h.press("space");
+    release(h, "space");
+}
+
+fn keyboard_on_row(h: &mut Harness, page: &Entity<SettingsView>) -> bool {
+    let of = page.clone();
+    let mut on = false;
+    h.update(|window, cx| on = of.read(cx).row_has_focus("accounts", window, cx));
+    on
+}
+
+#[test]
+fn a_button_that_goes_leaves_the_keyboard_on_its_row() {
+    let (mut h, page) = accounts("accounts-focus", SignIn::Succeeds);
+    add(&mut h, &page);
+    h.wait_for("the new account", |h| {
+        rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
+    });
+    // Sign in, the name, the colours, Sign in again, Remove.
+    let remove = 1 + 1 + COLOURS.len() + 2;
+    press_button(&mut h, &page, remove);
+    assert!(rows(&mut h, &page)[1].confirming);
+    assert!(keyboard_on_row(&mut h, &page), "after Remove");
+
+    // Remove account takes the place of Remove, Keep follows it.
+    press_button(&mut h, &page, remove + 1);
+    assert!(!rows(&mut h, &page)[1].confirming);
+    assert_eq!(rows(&mut h, &page).len(), 2);
+    assert!(keyboard_on_row(&mut h, &page), "after Keep");
+    h.finish();
+}
+
+#[test]
+fn a_removal_that_fails_puts_the_account_and_its_folders_back() {
+    let (mut h, page) = accounts("accounts-remove-fails", SignIn::Succeeds);
+    add(&mut h, &page);
+    h.wait_for("the new account", |h| {
+        rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
+    });
+    let mut settings = saved(&h);
+    let id = settings.accounts[0].id.clone();
+    settings
+        .folder_accounts
+        .insert("project".into(), id.clone());
+    settings.save_to(&h.dirs).expect("settings");
+    // A first account inside the folder makes the delete refuse.
+    let folder = h.dirs.data_dir().join("accounts").join(&id);
+    let first = First::named(folder.join("first"));
+    fs::create_dir_all(&first.dir).expect("first account");
+    h.cx.update(|cx| page.update(cx, |p, _| p.set_first_account(first)));
+
+    h.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.ask_remove_account(Some(&id), cx);
+            p.remove_account(window, cx);
+        });
+    });
+    h.wait_for("the failure", |h| {
+        h.cx.update(|cx| page.read(cx).account_message().is_some())
+    });
+    let settings = saved(&h);
+    assert_eq!(settings.accounts.len(), 1);
+    assert_eq!(settings.folder_accounts.get("project"), Some(&id));
+    assert!(folder.exists());
+    h.finish();
+}
+
+/// A login of a folder that is not there yet must still be seen to be in the user's own.
+#[test]
+fn a_missing_folder_in_the_first_account_overlaps_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    assert!(share::overlap(dir.path(), &dir.path().join("not/yet")));
 }
 
 #[test]
