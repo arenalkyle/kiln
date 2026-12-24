@@ -8,10 +8,12 @@
 //! choose, Enter sends (an Info card: picks its primary option), L puts aside, Esc closes an
 //! expansion and then the panel; in the text box Ctrl+Enter (Cmd+Enter) sends. A Script
 //! card (11.2) draws the whole command, uncondensed and as plain text, and offers "Save Script"
-//! only once it does.
+//! only once it does. A pull request card (53.2) has Merge, Chat and Discard: `M` twice (or `M`,
+//! Enter) merges, `C` chats; its checks are asked every 30 s while it is drawn.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use crate::usage_line::{Subject, usage_line};
 use gpui::{
@@ -22,9 +24,10 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
+use gpui_component::{ActiveTheme, IconName, Selectable, Sizable, Theme};
 use kiln_core::cards::{Card, DECISION_META, DECLINE, OTHER};
 use kiln_core::decide::REPLACED;
+use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -33,7 +36,7 @@ use kiln_core::windows::WindowId;
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
     CardFilter, CardView, PanelState, PanelTarget, card_view, hold_order, is_put_aside,
-    open_counts, outgoing, visible, with_script, with_session,
+    open_counts, outgoing, successor, visible, with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
@@ -45,11 +48,18 @@ use crate::ui::Pulses;
 mod answer;
 mod card;
 mod evidence;
+mod pr;
 
 pub(crate) use card::markdown;
 pub use card::{CardUi, render_card};
 
-actions!(kiln_cards, [CardPrimary, CardLater, CardEscape, ClosePanel]);
+actions!(
+    kiln_cards,
+    [CardPrimary, CardLater, CardEscape, CardChat, ClosePanel]
+);
+
+/// How often the checks of a pull request card on screen are asked.
+pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
 
 /// A number key on a card: the row to choose, from 0.
 #[derive(Clone, PartialEq, Eq, Action)]
@@ -65,7 +75,8 @@ pub(crate) fn image_width() -> gpui::Pixels {
     px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
 }
 
-/// Key bindings that apply while the panel or a card in it has focus. `KilnCardKeys` is on a
+/// Key bindings that apply while the panel or a card in it has focus. `M` is not one of them:
+/// a binding cannot tell a held key from a new press, so the card reads it itself. `KilnCardKeys` is on a
 /// card only while it has the focus itself, so these never take a key from its text box or from
 /// a button in it.
 pub fn bind_keys(cx: &mut App) {
@@ -75,6 +86,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("2", CardChoose(1), Some("KilnCardKeys")),
         KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
         KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
+        KeyBinding::new("c", CardChat, Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
     ]);
@@ -93,6 +105,26 @@ pub enum CardCmd {
         id: String,
         key: String,
     },
+    /// `M` on a pull request card: the first press waits for a second, which merges.
+    Merge {
+        id: String,
+        /// What the card showed, as in the two below.
+        seen: Seen,
+    },
+    /// Enter on a pull request card: merges if `M` was pressed.
+    Confirm {
+        id: String,
+        seen: Seen,
+    },
+    /// The Merge button.
+    MergeShown {
+        id: String,
+        seen: Seen,
+    },
+    /// `M` or Enter was let go on a pull request card.
+    Released(&'static str),
+    /// Open the Session of a pull request card beside the panel.
+    Chat(String),
     /// Send the chosen option, with the text as a note.
     Send(String),
     /// Ctrl+Enter in the text box: as [`Self::Send`], or something else when none is chosen.
@@ -163,6 +195,12 @@ pub struct CardsPanel {
     reading: HashSet<String>,
     /// The Tickets whose usage line is grown into its counts.
     usage_open: HashSet<String>,
+    /// Pull request cards with a button's call to GitHub running.
+    answering: HashSet<String>,
+    /// When each pull request card's checks were last asked, and why that failed.
+    checked: HashMap<String, (Instant, Option<String>)>,
+    /// A redraw is due for the next check.
+    recheck: bool,
     _sub: Subscription,
 }
 
@@ -176,6 +214,7 @@ impl CardsPanel {
             this.was_open = open;
             if !open {
                 this.state.answered.clear();
+                this.state.armed = None;
             }
             cx.notify();
         });
@@ -203,6 +242,9 @@ impl CardsPanel {
             scripts: HashMap::new(),
             reading: HashSet::new(),
             usage_open: HashSet::new(),
+            answering: HashSet::new(),
+            checked: HashMap::new(),
+            recheck: false,
             _sub: sub,
         }
     }
@@ -382,6 +424,12 @@ impl CardsPanel {
             .notes
             .get(&c.id)
             .is_some_and(|(input, _)| !input.read(cx).value().trim().is_empty());
+        v.chatting = self.state.chatting.contains(&c.id);
+        if let Some(pr) = &mut v.pr {
+            pr.busy = self.answering.contains(&c.id);
+            pr.armed = self.state.armed.as_ref().is_some_and(|(id, _)| *id == c.id);
+            pr.trouble = self.checked.get(&c.id).and_then(|(_, why)| why.clone());
+        }
         with_script(with_session(v, c, open), c, self.scripts.get(&c.id))
     }
 
@@ -408,6 +456,16 @@ impl CardsPanel {
     /// confirms it.
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
+            CardCmd::Option { id, key } if self.pr_of(&id, cx).is_some() => {
+                self.answer_pr(id, &key, Seen::default(), cx);
+            }
+            CardCmd::Merge { id, seen } => self.press_merge(id, seen, true, cx),
+            CardCmd::Confirm { id, seen } => self.press_merge(id, seen, false, cx),
+            CardCmd::MergeShown { id, seen } => self.answer_pr(id, pr_card::MERGE, seen, cx),
+            CardCmd::Released(key) => {
+                self.state.held.remove(key);
+            }
+            CardCmd::Chat(id) => self.chat(id, cx),
             CardCmd::Option { id, key } => {
                 if key == script::SAVE {
                     let shown = matches!(self.scripts.remove(&id), Some(Ok(_)));
@@ -466,7 +524,7 @@ impl CardsPanel {
                 });
             }
             CardCmd::Escape(id) => {
-                if !self.state.collapse(&id) {
+                if self.state.armed.take().is_none() && !self.state.collapse(&id) {
                     self.close(cx);
                 }
             }
@@ -488,6 +546,188 @@ impl CardsPanel {
             }
         }
         cx.notify();
+    }
+
+    /// The facts of the open pull request card `id`.
+    fn pr_of(&self, id: &str, cx: &App) -> Option<PrFacts> {
+        let card = self.area.read(cx).cards().iter().find(|c| c.id == id)?;
+        PrFacts::of(card).filter(|_| card.is_open())
+    }
+
+    /// Merge or Discard: one call to GitHub at a time per card.
+    fn answer_pr(&mut self, id: String, key: &str, seen: Seen, cx: &mut Context<Self>) {
+        self.state.armed = None;
+        let blocked = self
+            .pr_of(&id, cx)
+            .is_some_and(|f| f.merge_blocked().is_some());
+        if (key == pr_card::MERGE && blocked) || !self.answering.insert(id.clone()) {
+            return;
+        }
+        // The result stays listed, on the card.
+        self.state.answered.insert(id.clone());
+        let resolved = self
+            .area
+            .update(cx, |a, acx| a.answer_pr_card(&id, key, seen, acx));
+        cx.spawn(async move |this, cx| {
+            let done = resolved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                this.answering.remove(&id);
+                if done {
+                    this.pulses.fire(format!("card-{id}"));
+                    this.pulses.fire("counts");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `M` (`arms`) or Enter on the card showing `seen`: merges when `M` was pressed before on
+    /// that. A key not released since its last press is held, and its presses are not counted.
+    fn press_merge(&mut self, id: String, seen: Seen, arms: bool, cx: &mut Context<Self>) {
+        if !self.state.held.insert(if arms { "m" } else { "enter" }) {
+            return;
+        }
+        let Some(facts) = self.pr_of(&id, cx) else {
+            return;
+        };
+        if facts.merge_blocked().is_some() || self.answering.contains(&id) {
+            return;
+        }
+        let pressed = (id.clone(), seen.clone());
+        if self.state.armed.as_ref() == Some(&pressed) {
+            self.answer_pr(id, pr_card::MERGE, seen, cx);
+        } else if arms {
+            self.state.armed = Some(pressed);
+        }
+    }
+
+    /// Shows the card's Session and, when that worked, marks the card "In conversation".
+    fn chat(&mut self, id: String, cx: &mut Context<Self>) {
+        self.state.armed = None;
+        let window = self.window;
+        let session = self.area.read(cx).cards().iter().find(|c| c.id == id);
+        let session = session.and_then(|c| c.session.as_ref());
+        let session = session.map(|s| s.as_str().to_owned());
+        let shown = self
+            .area
+            .update(cx, |a, acx| a.chat_session(window, session.as_deref(), acx));
+        cx.spawn(async move |this, cx| {
+            if shown.recv_async().await == Ok(true) {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.chatting.insert(id);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks GitHub about the pull request cards on screen that are due, and arranges the redraw
+    /// that asks again. A panel that is not drawn asks nothing.
+    fn watch_checks(&mut self, drawn: &[String], cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let mut next: Option<Duration> = None;
+        for id in drawn {
+            let since = self.checked.get(id).map(|(at, _)| now - *at);
+            let wait = match since {
+                Some(since) if since < CHECKS_EVERY => CHECKS_EVERY - since,
+                _ if self.answering.contains(id) => CHECKS_EVERY,
+                _ => {
+                    self.check(id.clone(), now, cx);
+                    CHECKS_EVERY
+                }
+            };
+            next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        if let Some(wait) = next
+            && !self.recheck
+        {
+            self.recheck = true;
+            let timer = cx.background_executor().timer(wait);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.recheck = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn check(&mut self, id: String, now: Instant, cx: &mut Context<Self>) {
+        let why = self.checked.get(&id).and_then(|(_, why)| why.clone());
+        self.checked.insert(id.clone(), (now, why));
+        let asked = self.area.update(cx, |a, acx| a.refresh_pr_card(&id, acx));
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = asked.recv_async().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let why = match result {
+                    Ok(resolved) => {
+                        if resolved {
+                            this.state.answered.insert(id.clone());
+                        }
+                        None
+                    }
+                    Err(e) => Some(format!("Could not ask GitHub: {e}")),
+                };
+                if let Some(checked) = this.checked.get_mut(&id) {
+                    checked.1 = why;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A card an agent raised again takes the place of the old one: the keyboard, the typed
+    /// text and the "In conversation" mark go with it.
+    fn follow_replaced(&mut self, cards: &[Card], window: &mut Window, cx: &mut Context<Self>) {
+        for old in cards.iter().filter(|c| !c.is_open()) {
+            let Some(new) = successor(old, cards) else {
+                continue;
+            };
+            if !self.card_focus.contains_key(&new.id)
+                && let Some(focus) = self.card_focus.remove(&old.id)
+            {
+                self.card_focus.insert(new.id.clone(), focus);
+            }
+            if !self.notes.contains_key(&new.id)
+                && let Some((input, _)) = self.notes.remove(&old.id)
+            {
+                let sub = Self::listen(&input, new.id.clone(), window, cx);
+                self.notes.insert(new.id.clone(), (input, sub));
+            }
+            if self.state.chatting.remove(&old.id) {
+                self.state.chatting.insert(new.id.clone());
+            }
+            for id in self.shown.iter_mut().filter(|id| **id == old.id) {
+                id.clone_from(&new.id);
+            }
+        }
+    }
+
+    /// Ctrl+Enter in the text box of card `id` sends it; typing redraws.
+    fn listen(
+        input: &Entity<InputState>,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            input,
+            window,
+            move |this, _, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.on_card(CardCmd::SendText(id.clone()), window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
     }
 
     /// What `cmd` would send: the card, the option key and the text. `None` when nothing.
@@ -584,18 +824,7 @@ impl CardsPanel {
         }
         let input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Add a note, or say something else"));
-        let id = card.id.clone();
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |this, _, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.on_card(CardCmd::SendText(id.clone()), window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
+        let sub = Self::listen(&input, card.id.clone(), window, cx);
         self.notes.insert(card.id.clone(), (input.clone(), sub));
         Some(input)
     }
@@ -694,6 +923,15 @@ impl CardsPanel {
                 "cards-saving",
             ));
         }
+        row = row.child(div().flex_1()).child(
+            Button::new("panel-close")
+                .small()
+                .h(HIT_TARGET)
+                .ghost()
+                .icon(IconName::Close)
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx))),
+        );
         row.into_any_element()
     }
 
@@ -814,6 +1052,7 @@ impl CardsPanel {
             (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
+        self.follow_replaced(&cards, window, cx);
         self.drop_stale_notes(&cards, cx);
         let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
         let reading = !self.focus_first
@@ -856,6 +1095,23 @@ impl CardsPanel {
             self.prior = window.focused(cx);
             window.focus(first, cx);
         }
+        // The second press counts only on the card it was asked on, showing the same commit.
+        if let Some((id, seen)) = &self.state.armed {
+            let focused = self
+                .card_focus
+                .get(id)
+                .is_some_and(|f| f.is_focused(window));
+            let same = self.pr_of(id, cx).is_some_and(|f| f.seen() == *seen);
+            if !focused || !same {
+                self.state.armed = None;
+            }
+        }
+        let watched: Vec<String> = drawn
+            .iter()
+            .filter(|c| c.is_open() && pr_card::is_pr(c))
+            .map(|c| c.id.clone())
+            .collect();
+        self.watch_checks(&watched, cx);
         let (decisions, infos) = open_counts(&cards);
 
         let mut header = div().flex().flex_wrap().items_center().gap(space::SM);

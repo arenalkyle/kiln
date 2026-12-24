@@ -4,8 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, OTHER};
+use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, OTHER};
+use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
+use kiln_core::github::Checks;
+use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::proposals;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
@@ -147,6 +150,13 @@ pub struct PanelState {
     pub answered: BTreeSet<String>,
     /// The put-aside cards are folded out.
     pub show_put_aside: bool,
+    /// Pull request cards whose Chat was pressed.
+    pub chatting: BTreeSet<String>,
+    /// The pull request card waiting for the second press of Merge, and what it showed at the
+    /// first.
+    pub armed: Option<(String, Seen)>,
+    /// Merge's keys pressed on a card and not released since.
+    pub held: BTreeSet<&'static str>,
 }
 
 impl PanelState {
@@ -305,6 +315,13 @@ pub fn outgoing(
 fn answer_given(card: &Card) -> Option<String> {
     let r = card.resolved.as_ref()?;
     let note = r.text.as_deref();
+    if pr_card::is_pr(card) {
+        return Some(match note {
+            Some(pr_card::MERGED) => "Merged".to_owned(),
+            Some(pr_card::CLOSED) => "Closed".to_owned(),
+            _ => r.option_key.clone(),
+        });
+    }
     let label = match r.option_key.as_str() {
         OTHER => return Some(format!("Something else: {}", note.unwrap_or_default())),
         DECLINE => "Declined".to_owned(),
@@ -321,11 +338,127 @@ fn answer_given(card: &Card) -> Option<String> {
     })
 }
 
+/// The least width of one of the two pictures of a pull request card.
+pub const PICTURE_MIN: f32 = 160.0;
+
+/// The width of each of Before and After in `available`: half while both fit side by side, else
+/// all of it, which puts Before above After. A grown picture has all of it too.
+pub fn picture_width(available: f32, gap: f32, grown: bool) -> f32 {
+    let half = (available - gap) / 2.0;
+    if grown || half < PICTURE_MIN {
+        available
+    } else {
+        half
+    }
+}
+
+/// What an open pull request card shows besides its title and sentence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrLines {
+    /// Checks, repository, number, base branch and lines.
+    pub facts: String,
+    /// The head commit and base branch on screen.
+    pub seen: Seen,
+    /// Why Merge is off.
+    pub blocked: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Why the last button did not finish.
+    pub note: Option<String>,
+    /// Why GitHub could not be asked for the checks.
+    pub trouble: Option<String>,
+    /// A button's call to GitHub is running.
+    pub busy: bool,
+    /// Merge was pressed once by key.
+    pub armed: bool,
+}
+
+/// The checks of a pull request, in words.
+pub fn checks_line(c: Checks) -> String {
+    let total = c.passed + c.failed + c.pending;
+    let noun = if total == 1 { "check" } else { "checks" };
+    if total == 0 {
+        return "No checks".to_owned();
+    }
+    if c.passed == total {
+        return format!("{total} {noun} passed");
+    }
+    [
+        (c.failed, "failed"),
+        (c.pending, "running"),
+        (c.passed, "passed"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+fn pr_lines(f: &PrFacts) -> PrLines {
+    let files = if f.files == 1 { "file" } else { "files" };
+    PrLines {
+        facts: format!(
+            "{} \u{b7} {} #{} \u{b7} into {} \u{b7} +{} \u{2212}{} in {} {files}",
+            checks_line(f.checks),
+            f.repo,
+            f.number,
+            f.base,
+            f.added,
+            f.removed,
+            f.files,
+        ),
+        seen: f.seen(),
+        blocked: f.merge_blocked(),
+        before: f.before.clone(),
+        after: f.after.clone(),
+        note: f.note.clone(),
+        ..PrLines::default()
+    }
+}
+
+/// The line saying what the chosen button does: the one pointed at, else Merge.
+pub fn pr_says(pr: &PrLines, options: &[CardOption], pointed: Option<&str>) -> Option<String> {
+    if pr.busy {
+        return Some("Waiting for GitHub\u{2026}".to_owned());
+    }
+    if pr.armed {
+        return Some("Press M or Enter again to merge.".to_owned());
+    }
+    let key = pointed.unwrap_or(pr_card::MERGE);
+    if key == pr_card::MERGE && pr.blocked.is_some() {
+        return None;
+    }
+    options
+        .iter()
+        .find(|o| o.key == key)
+        .and_then(|o| o.effect.clone())
+}
+
+/// The open card that replaced `old` (`kiln decide --replaces`): of the same Session, keeping
+/// its creation time.
+pub fn successor<'a>(old: &Card, cards: &'a [Card]) -> Option<&'a Card> {
+    let replaced = old
+        .resolved
+        .as_ref()
+        .is_some_and(|r| r.option_key == REPLACED);
+    let millis = |c: &Card| c.created.unix_timestamp_nanos() / 1_000_000;
+    cards.iter().filter(|_| replaced).find(|c| {
+        c.is_open() && c.id != old.id && c.session == old.session && millis(c) == millis(old)
+    })
+}
+
 /// Everything a card component draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
     pub id: String,
     pub kind: CardKind,
+    /// The tag before the title.
+    pub label: Label,
+    /// Chat was pressed: the card is marked "In conversation".
+    pub chatting: bool,
+    /// An open pull request card.
+    pub pr: Option<PrLines>,
     pub title: String,
     /// Session and Ticket, at the top left (see [`who_line`]).
     pub who: String,
@@ -538,7 +671,14 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             || (proposals::is_proposal(card)
                 && proposals::Destination::from_option(&o.key).is_some())
     };
-    let rows = if card.kind == CardKind::Decision && card.is_open() && !script::is_script(card) {
+    let pr = PrFacts::of(card)
+        .filter(|_| card.is_open())
+        .map(|f| pr_lines(&f));
+    let rows = if card.kind == CardKind::Decision
+        && card.is_open()
+        && !script::is_script(card)
+        && pr.is_none()
+    {
         card.options
             .iter()
             .filter(|o| !unseen_save(o))
@@ -568,6 +708,8 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         terminal: None,
         id: card.id.clone(),
         kind: card.kind,
+        label: card.label(),
+        chatting: false,
         title: card.title.clone(),
         who: who_line(card, None),
         age: relative_time(card.created, now),
@@ -599,7 +741,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             Vec::new()
         },
         primary: primary_option(card)
-            .filter(|o| card.is_open() && !is_script && !unseen_save(o))
+            .filter(|o| card.is_open() && !is_script && pr.is_none() && !unseen_save(o))
             .map(|o| o.key.clone()),
         resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
@@ -607,6 +749,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         session: card.session.as_ref().map(|s| s.as_str().to_owned()),
         delivery: None,
         script: is_script.then_some(ScriptView::Loading),
+        pr,
     }
 }
 
@@ -1039,5 +1182,107 @@ mod tests {
         assert_eq!((v.answer, v.evidence), (None, None));
         assert!(v.body.text.is_empty() && v.rows.is_empty());
         assert!(card_view(&cards[0], false, at(30)).put_aside);
+    }
+
+    fn facts(checks: (u64, u64, u64), unmergeable: bool) -> PrFacts {
+        PrFacts {
+            repo: "owner/sample".into(),
+            number: 7,
+            title: "Sample change".into(),
+            base: "main".into(),
+            head: "abc".into(),
+            added: 12,
+            removed: 3,
+            files: 2,
+            checks: Checks {
+                passed: checks.0,
+                failed: checks.1,
+                pending: checks.2,
+            },
+            unmergeable,
+            ..PrFacts::default()
+        }
+    }
+
+    #[test]
+    fn merge_is_off_with_its_reason_in_words() {
+        let states = [
+            ((2, 0, 0), false, "2 checks passed", None),
+            ((0, 0, 0), false, "No checks", None),
+            (
+                (1, 1, 0),
+                false,
+                "1 failed, 1 passed",
+                Some("1 check failed."),
+            ),
+            (
+                (0, 0, 2),
+                false,
+                "2 running",
+                Some("2 checks still running."),
+            ),
+            (
+                (1, 0, 0),
+                true,
+                "1 check passed",
+                Some("GitHub says it cannot be merged."),
+            ),
+        ];
+        for (checks, unmergeable, words, why) in states {
+            let card = pr_card::new_card("/w", &facts(checks, unmergeable));
+            let view = card_view(&card, false, at(0));
+            let lines = view.pr.expect("a pull request");
+            assert!(lines.facts.starts_with(words), "{}", lines.facts);
+            assert_eq!(lines.blocked.as_deref(), why);
+            assert_eq!(
+                pr_says(&lines, &view.options, None).is_none(),
+                why.is_some()
+            );
+            assert!(view.primary.is_none() && view.rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pull_request_card_says_what_the_pointed_button_does() {
+        let card = pr_card::new_card("/w", &facts((1, 0, 0), false));
+        let view = card_view(&card, false, at(0));
+        let mut lines = view.pr.expect("a pull request");
+        assert_eq!(
+            lines.facts,
+            "1 check passed \u{b7} owner/sample #7 \u{b7} into main \u{b7} +12 \u{2212}3 in 2 files"
+        );
+        assert_eq!(view.label, Label::Pr);
+        assert!(lines.before.is_none() && lines.after.is_none());
+        let says = |l: &PrLines, key| pr_says(l, &view.options, key).unwrap_or_default();
+        assert!(says(&lines, None).starts_with("Merges"));
+        assert!(says(&lines, Some(pr_card::DISCARD)).starts_with("Closes"));
+        lines.armed = true;
+        assert!(says(&lines, None).starts_with("Press M"));
+    }
+
+    #[test]
+    fn a_narrow_panel_puts_before_above_after() {
+        assert_eq!(picture_width(400.0, 8.0, false), 196.0);
+        assert_eq!(picture_width(300.0, 8.0, false), 300.0);
+        assert_eq!(picture_width(400.0, 8.0, true), 400.0);
+    }
+
+    #[test]
+    fn a_replaced_card_is_followed_to_the_one_that_took_its_place() {
+        let mut old = card(CardKind::Decision, "old", 5, None);
+        old.session = Some(SessionId::parse("sample-session-1").unwrap());
+        let mut new = old.clone();
+        new.id = "new".into();
+        old.resolved = Some(Resolution {
+            option_key: REPLACED.into(),
+            at: at(9),
+            text: None,
+        });
+        let mut other = new.clone();
+        other.id = "other".into();
+        other.created = at(6);
+        let cards = [old.clone(), other, new];
+        assert_eq!(successor(&old, &cards).map(|c| c.id.as_str()), Some("new"));
+        assert!(successor(&cards[1], &cards).is_none());
     }
 }

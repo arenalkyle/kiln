@@ -35,3 +35,23 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - Keys: `M` merges after a second `M` or Enter, `C` chats, `L` later.
 - A panel with no cards says so, and keeps its close button.
 - Tests: states of the Merge button; a card replaced while text is typed keeps the text; no pictures; a narrow panel puts Before above After. Screenshots in both themes, and a manual check that asks the user to look at them.
+
+### Decisions (53.2)
+- The tag replaces the "Info" word; its words are Decision, Pull request, Finding, Script, Skill, Hook, Result.
+- A click on Merge or Discard acts at once; the two presses are for the keys only. Enter alone never merges. The armed state ends with Esc, with the keyboard leaving the card, and with a new head commit.
+- The line under the facts says what the button pointed at does, else Merge. A PR card also has Later.
+- "On screen" is drawn in the open panel. A failed check is said on the card; the card keeps what it had.
+- Chat shows a living Session's terminal as the Session bar does. An ended one is resumed in a pane beside the focused one, once per app run.
+- A replaced card is followed to the open card of the same Session with the same creation time.
+- The panel got a close button at the right of its tabs; it had none.
+- `kiln decide --replaces` cannot replace a PR card. Whoever raises PR cards (54, 58) must update the existing card instead of raising another.
+- A held key is never one of Merge's two presses, so the card reads `M` and Enter from key events, not from bindings.
+- Merge carries the head commit and base branch on screen; when GitHub has another of either, nothing is merged.
+- A key counts again only after its release: X11 sends a held key as new presses. Closing the panel forgets the first press.
+- Chat resumes a conversation once, however many cards have it.
+- Merge and Discard run beside the card write queue, one at a time per card.
+- A refresh leaves a card that changed while GitHub was being asked, and drops a "why Merge is off" note once it no longer holds.
+- Chat shows a running Session that has the card's conversation before it resumes one.
+- `terminal_area.rs` and `terminal_area/cards.rs` are touched for the card's calls (GitHub, Session panes), which the panel does not own.
+
+Left over: a lost KeyUp leaves M or Enter in `held` so the next press is ignored once (`cards_panel.rs` ~588); clear it where `armed` is cleared.

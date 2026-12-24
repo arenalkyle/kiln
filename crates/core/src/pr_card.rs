@@ -28,7 +28,19 @@ pub const CLOSED: &str = "closed";
 /// The note when the head commit is no longer the one the card showed.
 pub const PUSHED_SINCE: &str =
     "A commit was pushed since this card was shown: this is the new state.";
+/// The note when the base branch is no longer the one the card showed.
+pub const RETARGETED_SINCE: &str =
+    "The base branch changed since this card was shown: this is the new state.";
 const QUEUED: &str = "GitHub has not merged it yet; it may be waiting in a merge queue.";
+
+/// What of a pull request the user saw when pressing Merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The head commit.
+    pub head: String,
+    /// The base branch.
+    pub base: String,
+}
 
 /// What a pull request card shows. The title is the card's own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,6 +128,14 @@ impl PrFacts {
         PrRef {
             repo: self.repo.clone(),
             number: self.number,
+        }
+    }
+
+    /// What a user looking at these facts sees of the merge.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            head: self.head.clone(),
+            base: self.base.clone(),
         }
     }
 
@@ -241,6 +261,19 @@ fn ended(state: PrState) -> Option<(&'static str, &'static str)> {
 /// request is merged or closed, and open with a note otherwise: GitHub's error, a commit pushed
 /// since, or why it cannot be merged yet. [`CHAT`] changes nothing.
 pub fn answer(store: &CardStore, card: &Card, option: &str, gh: &dyn GitHub) -> Result<Card> {
+    let seen = PrFacts::of(card).map(|f| f.seen()).unwrap_or_default();
+    answer_shown(store, card, option, &seen, gh)
+}
+
+/// [`answer`] for a user who saw `seen`: only that head commit is merged, and only into that
+/// base branch, even when the card has meanwhile taken up newer ones.
+pub fn answer_shown(
+    store: &CardStore,
+    card: &Card,
+    option: &str,
+    seen: &Seen,
+    gh: &dyn GitHub,
+) -> Result<Card> {
     if option == CHAT {
         return Ok(card.clone());
     }
@@ -257,14 +290,17 @@ pub fn answer(store: &CardStore, card: &Card, option: &str, gh: &dyn GitHub) -> 
     let pr = shown.pr();
     let done = match option {
         MERGE => {
-            if now.head != shown.head {
+            if now.head != seen.head {
                 return with_note(store, card, now, PUSHED_SINCE.to_owned());
+            }
+            if now.base != seen.base {
+                return with_note(store, card, now, RETARGETED_SINCE.to_owned());
             }
             if let Some(why) = now.merge_blocked() {
                 return with_note(store, card, now, why);
             }
             gh.merge_method(&pr.repo)
-                .and_then(|method| gh.merge(&pr, method, &shown.head))
+                .and_then(|method| gh.merge(&pr, method, &seen.head))
         }
         DISCARD => gh.close(&pr),
         _ => return Err(Error::Card(format!("no pull request action {option:?}"))),
@@ -278,7 +314,7 @@ pub fn answer(store: &CardStore, card: &Card, option: &str, gh: &dyn GitHub) -> 
         Err(error) => match fetch(gh, &shown) {
             Ok((state, after)) => match ended(state) {
                 Some((option, said)) => resolve(store, card, after, option, said),
-                None if option == MERGE && after.head != shown.head => {
+                None if option == MERGE && after.head != seen.head => {
                     with_note(store, card, after, PUSHED_SINCE.to_owned())
                 }
                 None => with_note(store, card, after, error.to_string()),
@@ -289,7 +325,9 @@ pub fn answer(store: &CardStore, card: &Card, option: &str, gh: &dyn GitHub) -> 
 }
 
 /// Brings an open pull request card up to date. A pull request merged or closed elsewhere
-/// resolves it. An error leaves the card as it was.
+/// resolves it. An error leaves the card as it was, and so does a card that changed while
+/// GitHub was being asked: what was written meanwhile is newer. A note saying why Merge was off
+/// goes once that no longer holds.
 pub fn refresh(store: &CardStore, id: &str, gh: &dyn GitHub) -> Result<Card> {
     let card = store.load()?.find(id)?.clone();
     let Some(shown) = PrFacts::of(&card).filter(|_| card.is_open()) else {
@@ -297,8 +335,16 @@ pub fn refresh(store: &CardStore, id: &str, gh: &dyn GitHub) -> Result<Card> {
     };
     let (state, mut now) =
         fetch(gh, &shown).map_err(|e| Error::Card(clean(&e.to_string(), NOTE_CHARS)))?;
+    let latest = store.load()?.find(id)?.clone();
+    if !latest.is_open() || latest.meta != card.meta {
+        return Ok(latest);
+    }
     if let Some((option, said)) = ended(state) {
         return resolve(store, card, now, option, said);
+    }
+    let was = shown.merge_blocked();
+    if now.note.is_some() && now.note == was && now.merge_blocked() != was {
+        now.note = None;
     }
     if now.head != shown.head {
         now.note = Some(PUSHED_SINCE.to_owned());

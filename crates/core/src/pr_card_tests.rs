@@ -15,6 +15,8 @@ struct Fake {
     down: Option<GhError>,
     /// A head pushed while the merge was on its way.
     races: Option<&'static str>,
+    /// A card store another writer puts a note in while GitHub is being read.
+    meanwhile: Option<(CardStore, &'static str)>,
     calls: RefCell<Vec<String>>,
 }
 
@@ -38,6 +40,7 @@ impl Fake {
             refuse: None,
             down: None,
             races: None,
+            meanwhile: None,
             calls: RefCell::default(),
         }
     }
@@ -58,6 +61,12 @@ impl Fake {
 
 impl GitHub for Fake {
     fn view(&self, _: &PrRef) -> GhResult<PrView> {
+        if let Some((store, text)) = &self.meanwhile {
+            let card = stored(store);
+            let mut meta = card.meta.clone();
+            meta["note"] = (*text).into();
+            store.append_updated(&card.id, &card.title, &meta).unwrap();
+        }
         match &self.down {
             Some(error) => Err(error.clone()),
             None => Ok(self.view.borrow().clone()),
@@ -310,4 +319,65 @@ fn refresh_changes_the_card_in_place_and_keeps_it_on_an_error() {
     gh.down = Some(GhError::Timeout(30));
     assert!(refresh(&store, &card.id, &gh).is_err());
     assert_eq!(stored(&store), now);
+}
+
+#[test]
+fn only_the_head_the_user_saw_is_merged() {
+    let (_d, store, card) = setup();
+    let gh = Fake::new();
+    let shown = PrFacts::of(&card).unwrap().seen();
+    let seen = Seen {
+        head: "000".into(),
+        ..shown.clone()
+    };
+    let open = answer_shown(&store, &card, MERGE, &seen, &gh).unwrap();
+    assert!(open.is_open() && gh.calls.borrow().is_empty());
+    assert_eq!(note(&open).as_deref(), Some(PUSHED_SINCE));
+}
+
+#[test]
+fn a_pull_request_moved_to_another_base_is_not_merged() {
+    let (_d, store, card) = setup();
+    let gh = Fake::new();
+    let shown = PrFacts::of(&card).unwrap().seen();
+    let seen = Seen {
+        base: "develop".into(),
+        ..shown
+    };
+    let open = answer_shown(&store, &card, MERGE, &seen, &gh).unwrap();
+    assert!(open.is_open() && gh.calls.borrow().is_empty());
+    assert_eq!(note(&open).as_deref(), Some(RETARGETED_SINCE));
+}
+
+#[test]
+fn a_refresh_drops_a_reason_that_no_longer_holds() {
+    let (_d, store, card) = setup();
+    let gh = Fake {
+        checks: Checks {
+            pending: 1,
+            ..Checks::default()
+        },
+        ..Fake::new()
+    };
+    let open = answer(&store, &card, MERGE, &gh).unwrap();
+    assert_eq!(note(&open).as_deref(), Some("1 check still running."));
+    let still = refresh(&store, &card.id, &gh).unwrap();
+    assert_eq!(note(&still).as_deref(), Some("1 check still running."));
+    let clear = refresh(&store, &card.id, &Fake::new()).unwrap();
+    assert_eq!(note(&clear), None);
+    assert_eq!(note(&stored(&store)), None);
+}
+
+#[test]
+fn a_refresh_keeps_a_note_written_meanwhile() {
+    let (_d, store, card) = setup();
+    let other = CardStore::new(_d.path().join("cards.jsonl"));
+    let gh = Fake {
+        meanwhile: Some((other, "Refused.")),
+        ..Fake::new()
+    };
+    gh.view.borrow_mut().added = 99;
+    let kept = refresh(&store, &card.id, &gh).unwrap();
+    assert_eq!(note(&kept).as_deref(), Some("Refused."));
+    assert_eq!(note(&stored(&store)).as_deref(), Some("Refused."));
 }

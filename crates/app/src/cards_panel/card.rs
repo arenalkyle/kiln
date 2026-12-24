@@ -3,7 +3,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, SharedString, Window, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, SharedString,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::InputState;
@@ -13,18 +14,12 @@ use kiln_core::md::Doc;
 
 use super::answer::render_answer;
 use super::evidence::render_evidence;
-use super::{CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary};
+use super::pr::tag;
+use super::{CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary};
 use crate::cards_model::{CardView, OptionRow, ScriptView};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, wipe_in};
 use crate::tokens::{HIT_TARGET, radius, space, text};
-
-fn kind_color(kind: CardKind, theme: &Theme) -> gpui::Hsla {
-    match kind {
-        CardKind::Decision => theme.primary,
-        CardKind::Info => theme.muted_foreground,
-    }
-}
 
 /// What a card draws besides its view.
 pub struct CardUi<'a> {
@@ -57,7 +52,6 @@ pub fn render_card<V: 'static>(
     on: CardHandler<V>,
 ) -> AnyElement {
     let focused = focus.is_focused(window);
-    let accent = kind_color(v.kind, theme);
     let id = v.id.clone();
     let mut card = div()
         .id(SharedString::from(format!("card-{}", v.id)))
@@ -71,8 +65,12 @@ pub fn render_card<V: 'static>(
         .on_action(cx.listener({
             let (id, primary) = (id.clone(), v.primary.clone());
             let compared = !v.rows.is_empty();
+            let pr = v.pr.is_some();
             move |this, _: &CardPrimary, w, cx| {
-                if compared {
+                if pr {
+                    // To the key listener below, which knows a held key from a press.
+                    cx.propagate();
+                } else if compared {
                     on(this, CardCmd::Send(id.clone()), w, cx);
                 } else if let Some(key) = &primary {
                     on(
@@ -99,9 +97,9 @@ pub fn render_card<V: 'static>(
         }))
         .on_action(cx.listener({
             let id = id.clone();
-            let compared = !v.rows.is_empty();
+            let later = !v.rows.is_empty() || v.pr.is_some();
             move |this, _: &CardLater, w, cx| {
-                if compared {
+                if later {
                     on(this, CardCmd::Later(id.clone()), w, cx);
                 }
             }
@@ -109,6 +107,47 @@ pub fn render_card<V: 'static>(
         .on_action(cx.listener({
             let id = id.clone();
             move |this, _: &CardEscape, w, cx| on(this, CardCmd::Escape(id.clone()), w, cx)
+        }))
+        // Merge takes two presses, so a held key is not one. `is_held` does not say so
+        // everywhere (X11 sends repeats as new presses), so the releases are watched too.
+        .on_key_down(cx.listener({
+            let (id, seen) = (id.clone(), v.pr.as_ref().map(|p| p.seen.clone()));
+            let focus = focus.clone();
+            move |this, ev: &KeyDownEvent, w, cx| {
+                let Some(seen) = seen.clone() else {
+                    return;
+                };
+                if ev.is_held || ev.keystroke.modifiers.modified() || !focus.is_focused(w) {
+                    return;
+                }
+                let id = id.clone();
+                match ev.keystroke.key.as_str() {
+                    "m" => on(this, CardCmd::Merge { id, seen }, w, cx),
+                    "enter" => on(this, CardCmd::Confirm { id, seen }, w, cx),
+                    _ => {}
+                }
+            }
+        }))
+        .on_key_up(cx.listener({
+            let pr = v.pr.is_some();
+            move |this, ev: &KeyUpEvent, w, cx| {
+                let key = match ev.keystroke.key.as_str() {
+                    "m" => "m",
+                    "enter" => "enter",
+                    _ => return,
+                };
+                if pr {
+                    on(this, CardCmd::Released(key), w, cx);
+                }
+            }
+        }))
+        .on_action(cx.listener({
+            let (id, pr) = (id.clone(), v.pr.is_some());
+            move |this, _: &CardChat, w, cx| {
+                if pr {
+                    on(this, CardCmd::Chat(id.clone()), w, cx);
+                }
+            }
         }))
         .flex()
         .flex_none()
@@ -133,12 +172,13 @@ pub fn render_card<V: 'static>(
         .gap(space::SM)
         .text_size(text::CAPTION)
         .text_color(muted);
-    if v.kind == CardKind::Info {
+    head = head.child(tag(v.label, theme));
+    if v.chatting {
         head = head.child(
             div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(accent)
-                .child("Info"),
+                .flex_none()
+                .text_color(theme.foreground)
+                .child("In conversation"),
         );
     }
     head = match v.terminal {

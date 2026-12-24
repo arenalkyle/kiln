@@ -91,6 +91,8 @@ mod restoring;
 mod windows;
 
 use browser::BrowserLink;
+#[cfg(test)]
+pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
 pub use keymap::bind_keys;
@@ -239,6 +241,8 @@ pub struct TerminalArea {
     dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
     card_writes: Writes,
+    /// Pull request cards with a Merge or Discard on its way to GitHub.
+    pr_sends: HashSet<String>,
     /// Snapshot pruning ran once for this Workspace.
     pruned: bool,
     /// Tab titles of Session terminals (the Ticket ID or "Scratch").
@@ -372,6 +376,7 @@ impl TerminalArea {
             claude_starting: false,
             dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
+            pr_sends: HashSet::new(),
             pruned: false,
             session_labels: HashMap::new(),
             cards: Vec::new(),
