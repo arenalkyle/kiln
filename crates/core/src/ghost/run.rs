@@ -507,17 +507,6 @@ fn descendants(rows: &[(u32, u32, u64)], mut roots: Vec<u32>) -> Vec<(u32, u64)>
     found
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn descendants_are_found_through_the_parents() {
-        let rows = [(1, 0, 1), (10, 1, 2), (11, 10, 3), (12, 11, 4), (13, 1, 5)];
-        let mut found = super::descendants(&rows, vec![10]);
-        found.sort_unstable();
-        assert_eq!(found, [(11, 3), (12, 4)]);
-    }
-}
-
 /// A job object holds the children of a process that has already ended, which `taskkill /T`
 /// cannot find.
 #[cfg(windows)]
@@ -1094,4 +1083,15 @@ pub fn run_step(
     let stream = ran.1.clone();
     let outcome = judge(ws, dirs, &id, step, &conversation, ran)?;
     Ok(result(outcome, &stream))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn descendants_are_found_through_the_parents() {
+        let rows = [(1, 0, 1), (10, 1, 2), (11, 10, 3), (12, 11, 4), (13, 1, 5)];
+        let mut found = super::descendants(&rows, vec![10]);
+        found.sort_unstable();
+        assert_eq!(found, [(11, 3), (12, 4)]);
+    }
 }
