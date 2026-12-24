@@ -71,6 +71,8 @@ Decisions (58.2):
 - One pull request per sub-Ticket, stacked where one depends on another; `one_pr` gives one per repository and tree.
 - A sub-Ticket starts on a sibling's branch once that one's pull request is open. Sub-Tickets sharing a branch are worked one at a time.
 - After the one below is merged the base is merged into the next branch, or with `squash` the branch is rebased; the review holds when that needs no one's hand.
-- Missing checks, and a head GitHub has not caught up on, are waited out for 5 minutes.
+- For 5 minutes after a push, checks without a failure are not taken as complete, and a head GitHub has not caught up on is waited out. A skipped check is not a passed one.
+- The default branch is fetched before a new Ghost branch is made; if that fails, the run does not start.
+- On a shared branch, each review covers everything since the branch started.
 - Upper pull requests of a stack get their card only once they are at the bottom.
 - Only GitHub Actions jobs have logs; others are named only.

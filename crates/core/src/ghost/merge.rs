@@ -28,20 +28,33 @@ pub fn sentence(branch: &str) -> String {
 }
 
 /// Whether a line of `rules` is exactly the sentence, as text or a list item. A code block only
-/// shows it.
+/// shows it and an HTML comment hides it. Any line indented by four spaces or a tab is taken as
+/// code.
 pub fn allows(rules: &str, branch: &str) -> bool {
     let wanted = sentence(branch);
-    let mut code = false;
+    let (mut code, mut comment) = (false, false);
     rules.lines().any(|line| {
+        let indented = line.starts_with("    ") || line.starts_with('\t');
         let line = line.trim();
-        if line.starts_with("```") || line.starts_with("~~~") {
+        let hidden = comment;
+        if !hidden && (line.starts_with("```") || line.starts_with("~~~")) {
             code = !code;
+        }
+        if !code {
+            let mut rest = line;
+            loop {
+                let mark = if comment { "-->" } else { "<!--" };
+                let Some((_, after)) = rest.split_once(mark) else {
+                    break;
+                };
+                (rest, comment) = (after, !comment);
+            }
         }
         let line = line
             .strip_prefix("- ")
             .or_else(|| line.strip_prefix("* "))
             .unwrap_or(line);
-        !code && line == wanted
+        !code && !hidden && !indented && line == wanted
     })
 }
 
@@ -71,7 +84,7 @@ pub enum Verdict {
 
 pub fn verdict(f: MergeFacts) -> Verdict {
     if f.checks.passed == 0 {
-        Verdict::Ask("It has no checks: Kiln never merges without any.")
+        Verdict::Ask("No check passed on it: Kiln never merges without one.")
     } else if f.checks.failed + f.checks.pending > 0 {
         Verdict::Wait
     } else if !f.when_green {
@@ -329,9 +342,11 @@ impl Director {
             )
             .collect();
         for done in &all {
-            if let Some(run) = self.run_mut(done) {
-                run.merged = true;
-                run.settled = true;
+            if let Some(own) = self.run_mut(done) {
+                own.merged = true;
+                own.settled = true;
+                // What is stacked on any of them moves to where this pull request went.
+                own.target.clone_from(&run.target);
             }
         }
         self.save(ticket, "merged")?;
@@ -344,7 +359,11 @@ impl Director {
             .state()
             .runs
             .values()
-            .filter(|r| r.below.as_deref() == Some(ticket) && r.todo == Todo::Watch)
+            .filter(|r| {
+                r.below.as_ref().is_some_and(|b| all.contains(b))
+                    && !all.contains(&r.ticket)
+                    && r.todo == Todo::Watch
+            })
             .map(|r| r.ticket.clone())
             .collect();
         for next in above {
@@ -411,6 +430,12 @@ mod tests {
         assert!(!allows(&line, "develop"));
         assert!(!allows(&format!("Never write: {line}"), "main"));
         assert!(!allows(&format!("```\n{line}\n```"), "main"));
+        assert!(!allows(&format!("<!--\n{line}\n-->"), "main"));
+        assert!(!allows(&format!("<!-- off\n{line}"), "main"));
+        assert!(!allows(&format!("Text\n\n    {line}\n"), "main"));
+        assert!(!allows(&format!("\t- {line}"), "main"));
+        assert!(allows(&format!("<!-- a note -->\n{line}"), "main"));
+        assert!(allows(&format!("```\n<!--\n```\n{line}"), "main"));
     }
 
     #[test]

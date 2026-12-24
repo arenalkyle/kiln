@@ -58,7 +58,7 @@ pub struct PrView {
     pub unmergeable: bool,
 }
 
-/// How many checks are in which state. A skipped check counts as passed, a cancelled one as failed.
+/// How many checks are in which state. A skipped check counts as none, a cancelled one as failed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Checks {
     pub passed: u64,
@@ -287,7 +287,8 @@ fn parse_checks(text: &str) -> GhResult<Checks> {
     let mut checks = Checks::default();
     for check in v.as_array().ok_or_else(unreadable)? {
         match check["bucket"].as_str() {
-            Some("pass" | "skipping") => checks.passed += 1,
+            Some("pass") => checks.passed += 1,
+            Some("skipping") => {}
             Some("fail" | "cancel") => checks.failed += 1,
             _ => checks.pending += 1,
         }
@@ -488,11 +489,13 @@ mod tests {
         assert_eq!(
             parse_checks(checks).unwrap(),
             Checks {
-                passed: 2,
+                passed: 1,
                 failed: 2,
                 pending: 1
             }
         );
+        let skipped = parse_checks(r#"[{"bucket":"skipping"},{"bucket":"skipping"}]"#).unwrap();
+        assert_eq!(skipped, Checks::default(), "nothing passed");
 
         let repo = r#"{"mergeCommitAllowed":true,"rebaseMergeAllowed":true,"squashMergeAllowed":true,"viewerDefaultMergeMethod":"MERGE"}"#;
         assert_eq!(parse_method(repo).unwrap(), MergeMethod::Merge);

@@ -791,10 +791,9 @@ impl Director {
                 from.as_deref(),
                 run.group.as_deref(),
             )?;
+            // Where the branch started, also when it is shared: the review covers every commit
+            // that would be pushed.
             run.base = work.worktree.base;
-            if run.group.is_some() {
-                run.base = run_git(&work.worktree.path, &["rev-parse", "HEAD"])?;
-            }
             run.worktree = work.worktree.path;
             run.repo = work.repo.path;
             run.account = work.account;

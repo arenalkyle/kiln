@@ -70,13 +70,25 @@ pub fn account_for(settings: &Settings, folder: &Path) -> Option<String> {
         .filter(|id| settings.accounts.iter().any(|a| &a.id == id))
 }
 
-/// The default branch of the remote, else what is checked out.
-fn default_base(repo: &Path) -> String {
-    let args = ["rev-parse", "--verify", "--quiet", "origin/HEAD"];
-    match crate::git::git(repo, args, &[], crate::git::SHORT) {
-        Ok(_) => "origin/HEAD".to_owned(),
-        Err(_) => "HEAD".to_owned(),
+/// What `branch` starts from: the default branch of the remote, else what is checked out. It is
+/// fetched when the branch is new, so that merged work is in it.
+fn default_base(repo: &Path, branch: &str) -> Result<String> {
+    let there = |name: &str| {
+        let args = ["rev-parse", "--verify", "--quiet", name];
+        crate::git::git(repo, args, &[], crate::git::SHORT).is_ok()
+    };
+    let origin = ["config", "--get", "remote.origin.url"];
+    if !there(&format!("refs/heads/{branch}"))
+        && crate::git::git(repo, origin, &[], crate::git::SHORT).is_ok()
+    {
+        return pr::fetch_branch(repo, &pr::default_branch(repo)?);
     }
+    let head = if there("origin/HEAD") {
+        "origin/HEAD"
+    } else {
+        "HEAD"
+    };
+    Ok(head.to_owned())
 }
 
 /// The task text of the first step: the Ticket, its parent's goal, where the repository's rules
@@ -154,13 +166,16 @@ pub(crate) fn prepare_shared(
         Some(p) => Some(Ticket::read(&index.resolve(&p.to_string())?.path)?),
         None => None,
     };
-    let base = base.map_or_else(|| default_base(&found.path), str::to_owned);
     let ticket_id = ticket.id.to_string();
     let (key, title) = match (group, &parent) {
         (Some(group), Some(p)) => (group.to_owned(), p.title.clone()),
         _ => (ticket_id.clone(), ticket.title.clone()),
     };
     let branch = ghost_branch(&key, &title);
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => default_base(&found.path, &branch)?,
+    };
     let worktree = Worktrees::new(dirs).add(&found.path, &found.name, &key, &branch, &base)?;
     let rules: Vec<&str> = RULE_FILES
         .into_iter()

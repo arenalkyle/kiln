@@ -19,7 +19,8 @@ use super::stage::{Run, Todo};
 
 /// Branches Kiln never pushes to, and merges into only where the project's rules allow it.
 pub const PROTECTED: [&str; 4] = ["main", "master", "development", "develop"];
-/// How long after a push missing checks, or GitHub still naming the old commit, are waited out.
+/// How long after a push checks are not taken as complete (a later workflow may not be listed
+/// yet), and GitHub still naming the old commit is waited out. A failed check counts at once.
 pub(super) const GRACE_SECS: i64 = 300;
 /// How much of the failing jobs' logs the fixing step gets, in characters, and of how many jobs.
 const LOG_CHARS: usize = 4000;
@@ -66,7 +67,7 @@ pub(super) fn run_git(dir: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// The remote's default branch.
-fn default_branch(repo: &Path) -> Result<String> {
+pub(super) fn default_branch(repo: &Path) -> Result<String> {
     let out = run_git(repo, &["ls-remote", "--symref", "origin", "HEAD"])?;
     out.lines()
         .find_map(|l| l.strip_prefix("ref: refs/heads/")?.split('\t').next())
@@ -325,7 +326,7 @@ impl Director {
             return self.raise_pr_card(ticket, why);
         }
         let checks = gh.checks(&pr).map_err(|e| Error::Card(e.to_string()))?;
-        if checks.pending > 0 || (checks.passed + checks.failed == 0 && young) {
+        if checks.pending > 0 || (checks.failed == 0 && young) {
             self.settle(ticket, false);
             return self.save(ticket, "waiting for checks");
         }

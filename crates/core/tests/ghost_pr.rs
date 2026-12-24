@@ -52,6 +52,10 @@ fn commit(dir: &Path, file: &str, text: &str) {
 struct Builder {
     writes: Mutex<BTreeMap<String, (String, String)>>,
     steps: AtomicU64,
+    /// This Ticket's first step commits and then breaks down.
+    breaks: Mutex<Option<String>>,
+    /// The files each review was shown.
+    reviewed: Mutex<Vec<String>>,
 }
 
 impl Runner for Builder {
@@ -67,6 +71,21 @@ impl Runner for Builder {
                     "work\n",
                 ),
             }
+            if self
+                .breaks
+                .lock()
+                .unwrap()
+                .take_if(|t| *t == step.ticket)
+                .is_some()
+            {
+                return Err(kiln_core::Error::Session("broke down".into()));
+            }
+        } else if let Prompt::Named { task, .. } | Prompt::Resume { text: task, .. } = &step.prompt
+            && let Some((_, rest)) = task.split_once("`git diff ")
+            && let Some((range, _)) = rest.split_once('`')
+        {
+            let files = git(&step.worktree, &["diff", "--name-only", range]);
+            self.reviewed.lock().unwrap().push(files);
         }
         let conversation = match &step.prompt {
             Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
@@ -333,6 +352,25 @@ impl Env {
 
     /// Sub-Tickets of one parent, each blocking the next.
     fn stack(&self, size: usize) -> Vec<String> {
+        self.subtickets(size, true)
+    }
+
+    /// Lets Ghosts work on `ticket`, or takes that back.
+    fn allow(&self, ticket: &str, on: bool) {
+        let path = self.ws.tickets_dir().join(format!("{ticket}.md"));
+        let mut t = Ticket::read(&path).unwrap();
+        t.labels = if on {
+            vec![AGENT_READY_LABEL.into()]
+        } else {
+            Vec::new()
+        };
+        t.save(&path).unwrap();
+        if on {
+            allow_agent_ready(&self.dirs, &self.ws, &t).unwrap();
+        }
+    }
+
+    fn subtickets(&self, size: usize, chained: bool) -> Vec<String> {
         let parent = create_ticket(&self.ws, "parent", None).unwrap();
         let made: Vec<_> = (0..size)
             .map(|n| create_ticket(&self.ws, format!("part {n}"), Some(&parent.id)).unwrap())
@@ -344,6 +382,7 @@ impl Env {
             t.labels = vec![AGENT_READY_LABEL.into()];
             t.blocks = made
                 .get(n + 1)
+                .filter(|_| chained)
                 .map(|next| next.id.clone())
                 .into_iter()
                 .collect::<Vec<TicketId>>();
@@ -542,4 +581,100 @@ fn a_pull_request_without_checks_is_never_merged() {
     let mut director = env.director();
     env.until(&mut director, |d| carded(d, &t[0]));
     assert!(env.hub.prs.lock().unwrap()[0].merged.is_none());
+}
+
+#[test]
+fn a_shared_branch_is_reviewed_from_where_it_started() {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].one_pr = true;
+    env.settings.save_to(&env.dirs).unwrap();
+    let t = env.subtickets(2, false);
+    *env.builder.breaks.lock().unwrap() = Some(t[0].clone());
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&t[0])
+            .is_some_and(|r| !r.cards.is_empty())
+    });
+    // Leave it: the run fails and its commit stays on the shared branch.
+    let card = run(&director, &t[0]).cards[0].clone();
+    let cards = CardStore::new(env.dirs.cards_file());
+    let no = cards.load().unwrap().find(&card).unwrap().options[1]
+        .key
+        .clone();
+    cards
+        .append_answered(&card, &no, None, time::OffsetDateTime::now_utc())
+        .unwrap();
+    env.until(&mut director, |d| {
+        d.state().runs.get(&t[1]).is_some_and(|r| r.number != 0)
+    });
+    assert!(run(&director, &t[0]).failed);
+    let branch = env.hub.prs.lock().unwrap()[0].head.clone();
+    let pushed = git(&env.hub.bare, &["diff", "--name-only", "main", &branch]);
+    let seen = env.builder.reviewed.lock().unwrap().last().cloned();
+    assert!(pushed.contains(&t[0]), "{pushed}");
+    assert_eq!(seen, Some(pushed));
+}
+
+#[test]
+fn a_dependent_one_starts_with_the_merged_work_of_its_blocker() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    let t = env.stack(2);
+    env.allow(&t[1], false);
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        d.state().runs.get(&t[0]).is_some_and(|r| r.merged)
+    });
+    env.hub.hold.store(true, Ordering::SeqCst);
+    env.allow(&t[1], true);
+    env.until(&mut director, |d| {
+        d.state().runs.get(&t[1]).is_some_and(|r| r.number != 0)
+    });
+    let worktree = &run(&director, &t[1]).worktree;
+    let landed = git(worktree, &["ls-files"]);
+    assert!(landed.contains(&format!("{}-", t[0])), "{landed}");
+}
+
+#[test]
+fn passing_checks_are_not_complete_right_after_the_push() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(1);
+    let mut director = env.opened(&t);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    for _ in 0..2 {
+        director.tick(&env.settings).unwrap();
+        director.skip(61);
+    }
+    assert!(!run(&director, &t[0]).merged);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+}
+
+#[test]
+fn what_is_stacked_on_a_part_of_a_merged_pull_request_moves_with_it() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(3);
+    let mut director = env.opened(&t);
+    let merge_outside = |number: u64| {
+        let pr = PrRef {
+            repo: "acme/widget".into(),
+            number,
+        };
+        let head = env.hub.view(&pr).unwrap().head;
+        env.hub.merge(&pr, MergeMethod::Merge, &head).unwrap();
+    };
+    // The middle one is merged somewhere Kiln did not put it, so it goes with the bottom.
+    let second = PrRef {
+        repo: "acme/widget".into(),
+        number: 2,
+    };
+    env.hub.edit_base(&second, "main").unwrap();
+    merge_outside(2);
+    env.until(&mut director, |d| run(d, &t[1]).with.is_some());
+    merge_outside(1);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+    env.until(&mut director, |d| run(d, &t[2]).below.is_none());
+    assert_eq!(run(&director, &t[2]).target, "main");
+    assert_eq!(env.hub.prs.lock().unwrap()[2].base, "main");
 }
