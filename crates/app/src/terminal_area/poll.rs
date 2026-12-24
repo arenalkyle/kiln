@@ -288,6 +288,10 @@ impl TerminalArea {
                     let applied = this.update(cx, |a, acx| {
                         if a.headers_epoch == epoch && a.headers != headers {
                             for (id, header) in &headers {
+                                #[cfg(test)]
+                                if a.claude_held {
+                                    break;
+                                }
                                 if let Some(t) = a.service.get(*id) {
                                     t.set_claude_seen(header.claude);
                                 }
