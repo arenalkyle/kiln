@@ -227,19 +227,47 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 }),
             }),
         },
-        Setting::hidden(
-            "playwright_mcp_command",
-            "Browser command",
-            "Command that starts the Playwright MCP server, so a Claude Session gets a browser.",
-            "Off",
-            Part::Text,
-        ),
-        Setting::hidden(
-            "summary_command",
-            "Summary command",
-            "Command that writes the summaries of the Catch-up brief.",
-            "claude -p",
-            Part::Text,
-        ),
+        Setting {
+            key: "playwright_mcp_command",
+            name: "Browser tool command",
+            description: "Command that starts the Playwright MCP server, so a Claude Session gets \
+                          a browser, e.g. npx @playwright/mcp@latest. Blank is off.",
+            default: "Off",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.browser_command)),
+                store: |view, s, _, cx| {
+                    s.playwright_mcp_command =
+                        view.browser_command.read(cx).value().trim().to_string();
+                },
+                reset: Some(|view, s, window, cx| {
+                    let value = s.playwright_mcp_command.clone();
+                    view.browser_command
+                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                }),
+            }),
+        },
+        Setting {
+            key: "summary_command",
+            name: "Summary command",
+            description: "Command that writes the summaries of the Catch-up brief. Blank runs \
+                          claude -p without tools; off turns summaries off.",
+            default: "claude -p",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.summary_command)),
+                store: |view, s, _, cx| {
+                    let command = view.summary_command.read(cx).value().trim().to_string();
+                    s.summary_command = (!command.is_empty()).then_some(command);
+                },
+                reset: Some(|view, s, window, cx| {
+                    let value = s.summary_command.clone().unwrap_or_default();
+                    view.summary_command
+                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                }),
+            }),
+        },
     ],
 };

@@ -187,9 +187,11 @@ fn an_error_opens_its_section_and_scrolls_to_it() {
 fn a_setting_is_found_changed_and_saved_with_the_keyboard_alone() {
     let mut h = Harness::new("settings-keyboard");
     h.open_workspace();
-    open(&mut h);
+    let page = open(&mut h);
     h.type_text("tickets_enabled");
-    for _ in 0..10 {
+    let sections = h.cx.update(|cx| page.read(cx).section_count());
+    // One stop for each section of the sidebar and one more lead from the search box to the row.
+    for _ in 0..sections + 1 {
         h.press("tab");
     }
     h.press("space");
@@ -231,7 +233,7 @@ fn the_chosen_section_is_kept() {
     h.press("escape");
     assert_eq!(h.screen(), ScreenKind::Main);
     let again = open(&mut h);
-    assert_eq!(listed(&mut h, &again), ["terminal_font_size"]);
+    assert_eq!(listed(&mut h, &again), ["terminal_font_size", "shell"]);
     h.finish();
 }
 

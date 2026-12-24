@@ -99,6 +99,7 @@ pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
 pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
+pub(crate) use launch::{found_shells, missing_shell};
 use poll::{PollJob, TickerState};
 pub use windows::drag_source;
 
@@ -202,9 +203,8 @@ fn of_this_run(s: &SessionRecord, own: u32) -> bool {
         .map_or(s.state != SessionState::Ended, |pid| pid == own)
 }
 
-/// The shell of a new terminal. The e2e tests have a neutral one, as their screenshots are
-/// published.
-fn new_shell() -> ShellSpec {
+/// The system's shell. The e2e tests have a neutral one, as their screenshots are published.
+fn system_shell() -> ShellSpec {
     #[cfg(test)]
     return crate::e2e::neutral_shell();
     #[cfg(not(test))]
@@ -850,8 +850,28 @@ impl TerminalArea {
         }
     }
 
+    /// The shell of Settings `shell`, `None` when that is blank.
+    fn chosen_shell(&self) -> Option<ShellSpec> {
+        self.context
+            .as_ref()
+            .and_then(|(_, s)| launch::shell_spec(&s.shell))
+    }
+
+    /// The shell of a new terminal.
+    fn new_shell(&self) -> ShellSpec {
+        self.chosen_shell().unwrap_or_else(system_shell)
+    }
+
+    /// The status bar items switched off.
+    pub fn status_bar_hidden(&self) -> &[String] {
+        self.context
+            .as_ref()
+            .map_or(&[], |(_, s)| s.status_bar_hidden.as_slice())
+    }
+
     pub fn default_spec(&self) -> TabSpec {
-        let shell = new_shell();
+        let chosen = self.chosen_shell();
+        let shell = self.new_shell();
         let title = std::path::Path::new(&shell.program)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -859,8 +879,8 @@ impl TerminalArea {
             .to_string();
         TabSpec {
             title,
-            program: None,
-            args: Vec::new(),
+            program: chosen.as_ref().map(|s| s.program.clone()),
+            args: chosen.map(|s| s.args).unwrap_or_default(),
             cwd: Some(self.cwd.clone()),
             doc: None,
             diff: None,

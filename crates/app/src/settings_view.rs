@@ -15,6 +15,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable};
+use kiln_core::settings::ThemeChoice;
 use kiln_core::validate::validate_settings;
 use kiln_core::{Dirs, ReviewerCli, Settings};
 
@@ -78,6 +79,14 @@ pub struct SettingsView {
     editor_command: Entity<InputState>,
     review_timeout: Entity<InputState>,
     reviewer: ReviewerCli,
+    theme: ThemeChoice,
+    shell: Entity<InputState>,
+    /// The shells on this PC, looked up once.
+    shells: Vec<&'static str>,
+    /// The status bar items switched off, in the order of the page.
+    status_hidden: Vec<String>,
+    browser_command: Entity<InputState>,
+    summary_command: Entity<InputState>,
     scratch_result_cards: bool,
     tickets_enabled: bool,
     notifications: bool,
@@ -146,6 +155,9 @@ impl SettingsView {
         let timeout_value = settings.review_timeout_secs.to_string();
         let editor_value = settings.editor_command.clone();
         let idle_value = settings.idle_alert_minutes.to_string();
+        let shell_value = settings.shell.clone();
+        let browser_value = settings.playwright_mcp_command.clone();
+        let summary_value = settings.summary_command.clone().unwrap_or_default();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut view = Self {
             dirs,
@@ -166,6 +178,24 @@ impl SettingsView {
             review_timeout: cx.new(|cx| InputState::new(window, cx).default_value(timeout_value)),
             font_size: settings.terminal_font_size,
             reviewer: settings.reviewer_cli,
+            theme: settings.theme,
+            shell: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(shell_value)
+                    .placeholder("Default: the system's shell")
+            }),
+            shells: crate::terminal_area::found_shells(),
+            status_hidden: sections::status_bar::in_order(settings.status_bar_hidden.clone()),
+            browser_command: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(browser_value)
+                    .placeholder("Off")
+            }),
+            summary_command: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .default_value(summary_value)
+                    .placeholder("Default: claude -p")
+            }),
             scratch_result_cards: settings.scratch_result_cards,
             tickets_enabled: settings.tickets_enabled,
             notifications: settings.notifications,
@@ -206,6 +236,9 @@ impl SettingsView {
             &view.editor_command,
             &view.review_timeout,
             &view.idle_minutes,
+            &view.shell,
+            &view.browser_command,
+            &view.summary_command,
         ] {
             Self::watch(input, cx);
         }
@@ -264,6 +297,9 @@ impl SettingsView {
                 "id_prefix" => self.banner = Some(e.to_string()),
                 _ => {}
             }
+        }
+        if let Some(why) = crate::terminal_area::missing_shell(&s.shell) {
+            errors.entry("shell".into()).or_insert(why);
         }
         self.errors = errors;
 
@@ -667,6 +703,15 @@ impl SettingsView {
             .flat_map(|(_, rows)| rows)
             .map(|(row, _)| row.key)
             .collect()
+    }
+
+    /// The sections in the sidebar.
+    #[cfg(test)]
+    pub fn section_count(&self) -> usize {
+        SECTIONS
+            .iter()
+            .filter(|s| s.shown().next().is_some())
+            .count()
     }
 
     pub fn unsaved_count(&self, cx: &App) -> usize {

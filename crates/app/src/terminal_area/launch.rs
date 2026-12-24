@@ -1,12 +1,76 @@
 //! Starting terminals: shells, Sessions, new tabs and splits.
 
 use gpui::Hsla;
-use kiln_core::session::account_of;
+use kiln_core::session::{account_of, split_command};
 
 use crate::accounts_model::colour;
 use crate::start_box::{FIRST_NAME, account_name};
 
 use super::*;
+
+/// The shell that Settings `shell` asks for, `None` when blank. A path to a file may have spaces;
+/// else the first word is the program. Without arguments a shell gets those of the system's.
+pub(crate) fn shell_spec(command: &str) -> Option<ShellSpec> {
+    let command = command.trim();
+    let mut words = if Path::new(command).is_file() {
+        vec![command.to_owned()]
+    } else {
+        split_command(command)
+    };
+    if words.is_empty() {
+        return None;
+    }
+    let program = words.remove(0);
+    if words.is_empty() {
+        let name = Path::new(&program)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase);
+        words = match name.as_deref() {
+            Some("pwsh" | "powershell") => vec!["-NoLogo".to_owned()],
+            Some("bash" | "zsh" | "fish" | "sh") => vec!["-l".to_owned()],
+            _ => Vec::new(),
+        };
+    }
+    Some(ShellSpec {
+        program,
+        args: words,
+    })
+}
+
+/// Whether `program` is a file, by its path or by its name on `PATH`.
+fn is_there(program: &str) -> bool {
+    if program.contains(['/', '\\']) {
+        return Path::new(program).is_file();
+    }
+    let exe = if cfg!(windows) && Path::new(program).extension().is_none() {
+        format!("{program}.exe")
+    } else {
+        program.to_owned()
+    };
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(&exe).is_file()))
+}
+
+/// Why the shell of `command` cannot be started, `None` when it can or `command` is blank.
+pub(crate) fn missing_shell(command: &str) -> Option<String> {
+    let shell = shell_spec(command)?;
+    (!is_there(&shell.program)).then(|| format!("There is no shell \"{}\"", shell.program))
+}
+
+/// The shells on this PC that the Settings page offers by name.
+pub(crate) fn found_shells() -> Vec<&'static str> {
+    let known: &[&str] = if cfg!(windows) {
+        &["pwsh", "powershell", "cmd", "nu"]
+    } else {
+        &["bash", "zsh", "fish", "sh", "pwsh", "nu"]
+    };
+    known
+        .iter()
+        .copied()
+        .filter(|name| is_there(name))
+        .collect()
+}
 
 impl TerminalArea {
     pub(super) fn spawn_terminal(
@@ -220,7 +284,7 @@ impl TerminalArea {
                     .clone()
                     .ok_or("no Workspace is open".to_owned());
                 let result = result.and_then(|(_, settings)| {
-                    let shell = Some(new_shell());
+                    let shell = Some(self.new_shell());
                     let binding = Binding::Scratch;
                     let opts = StartOptions {
                         shell,
@@ -386,7 +450,7 @@ impl TerminalArea {
             return Ok(id.clone());
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
-        let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
+        let (cwd, shell) = (self.cwd.clone(), Some(self.new_shell()));
         let opts = StartOptions {
             shell,
             ..StartOptions::default()
@@ -614,5 +678,33 @@ impl TerminalArea {
             let _ = this.update(cx, |a, acx| then(a, folder, acx));
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_command_is_a_program_and_its_arguments() {
+        assert_eq!(shell_spec("  "), None);
+        let spec = shell_spec("pwsh").expect("a shell");
+        assert_eq!(
+            (spec.program.as_str(), spec.args),
+            ("pwsh", vec!["-NoLogo".to_owned()])
+        );
+        let spec = shell_spec("\"/opt/my tools/zsh\" -i").expect("a shell");
+        assert_eq!(spec.program, "/opt/my tools/zsh");
+        assert_eq!(spec.args, ["-i"]);
+    }
+
+    #[test]
+    fn a_shell_that_is_not_there_is_named() {
+        assert_eq!(missing_shell(""), None);
+        let why = missing_shell("no-such-shell-here").expect("missing");
+        assert!(why.contains("no-such-shell-here"), "{why}");
+        for name in found_shells() {
+            assert_eq!(missing_shell(name), None, "{name}");
+        }
     }
 }

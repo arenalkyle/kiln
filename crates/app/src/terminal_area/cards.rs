@@ -565,11 +565,12 @@ impl TerminalArea {
                 let resume = conversation.clone();
                 let first_account = a.first_account.clone();
                 let old = record.id.clone();
+                let shell = a.new_shell();
                 let job = cx.background_spawn(async move {
                     let hook = default_hook_path().map_err(|e| e.to_string())?;
                     let opts = StartOptions {
                         id: Some(SessionId::generate()),
-                        shell: Some(new_shell()),
+                        shell: Some(shell),
                         resume: Some(resume),
                         account: SessionId::parse(&old)
                             .ok()

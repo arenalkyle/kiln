@@ -10,6 +10,13 @@
 - Tests: hidden items are left out of `fit`; a hidden item does not break the group rules; theme change with an open dialog.
 - Done when: every key of `settings.toml` that is not a list of folders or repositories can be changed in the page.
 
+### Decisions (49.1)
+
+- Theme is in General; terminals stay dark in every theme (UI-OVERHAUL, 16.2).
+- A shell given without arguments gets those of the system's shell (`-NoLogo`, `-l`).
+- The shell is checked on Save only, by its program: a file, or a name on `PATH`.
+- The focused Session's cost has no switch of its own and always shows.
+
 ## 49.2 Editable shortcuts (builder)
 - Files: `settings_view/sections/shortcuts.rs`, `crates/app/src/terminal_area/keymap.rs`, new `crates/core/src/shortcuts.rs`, `docs/FORMATS.md`, `docs/USER_GUIDE.md`.
 - Every row of `KEYMAP`, grouped, with its keys for this system. Press **Change**, then the keys; Esc cancels. Reset per row and for all.
