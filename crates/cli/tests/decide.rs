@@ -4,8 +4,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use kiln_core::cards::CardStore;
 use kiln_core::events::{KilnEvent, append_line, kiln_line};
-use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::session::{Binding, SessionId, workspace_key_of};
 use kiln_core::{Dirs, Workspace};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -363,4 +365,63 @@ fn the_primer_example_is_a_valid_card() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn a_label_is_kept_and_only_the_agents_labels_are_taken() {
+    let e = env();
+    let v = value(&kiln(&e, &flags("Which parser?", &["--label", "skill"])));
+    assert_eq!(v["label"], "skill");
+    let plain = value(&kiln(&e, &flags("Which lexer?", &[])));
+    assert_eq!(plain["label"], "decision");
+    for wrong in ["pr", "result", "finding", "nonsense"] {
+        let out = kiln(&e, &flags("Which other?", &["--label", wrong]));
+        assert_eq!(out.status.code(), Some(2), "{wrong}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("is not decision, skill"));
+    }
+    assert_eq!(cards(&e).len(), 2);
+}
+
+/// No `gh` is on `PATH`, so nothing can reach GitHub.
+#[test]
+fn a_pull_request_card_is_shown_and_keeps_the_error_of_gh() {
+    let e = env();
+    let facts = PrFacts {
+        repo: "acme/widget".into(),
+        number: 7,
+        title: "feat: widgets".into(),
+        base: "main".into(),
+        head: "aaa".into(),
+        ..PrFacts::default()
+    };
+    let mut card = pr_card::new_card(workspace_key_of(&e.ws), &facts);
+    card.session = Some(SessionId::parse(S).unwrap());
+    CardStore::new(e.dirs.cards_file())
+        .append_created(&card)
+        .unwrap();
+
+    let shown = value(&kiln(&e, &["cards", "show", &card.id, "--json"]));
+    assert_eq!(shown["label"], "pr");
+    assert_eq!(shown["meta"]["number"], 7);
+    let text = kiln(&e, &["cards", "show", &card.id]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("acme/widget#7 into main"));
+
+    let own = kiln(&e, &["cards", "resolve", &card.id, "merge"]);
+    assert_eq!(own.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&own.stderr).contains("your own pull request"));
+
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["cards", "resolve", &card.id, "merge", "--workspace"])
+        .arg(e.ws.root())
+        .env("KILN_CONFIG_DIR", e.root.join("config"))
+        .env("KILN_DATA_DIR", e.root.join("data"))
+        .env("PATH", &e.repo)
+        .env_remove("KILN_SESSION")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("stays open: gh is not installed"), "{err}");
+    assert_eq!(cards(&e)[0]["resolved"], Value::Null);
 }

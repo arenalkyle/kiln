@@ -7,6 +7,7 @@ use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::cards::{Card, CardOption, CardStore, DECISION_META};
 use kiln_core::drift::answer_card;
+use kiln_core::pr_card::{self, PrFacts};
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, DeliveryStore};
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::session::workspace_key_of;
@@ -117,6 +118,7 @@ pub fn card_json(c: &Card) -> Result<Value> {
     Ok(json!({
         "id": c.id,
         "kind": c.kind.as_str(),
+        "label": c.label().as_str(),
         "title": c.title,
         "body_md": c.body_md,
         "options": c.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
@@ -148,6 +150,36 @@ fn script_lines(steps: &[Step]) -> String {
         ));
         for line in step.text.split('\n') {
             out.push_str(&format!("  | {line}\n"));
+        }
+    }
+    out
+}
+
+/// The facts of a pull request card.
+fn pr_lines(pr: &PrFacts) -> String {
+    let c = pr.checks;
+    let mut out = format!(
+        "pull:     {}#{} into {} at {}\n\
+         changes:  {} files (+{} -{})\n\
+         checks:   {} passed, {} failed, {} running\n",
+        pr.repo,
+        pr.number,
+        pr.base,
+        pr.head,
+        pr.files,
+        pr.added,
+        pr.removed,
+        c.passed,
+        c.failed,
+        c.pending,
+    );
+    for (name, text) in [
+        ("before", &pr.before),
+        ("after", &pr.after),
+        ("note", &pr.note),
+    ] {
+        if let Some(text) = text {
+            out.push_str(&format!("{:<10}{text}\n", format!("{name}:")));
         }
     }
     out
@@ -256,6 +288,7 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             }
             println!("{}  {}", c.id, c.title);
             println!("kind:     {}", c.kind.as_str());
+            println!("label:    {}", c.label().as_str());
             if let Some(s) = &c.session {
                 println!("session:  {s}");
             }
@@ -275,6 +308,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             }
             if let Some(d) = ds.iter().find(|d| d.id == c.id) {
                 println!("delivery: {}", delivery_label(d));
+            }
+            if let Some(pr) = PrFacts::of(c) {
+                print!("{}", pr_lines(&pr));
             }
             if !c.body_md.is_empty() {
                 println!("\n{}", c.body_md);
@@ -316,13 +352,15 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
         } => {
             let log = store.load()?;
             let card = log.find(&id)?;
-            if card.meta["type"] == DECISION_META
+            let own_pr = pr_card::is_pr(card) && option != pr_card::CHAT;
+            if (card.meta["type"] == DECISION_META || own_pr)
                 && let Some(own) = &card.session
                 && std::env::var("KILN_SESSION").is_ok_and(|v| v == own.as_str())
             {
                 bail!(
-                    "card {} is your own question: only the user answers it",
-                    card.id
+                    "card {} is your own {}: only the user answers it",
+                    card.id,
+                    if own_pr { "pull request" } else { "question" }
                 );
             }
             if script::is_script(card) && card.is_open() && option == script::SAVE {
@@ -332,6 +370,17 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             let ds = deliveries.load()?;
             if json {
                 return print_json(&with_delivery(card_json(&c)?, &c, &ds)?);
+            }
+            if let Some(pr) = PrFacts::of(&c) {
+                if let Some(note) = pr.note.filter(|_| c.is_open()) {
+                    bail!("card {} stays open: {note}", c.id);
+                }
+                if let Some(r) = &c.resolved {
+                    println!("{} {}", r.text.as_deref().unwrap_or(&r.option_key), c.id);
+                } else {
+                    println!("card {} stays open", c.id);
+                }
+                return Ok(());
             }
             println!("resolved {}: {option}", c.id);
             if let Some(d) = ds.iter().find(|d| d.id == c.id) {

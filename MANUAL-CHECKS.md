@@ -704,3 +704,11 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## 53.1 Pull request cards
+
+In a throwaway repository on GitHub, with `gh` signed in and a card made for one of its pull requests (from Phase 58.2 on, Kiln makes them):
+
+- `kiln cards resolve <card> merge` merges with the repository's merge method, and the branch is still there.
+- Push a commit to another open pull request, then `merge` its card: nothing is merged and the card shows the new head.
+- `discard` closes the pull request and keeps the branch.

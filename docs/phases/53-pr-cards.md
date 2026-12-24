@@ -15,6 +15,16 @@ Agent text stays plain typed fields ([ADR-0014](../adr/0014-agents-raise-decisio
 - The result goes on the card: merged, closed, or the error in GitHub's words.
 - Tests: with a fake `gh`: each action, each error, a moved head, a pull request merged elsewhere; old and new card logs both ways.
 
+### Decisions (53.1)
+- A card without a label: review finding, Script and PR cards keep their own, other Info cards are `result`, other Decision cards `decision`.
+- The facts are the card's `meta` (`pull_request`); a changed pull request appends a `card_updated` record.
+- A result is the resolution: `merge`/`merged` or `discard`/`closed`. An error is a `note` on the card, which stays open to try again.
+- Core refuses Merge too while checks run or fail, or GitHub says it cannot be merged. No checks at all does not block the user's Merge.
+- The merge method is the viewer's default for the repository, else the first allowed of squash, merge, rebase.
+- Each `gh` call gets 30 s.
+- PR cards stay visible with Tickets off, as review cards do.
+- A Session cannot merge or discard its own PR card, as with its own question.
+
 ## 53.2 The PR card's look (builder)
 - Files: `crates/app/src/cards_panel.rs`, `cards_panel/{card,evidence,answer}.rs`, new `cards_panel/pr.rs`, `cards_model.rs`, `e2e/cards.rs`, `docs/UI.md` ("Decision cards").
 - Every card has its label as a small tag with an icon before the title.
