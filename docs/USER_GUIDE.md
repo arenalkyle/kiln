@@ -93,6 +93,8 @@ When something a Session started is still running, such as a dev server, the sta
 
 A Session card says what a Claude Session is doing without opening its terminal: what you asked, what it wrote and is doing, its plan, the files it changed, its checks, and the permission it waits for. Open it with the card button on the Session bar entry, or **Session** in the status bar; press again to close. The **Sessions** tab lists every agent Session, running and ended in the last 24 hours. An open card shows at the right of its header how long the Session has been working, waiting or done, and how full its context is, with a meter; a closed card shows the time. Hovering a Claude entry of the Session bar shows both too. A permission is shown to be read: answer it in the terminal (**Go to terminal**). Claude typed by hand into a shell has no card. `kiln session card <id>` prints the same.
 
+**Pages**: with the [Session browser](#session-browser-off-by-default) on, Kiln takes a picture of each page the Session opens. Once a page has one from before a file edit and one from after it, the card shows both as **Before** and **After**; click them to grow them. A page first seen after the change shows only its latest picture. The pictures stay on this computer, outside the Workspace, and are removed at the age of the git snapshots.
+
 ### Usage per Ticket
 
 A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on an open Session card (the Session's own, then its Ticket's) and above the cards while "Only TIX-1" is on. Click it for input, output, cache write and cache read, then the same per model. `not recorded` means Kiln does not know, not that nothing was used. `kiln usage --ticket TIX-1` prints the same numbers.

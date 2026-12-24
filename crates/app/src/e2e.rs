@@ -43,6 +43,7 @@ mod live_card;
 mod maximise;
 mod no_comments;
 mod notify;
+mod page_shots;
 mod processes;
 mod restore;
 mod scroll;

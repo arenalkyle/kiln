@@ -58,7 +58,7 @@ pub const PANEL_WIDTH: f32 = 460.0;
 
 /// The inside of a card: the panel less its padding and border and the card's. An image needs
 /// this as a definite width, or GPUI leaves its height at its pixels.
-fn image_width() -> gpui::Pixels {
+pub(crate) fn image_width() -> gpui::Pixels {
     px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
 }
 

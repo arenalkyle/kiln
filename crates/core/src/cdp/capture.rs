@@ -66,7 +66,7 @@ impl PageCapture {
             .name("cdp-capture".into())
             .spawn(move || {
                 let age = Duration::from_secs(u64::from(keep_days) * 86_400);
-                page_shots::prune(&root, age, SystemTime::now(), &session);
+                page_shots::prune(&root, age, SystemTime::now(), &[&session]);
                 if let Ok(ws) = open_socket_with(&endpoint, MAX_PICTURE_MESSAGE) {
                     let mut capture = Capture {
                         ws,

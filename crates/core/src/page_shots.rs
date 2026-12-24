@@ -126,13 +126,15 @@ pub fn compare(dir: &Path, edits: &[OffsetDateTime]) -> Vec<Comparison> {
 }
 
 /// Removes the Session folders under `root` in which nothing was written for `max_age`.
-/// `keep` is a Session that is left alone.
-pub fn prune(root: &Path, max_age: Duration, now: SystemTime, keep: &str) {
+/// The Sessions in `keep` are left alone.
+pub fn prune(root: &Path, max_age: Duration, now: SystemTime, keep: &[&str]) {
     let Ok(folders) = fs::read_dir(root) else {
         return;
     };
     for folder in folders.flatten() {
-        if folder.file_name() == keep || !folder.file_type().is_ok_and(|t| t.is_dir()) {
+        if keep.iter().any(|k| folder.file_name() == *k)
+            || !folder.file_type().is_ok_and(|t| t.is_dir())
+        {
             continue;
         }
         let path = folder.path();
@@ -341,9 +343,9 @@ mod tests {
             assert!(store.add("http://h/", &test_png(8, 8, "a"), at(0)));
         }
         let day = Duration::from_secs(86_400);
-        prune(tmp.path(), day, SystemTime::now(), "kept");
+        prune(tmp.path(), day, SystemTime::now(), &["kept"]);
         assert!(tmp.path().join("old").exists());
-        prune(tmp.path(), day, SystemTime::now() + day * 2, "kept");
+        prune(tmp.path(), day, SystemTime::now() + day * 2, &["kept"]);
         assert!(!tmp.path().join("old").exists());
         assert!(tmp.path().join("kept").exists());
     }
