@@ -2,6 +2,8 @@
 
 Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run in Kiln's terminals, one Session per Ticket, and Kiln shows what they did and what needs the user's call. It is a rewrite of the kyle-hub Obsidian plugin, borrowing ideas, not code. Before changing architecture, read `GLOSSARY.md`, `docs/PLAN.md`, `docs/PHASES.md` and `docs/adr/`. Use glossary terms and avoid their _Avoid_ lists. Do not re-open settled ADRs; propose a new ADR instead. Current state: `STATUS.md`.
 
+Read `docs/ARCHITECTURE.md` (code map) before searching the code, and update it when you move or rename something it names.
+
 ## Crates and dependencies (ADR-0001, PLAN Architecture)
 
 - `core`: domain (Tickets, Sessions, Cards), Workspace store, SQLite index, event log, git snapshots/diffs, terminal service. No UI, no `gpui`.
