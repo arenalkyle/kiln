@@ -55,7 +55,13 @@ fn every_tab_is_in_the_bar_and_it_switches_closes_and_splits() {
         })
     });
     h.settle();
-    let (shell, _) = active(&mut h, &area);
+    let (shell, t) = active(&mut h, &area);
+    // A prompt still on its way would change the terminal between the screenshot's two captures.
+    h.wait_for("the prompt", |_| {
+        t.with_model(|m| {
+            (0..m.size().lines).any(|l| m.line_text(l as i32).ends_with(['>', '$', '#', '%']))
+        })
+    });
     let path = h.root.join("ws/notes.txt");
     std::fs::write(&path, "one\n").expect("a file");
     h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(&path, cx)))
