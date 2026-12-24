@@ -37,6 +37,7 @@ pub mod recovery;
 pub mod repos;
 pub mod restore;
 pub mod result;
+pub mod retro;
 pub mod review;
 pub mod scripts;
 pub mod search;

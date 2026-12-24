@@ -16,6 +16,19 @@
 - Limits: 200 MB of transcript in 10 s off the UI thread; a line that cannot be read is counted and skipped.
 - Tests: small written transcripts for each fact; the same bytes give the same facts; reading in two parts equals reading at once; secrets in commands.
 
+Decisions (61.1):
+- `retro::Reader` takes bytes and event-log records as they come; `retro::facts` and `retro::read` are one call over it. Each transcript is judged on its own.
+- Cost is at list prices from a small dated table in `retro/facts.rs` (as 56.2 sets); a model not in it has tokens and no cost. Fast mode is not priced apart.
+- A stage is what `kiln stage <name>` in the main transcript named last; requests before the first have none.
+- Thinking tokens are the reported count, else output minus the visible characters at 4 to a token; the rest is split by characters between text and tool input.
+- A cache is stored again when a request writes cache more than its lifetime (5 minutes, or 1 hour once such a write was seen) after the one before.
+- A normal form is the whole command line without `cd` and `rtk`, marked, at most 200 characters. A line that mentions a credential keeps only programs, a few subcommands and flag names.
+- "Nothing changed": no edit, no prompt and no command that writes between two runs of the same text by the same agent.
+- A repair is a later command with the same program and subcommand, within 3, that succeeds with other text.
+- A sequence is 3 to 6 commands between two prompts, seen twice without overlap; at most 20 are kept.
+- Files are named relative to the Session's folder, else `<outside>`.
+- A sub-agent's returned size is its hand-back message, else its last text. A refused call counts under `refused`, not as a run.
+
 ## 61.2 Haiku reads the facts (builder)
 - Files: new `crates/core/src/retro/score.rs`, `retro/store.rs`, `retro/prompt.md`, new `crates/cli/src/retro.rs`, `docs/FORMATS.md`, `docs/CLI.md`.
 - One call per Session: `claude -p` with the `retro` model, no tools, no connectors, no project files. It gets the facts and at most 12 short excerpts around the most expensive and the failed places. At most 20,000 tokens in, never over 100,000, where Haiku costs five times as much; at most 600 out.
