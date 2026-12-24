@@ -101,6 +101,14 @@ A Session card says what a Claude Session is doing without opening its terminal:
 
 A quiet line such as `1.2M tokens · 3 Sessions` shows in a Ticket's detail, on an open Session card (the Session's own, then its Ticket's) and above the cards while "Only TIX-1" is on. Click it for input, output, cache write and cache read, then the same per model. `not recorded` means Kiln does not know, not that nothing was used. `kiln usage --ticket TIX-1` prints the same numbers.
 
+### Long command output
+
+When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. **Settings > Tokens** turns this off or changes the size; it applies to Sessions started afterwards.
+
+A command that fails (exits with an error) is not shortened: Claude Code does not allow it.
+
+The saved files are in the `output` folder of Kiln's local data, with the same permissions as the event log. They may hold secrets (whatever a command printed). They are removed after 7 days, or sooner when they pass 500 MB.
+
 ## Ticket timeline
 
 **Timeline** in the Ticket detail unfolds what happened on the Ticket over all its Sessions, newest first, by day (UTC): Sessions started and ended, your prompts, edits, test, build and lint runs, commits, and decisions asked and answered. It needs Tickets to be on; `kiln timeline <ticket>` shows the same without them.

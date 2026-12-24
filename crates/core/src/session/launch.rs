@@ -212,6 +212,52 @@ fn log_path(dirs: &Dirs, id: &SessionId) -> PathBuf {
     dirs.events_dir().join(format!("{id}.jsonl"))
 }
 
+/// The hook's trimming limit; absent means that trimming is off.
+const ENV_TRIM_OUTPUT: &str = "KILN_TRIM_OUTPUT_CHARS";
+/// How long and how much of the hook's saved outputs is kept.
+const OUTPUT_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const OUTPUT_MAX_BYTES: u64 = 500 * 1024 * 1024;
+
+/// Removes saved outputs (`<data>/output/<session>/<n>.txt`) older than `max_age`, then the
+/// oldest until at most `max_bytes` are left, and the folders this empties.
+fn sweep_outputs(dirs: &Dirs, max_age: Duration, max_bytes: u64) {
+    let Ok(sessions) = std::fs::read_dir(dirs.data_dir().join("output")) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut folders = Vec::new();
+    for session in sessions.flatten() {
+        folders.push(session.path());
+        let Ok(files) = std::fs::read_dir(session.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Ok(meta) = file.metadata() else { continue };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified.elapsed().is_ok_and(|age| age > max_age) {
+                let _ = std::fs::remove_file(file.path());
+            } else {
+                kept.push((modified, meta.len(), file.path()));
+            }
+        }
+    }
+    kept.sort();
+    let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
+    for (_, len, path) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+    for folder in folders {
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
 fn workspace_key(ws: &Workspace) -> String {
     std::fs::canonicalize(ws.root())
         .unwrap_or_else(|_| ws.root().to_path_buf())
@@ -431,6 +477,7 @@ pub fn prepare_session_opts(
     };
     crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
+    sweep_outputs(dirs, OUTPUT_MAX_AGE, OUTPUT_MAX_BYTES);
     append_line(
         &log,
         &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
@@ -475,6 +522,14 @@ pub fn prepare_session_opts(
     }
     if let Some(path) = path_with_cli(hook, std::env::var_os("PATH")) {
         env.push(("PATH".to_owned(), path));
+    }
+    if settings.trim_output {
+        env.push((
+            ENV_TRIM_OUTPUT.to_owned(),
+            settings.trim_output_chars.to_string(),
+        ));
+    } else {
+        env_remove.push(ENV_TRIM_OUTPUT.to_owned());
     }
     Ok(PreparedSession {
         title: binding.label(),
@@ -662,6 +717,26 @@ pub fn start_session(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_outputs_are_swept_by_age_and_size() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = super::Dirs::new(tmp.path().join("c"), tmp.path().join("d"));
+        let folder = dirs.data_dir().join("output").join("s");
+        std::fs::create_dir_all(&folder).expect("dir");
+        let day = std::time::Duration::from_secs(24 * 3600);
+        for (name, days) in [("1.txt", 8), ("2.txt", 2), ("3.txt", 1)] {
+            let file = std::fs::File::create(folder.join(name)).expect("file");
+            file.set_len(10).expect("len");
+            file.set_modified(std::time::SystemTime::now() - day * days)
+                .expect("time");
+        }
+        super::sweep_outputs(&dirs, day * 7, 15);
+        assert!(!folder.join("1.txt").exists() && !folder.join("2.txt").exists());
+        assert!(folder.join("3.txt").exists());
+        super::sweep_outputs(&dirs, day * 7, 0);
+        assert!(!folder.exists());
+    }
+
     /// At `assert!(!typed(std::time::Duration::from_secs(3)), …`: No view has sized it: a prompt
     /// that has long gone quiet is not enough.
     #[test]

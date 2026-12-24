@@ -17,6 +17,19 @@ Measured on the user's transcripts of 2026-12-17 to 23, at list prices: output 2
 - Tests: each kind of command, also behind `cd x &&`, pipes and `rtk`; UTF-8 on a cut; binary output; one line of 1 MB; a full disk; time for 5 MB of output under 200 ms.
 - Done when: a failing `cargo nextest` run of 3,000 lines reaches Claude with every failure and under the limit.
 
+### Check first: results (2026-12-24)
+- Replay of 564 local transcripts, 12,753 shell calls, 41.8 M characters of results. At a limit of 8,000, trimming saves 9.6 M (23%): 7.0 M on reading commands, 2.7 M on the rest. The transcripts were recorded with RTK on: `rtk gain` reports 664 k tokens (about 2.7 M characters) saved by RTK alone, so both together save about 12 M.
+- A read of the missing part cannot be seen in a recording, where nothing was missing. Of 1,302 reading results over the limit, 5 (0.4%) were followed by an edit of text beyond the cut: a lower bound. Another read of the same file came within 6 calls after 83%, and at much the same rate at 12,000, 16,000 and 24,000 (83%, 79%, 83%), so it is how Claude reads and not a result of length. The limit stays at 8,000.
+- RTK's `updatedInput` and this hook's `updatedToolOutput` work in one call (Claude Code 2.1.358, real trial).
+- A command that exits non-zero raises `PostToolUseFailure`, whose result a hook cannot replace (same trial). So a failing `cargo nextest` run is trimmed only when the command itself exits 0 (for example through a pipe). The plan has no fallback: "Done when" is not met for failing runs.
+
+### Decisions
+- Reading commands are `cat`, `head`, `sed -n`, `grep`, `rg`, `Get-Content`, `gc`, `type`, `Select-String`, `rtk read`, or a pipeline that ends in a search. A line with several commands counts as reading only when all of them do.
+- When the lines to keep exceed the limit: the last 10, then lines a tool reports as failures, then other lines naming one, then the end, the start and the surrounding lines. The mark says how many did not fit. Lines of passed tests never count as failures.
+- Lines over 500 characters are cut, with a mark, outside reading commands.
+- When Claude Code has saved a long output itself, the hook trims that file's full text.
+- The saved outputs are swept at each Session start.
+
 ## 55.2 Continue fresh (builder)
 - Files: new `crates/core/src/fresh.rs`, `crates/app/src/live_card.rs`, `crates/app/src/ticker.rs`, `crates/app/src/terminal_area/launch.rs`, `settings_view/sections/tokens.rs`, `e2e/fresh.rs` (new), `docs/USER_GUIDE.md`.
 - Suggested, never forced, when a Claude Session is idle and either
