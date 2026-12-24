@@ -18,16 +18,18 @@ use std::time::{Duration, Instant};
 use crate::usage_line::{Subject, usage_line};
 use gpui::{
     Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Point, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable, Theme};
-use kiln_core::cards::{Card, DECISION_META, DECLINE, OTHER};
+use kiln_core::cards::{Card, CardStore, DECISION_META, DECLINE, OTHER};
 use kiln_core::decide::REPLACED;
 use kiln_core::pr_card::{self, PrFacts, Seen};
+use kiln_core::proposals;
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -35,8 +37,9 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, card_view, hold_order, is_put_aside,
-    open_counts, outgoing, successor, visible, with_script, with_session,
+    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
+    is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
+    with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
@@ -49,6 +52,7 @@ mod answer;
 mod card;
 mod evidence;
 mod pr;
+mod proposal;
 
 pub(crate) use card::markdown;
 pub use card::{CardUi, render_card};
@@ -57,6 +61,20 @@ actions!(
     kiln_cards,
     [CardPrimary, CardLater, CardEscape, CardChat, ClosePanel]
 );
+
+/// An arrow or page key on a proposal card: how far its draft moves, in pixels.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = kiln_cards, no_json)]
+struct CardScroll(i32);
+
+/// How far an arrow and a page key move a draft.
+const LINE_STEP: i32 = 40;
+const PAGE_STEP: i32 = 240;
+
+/// The config folder "All projects" saves to, in place of the one the environment names (tests).
+pub struct UserConfig(pub PathBuf);
+
+impl gpui::Global for UserConfig {}
 
 /// How often the checks of a pull request card on screen are asked.
 pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
@@ -87,6 +105,10 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
         KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
         KeyBinding::new("c", CardChat, Some("KilnCardKeys")),
+        KeyBinding::new("up", CardScroll(-LINE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("down", CardScroll(LINE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("pageup", CardScroll(-PAGE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("pagedown", CardScroll(PAGE_STEP), Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
     ]);
@@ -121,8 +143,33 @@ pub enum CardCmd {
         id: String,
         seen: Seen,
     },
-    /// `M` or Enter was let go on a pull request card.
+    /// `M`, Enter or Space was let go on a pull request or proposal card.
     Released(&'static str),
+    /// Enter or Space went down on a save button.
+    Pressed {
+        key: &'static str,
+        held: bool,
+    },
+    /// The end of the draft `fingerprint` was on screen.
+    Seen {
+        id: String,
+        fingerprint: u64,
+    },
+    /// Scroll a proposal card's draft.
+    Scroll {
+        id: String,
+        by: i32,
+    },
+    /// Save option `key` of the draft the button was drawn with.
+    Save {
+        id: String,
+        key: String,
+        fingerprint: u64,
+    },
+    /// Take back what a saved proposal added.
+    Undo(String),
+    /// Show a mock-up of the evidence in its own window.
+    OpenMock(PathBuf),
     /// Open the Session of a pull request card beside the panel.
     Chat(String),
     /// Send the chosen option, with the text as a note.
@@ -193,6 +240,15 @@ pub struct CardsPanel {
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
+    /// What each proposal card shows, with the card's `meta` it was read from.
+    previews: HashMap<String, (serde_json::Value, Preview)>,
+    /// The preview of each card whose end was on screen.
+    seen: HashMap<String, u64>,
+    scrolls: HashMap<String, ScrollHandle>,
+    /// The new name of each proposal whose name is taken; never saved.
+    names: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// Proposal cards with a save or an undo running.
+    saving: HashSet<String>,
     /// The Tickets whose usage line is grown into its counts.
     usage_open: HashSet<String>,
     /// Pull request cards with a button's call to GitHub running.
@@ -241,6 +297,11 @@ impl CardsPanel {
             lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
+            previews: HashMap::new(),
+            seen: HashMap::new(),
+            scrolls: HashMap::new(),
+            names: HashMap::new(),
+            saving: HashSet::new(),
             usage_open: HashSet::new(),
             answering: HashSet::new(),
             checked: HashMap::new(),
@@ -430,7 +491,21 @@ impl CardsPanel {
             pr.armed = self.state.armed.as_ref().is_some_and(|(id, _)| *id == c.id);
             pr.trouble = self.checked.get(&c.id).and_then(|(_, why)| why.clone());
         }
-        with_script(with_session(v, c, open), c, self.scripts.get(&c.id))
+        let v = with_script(with_session(v, c, open), c, self.scripts.get(&c.id));
+        if v.proposal.is_none() {
+            return v;
+        }
+        let preview = self.previews.get(&c.id).map(|(_, p)| p.clone());
+        let read = ProposalView {
+            sightings: sightings(c, |session| a.session_terminal(session).map(|(n, _)| n)),
+            seen: preview
+                .as_ref()
+                .is_some_and(|p| self.seen.get(&c.id) == Some(&p.fingerprint)),
+            busy: self.saving.contains(&c.id),
+            preview,
+            ..ProposalView::default()
+        };
+        with_proposal(v, c, read)
     }
 
     pub fn set_filter(&mut self, filter: CardFilter, cx: &mut Context<Self>) {
@@ -465,8 +540,37 @@ impl CardsPanel {
             CardCmd::Released(key) => {
                 self.state.held.remove(key);
             }
+            CardCmd::Pressed { key, held } => {
+                if held || !self.state.held.insert(key) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            CardCmd::Seen { id, fingerprint } => {
+                self.seen.insert(id, fingerprint);
+            }
+            CardCmd::Scroll { id, by } => self.scroll_draft(&id, by),
+            CardCmd::Save {
+                id,
+                key,
+                fingerprint,
+            } => self.save(id, key, fingerprint, cx),
+            CardCmd::Undo(id) => self.undo(id, cx),
+            CardCmd::OpenMock(path) => {
+                if let Err(e) = crate::webview::open_mock(&path) {
+                    self.area.update(cx, |a, acx| {
+                        a.set_notice(format!("Could not open the mock-up: {e}"), acx);
+                    });
+                }
+            }
             CardCmd::Chat(id) => self.chat(id, cx),
             CardCmd::Option { id, key } => {
+                let proposed = self.area.read(cx).cards().iter().any(|c| {
+                    c.id == id && proposals::is_proposed(c) && (is_save(&key) || !c.is_open())
+                });
+                if proposed || self.saving.contains(&id) {
+                    return;
+                }
                 if key == script::SAVE {
                     let shown = matches!(self.scripts.remove(&id), Some(Ok(_)));
                     if !shown {
@@ -833,6 +937,7 @@ impl CardsPanel {
     fn read_script(&mut self, card: &Card, cx: &mut Context<Self>) {
         if !card.is_open()
             || !script::is_script(card)
+            || proposals::is_proposed(card)
             || self.scripts.contains_key(&card.id)
             || !self.reading.insert(card.id.clone())
         {
@@ -849,6 +954,141 @@ impl CardsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.reading.remove(&id);
                 this.scripts.insert(id, read);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The fingerprint of what proposal `id` shows, and whether its end was on screen.
+    #[cfg(test)]
+    pub(crate) fn draft_state(&self, id: &str) -> Option<(u64, bool)> {
+        let (_, preview) = self.previews.get(id)?;
+        let seen = self.seen.get(id) == Some(&preview.fingerprint);
+        Some((preview.fingerprint, seen))
+    }
+
+    /// The name typed for a proposal whose name is taken.
+    fn typed_name(&self, id: &str, cx: &App) -> Option<String> {
+        let (input, _) = self.names.get(id)?;
+        let typed = input.read(cx).value().trim().to_owned();
+        (!typed.is_empty()).then_some(typed)
+    }
+
+    /// Starts reading what an open proposal card would save, when that is not here or is old.
+    fn read_proposal(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
+        if !card.is_open() || !proposals::is_proposed(card) {
+            return;
+        }
+        let id = card.id.clone();
+        self.scrolls.entry(id.clone()).or_default();
+        let preview = self.previews.get(&id);
+        if preview.is_some_and(|(_, p)| p.rename) && !self.names.contains_key(&id) {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("new-name"));
+            let sub = cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
+            self.names.insert(id.clone(), (input, sub));
+        }
+        let name = self.typed_name(&id, cx);
+        let current = self
+            .previews
+            .get(&id)
+            .is_some_and(|(meta, p)| *meta == card.meta && p.name == name);
+        if current || !self.reading.insert(id.clone()) {
+            return;
+        }
+        let dirs = self.area.read(cx).dirs().clone();
+        let user_dir = match cx.try_global::<UserConfig>() {
+            Some(set) => Some(set.0.clone()),
+            None => proposals::user_config(&dirs, |k| std::env::var_os(k)),
+        };
+        let card = card.clone();
+        cx.spawn(async move |this, cx| {
+            let meta = card.meta.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let name = name.as_deref();
+                    proposal::read_preview(&dirs, &card, name, user_dir.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading.remove(&id);
+                if let Some(scroll) = this.scrolls.get(&id)
+                    && this
+                        .previews
+                        .get(&id)
+                        .is_none_or(|(_, p)| p.fingerprint != read.fingerprint)
+                {
+                    scroll.set_offset(Point::default());
+                }
+                this.previews.insert(id, (meta, read));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn scroll_draft(&mut self, id: &str, by: i32) {
+        let Some(scroll) = self.scrolls.get(id) else {
+            return;
+        };
+        let mut offset = scroll.offset();
+        #[allow(clippy::cast_precision_loss)]
+        let moved = offset.y - px(by as f32);
+        offset.y = moved.max(-scroll.max_offset().y).min(px(0.0));
+        scroll.set_offset(offset);
+    }
+
+    /// Saves once, and only what the card showed to its end.
+    fn save(&mut self, id: String, key: String, fingerprint: u64, cx: &mut Context<Self>) {
+        let typed = self.typed_name(&id, cx);
+        let Some((_, preview)) = self.previews.get(&id) else {
+            return;
+        };
+        if preview.fingerprint != fingerprint
+            || self.seen.get(&id) != Some(&fingerprint)
+            || !preview.save.contains(&key)
+            || preview.name != typed
+            || !self.saving.insert(id.clone())
+        {
+            return;
+        }
+        let name = preview.name.clone();
+        let saved = self
+            .area
+            .update(cx, |a, acx| a.answer_card_option(&id, &key, name, acx));
+        cx.spawn(async move |this, cx| {
+            let saved = saved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                this.saving.remove(&id);
+                this.previews.remove(&id);
+                if saved {
+                    this.pulses.fire("counts");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn undo(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.saving.insert(id.clone()) {
+            return;
+        }
+        let dirs = self.area.read(cx).dirs().clone();
+        cx.spawn(async move |this, cx| {
+            let card = id.clone();
+            let undone = cx
+                .background_executor()
+                .spawn(async move { proposals::undo(&CardStore::new(dirs.cards_file()), &card) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving.remove(&id);
+                let said = match undone {
+                    Ok(files) => format!("Took back {} file(s).", files.len()),
+                    Err(e) => format!("Could not take it back: {e}"),
+                };
+                this.area.update(cx, |a, acx| a.set_notice(said, acx));
                 cx.notify();
             });
         })
@@ -1227,6 +1467,7 @@ impl CardsPanel {
         }
         for (rank, c) in (0_u32..).zip(&drawn) {
             self.read_script(c, cx);
+            self.read_proposal(c, window, cx);
             let note = self.note_for(c, window, cx);
             let view = self.view_of(c, now, listed, cx);
             let focus = self
@@ -1236,6 +1477,8 @@ impl CardsPanel {
                 .unwrap_or_else(|| cx.focus_handle());
             let ui = CardUi {
                 note: note.as_ref(),
+                scroll: self.scrolls.get(&c.id),
+                name: self.names.get(&c.id).map(|(input, _)| input),
                 pulse: self.pulses.count(&format!("card-{}", c.id)),
             };
             let card = render_card(&view, ui, &focus, window, &theme, cx, Self::on_card);

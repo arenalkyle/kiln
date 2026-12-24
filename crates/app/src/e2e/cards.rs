@@ -11,14 +11,16 @@ use kiln_core::cards::{Card, CardKind, CardOption, CardStore, DECISION_META};
 use kiln_core::decide::REPLACED;
 use kiln_core::github::{Checks, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView};
 use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::proposals::{self, Kind, Outcome};
 use kiln_core::review::deliver::DeliveryStore;
-use kiln_core::session::{SessionId, workspace_key_of};
+use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
 use kiln_core::time::OffsetDateTime;
 use serde_json::json;
 
 use super::Harness;
 use super::sessions::area;
 use crate::cards_model::open_counts;
+use crate::cards_panel::{CardCmd, UserConfig};
 use crate::terminal_area::PrLinks;
 
 /// A GitHub with one pull request, which merging ends.
@@ -353,5 +355,108 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     let answer = stored(&h, "card-third").resolved.expect("resolved");
     assert_eq!(answer.option_key, "other");
     assert_eq!(answer.text.as_deref(), Some("after a minute"));
+    h.finish();
+}
+
+#[test]
+fn a_proposed_skill_is_saved_only_once_its_end_was_shown() {
+    let mut h = Harness::new("card-proposal");
+    let ws = h.open_workspace();
+    let tmp = tempfile::tempdir().expect("temp folder");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).expect("repository");
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .expect("git");
+    assert!(git.success());
+    let steps: String = (1..=80).map(|n| format!("Step {n}.\n\n")).collect();
+    let draft = format!("---\nname: many-steps\ndescription: The steps.\n---\n\n{steps}");
+    std::fs::write(tmp.path().join("SKILL.md"), &draft).expect("draft");
+    let user = UserConfig(tmp.path().join("user"));
+    h.cx.update(|cx| cx.set_global(user));
+    let session = SessionRecord {
+        id: "0000aaaaaaaa00000001".into(),
+        state: SessionState::Running,
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(&ws),
+        cwd: repo.to_string_lossy().into_owned(),
+        agent: "claude".into(),
+        branch: None,
+        terminal: None,
+        pid: None,
+        started_at: OffsetDateTime::now_utc(),
+        last_event_at: None,
+        ended_at: None,
+        end_reason: None,
+        exit_code: None,
+        agent_session: None,
+        events: 0,
+        subagent_events: 0,
+        prompts: 0,
+        tools: 0,
+        skipped_lines: 0,
+        account: None,
+    };
+    let store = CardStore::new(h.dirs.cards_file());
+    let why = "It saves working the steps out again.";
+    let (kind, base) = (Kind::Skill, tmp.path());
+    let raised = proposals::propose(&store, &session, base, kind, "SKILL.md", why, true);
+    let Ok(Outcome::Raised(card)) = raised else {
+        panic!("{raised:?}");
+    };
+    let id = card.id.clone();
+    let area = area(&mut h);
+    h.wait_for("the card", |h| {
+        area.read_with(&h.cx, |a, _| a.cards().len() == 1)
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
+    h.wait_for("the draft", |h| {
+        panel.read_with(&h.cx, |p, _| p.draft_state(&id).is_some())
+    });
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card(&id, window, pcx));
+    });
+    h.settle();
+
+    let state = |h: &Harness| {
+        panel
+            .read_with(&h.cx, |p, _| p.draft_state(&id))
+            .expect("draft")
+    };
+    let (fingerprint, seen) = state(&h);
+    assert!(!seen, "the end is not on screen yet");
+    let save = |h: &mut Harness| {
+        let cmd = CardCmd::Save {
+            id: id.clone(),
+            key: proposals::SAVE_PROJECT.to_owned(),
+            fingerprint,
+        };
+        h.cx.update(|cx| panel.update(cx, |p, cx| p.handle(cmd, cx)));
+    };
+    let file = repo.join(".claude/skills/many-steps/SKILL.md");
+    save(&mut h);
+    h.settle();
+    assert!(stored(&h, &id).is_open() && !file.exists());
+
+    for _ in 0..60 {
+        h.press("pagedown");
+    }
+    h.wait_for("the end", |h| state(h).1);
+    save(&mut h);
+    save(&mut h);
+    h.wait_for("the save", |h| !stored(h, &id).is_open());
+    assert_eq!(std::fs::read_to_string(&file).expect("saved"), draft);
+
+    let undo = CardCmd::Undo(id.clone());
+    h.cx.update(|cx| panel.update(cx, |p, cx| p.handle(undo, cx)));
+    h.wait_for("the undo", |h| stored(h, &id).meta["undone"] == true);
+    assert!(!file.exists());
     h.finish();
 }

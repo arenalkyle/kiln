@@ -342,6 +342,9 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if let Some(image) = &c.evidence.image {
                 println!("image:    {image}");
             }
+            if let Some(mock) = &c.evidence.mock {
+                println!("mock-up:  {}", mock.path);
+            }
             Ok(())
         }
         CardsCmd::Resolve {

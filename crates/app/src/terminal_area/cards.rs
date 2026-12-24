@@ -381,6 +381,7 @@ impl TerminalArea {
                         let accepted =
                             option == "accept" && kiln_core::review::cards::is_finding(&done);
                         if let Some(c) = a.cards.iter_mut().find(|c| c.id == id) {
+                            c.meta = done.meta.clone();
                             c.resolved = done.resolved;
                         }
                         let answered = done.meta["type"] == DECISION_META;

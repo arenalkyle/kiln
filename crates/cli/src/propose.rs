@@ -102,6 +102,9 @@ fn plan_lines(plan: &Plan) -> String {
         }
         out.push('\n');
     }
+    for path in &plan.taken {
+        out.push_str(&format!("already there: {}\n", path.display()));
+    }
     out
 }
 
@@ -121,6 +124,9 @@ pub fn confirm(dirs: &Dirs, card: &Card, option: &str, name: Option<&str>) -> Re
         for line in proposals::draft_of(card)?.lines() {
             eprintln!("  | {line}");
         }
+    }
+    if !plan.taken.is_empty() {
+        bail!("the name is taken: pick a new one with --text; nothing was saved");
     }
     if !std::io::stdin().is_terminal() {
         bail!(

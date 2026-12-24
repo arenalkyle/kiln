@@ -50,3 +50,13 @@
 - The helper window for mock-ups has no network and no access to files but its own folder. Check first how `webview.rs` limits this today, and that the mock-up cannot reach Kiln.
 - Mermaid in a card's evidence draws with the diagram code of 41.2.
 - Tests: buttons before and after the end is reached; keyboard scrolling counts; a mock-up asking for the network gets nothing.
+
+### Decisions (54.2)
+- The draft box shows both places a proposal can be saved to; the same text is not repeated.
+- The box is 280 px high; up, down, page up and page down scroll it while the card has the focus. There is no jump to the end.
+- Proposed Scripts follow the same rule as Skills and hooks: save only after the end was on screen. Script candidate cards are unchanged.
+- Proposal cards keep **Later**.
+- A mock-up sits in the evidence fold. It is an `.html` or `.htm` file of at most 2 MB, titled by its `<title>`, else its file name.
+- The mock-up is served over its own scheme with a content policy; Windows and Linux also get a proxy that leads nowhere. macOS has no proxy: the policy, the navigation handler and the sealed script globals are its limits.
+- A resolved card lists what it saved and offers Undo; an undone card says "Taken back."
+- `kiln cards resolve` with a taken name stops before asking and says to use `--text`.

@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, OTHER};
+use kiln_core::cards::{
+    Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
+};
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
 use kiln_core::github::Checks;
@@ -504,6 +506,120 @@ pub struct CardView {
     pub script: Option<ScriptView>,
     /// The number and terminal of the card's Session, while its terminal is open.
     pub terminal: Option<(u32, TerminalId)>,
+    /// The draft of a Skill, hook or proposed Script, and what a saved one can take back.
+    pub proposal: Option<ProposalView>,
+}
+
+/// One block of a draft as its box shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// Kiln's words: what follows and where it goes.
+    Note(String),
+    /// The text as it is written.
+    Text(String),
+    /// A hook's command: it runs by itself, so it stands apart.
+    Command(String),
+}
+
+/// What saving a proposal would write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// The user's new name, when one was typed.
+    pub name: Option<String>,
+    pub parts: Vec<Part>,
+    /// The option keys that can save exactly this.
+    pub save: Vec<String>,
+    /// A name is taken: the card asks for another.
+    pub rename: bool,
+    pub fingerprint: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProposalView {
+    pub open: bool,
+    /// How often it was seen, then a line per Session.
+    pub sightings: Vec<String>,
+    pub preview: Option<Preview>,
+    /// The end of this preview was on screen.
+    pub seen: bool,
+    /// A save or an undo is running.
+    pub busy: bool,
+    /// The files a saved card wrote.
+    pub saved: Vec<String>,
+    pub undo: bool,
+    pub undone: bool,
+}
+
+impl ProposalView {
+    /// Whether option `key` can save now.
+    pub fn allows(&self, key: &str) -> bool {
+        let shown = self.preview.as_ref();
+        self.seen && !self.busy && shown.is_some_and(|p| p.save.iter().any(|k| k == key))
+    }
+}
+
+/// Whether option `key` writes what the card proposes.
+pub fn is_save(key: &str) -> bool {
+    key == script::SAVE || proposals::Destination::from_option(key).is_some()
+}
+
+/// "Seen N times" and why, a line per Session. `number` is that of a Session's open terminal.
+pub fn sightings(card: &Card, number: impl Fn(&str) -> Option<u32>) -> Vec<String> {
+    let seen = card.meta["evidence"].as_array();
+    let Some(seen) = seen.filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let count = match seen.len() {
+        1 => "Seen once".to_owned(),
+        n => format!("Seen {n} times"),
+    };
+    let lines = seen.iter().map(|one| {
+        let session = one["session"].as_str().unwrap_or_default();
+        let name = number(session).map_or_else(|| short_id(session).to_owned(), |n| n.to_string());
+        let why = one["why"].as_str().unwrap_or_default();
+        format!("Session {name}: {why}")
+    });
+    std::iter::once(count).chain(lines).collect()
+}
+
+/// Puts what was read of the draft on a proposal card, and on an open one the save buttons,
+/// which stay off until [`ProposalView::allows`] them. [`card_view`] leaves them out.
+pub fn with_proposal(mut view: CardView, card: &Card, read: ProposalView) -> CardView {
+    let Some(of_card) = view.proposal.take() else {
+        return view;
+    };
+    if card.is_open() {
+        view.options = card.options.clone();
+    }
+    view.proposal = Some(ProposalView {
+        sightings: read.sightings,
+        preview: read.preview,
+        seen: read.seen,
+        busy: read.busy,
+        ..of_card
+    });
+    view
+}
+
+/// What [`card_view`] knows of a proposal from the card alone.
+fn proposal_of(card: &Card) -> Option<ProposalView> {
+    let saved = card.meta["saved"].is_object();
+    if !(card.is_open() && proposals::is_proposed(card)) && !saved {
+        return None;
+    }
+    let undone = card.meta["undone"] == true;
+    let files = (saved && !undone).then(|| proposals::saved_files(card));
+    Some(ProposalView {
+        open: card.is_open(),
+        saved: files
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        undo: saved && !undone && !card.is_open(),
+        undone,
+        ..ProposalView::default()
+    })
 }
 
 /// One option of a Decision card: its mark, label and what it gives up, gets and does. A card
@@ -539,6 +655,7 @@ pub struct EvidenceView {
     pub files: Vec<FileRef>,
     pub diff: bool,
     pub image: Option<String>,
+    pub mock: Option<Mock>,
 }
 
 impl EvidenceView {
@@ -558,6 +675,9 @@ impl EvidenceView {
         }
         if self.image.is_some() {
             parts.push("image".to_owned());
+        }
+        if self.mock.is_some() {
+            parts.push("mock-up".to_owned());
         }
         format!("Evidence: {}", parts.join(", "))
     }
@@ -650,6 +770,12 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         CardKind::Info => (INFO_LINES, INFO_CHARS),
         CardKind::Decision => (DECISION_LINES, DECISION_CHARS),
     };
+    let proposed = card.is_open() && proposals::is_proposed(card);
+    let (lines, chars) = if proposed {
+        (usize::MAX, usize::MAX)
+    } else {
+        (lines, chars)
+    };
     let leads = card.kind == CardKind::Decision && card.answer.is_some();
     let shown_body = if leads { "" } else { card.body_md.as_str() };
     let short = condense(shown_body, lines, chars);
@@ -677,6 +803,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     let rows = if card.kind == CardKind::Decision
         && card.is_open()
         && !script::is_script(card)
+        && !proposed
         && pr.is_none()
     {
         card.options
@@ -703,6 +830,7 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         files: card.evidence.files.clone(),
         diff: card.evidence.diff,
         image: card.evidence.image.clone(),
+        mock: card.evidence.mock.clone(),
     });
     CardView {
         terminal: None,
@@ -741,14 +869,15 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
             Vec::new()
         },
         primary: primary_option(card)
-            .filter(|o| card.is_open() && !is_script && pr.is_none() && !unseen_save(o))
+            .filter(|_| card.is_open() && !is_script && !proposed && pr.is_none())
             .map(|o| o.key.clone()),
         resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
         show_session: false,
         session: card.session.as_ref().map(|s| s.as_str().to_owned()),
         delivery: None,
-        script: is_script.then_some(ScriptView::Loading),
+        script: (is_script && !proposed).then_some(ScriptView::Loading),
+        proposal: proposal_of(card),
         pr,
     }
 }
@@ -771,6 +900,50 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn the_save_buttons_are_on_only_once_the_end_was_shown() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"type": proposals::META_TYPE, "evidence": [
+            {"session": "0000aaaaaaaa00000001", "why": "Saves a search."},
+        ]});
+        c.options = [proposals::SAVE_PROJECT, proposals::DISMISS]
+            .map(|k| CardOption {
+                key: k.into(),
+                label: k.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        assert_eq!(
+            sightings(&c, |_| Some(3)),
+            ["Seen once", "Session 3: Saves a search."]
+        );
+        let preview = Preview {
+            save: vec![proposals::SAVE_PROJECT.into()],
+            fingerprint: 7,
+            ..Preview::default()
+        };
+        let shown = |seen, busy| {
+            let read = ProposalView {
+                preview: Some(preview.clone()),
+                seen,
+                busy,
+                ..ProposalView::default()
+            };
+            with_proposal(card_view(&c, false, at(0)), &c, read)
+        };
+        let allows = |v: &CardView| {
+            let p = v.proposal.as_ref().unwrap();
+            p.allows(proposals::SAVE_PROJECT)
+        };
+        assert!(!allows(&shown(false, false)));
+        assert!(allows(&shown(true, false)));
+        assert!(!allows(&shown(true, true)));
+        let v = shown(true, false);
+        assert!(v.rows.is_empty() && v.primary.is_none());
+        assert_eq!(v.options.len(), 2);
+        assert!(!v.proposal.unwrap().allows(proposals::SAVE_ALL));
     }
 
     #[test]
@@ -817,7 +990,7 @@ mod tests {
         let view = card_view(&c, false, at(0));
         assert_eq!(view.options.len(), 1);
         assert_eq!(view.options[0].key, proposals::DISMISS);
-        assert_eq!(view.rows.len(), 1);
+        assert!(view.rows.is_empty());
         assert_eq!(view.primary, None);
     }
 

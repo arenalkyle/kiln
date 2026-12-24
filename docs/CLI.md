@@ -45,7 +45,7 @@
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `decide ...` | Raises a Decision card for this Session (see Decide). |
 | `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
-| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; a Ghost approval card: `yes` or `no`, and `yes` fails in a Session; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Skill and hook proposals: `save_project` and `save_all` take `--text` as a new name, and stop before asking when the name is taken, listing what is there; Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; a Ghost approval card: `yes` or `no`, and `yes` fails in a Session; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
@@ -63,7 +63,7 @@ An agent asks the user to decide something ([ADR-0014](adr/0014-agents-raise-dec
 kiln decide --question "Keep the old parser?" --answer "Keep it until the tests pass." \
   --option "Keep|A smaller diff|No new bugs|I leave the parser as it is" \
   --option "Replace|More review time|Clearer errors|I rewrite the parser now" \
-  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--replaces <card>] [--label <label>]
+  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--mock page.html] [--replaces <card>] [--label <label>]
 kiln decide --json-input <file|->
 ```
 
@@ -74,7 +74,7 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
  "options": [
    {"label": "Keep", "gives": "A smaller diff", "gets": "No new bugs", "effect": "I leave it", "recommended": true},
    {"label": "Replace", "gives": "More review time", "gets": "Clearer errors", "effect": "I rewrite it"}],
- "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null}, "replaces": null,
+ "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null, "mock": null}, "replaces": null,
  "label": "decision"}
 ```
 
@@ -85,7 +85,9 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 | options | 2 or 3, exactly one recommended |
 | label (of the card) | `decision` (also when left out), `skill`, `hook` or `script`; the other labels are Kiln's own |
 | label / gives, gets / effect (of an option) | at most 40 characters / 12 words each / 25 words |
-| files, image | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB |
+| files, image, mock | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB; the mock-up is an `.html` or `.htm` file of at most 2 MB |
+
+A mock-up opens from the card in its own window. It has no network and reads only its own folder, so keep its scripts, styles and images beside it.
 
 - All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
 - The Session comes from `KILN_SESSION`, which Kiln sets in its agent terminals; without it the command fails (exit 1).

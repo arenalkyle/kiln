@@ -376,7 +376,8 @@ pub fn propose(
     let open = same
         .iter()
         .find(|c| c.is_open() && c.meta["repo"] == proposed.card.meta["repo"]);
-    if open.is_none() {
+    let adds_none = open.is_some_and(|c| c.session.as_ref() == Some(&id) || draft_of(c).is_ok());
+    if !adds_none {
         let mine = log
             .cards
             .iter()
@@ -688,14 +689,19 @@ pub(crate) fn carry_out(
     option: &str,
     name: Option<&str>,
 ) -> Result<Value> {
-    let mut meta = card.meta.clone();
     let Some(to) = Destination::from_option(option) else {
-        return Ok(meta);
+        return Ok(card.meta.clone());
     };
     let user_dir = user_config(dirs, |k| std::env::var_os(k))
         .ok_or_else(|| refused("the home folder is unknown"))?;
     // Two saves at once would each rewrite the same `settings.json` and one entry would be lost.
     let _lock = crate::decide::lock(store)?;
+    let log = store.load()?;
+    let card = log.find(&card.id)?;
+    if !card.is_open() || card.meta["saved"].is_object() {
+        return Err(refused(format!("card {} is saved or answered", card.id)));
+    }
+    let mut meta = card.meta.clone();
     meta["saved"] = save(card, to, name, &user_dir)?;
     store.append_updated(&card.id, &card.title, &meta)?;
     Ok(meta)
@@ -708,7 +714,7 @@ pub fn undo(store: &CardStore, id: &str) -> Result<Vec<PathBuf>> {
     let log = store.load()?;
     let card = log.find(id)?;
     let saved = &card.meta["saved"];
-    if card.is_open() || !saved.is_object() {
+    if card.is_open() || !saved.is_object() || card.meta["undone"] == true {
         return Err(Error::Card(format!("card {id} saved nothing")));
     }
     let changed = |path: &str| {
@@ -755,6 +761,9 @@ pub fn undo(store: &CardStore, id: &str) -> Result<Vec<PathBuf>> {
             let _ = fs::remove_dir(folder);
         }
     }
+    let mut meta = card.meta.clone();
+    meta["undone"] = json!(true);
+    store.append_updated(&card.id, &card.title, &meta)?;
     Ok(done)
 }
 

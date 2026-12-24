@@ -3,19 +3,22 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent, SharedString,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
+    ScrollHandle, SharedString, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::InputState;
-use gpui_component::{Selectable, Sizable, Theme};
+use gpui_component::{ActiveTheme, Selectable, Sizable, Theme};
 use kiln_core::cards::CardKind;
 use kiln_core::md::Doc;
 
 use super::answer::render_answer;
 use super::evidence::render_evidence;
 use super::pr::tag;
-use super::{CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary};
+use super::proposal::render_proposal;
+use super::{
+    CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary, CardScroll,
+};
 use crate::cards_model::{CardView, OptionRow, ScriptView};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, wipe_in};
@@ -27,6 +30,10 @@ pub struct CardUi<'a> {
     pub note: Option<&'a Entity<InputState>>,
     /// See [`Pulses::count`].
     pub pulse: u64,
+    /// Where a proposal's draft is scrolled to.
+    pub scroll: Option<&'a ScrollHandle>,
+    /// The box for a proposal's new name.
+    pub name: Option<&'a Entity<InputState>>,
 }
 
 /// The card component: compact, focusable, with its options as buttons.
@@ -97,7 +104,8 @@ pub fn render_card<V: 'static>(
         }))
         .on_action(cx.listener({
             let id = id.clone();
-            let later = !v.rows.is_empty() || v.pr.is_some();
+            let proposed = v.proposal.as_ref().is_some_and(|p| p.open);
+            let later = !v.rows.is_empty() || v.pr.is_some() || proposed;
             move |this, _: &CardLater, w, cx| {
                 if later {
                     on(this, CardCmd::Later(id.clone()), w, cx);
@@ -128,15 +136,27 @@ pub fn render_card<V: 'static>(
                 }
             }
         }))
+        .on_action(cx.listener({
+            let (id, proposed) = (id.clone(), v.proposal.as_ref().is_some_and(|p| p.open));
+            move |this, scroll: &CardScroll, w, cx| {
+                if proposed {
+                    let id = id.clone();
+                    on(this, CardCmd::Scroll { id, by: scroll.0 }, w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }
+        }))
         .on_key_up(cx.listener({
-            let pr = v.pr.is_some();
+            let heeds = v.pr.is_some() || v.proposal.as_ref().is_some_and(|p| p.open);
             move |this, ev: &KeyUpEvent, w, cx| {
                 let key = match ev.keystroke.key.as_str() {
                     "m" => "m",
                     "enter" => "enter",
+                    "space" => "space",
                     _ => return,
                 };
-                if pr {
+                if heeds {
                     on(this, CardCmd::Released(key), w, cx);
                 }
             }
@@ -234,6 +254,9 @@ pub fn render_card<V: 'static>(
     if let Some(s) = &v.script {
         card = card.child(render_script(s, theme));
     }
+    if let Some(p) = &v.proposal {
+        card = card.child(render_proposal(&v.id, p, ui.scroll, ui.name, theme, cx, on));
+    }
     if let Some(f) = &v.facts {
         card = card.child(
             div()
@@ -320,7 +343,12 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
         link_clicked: Rc::default(),
         on_action: None,
         on_link: None,
-        on_diagram: None,
+        on_diagram: Some(Rc::new(|source: &str, cx: &mut App| {
+            let dark = cx.theme().is_dark();
+            if let Err(e) = crate::webview::open_diagram(source, dark) {
+                eprintln!("kiln: diagram: {e}");
+            }
+        })),
         editing: None,
         dir: None,
     };

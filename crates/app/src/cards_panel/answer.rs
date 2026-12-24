@@ -1,7 +1,8 @@
 //! A card's text box and buttons.
 
 use gpui::{
-    ClickEvent, Context, Div, Entity, FocusHandle, SharedString, Stateful, div, prelude::*,
+    ClickEvent, Context, Div, Entity, FocusHandle, KeyDownEvent, SharedString, Stateful, div,
+    prelude::*,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape as InputEscape, Input, InputState};
@@ -10,7 +11,7 @@ use kiln_core::cards::CardKind;
 use kiln_core::scripts::card as script;
 
 use super::{CardCmd, CardHandler};
-use crate::cards_model::CardView;
+use crate::cards_model::{CardView, is_save};
 use crate::tokens::{HIT_TARGET, space, text};
 
 /// Adds to `card` what answers it.
@@ -32,6 +33,7 @@ pub(super) fn render_answer<V: 'static>(
     let id = v.id.clone();
     let muted = theme.muted_foreground;
     let compared = !v.rows.is_empty();
+    let proposal = v.proposal.as_ref().filter(|p| p.open);
     let act = |name: &str, label: SharedString, cmd: CardCmd, cx: &mut Context<V>| {
         Button::new(SharedString::from(format!("card-{name}-{}", v.id)))
             .small()
@@ -112,6 +114,9 @@ pub(super) fn render_answer<V: 'static>(
         }
         let later = if v.put_aside { "Bring back" } else { "Later" };
         row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
+    } else if proposal.is_some() {
+        let later = if v.put_aside { "Bring back" } else { "Later" };
+        row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
     }
     let buttons = if compared { &[][..] } else { &v.options[..] };
     for (n, o) in buttons.iter().enumerate() {
@@ -132,17 +137,40 @@ pub(super) fn render_answer<V: 'static>(
         if o.key == "dismiss" && n > 0 {
             b = b.ml(space::DESTRUCTIVE);
         }
-        row = row.child(b.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-            on(
-                this,
-                CardCmd::Option {
-                    id: id.clone(),
-                    key: key.clone(),
+        let save = proposal.filter(|_| is_save(&o.key));
+        let fingerprint = save.and_then(|p| p.preview.as_ref().map(|p| p.fingerprint));
+        let b = b
+            .disabled(match save {
+                Some(p) => !p.allows(&o.key),
+                None => proposal.is_some_and(|p| p.busy),
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                let (id, key) = (id.clone(), key.clone());
+                let cmd = match fingerprint {
+                    Some(fingerprint) => CardCmd::Save {
+                        id,
+                        key,
+                        fingerprint,
+                    },
+                    None => CardCmd::Option { id, key },
+                };
+                on(this, cmd, w, cx);
+            }));
+        row = if save.is_some() {
+            row.child(div().child(b).capture_key_down(cx.listener(
+                move |this, ev: &KeyDownEvent, w, cx| {
+                    let key = match ev.keystroke.key.as_str() {
+                        "enter" => "enter",
+                        "space" => "space",
+                        _ => return,
+                    };
+                    let held = ev.is_held;
+                    on(this, CardCmd::Pressed { key, held }, w, cx);
                 },
-                w,
-                cx,
-            );
-        })));
+            )))
+        } else {
+            row.child(b)
+        };
     }
     if v.show_session
         && let Some(session) = v.session.clone()

@@ -759,3 +759,10 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 54.2 Proposal cards and mock-ups
+
+- [ ] `kiln decide ... --mock page.html`, then **Open mock-up**: the window opens and draws the page with a script and an image from its own folder, on each OS you use.
+- [ ] A mock-up with a link or `fetch` to a web address: nothing loads and the window stays on the page (on macOS also watch for a bare connection from `<link rel="preconnect">`).
+- [ ] A long Skill proposal: the save buttons stay off until you scroll to the end, with the wheel and with the keyboard.
+- [ ] Hold Enter and Space on a save button (on X11 too): one save at most.
