@@ -128,13 +128,102 @@ fn passwords_and_slashed_keys_are_scrubbed() {
 }
 
 #[test]
+fn home_paths_are_found_after_any_edge() {
+    for text in [
+        "\u{2018}/home/zed/x\u{2019}",
+        "\u{201c}C:\\Users\\zed\\x\u{201d}",
+        "\u{2192}/home/zed/x",
+        "\u{8def}\u{5f84}/home/zed/x",
+        "\u{8def}\u{5f84}C:\\Users\\zed\\x",
+        "\x1b[31m/home/zed/x\x1b[0m",
+        "in\x1b[1m/home/zed/x",
+        "/home/\x1b[01;31mzed\x1b[0m/x",
+        "\x1b]8;;file:///home/zed/x\x1b\\link\x1b]8;;\x1b\\ /home/zed/y",
+        r"\u001b[32m/home/zed/x\u001b[0m",
+        r"\x1b[32mC:\Users\zed\x",
+        r#"{"out":"a\n/home/zed/x\tC:\\Users\\zed\r~/zed"}"#,
+        r"a\n\\zed\share",
+        r"\u2192/home/zed/x",
+        "**/home/zed/proj**",
+        "_/Users/zed/proj_",
+        "-/home/zed/proj",
+        "+/home/zed/proj",
+        "(x)/home/zed/proj",
+        r"\Users\zed\proj",
+        "~zed/proj",
+        "see **~zed/proj**",
+        "vscode://file/home/zed/a",
+        "vscode://file/c%3A/Users/zed/a",
+        "vscode-remote://wsl+Ubuntu/home/zed/a",
+    ] {
+        let out = score::scrub(text);
+        assert!(!out.contains("zed"), "{text:?} -> {out:?}");
+    }
+    for kept in [
+        "https://example.com/home/a and ./home/a/b",
+        "src/home/index.rs and app/Users/list.rs",
+        "donn\u{e9}es/a/b and ~5 ms",
+        r"dir\Users\list",
+    ] {
+        assert_eq!(score::scrub(kept), kept);
+    }
+    let reply = answer(1.0, "cargo test").replace(
+        "Running the tests again and again.",
+        "Read \\u001b[31m/home/zed/a",
+    );
+    let parsed = score::parse(&reply, &patterns(&["cargo test"])).unwrap();
+    assert!(!parsed.usage.contains("zed"), "{}", parsed.usage);
+}
+
+#[test]
+fn assigned_passwords_are_scrubbed_however_written() {
+    for text in [
+        "export DB_PASS=hunter2horse",
+        "SMTP_PASS=hunter2horse",
+        "SMTP_PASS: hunter2horse",
+        "DBPASS = 'hunter2horse'",
+        "dbPass := \"hunter2horse\"",
+        "db-pass: hunter2horse",
+        "db.pass=hunter2horse",
+        "SSH_KEY_PASSPHRASE=hunter2horse",
+        "passwd: hunter2horse",
+        "cmd --password=hunter2horse",
+        "cmd --pass=hunter2horse",
+        "pass: hunter2horse",
+        "  - pass: hunter2horse",
+        "{\"user\":\"a\",\"pass\":\"hunter2horse\"}",
+        r#"{\"DB_PASS\": \"hunter2horse\"}"#,
+        "$env:DB_PASS=\"hunter2horse\"",
+        "env[\"DB_PASS\"] = \"hunter2horse\"",
+        "('pass' => 'hunter2horse')",
+        "**DB_PASS**: hunter2horse",
+        "\u{201c}DB_PASS\u{201d}: hunter2horse",
+        "`DB_PWD`=hunter2horse",
+        "DB_PASS+=hunter2horse",
+    ] {
+        let out = score::scrub(text);
+        assert!(!out.contains("hunter2"), "{text:?} -> {out:?}");
+    }
+    for kept in [
+        "the tests pass: all of them",
+        "3 passed: 0 failed",
+        "bypass=true compass: north",
+        "crate::pass::run",
+        "passes=3",
+    ] {
+        assert_eq!(score::scrub(kept), kept);
+    }
+}
+
+#[test]
 fn control_characters_leave_the_models_words() {
     let spoken = "a\u{1b}[2Jb\u{7}c";
     let reply = json!({"difficulty": 1.0, "usage": spoken,
         "findings": [{"kind": "rule", "pattern": "p", "action": spoken}]});
     let parsed = score::parse(&reply.to_string(), &patterns(&["p"])).unwrap();
-    assert_eq!(parsed.usage, "a [2Jb c");
-    assert_eq!(parsed.findings[0].action, "a [2Jb c");
+    // The escape sequence goes whole; the bell becomes a space.
+    assert_eq!(parsed.usage, "ab c");
+    assert_eq!(parsed.findings[0].action, "ab c");
 }
 
 #[test]

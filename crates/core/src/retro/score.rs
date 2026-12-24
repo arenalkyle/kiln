@@ -109,6 +109,7 @@ struct Place {
 
 /// `text` without lines and words that look like secrets and without absolute paths.
 pub fn scrub(text: &str) -> String {
+    let text = strip_ansi(text);
     let mut out: Vec<String> = Vec::new();
     for line in text.lines() {
         if line.to_ascii_lowercase().contains("-----begin") {
@@ -127,10 +128,11 @@ pub fn scrub(text: &str) -> String {
 /// `text` without words that look like secrets or absolute paths. For the model's sentences,
 /// which speak of tokens too often to drop every line that names one.
 fn scrub_words(text: &str) -> String {
-    if assigns_pwd(text) {
+    let text = strip_ansi(text);
+    if assigns_password(&text) {
         return "<secret line>".into();
     }
-    scrub_paths(text)
+    scrub_paths(&text)
         .split_whitespace()
         .map(scrub_word)
         .collect::<Vec<_>>()
@@ -145,17 +147,120 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
-/// Whether `text` gives a value to a name with `pwd` in it (`DB_PWD=x`, `PWD: x`).
-fn assigns_pwd(text: &str) -> bool {
+/// `text` without terminal escape sequences, real ones or written out (`\x1b[0m`). A space takes
+/// the place of one that stood between a word and a path.
+fn strip_ansi(text: &str) -> String {
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(first) = rest.chars().next() {
+        let Some(len) = escape_len(rest) else {
+            out.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        };
+        rest = &rest[len..];
+        let drive = rest
+            .as_bytes()
+            .get(1..3)
+            .is_some_and(|b| b[0] == b':' && b"/\\".contains(&b[1]));
+        if out.ends_with(char::is_alphanumeric) && (rest.starts_with(['/', '\\', '~']) || drive) {
+            out.push(' ');
+        }
+    }
+    out
+}
+
+/// The length of the escape sequence that `s` starts with.
+fn escape_len(s: &str) -> Option<usize> {
+    let intro = if s.starts_with('\x1b') {
+        1
+    } else {
+        ["\\x1b", "\\x1B", "\\u001b", "\\u001B", "\\033", "\\e"]
+            .iter()
+            .find(|i| s.starts_with(**i) && s[i.len()..].starts_with(['[', ']']))?
+            .len()
+    };
+    let b = s.as_bytes();
+    let skip = |mut at: usize, from: u8, to: u8| {
+        while b.get(at).is_some_and(|c| (from..=to).contains(c)) {
+            at += 1;
+        }
+        at
+    };
+    let end = match b.get(intro) {
+        Some(b'[') => skip(skip(intro + 1, 0x30, 0x3f), 0x20, 0x2f),
+        // A title or a link: to its bell or `ESC \`, within the line.
+        Some(b']') => {
+            let mut at = intro + 1;
+            while at < b.len() && !matches!(b[at], 0x07 | 0x1b | b'\n') {
+                at += 1;
+            }
+            return Some(match b.get(at..) {
+                Some([0x07, ..]) => at + 1,
+                Some([0x1b, b'\\', ..]) => at + 2,
+                _ => at,
+            });
+        }
+        _ => skip(intro, 0x20, 0x2f),
+    };
+    let last = b.get(end).is_some_and(|c| (0x30..=0x7e).contains(c));
+    Some(end + usize::from(last))
+}
+
+/// Whether `text` gives a value to a name of a password: one with `pwd` or `pass` in it
+/// (`DB_PWD=x`, `SMTP_PASS: x`, `["passphrase"] = x`).
+fn assigns_password(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    low.match_indices("pwd").any(|(at, found)| {
-        low[at + found.len()..]
-            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            .trim_start_matches(['"', '\''])
-            .trim_start()
-            .strip_prefix(['=', ':'])
-            .is_some_and(|value| !value.trim().is_empty())
+    ["pwd", "pass"].iter().any(|key| {
+        low.match_indices(key).any(|(at, _)| {
+            let (head, tail) = (&low[..at], &low[at + key.len()..]);
+            let end = tail
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(tail.len());
+            let (suffix, after) = tail.split_at(end);
+            // Not `passed`, `passing` or `bypass`.
+            if *key == "pass" {
+                let named = suffix.is_empty()
+                    || suffix.starts_with(|c: char| c == '_' || c.is_ascii_digit())
+                    || ["phrase", "wd", "word", "wrd", "code", "key"]
+                        .iter()
+                        .any(|s| suffix.starts_with(s));
+                let other = ["by", "com", "sur", "over", "under", "tres"]
+                    .iter()
+                    .any(|w| head.ends_with(w));
+                if !named || other {
+                    return false;
+                }
+            }
+            let after = after.trim_start_matches(|c: char| {
+                c.is_whitespace()
+                    || "\"'`\\])}*+\u{2018}\u{2019}\u{201c}\u{201d}\u{ab}\u{bb}".contains(c)
+            });
+            let Some(value) = after.strip_prefix(['=', ':']) else {
+                return false;
+            };
+            // A bare `pass:` inside a sentence is English: "the tests pass: all of them".
+            let prose = *key == "pass"
+                && suffix.is_empty()
+                && after.starts_with(':')
+                && !in_a_name(head)
+                && !starts_a_field(head);
+            !prose && !after.starts_with("::") && !value.trim().is_empty()
+        })
     })
+}
+
+/// Whether `head` ends inside a longer name, such as `db_` or `db-`.
+fn in_a_name(head: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+    head.ends_with(word) || head.strip_suffix('-').is_some_and(|h| h.ends_with(word))
+}
+
+/// Whether what follows `head` is at the start of a line or of a field.
+fn starts_a_field(head: &str) -> bool {
+    let before = head.trim_end_matches(|c: char| {
+        c.is_whitespace() || "\"'`\\-*[|>#\u{2018}\u{201c}".contains(c)
+    });
+    before.is_empty() || before.ends_with(['{', ',', '(', ';'])
 }
 
 /// `text` with every absolute path, wherever in a word it starts, made `<path>`.
@@ -163,10 +268,10 @@ fn scrub_paths(text: &str) -> String {
     let bytes = text.as_bytes();
     let (mut out, mut kept, mut at) = (String::new(), 0, 0);
     while at < bytes.len() {
-        if path_starts(bytes, at) {
+        if path_starts(text, at) {
             out.push_str(&text[kept..at]);
             out.push_str("<path>");
-            at = path_end(bytes, at);
+            at = path_end(text, at);
             kept = at;
         } else {
             at += 1;
@@ -176,21 +281,42 @@ fn scrub_paths(text: &str) -> String {
     out
 }
 
-/// Whether an absolute path starts at byte `at`: a drive, a share, `~` or a root.
-fn path_starts(s: &[u8], at: usize) -> bool {
+/// Whether an absolute path starts at byte `at`: a drive, a share, `~`, `~name` or a root.
+fn path_starts(text: &str, at: usize) -> bool {
+    let s = text.as_bytes();
     let get = |i: usize| s.get(i).copied().unwrap_or(b' ');
     let prev = at.checked_sub(1).map(|i| s[i]);
-    let edge = prev.is_none_or(|p| !(p.is_ascii_alphanumeric() || p >= 0x80));
+    let before = text.get(..at).and_then(|t| t.chars().next_back());
+    let escaped = escape_before(s, at);
+    let edge = escaped || !before.is_some_and(char::is_alphanumeric);
+    // A drive, `~` or a home folder is one even right after a letter of another script.
+    let ascii_edge = escaped || !prev.is_some_and(|p| p.is_ascii_alphanumeric());
     let separator = |c: u8| c == b'/' || c == b'\\';
     match s[at] {
-        c if c.is_ascii_alphabetic() => edge && get(at + 1) == b':' && separator(get(at + 2)),
-        b'~' => edge && separator(get(at + 1)),
+        c if c.is_ascii_alphabetic() => ascii_edge && get(at + 1) == b':' && separator(get(at + 2)),
+        b'~' => {
+            let name = |c: u8| c.is_ascii_alphanumeric() || c >= 0x80 || b"_-.".contains(&c);
+            let mut end = at + 1;
+            if get(end).is_ascii_alphabetic() || get(end) == b'_' || get(end) >= 0x80 {
+                while name(get(end)) {
+                    end += 1;
+                }
+            }
+            ascii_edge && separator(get(end))
+        }
         b'\\' => {
-            prev.is_none_or(|p| b" \t\n\"'`=(:[{<,".contains(&p))
+            let share = (escaped
+                || before.is_none_or(|c| !c.is_ascii() || " \t\n\"'`=(:[{<,*|>".contains(c)))
                 && get(at + 1) == b'\\'
-                && (get(at + 2).is_ascii_alphanumeric() || get(at + 2) == b'?')
+                && (get(at + 2).is_ascii_alphanumeric() || get(at + 2) == b'?');
+            share || (ascii_edge && !matches!(prev, Some(b'.' | b'\\')) && home_root(s, at))
         }
         b'/' => {
+            if home_root(s, at)
+                && ((ascii_edge && !matches!(prev, Some(b'.' | b'/'))) || in_app_url(&text[..at]))
+            {
+                return true;
+            }
             // A short flag such as `-I/usr/include`.
             let flag = at >= 2
                 && s[at - 1].is_ascii_alphabetic()
@@ -217,10 +343,53 @@ fn path_starts(s: &[u8], at: usize) -> bool {
     }
 }
 
+/// Whether a written-out `\n`, `\t`, `\r` or `\uXXXX` ends right before byte `at`.
+fn escape_before(s: &[u8], at: usize) -> bool {
+    matches!(s[..at], [.., b'\\', b'n' | b't' | b'r'])
+        || matches!(s[..at], [.., b'\\', b'u', a, b, c, d]
+            if [a, b, c, d].iter().all(u8::is_ascii_hexdigit))
+}
+
+/// Whether the separator at `at` starts `/home/name` or `/Users/name`.
+fn home_root(s: &[u8], at: usize) -> bool {
+    let sep = s[at];
+    let roots: &[&[u8]] = if sep == b'/' {
+        &[b"home", b"Users"]
+    } else {
+        &[b"Users"]
+    };
+    roots.iter().any(|root| {
+        s[at + 1..]
+            .strip_prefix(*root)
+            .and_then(|rest| rest.strip_prefix(&[sep]))
+            .and_then(|rest| rest.first())
+            .is_some_and(|c| !c.is_ascii_whitespace() && *c != sep && *c != b'*')
+    })
+}
+
+/// Whether `head` ends inside a URL of an app (`vscode://file`), whose path is one of this PC.
+fn in_app_url(head: &str) -> bool {
+    let word = head
+        .rsplit(|c: char| c.is_whitespace() || "\"'`".contains(c))
+        .next()
+        .unwrap_or_default();
+    let Some((scheme, _)) = word.split_once("://") else {
+        return false;
+    };
+    let scheme = scheme
+        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '-'))
+        .next()
+        .unwrap_or_default();
+    !["", "http", "https", "ws", "wss"]
+        .iter()
+        .any(|web| scheme.eq_ignore_ascii_case(web))
+}
+
 /// Where the path that starts at `start` ends. A quoted one ends at its quote. Any other may
 /// hold spaces, so it runs to the end of the line, to a mark no file name has, or to a space
 /// after a file name with an extension when no more of a path follows.
-fn path_end(s: &[u8], start: usize) -> usize {
+fn path_end(text: &str, start: usize) -> usize {
+    let s = text.as_bytes();
     let line = s[start..]
         .iter()
         .position(|c| *c == b'\n')
@@ -243,7 +412,7 @@ fn path_end(s: &[u8], start: usize) -> usize {
             b'&' if next == Some(b'&') => return trimmed(i),
             // Not the colon of a drive.
             b':' if i > start + 1 && !matches!(next, Some(b'/' | b'\\')) => return i,
-            b' ' | b'\t' if names_file(&s[start..i]) && !path_goes_on(s, i, line) => return i,
+            b' ' | b'\t' if names_file(&s[start..i]) && !path_goes_on(text, i, line) => return i,
             _ => {}
         }
     }
@@ -269,7 +438,8 @@ fn names_file(path: &[u8]) -> bool {
 
 /// Whether the word after the space at `space` is the rest of a path: it has a separator and
 /// starts no path of its own.
-fn path_goes_on(s: &[u8], space: usize, line: usize) -> bool {
+fn path_goes_on(text: &str, space: usize, line: usize) -> bool {
+    let s = text.as_bytes();
     let Some(from) = (space..line).find(|&i| !s[i].is_ascii_whitespace()) else {
         return false;
     };
@@ -277,7 +447,7 @@ fn path_goes_on(s: &[u8], space: usize, line: usize) -> bool {
         .find(|&i| s[i].is_ascii_whitespace())
         .unwrap_or(line);
     s[from..end].iter().any(|c| matches!(c, b'/' | b'\\'))
-        && !(from..end).any(|i| path_starts(s, i))
+        && !(from..end).any(|i| path_starts(text, i))
 }
 
 fn scrub_word(word: &str) -> &str {
@@ -589,12 +759,13 @@ pub fn parse(text: &str, patterns: &BTreeSet<String>) -> Option<Answer> {
             .all(|f| patterns.contains(&f.pattern) && sentence(&f.action));
     fits.then(|| Answer {
         difficulty: tenths.round() / 10.0,
-        usage: scrub_words(&plain(&form.usage)),
+        // Escape sequences go before `plain` breaks them up.
+        usage: scrub_words(&plain(&strip_ansi(&form.usage))),
         findings: form
             .findings
             .into_iter()
             .map(|f| Finding {
-                action: scrub_words(&plain(&f.action)),
+                action: scrub_words(&plain(&strip_ansi(&f.action))),
                 extra: serde_json::Map::new(),
                 ..f
             })
