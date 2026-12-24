@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::First;
+use super::{ENV_CLAUDE_DIR, First, LOGIN_ENV};
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
 
@@ -24,6 +24,14 @@ pub const LINKED: [&str; 5] = ["skills", "agents", "commands", "rules", "output-
 const COPIED: &str = "plugins";
 const FILES: [&str; 2] = ["settings.json", "keybindings.json"];
 const MEMORY: &str = "CLAUDE.md";
+const SETTINGS: &str = "settings.json";
+/// Keys of `settings.json` that are a login; so are [`LOGIN_ENV`] and [`ENV_CLAUDE_DIR`] in `env`.
+const LOGIN_KEYS: [&str; 2] = ["apiKeyHelper", "forceLoginOrgUUID"];
+/// Files of `plugins` that hold absolute paths below the config folder.
+const PATHED: [&str; 2] = [
+    "plugins/installed_plugins.json",
+    "plugins/known_marketplaces.json",
+];
 /// Never shared, whatever includes them.
 const PRIVATE: [&str; 4] = [
     ".credentials.json",
@@ -54,6 +62,8 @@ struct Share<'a> {
     dir: &'a Path,
     copied: Copied,
     notices: Vec<String>,
+    /// [`make_link`], except in tests.
+    link: fn(&Path, &Path) -> bool,
 }
 
 fn io(op: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> Error {
@@ -111,9 +121,30 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// One folder is the other or inside it.
+/// The real path of `path`, or of its nearest existing ancestor with the rest appended.
+fn resolved(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        let (Ok(mut at), Ok(rest)) = (fs::canonicalize(ancestor), path.strip_prefix(ancestor))
+        else {
+            continue;
+        };
+        for part in rest.components() {
+            match part {
+                Component::ParentDir => {
+                    at.pop();
+                }
+                Component::CurDir => {}
+                part => at.push(part),
+            }
+        }
+        return at;
+    }
+    path.to_path_buf()
+}
+
+/// One folder is the other or inside it. Neither needs to exist.
 pub(super) fn overlap(a: &Path, b: &Path) -> bool {
-    let (a, b) = (real(a), real(b));
+    let (a, b) = (resolved(a), resolved(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 
@@ -171,6 +202,79 @@ fn claude_runs(dir: &Path) -> bool {
     })
 }
 
+/// Takes the login keys out of `settings.json` and names them. Untouched bytes when there are none.
+fn without_login(bytes: Vec<u8>) -> Result<(Vec<u8>, Vec<String>)> {
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}').trim();
+    if text.is_empty() {
+        return Ok((bytes, Vec::new()));
+    }
+    let mut all: Map<String, Value> =
+        serde_json::from_str(text).map_err(|_| Error::Session("it is not a JSON object".into()))?;
+    let mut dropped = Vec::new();
+    for key in LOGIN_KEYS {
+        if all.remove(key).is_some() {
+            dropped.push(key.to_owned());
+        }
+    }
+    if let Some(env) = all.get_mut("env").and_then(Value::as_object_mut) {
+        for key in LOGIN_ENV.into_iter().chain([ENV_CLAUDE_DIR]) {
+            if env.remove(key).is_some() {
+                dropped.push(format!("env.{key}"));
+            }
+        }
+    }
+    if dropped.is_empty() {
+        return Ok((bytes, dropped));
+    }
+    let text = serde_json::to_vec_pretty(&all).map_err(|e| Error::Serialize {
+        what: "settings.json",
+        message: e.to_string(),
+    })?;
+    Ok((text, dropped))
+}
+
+/// Replaces a `from` folder at the start of any string in `value` with `to`.
+fn repoint(value: &mut Value, from: &[String], to: &str) -> bool {
+    // Windows paths match with either separator and any case. Both keep the byte length.
+    let plain = |s: &str| {
+        if cfg!(windows) {
+            s.replace('\\', "/").to_ascii_lowercase()
+        } else {
+            s.to_owned()
+        }
+    };
+    match value {
+        Value::String(s) => {
+            let found = from.iter().find(|f| {
+                plain(s)
+                    .strip_prefix(&plain(f))
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            });
+            if let Some(found) = found {
+                *s = format!("{to}{}", &s[found.len()..]);
+            }
+            found.is_some()
+        }
+        Value::Array(all) => all.iter_mut().fold(false, |n, v| repoint(v, from, to) | n),
+        Value::Object(all) => all
+            .values_mut()
+            .fold(false, |n, v| repoint(v, from, to) | n),
+        _ => false,
+    }
+}
+
+/// The ways Claude Code may have written the folder `dir`.
+fn spellings(dir: &Path) -> Vec<String> {
+    let real = real(dir).to_string_lossy().into_owned();
+    let real = real.strip_prefix(r"\\?\").unwrap_or(&real);
+    [dir.to_string_lossy().as_ref(), real]
+        .into_iter()
+        .map(|s| s.trim_end_matches(['/', '\\']).to_owned())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// The relative paths a memory file includes with `@path`, outside code blocks and code spans.
 fn includes(text: &str) -> Vec<String> {
     let mut found = Vec::new();
@@ -221,16 +325,22 @@ fn included(from: &str, path: &str) -> Option<String> {
 /// Brings the further account's folder up to date and returns what the user should be told.
 /// Takes a while with many plugins: not for the UI thread.
 pub fn share(first: &First, dir: &Path) -> Result<Vec<String>> {
+    share_with(first, dir, make_link)
+}
+
+fn share_with(first: &First, dir: &Path, link: fn(&Path, &Path) -> bool) -> Result<Vec<String>> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _guard = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-    fs::create_dir_all(dir).map_err(io("create", dir))?;
-    if !first.dir.is_dir() || real(dir) == real(&first.dir) {
-        return Ok(Vec::new());
-    }
-    if overlap(dir, &first.dir) {
+    let shares = first.dir.is_dir() && resolved(dir) != resolved(&first.dir);
+    // Refused before anything is made: nothing is written below the first account's folder.
+    if shares && overlap(dir, &first.dir) {
         return Err(Error::Session(
             "an account's folder cannot be inside the first account's, or hold it".into(),
         ));
+    }
+    fs::create_dir_all(dir).map_err(io("create", dir))?;
+    if !shares {
+        return Ok(Vec::new());
     }
     let record = dir.join(RECORD);
     let before: Copied = fs::read(&record)
@@ -243,6 +353,7 @@ pub fn share(first: &First, dir: &Path) -> Result<Vec<String>> {
         dir,
         copied: before.clone(),
         notices: Vec::new(),
+        link,
     };
     share.copied.version = VERSION;
     let result = share.all();
@@ -306,7 +417,7 @@ impl Share<'_> {
             if target.exists() {
                 fs::remove_dir(&target).map_err(io("remove", &target))?;
             }
-            if make_link(&source, &target) && leads_to(&target, &source) {
+            if (self.link)(&source, &target) && leads_to(&target, &source) {
                 return Ok(());
             }
             if is_link(&target) {
@@ -388,6 +499,7 @@ impl Share<'_> {
             return Ok(());
         }
         let bytes = fs::read(&source).map_err(io("read", &source))?;
+        let (bytes, dropped) = self.shared_bytes(rel, bytes)?;
         let new = hash(&bytes);
         if target.exists() {
             let other = fs::read(&target).map_err(io("read", &target))?;
@@ -410,7 +522,32 @@ impl Share<'_> {
         }
         let _ = fs::set_permissions(&target, meta.permissions());
         self.copied.files.insert(rel.to_owned(), new);
+        if !dropped.is_empty() {
+            self.notices.push(format!(
+                "{rel}: {} not shared, each account has its own login",
+                dropped.join(", ")
+            ));
+        }
         Ok(())
+    }
+
+    /// What the account gets of a file, and the login keys left out of it.
+    fn shared_bytes(&self, rel: &str, bytes: Vec<u8>) -> Result<(Vec<u8>, Vec<String>)> {
+        if rel.eq_ignore_ascii_case(SETTINGS) {
+            return without_login(bytes);
+        }
+        if PATHED.contains(&rel)
+            && let Ok(mut value) = serde_json::from_slice::<Value>(&bytes)
+            && let Some(to) = self.dir.to_str()
+            && repoint(&mut value, &spellings(&self.first.dir), to)
+        {
+            let text = serde_json::to_vec_pretty(&value).map_err(|e| Error::Serialize {
+                what: "plugin list",
+                message: e.to_string(),
+            })?;
+            return Ok((text, Vec::new()));
+        }
+        Ok((bytes, Vec::new()))
     }
 
     /// Keeps the account's own version beside it, without replacing an earlier backup.
@@ -531,8 +668,15 @@ impl Share<'_> {
             return Ok(());
         }
         if claude_runs(self.dir) {
+            self.notices.push(
+                "MCP servers are not brought up to date while a Claude runs in this account".into(),
+            );
             return Ok(());
         }
+        let replaces = own
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .is_some_and(|o| !o.is_empty());
         self.copied.mcp = servers.is_some();
         match servers {
             Some(servers) => own.insert("mcpServers".into(), servers),
@@ -544,6 +688,11 @@ impl Share<'_> {
         })?;
         let perms = fs::metadata(&path).ok().map(|m| m.permissions());
         write_atomic(&path, text.as_bytes())?;
+        if replaces {
+            self.notices.push(
+                "the MCP servers of this account were replaced by the first account's".into(),
+            );
+        }
         #[cfg(unix)]
         let perms = perms.or_else(|| {
             use std::os::unix::fs::PermissionsExt;

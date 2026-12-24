@@ -36,6 +36,7 @@ fn session(id: &str, state: SessionState, terminal: Option<u64>) -> SessionRecor
         prompts: 0,
         tools: 0,
         skipped_lines: 0,
+        account: None,
     }
 }
 

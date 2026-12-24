@@ -141,3 +141,16 @@ fn only_kilns_own_folder_of_an_account_is_removed() {
         assert!(folder(&dirs, &account(id, None)).is_err(), "{id}");
     }
 }
+
+#[test]
+fn a_further_account_does_not_inherit_a_login_from_the_environment() {
+    let further = auth("claude", &["status"], Some(Path::new("further")));
+    for name in LOGIN_ENV {
+        assert!(
+            further.get_envs().any(|(k, v)| k == name && v.is_none()),
+            "{name}"
+        );
+    }
+    let first = auth("claude", &["status"], None);
+    assert_eq!(first.get_envs().count(), 0);
+}

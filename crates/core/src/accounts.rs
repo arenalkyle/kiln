@@ -24,6 +24,13 @@ use crate::settings::Account;
 /// The environment variable that names a Claude Code config folder.
 pub const ENV_CLAUDE_DIR: &str = "CLAUDE_CONFIG_DIR";
 
+/// Variables that are a login. A further account never gets them from Kiln's environment.
+pub const LOGIN_ENV: [&str; 3] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+];
+
 /// How long `claude auth status` and `claude auth logout` may take.
 const AUTH_LIMIT: Duration = Duration::from_secs(30);
 
@@ -127,6 +134,9 @@ fn auth(program: &str, args: &[&str], dir: Option<&Path>) -> Command {
     let mut cmd = Command::new(resolve_program(program));
     cmd.arg("auth").args(args);
     if let Some(dir) = dir {
+        for name in LOGIN_ENV {
+            cmd.env_remove(name);
+        }
         cmd.env(ENV_CLAUDE_DIR, dir);
     }
     #[cfg(windows)]

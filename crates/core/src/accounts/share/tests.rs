@@ -229,19 +229,101 @@ fn mcp_servers_wait_while_a_claude_runs_there() {
     let h = home();
     let running = h.here(&format!("sessions/{}.json", std::process::id()));
     put(&running, "{}");
-    h.share();
+    let notices = h.share();
+    assert!(notices.iter().any(|n| n.contains("while a Claude runs")));
     assert!(!h.here(".claude.json").exists());
     fs::remove_file(running).unwrap();
-    h.share();
+    assert_eq!(h.share(), Vec::<String>::new());
     assert!(text(&h.here(".claude.json")).contains("\"m\""));
     put(&h.there(".claude.json"), "{}");
-    h.share();
+    let notices = h.share();
+    assert!(notices.iter().any(|n| n.contains("were replaced")));
     assert!(!text(&h.here(".claude.json")).contains("mcpServers"));
+}
+
+#[test]
+fn login_keys_of_the_settings_are_not_copied() {
+    let h = home();
+    put(
+        &h.there("settings.json"),
+        r#"{"model":"m","apiKeyHelper":"k","forceLoginOrgUUID":"o","env":{"KEEP":"1",
+        "ANTHROPIC_API_KEY":"a","ANTHROPIC_AUTH_TOKEN":"b","CLAUDE_CODE_OAUTH_TOKEN":"c",
+        "CLAUDE_CONFIG_DIR":"d"}}"#,
+    );
+    let before = tree(&h.first.dir);
+    let notices = h.share();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("apiKeyHelper"));
+    assert!(notices[0].contains("env.CLAUDE_CODE_OAUTH_TOKEN"));
+    let copy: Value = serde_json::from_str(&text(&h.here("settings.json"))).unwrap();
+    assert_eq!(copy, json!({"model":"m","env":{"KEEP":"1"}}));
+    assert_eq!(h.share(), Vec::<String>::new());
+    assert!(!h.here("settings.json.kiln-backup").exists());
+    assert_eq!(tree(&h.first.dir), before);
+
+    put(&h.there("settings.json"), "not json, apiKeyHelper");
+    let notices = h.share();
+    assert!(notices[0].starts_with("settings.json is not shared"));
+    assert!(!text(&h.here("settings.json")).contains("apiKeyHelper"));
+}
+
+#[test]
+fn plugin_paths_point_into_the_accounts_own_folder() {
+    let h = home();
+    let below = |root: &Path| root.join("plugins").join("cache").join("p");
+    let sibling = h.first.dir.with_file_name("first-too");
+    let mut paths = vec![json!(below(&h.first.dir)), json!(sibling)];
+    if cfg!(windows) {
+        let other = below(&h.first.dir).to_string_lossy().replace('\\', "/");
+        paths.push(json!(other.to_ascii_uppercase()));
+    }
+    for name in ["installed_plugins.json", "known_marketplaces.json"] {
+        put(
+            &h.there(&format!("plugins/{name}")),
+            &json!({ "p": paths }).to_string(),
+        );
+    }
+    assert_eq!(h.share(), Vec::<String>::new());
+    assert_eq!(h.share(), Vec::<String>::new());
+    for name in ["installed_plugins.json", "known_marketplaces.json"] {
+        let copy: Value = serde_json::from_str(&text(&h.here(&format!("plugins/{name}")))).unwrap();
+        assert_eq!(copy["p"][0], json!(below(&h.other)), "{name}");
+        assert_eq!(copy["p"][1], json!(sibling), "{name}");
+        if cfg!(windows) {
+            let third = copy["p"][2].as_str().unwrap();
+            assert!(third.starts_with(h.other.to_str().unwrap()), "{third}");
+            assert!(third.ends_with("/PLUGINS/CACHE/P"), "{third}");
+        }
+    }
+}
+
+#[test]
+fn a_link_that_cannot_be_made_or_followed_is_a_copy() {
+    let refused: fn(&Path, &Path) -> bool = |_, _| false;
+    let unfollowable: fn(&Path, &Path) -> bool =
+        |_, link| make_link(&link.with_file_name("nowhere"), link);
+    for link in [refused, unfollowable] {
+        let h = home();
+        let before = tree(&h.first.dir);
+        assert_eq!(
+            share_with(&h.first, &h.other, link).unwrap(),
+            Vec::<String>::new()
+        );
+        for name in ["skills", "agents", "rules"] {
+            assert!(!is_link(&h.here(name)), "{name}");
+        }
+        assert_eq!(text(&h.here("skills/k/SKILL.md")), "skill");
+        assert_eq!(tree(&h.first.dir), before);
+    }
 }
 
 #[test]
 fn a_folder_inside_the_first_account_is_refused() {
     let h = home();
+    let before = tree(&h.first.dir);
     assert!(share(&h.first, &h.there("skills/inside")).is_err());
+    assert!(share(&h.first, &h.there("new/deeper")).is_err());
+    assert!(share(&h.first, h.first.dir.parent().unwrap()).is_err());
+    assert_eq!(tree(&h.first.dir), before);
     assert_eq!(share(&h.first, &h.first.dir).unwrap(), Vec::<String>::new());
 }

@@ -52,6 +52,7 @@ impl TerminalArea {
             args: spec.args.clone(),
             cwd: spec.cwd.clone().or_else(|| Some(self.cwd.clone())),
             env: Vec::new(),
+            env_remove: Vec::new(),
             size: GridSize::DEFAULT,
         };
         match self.spawn_spec(sp, cx) {

@@ -32,6 +32,13 @@ Decisions (51.1):
 - `remove_folder` deletes only Kiln's own folder for the id; a `dir` the user chose is left.
 - A copied file removed in the first account is removed in the other, unless changed there.
 - No backups inside `.git`: the first account wins there without a notice.
+- Login keys of `settings.json` are left out of the copy, with a notice when it is written; a `settings.json` that is not a JSON object is not copied.
+- A further account's terminal and `claude auth` do not inherit `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN` (`SpawnSpec::env_remove`).
+- The plugin lists' paths are re-pointed to the account's folder by parsing the JSON; on Windows either separator and any case match.
+- A folder inside the first account's is refused before it is made, judged by its nearest existing ancestor.
+- A notice says when a non-empty MCP server list is replaced, and when the sync waits for a running Claude.
+- The Session record and the index (schema 6) get `account`; older indexes are upgraded in place.
+- The link-to-copy fallback is tested by passing the link maker in.
 
 ## 51.2 The Accounts section (builder)
 - Files: `settings_view/sections/accounts.rs`, new `crates/app/src/accounts_model.rs`, `e2e/accounts.rs` (new), `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`.

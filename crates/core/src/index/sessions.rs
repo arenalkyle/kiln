@@ -43,7 +43,7 @@ impl SessionSyncReport {
 
 const COLUMNS: &str = "id, state, binding, workspace, cwd, agent, branch, terminal, started_at, \
     last_event_at, ended_at, end_reason, exit_code, agent_session, events, subagent_events, \
-    prompts, tools, skipped_lines, pid";
+    prompts, tools, skipped_lines, pid, account";
 
 /// What a Session sync may also do besides reading logs.
 #[derive(Debug, Clone)]
@@ -173,6 +173,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<SessionRecord> {
         pid: r
             .get::<_, Option<i64>>(19)?
             .and_then(|p| u32::try_from(p).ok()),
+        account: r.get(20)?,
     })
 }
 
@@ -184,7 +185,7 @@ fn save(tx: &rusqlite::Transaction<'_>, s: &SessionRecord) -> Result<()> {
     tx.execute(
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLUMNS}) VALUES
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
         ),
         params![
             s.id,
@@ -207,6 +208,7 @@ fn save(tx: &rusqlite::Transaction<'_>, s: &SessionRecord) -> Result<()> {
             int(s.tools),
             int(s.skipped_lines),
             s.pid.map(i64::from),
+            s.account,
         ],
     )?;
     Ok(())

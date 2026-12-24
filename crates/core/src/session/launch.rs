@@ -465,7 +465,9 @@ pub fn prepare_session_opts(
     if let Binding::Ticket(ticket) = &binding {
         env.push(("KILN_TICKET".to_owned(), ticket.clone()));
     }
+    let mut env_remove = Vec::new();
     if let Some(folder) = folder {
+        env_remove = accounts::LOGIN_ENV.map(str::to_owned).to_vec();
         env.push((
             ENV_CLAUDE_DIR.to_owned(),
             folder.to_string_lossy().into_owned(),
@@ -488,6 +490,7 @@ pub fn prepare_session_opts(
             args: words,
             cwd: Some(cwd.to_path_buf()),
             env,
+            env_remove,
             size: GridSize::DEFAULT,
         },
         log,

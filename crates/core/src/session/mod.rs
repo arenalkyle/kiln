@@ -192,6 +192,8 @@ pub struct SessionRecord {
     pub tools: u64,
     /// Log lines that were not valid events.
     pub skipped_lines: u64,
+    /// The further Claude account it runs in; `None` for the first.
+    pub account: Option<String>,
 }
 
 /// Finds External ticket IDs in text using the Settings prefixes.
@@ -302,6 +304,7 @@ impl SessionRecord {
             prompts: 0,
             tools: 0,
             skipped_lines: 0,
+            account: None,
         })
     }
 
@@ -326,10 +329,12 @@ impl SessionRecord {
         match &rec.entry {
             Entry::Kiln(
                 KilnEvent::SessionStarted { .. }
-                | KilnEvent::SessionAccount { .. }
                 | KilnEvent::SnapshotTaken { .. }
                 | KilnEvent::SnapshotFailed { .. },
             ) => {}
+            Entry::Kiln(KilnEvent::SessionAccount { account }) => {
+                self.account = Some(account.clone());
+            }
             Entry::Kiln(KilnEvent::SessionRebound { binding }) => self.binding = binding.clone(),
             Entry::Kiln(KilnEvent::SessionEnded { reason }) => self.end(rec.ts, reason.clone()),
             Entry::Kiln(KilnEvent::TerminalAttached { terminal }) => {

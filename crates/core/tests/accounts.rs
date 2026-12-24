@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kiln_core::accounts::{ENV_CLAUDE_DIR, First};
+use kiln_core::accounts::{ENV_CLAUDE_DIR, First, LOGIN_ENV};
+use kiln_core::index::Index;
 use kiln_core::session::{
     Binding, PreparedSession, StartOptions, account_of, prepare_session_opts,
 };
@@ -111,4 +112,30 @@ fn two_sessions_use_two_folders_and_see_the_same_skill_and_memory() {
     assert_eq!(account_of(&dirs, &one.id), None);
     assert_eq!(account_of(&dirs, &two.id).as_deref(), Some("work"));
     assert!(start(Some("nobody")).is_err());
+    assert!(one.spawn.env_remove.is_empty());
+    assert_eq!(two.spawn.env_remove, LOGIN_ENV);
+
+    let mut index = Index::open(&ws, &dirs).unwrap();
+    index.sync_sessions(&dirs, &[]).unwrap();
+    let account = |id: &str| index.session(id).unwrap().account;
+    assert_eq!(account(one.id.as_str()), None);
+    assert_eq!(account(two.id.as_str()).as_deref(), Some("work"));
+    drop(index);
+
+    // A version 5 index is upgraded in place and its Sessions still load.
+    let file = fs::read_dir(dirs.data_dir().join("index"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|x| x == "sqlite"))
+        .unwrap();
+    rusqlite::Connection::open(file)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE sessions DROP COLUMN account;
+             UPDATE meta SET value = '5' WHERE key = 'schema_version';",
+        )
+        .unwrap();
+    let index = Index::open(&ws, &dirs).unwrap();
+    assert_eq!(index.sessions().unwrap().len(), 2);
+    assert_eq!(index.session(two.id.as_str()).unwrap().account, None);
 }
