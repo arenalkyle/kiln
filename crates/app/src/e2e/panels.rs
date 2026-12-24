@@ -2,12 +2,13 @@
 //! for every open panel.
 
 use gpui::{
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point,
-    point, px,
+    Focusable, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    Point, point, px,
 };
 use kiln_core::settings::{PanelSides, Side};
 
 use super::Harness;
+use super::shots::{fixture, sample_repo};
 use crate::panel_sides::{Columns, DIVIDER, Panel, TERMINAL_MIN};
 
 fn columns(h: &Harness) -> Columns {
@@ -142,4 +143,79 @@ fn the_older_panel_gives_way_in_a_narrow_window_and_comes_back() {
     h.settle();
     assert!(width_of(&h, Panel::Tickets).is_none());
     assert!(width_of(&h, Panel::Diff).is_some(), "there is room again");
+}
+
+fn set_todo(h: &mut Harness, open: bool) {
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_todo_open(open, window, cx)));
+    h.settle();
+}
+
+/// Whether the diff and the Todo panel believe they are on screen.
+fn visible(h: &Harness) -> (bool, bool) {
+    h.view.read_with(&h.cx, |v, cx| {
+        (
+            v.diff_panel().expect("diff sidebar").read(cx).is_visible(),
+            v.todo_panel().expect("todo panel").read(cx).is_visible(),
+        )
+    })
+}
+
+#[test]
+fn an_unfolded_diff_makes_the_others_give_way() {
+    let mut h = Harness::sized("panel-unfold", 1300.0);
+    h.open_workspace();
+    h.enable_tickets();
+    let repo = fixture("panel-unfold").join("shop");
+    sample_repo(&repo);
+    h.fake_shell(&repo, &["ready"]);
+    open_diff(&mut h);
+    set_todo(&mut h, true);
+
+    let panel = h
+        .view
+        .read_with(&h.cx, |v, _| v.diff_panel().cloned())
+        .expect("diff sidebar");
+    // The Todo panel is newer, so the diff may have given way: bring it up again.
+    open_diff(&mut h);
+    h.wait_for("the changes", |h| {
+        panel.read_with(&h.cx, |p, _| p.repos().iter().any(|r| !r.files.is_empty()))
+    });
+    let root = panel.read_with(&h.cx, |p, _| p.repos()[0].root.clone());
+    h.cx.update(|cx| panel.update(cx, |p, cx| p.toggle_file(&root, "src/main.rs", cx)));
+    h.settle();
+
+    let diff = width_of(&h, Panel::Diff).expect("shown");
+    assert!(diff > 600.0, "{diff}");
+    let taken: f32 = columns(&h).all().map(|c| c.width + c.panel.divider()).sum();
+    assert!(1300.0 - taken >= TERMINAL_MIN, "{taken}");
+    assert!(width_of(&h, Panel::Todo).is_none());
+    assert!(width_of(&h, Panel::Tickets).is_none());
+}
+
+#[test]
+fn a_panel_that_gives_way_is_hidden_and_passes_the_keyboard_to_the_terminal() {
+    let mut h = Harness::sized("panel-focus", 1000.0);
+    h.open_workspace();
+    h.enable_tickets();
+    let dir = fixture("panel-focus");
+    std::fs::create_dir_all(&dir).expect("folder");
+    let id = h.fake_shell(&dir, &["ready"]);
+    set_todo(&mut h, true);
+    assert_eq!(visible(&h), (false, true));
+
+    open_diff(&mut h);
+    assert!(width_of(&h, Panel::Todo).is_none());
+    assert_eq!(visible(&h), (true, false));
+    let area = h.area();
+    let terminal = area.read_with(&h.cx, |a, cx| {
+        a.view(id).expect("view").read(cx).focus_handle(cx)
+    });
+    assert!(h.update(|window, _| terminal.is_focused(window)));
+
+    let view = h.view.clone();
+    h.cx.update(|cx| view.update(cx, |v, cx| v.toggle_sidebar(cx)));
+    h.settle();
+    assert!(width_of(&h, Panel::Diff).is_none());
+    assert_eq!(visible(&h), (false, false), "closed for room");
 }

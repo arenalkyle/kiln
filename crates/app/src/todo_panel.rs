@@ -580,6 +580,10 @@ impl TodoPanel {
         cx.notify();
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.visible = visible;
         if visible {

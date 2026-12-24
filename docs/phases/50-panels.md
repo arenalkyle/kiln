@@ -17,7 +17,8 @@ Each panel can be on the left or the right. No free docking.
 - A panel closed for room shows its button as off; pressing it brings it up and another gives way.
 - The order of opening is kept over a restart (`panel_order` in `ui.json`).
 - A handle stops where the terminals would get less than 480 px.
-- An unfolded diff widens as before, to at most 60% of the window, and may take the terminals under 480 px.
+- An unfolded diff widens as before, to at most 60% of the window, and counts as opened last when it unfolds: others give way, and alone it is capped so the terminals keep 480 px.
+- A panel closed for room is hidden to itself too, so it stops polling at the open rate; one holding the keyboard passes it to the active terminal.
 - The Todo panel is revealed from the edge of its side.
 - The Session bar stays on the left whatever `panel_sides.sessions` says, until 50.2; its width is read as drawn.
 

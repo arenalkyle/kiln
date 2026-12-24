@@ -95,6 +95,8 @@ pub struct AppView {
     panel_focus: [FocusHandle; 3],
     /// The panels drawn last.
     drawn_panels: Vec<Panel>,
+    /// The diff had a file unfolded when last seen, so it asks for more width.
+    diff_unfolded: bool,
     /// The main window's width as last drawn; endless before that.
     window_width: f32,
     /// The Session bar's width as last drawn.
@@ -203,6 +205,7 @@ impl AppView {
             panel_order,
             panel_focus: std::array::from_fn(|_| cx.focus_handle()),
             drawn_panels: Vec::new(),
+            diff_unfolded: false,
             window_width: f32::INFINITY,
             bar_width: Rc::new(Cell::new(0.0)),
             panel_sub: None,
@@ -322,8 +325,8 @@ impl AppView {
     /// Creates the diff and Todo panels for the open Workspace (again when the Workspace changed)
     /// and, while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
     ///
-    /// At `self.diff_sub = Some(cx.observe(&diff, |_, _, cx| …`: Unfolding a file widens the
-    /// sidebar, which the layout here decides.
+    /// At `self.diff_sub = Some(cx.observe(&diff, …`: Unfolding a file widens the sidebar, which
+    /// the layout here decides; it then counts as the newest panel, so others give way.
     ///
     /// At `cx.observe(&todo, |_, _, cx| cx.notify())`: The button shows how many are open.
     fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -340,7 +343,15 @@ impl AppView {
                 let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
                 cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx))
             };
-            self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
+            self.diff_unfolded = false;
+            self.diff_sub = Some(cx.observe(&diff, |this, diff, cx| {
+                let unfolded = diff.read(cx).is_unfolded();
+                if unfolded && !this.diff_unfolded {
+                    this.bump(Panel::Diff, cx);
+                }
+                this.diff_unfolded = unfolded;
+                cx.notify();
+            }));
             self.diff_panel = Some(diff);
             let todo = {
                 let (ws, area) = (ws.clone(), area.clone());
@@ -424,7 +435,7 @@ impl AppView {
                         Panel::Tickets => (self.sidebar.is_some() && !self.sidebar_state.collapsed)
                             .then(|| clamp_sidebar_width(self.sidebar_state.width)),
                         Panel::Diff => (self.diff_panel.is_some() && !self.diff_state.collapsed)
-                            .then_some(self.diff_state.width),
+                            .then(|| self.diff_width()),
                         Panel::Todo => (self.todo_panel.is_some() && self.todo_open)
                             .then_some(todo_panel::WIDTH),
                         Panel::Sessions | Panel::Ghosts => None,
@@ -459,19 +470,40 @@ impl AppView {
         self.columns().contains(panel)
     }
 
-    /// The width `column` is drawn at, before any stretch of a drag: an unfolded diff is wider.
-    fn drawn_width(&self, column: Column, cx: &gpui::App) -> f32 {
-        let unfolded = column.panel == Panel::Diff
-            && self
-                .diff_panel
-                .as_ref()
-                .is_some_and(|p| p.read(cx).is_unfolded());
-        if unfolded {
-            column
-                .width
-                .max(UNFOLDED_WIDTH.min(self.window_width * 0.6))
+    /// The width the diff asks for: unfolded changes need room, but never more than most of the
+    /// window.
+    fn diff_width(&self) -> f32 {
+        let saved = self.diff_state.width;
+        if self.diff_unfolded {
+            saved.max(UNFOLDED_WIDTH.min(self.window_width * 0.6))
         } else {
-            column.width
+            saved
+        }
+    }
+
+    /// The active terminal takes the keyboard, or the window itself when there is none.
+    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = self.terminals.as_ref().and_then(|a| {
+            let a = a.read(cx);
+            a.view(a.active_terminal(MAIN_WINDOW)?).cloned()
+        });
+        match terminal {
+            Some(view) => window.focus(&view.focus_handle(cx), cx),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// A panel closed for room is as hidden as a closed one, so it stops polling at the open rate.
+    fn sync_visible(&self, columns: &Columns, cx: &mut Context<Self>) {
+        if let Some(diff) = &self.diff_panel {
+            let seen = columns.contains(Panel::Diff);
+            diff.update(cx, |p, cx| p.set_visible(seen, cx));
+        }
+        if let Some(todo) = &self.todo_panel {
+            let seen = columns.contains(Panel::Todo);
+            if todo.read(cx).is_visible() != seen {
+                todo.update(cx, |p, cx| p.set_visible(seen, cx));
+            }
         }
     }
 
@@ -483,7 +515,7 @@ impl AppView {
         stretch: f32,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let width = self.drawn_width(column, cx) + stretch;
+        let width = column.width + stretch;
         let left = side == Side::Left;
         let border = cx.theme().border;
         let slot = || {
@@ -602,14 +634,7 @@ impl AppView {
             }
         });
         if !open {
-            let terminal = self.terminals.as_ref().and_then(|a| {
-                let a = a.read(cx);
-                a.view(a.active_terminal(MAIN_WINDOW)?).cloned()
-            });
-            match terminal {
-                Some(view) => window.focus(&view.focus_handle(cx), cx),
-                None => window.focus(&self.focus, cx),
-            }
+            self.focus_terminal(window, cx);
         }
         cx.notify();
     }
@@ -687,7 +712,7 @@ impl AppView {
             .side(side)
             .iter()
             .take_while(|c| c.panel != panel)
-            .map(|c| self.drawn_width(*c, cx) + c.panel.divider())
+            .map(|c| c.width + c.panel.divider())
             .sum();
         let window_width = window.viewport_size().width.as_f32();
         let raw = dragged_width(side, ev.position.x.as_f32(), window_width, outer);
@@ -940,9 +965,6 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    /// At `let widened = if unfolded`: Unfolded changes need room, but never more than most of the
-    /// window.
-    ///
     /// At `.occlude()`: Keeps clicks here from moving the window.
     ///
     /// At `.on_close_window`: Linux draws this button itself and skips `on_window_should_close`.
@@ -964,9 +986,10 @@ impl Render for AppView {
                 && self.panel_focus[slot(p)].contains_focused(window, cx)
         });
         if gave_way {
-            window.focus(&self.focus, cx);
+            self.focus_terminal(window, cx);
         }
         self.drawn_panels = drawn;
+        self.sync_visible(&columns, cx);
         let stretch = |column: Column| match column.panel {
             Panel::Tickets => sidebar_stretch,
             Panel::Diff => diff_stretch,

@@ -297,6 +297,11 @@ impl DiffSidebar {
         self.reviewing.is_some()
     }
 
+    #[cfg(test)]
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
