@@ -136,6 +136,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
 - `kind` is `script`, `skill`, `hook`, `rule`, `model`, `tool` or `workflow`. `pattern` is a string of the facts, or `context`, `thinking`, `expired_caches` or `corrections`. In `summary` and `action`, words that look like secrets and absolute paths are replaced.
 - `Retro` is what reading this Session cost, over all reads.
 - Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is not read.
+- A Session run outside Kiln has a record under Claude's conversation id, with `outside`: `cwd`, `account` (absent for the first), `ended` (the last change of its transcript) and `missing` (facts that need Kiln's event log: `permission prompts`). A Kiln Session that resumes it is read again only once its use has doubled; the outside record is then removed.
 - A Ticket's figures are added up from its Sessions' records and those of its sub-Tickets; nothing is stored for a Ticket.
 
 ### Patterns and their cards
@@ -145,6 +146,8 @@ Patterns are not stored; they are counted from the records each time. A pattern 
 A card raised for a pattern (in the card log) has in `meta`: `pattern` (`"<kind>:<pattern>"`), `times` (the count when last looked at, for "Later"), `again` (`true` for the one raised after a saved fix) and `evidence` (one sighting per Session). A `script` pattern is a Script card, `skill` and `hook` are Proposal cards, and the other kinds are Decision cards with `meta.type` `retro`, `what` the kind, and options `done` and `dismiss`. A resolved card with `dismiss` silences its pattern; one with `save`, `save_project`, `save_all` or `done` lets it be raised once more if it comes back. An open card that is put aside is brought back after three more sightings.
 
 Local app data: `<local app data>/retro-drafts/<16 hex>.md|json|txt` holds the text the model drafted for one pattern (Skill, hook, rule). An empty file is an answer that could not be used. Each pattern is drafted once; a Skill or hook card names its file, so it is needed until the card is resolved.
+
+`<local app data>/retro-outside.json` is `{"v": 1, "since": "<RFC 3339>"}`: when **Also read Claude Sessions run outside Kiln** was switched on, as this computer first saw it. It is removed when the switch goes off. A file with another `v` is left alone and nothing outside is read.
 
 ## .kiln/config.toml
 

@@ -49,6 +49,7 @@ mod page_shots;
 mod panels;
 mod processes;
 mod restore;
+mod retro;
 mod scroll;
 mod search;
 mod sessions;

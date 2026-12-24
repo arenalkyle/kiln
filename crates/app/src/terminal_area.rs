@@ -441,6 +441,7 @@ impl TerminalArea {
         this.restore_start(cx);
         this.start_polling(cx);
         this.start_headers(cx);
+        this.start_retro(cx);
         this
     }
 

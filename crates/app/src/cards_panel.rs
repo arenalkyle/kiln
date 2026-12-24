@@ -43,6 +43,7 @@ use crate::cards_model::{
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
+use crate::retro_view::RetroPanel;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -214,6 +215,7 @@ pub struct CardsPanel {
     area: Entity<TerminalArea>,
     window: WindowId,
     brief: Entity<BriefPanel>,
+    retro: Entity<RetroPanel>,
     live: Entity<LivePanel>,
     view: PanelTarget,
     /// The chip the panel grew from; `None` when the Catch up button opened it.
@@ -276,7 +278,9 @@ impl CardsPanel {
         });
         let brief = cx.new(|_| BriefPanel::new(area.clone()));
         let live = cx.new(|cx| LivePanel::new(area.clone(), window, cx));
+        let retro = cx.new(|_| RetroPanel::new(area.clone()));
         Self {
+            retro,
             area,
             window,
             live,
@@ -359,6 +363,9 @@ impl CardsPanel {
         if target == PanelTarget::CatchUp && !self.showing(target, cx) {
             self.brief.update(cx, BriefPanel::refresh);
         }
+        if target == PanelTarget::Retro && !self.showing(target, cx) {
+            self.retro.update(cx, RetroPanel::refresh);
+        }
         if let PanelTarget::Cards(filter) = target {
             self.state.filter = filter;
             self.shown.clear();
@@ -379,6 +386,12 @@ impl CardsPanel {
     pub fn focus_card(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.card_focus.get(id).expect("a drawn card").clone();
         window.focus(&focus, cx);
+    }
+
+    /// The Retro view (tests).
+    #[cfg(test)]
+    pub fn retro(&self) -> &Entity<RetroPanel> {
+        &self.retro
     }
 
     /// The Sessions view (tests).
@@ -1136,8 +1149,15 @@ impl CardsPanel {
                 !a.tickets_awaiting().is_empty(),
             )
         };
+        let retro = {
+            let a = self.area.read(cx);
+            a.settings().is_some_and(|s| s.retro.on)
+                || a.workspace()
+                    .is_some_and(|ws| ws.root().join(".kiln").join("retro").is_dir())
+        };
         let tabs = [
             ("Sessions", PanelTarget::Sessions, sessions),
+            ("Retro", PanelTarget::Retro, retro),
             ("Needs you", PanelTarget::NeedsYou, needs),
             ("Cards", PanelTarget::Cards(CardFilter::All), cards),
             ("Tickets", PanelTarget::Tickets, tickets),
@@ -1582,6 +1602,7 @@ impl Render for CardsPanel {
                 scrolling(rows).into_any_element()
             }
             PanelTarget::CatchUp => self.brief.clone().into_any_element(),
+            PanelTarget::Retro => self.retro.clone().into_any_element(),
             PanelTarget::Sessions => self.live.clone().into_any_element(),
         };
         if std::mem::take(&mut self.focus_first) {

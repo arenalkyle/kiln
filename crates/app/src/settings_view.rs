@@ -101,6 +101,7 @@ pub struct SettingsView {
     query: SharedString,
     preview: Previews,
     accounts: sections::accounts::Accounts,
+    retro: sections::retro::State,
     scroll: ScrollHandle,
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
@@ -185,6 +186,7 @@ impl SettingsView {
             search,
             query: SharedString::default(),
             preview: Previews::new(cx),
+            retro: sections::retro::State::new(&settings, window, cx),
             accounts: Default::default(),
             scroll: ScrollHandle::new(),
             reveal: None,
@@ -229,6 +231,7 @@ impl SettingsView {
         view.watch_rows(window, cx);
         Self::watch_phone(cx);
         view.watch_accounts(window, cx);
+        view.watch_retro(cx);
         cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
             .detach();
         view.focus_search(window, cx);

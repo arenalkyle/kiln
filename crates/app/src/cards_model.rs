@@ -127,6 +127,8 @@ pub enum PanelTarget {
     /// "Since you last looked".
     #[default]
     CatchUp,
+    /// What the retro read and what repeats.
+    Retro,
 }
 
 impl PanelTarget {

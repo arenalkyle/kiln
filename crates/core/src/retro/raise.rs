@@ -64,7 +64,8 @@ fn key_of(card: &Card) -> Option<&str> {
     card.meta["pattern"].as_str()
 }
 
-fn saved(option: &str) -> bool {
+/// Whether the option a card was answered with saved its fix.
+pub fn saved(option: &str) -> bool {
     [
         script::SAVE,
         proposals::SAVE_PROJECT,
