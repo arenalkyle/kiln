@@ -55,4 +55,6 @@ Left over (all minor, `crates/app/src/phone/`):
 - A phone's picture requests name a card and a slot; the file is sent only if it begins as a PNG, JPEG, GIF or WebP.
 - A phone offers only Merge and Discard on a pull request card (Chat opens a terminal) and no save option on a proposed Skill, hook or Script.
 - 2026-12-24, asked by the user: the phone is to answer a Session's permission prompt or question. **Blocked**, not built: hook events do not show that a prompt is still the one on screen (a permission answered on the computer is reported only when its tool ends) or what its choices are, so typed keys could land on something else; a hook that waits for the answer would break "`kiln-hook` never blocks". The user chooses.
+- 2026-12-24, decided by the user: `kiln-hook` never blocks, so a Session's permission prompts and questions stay read-only on the phone (not built).
+- A phone is told a card's file from the root of its repository, else by its name alone; folders Kiln wrote into the card's own text are shortened the same way. Text an agent wrote (a refused command, a finding) is sent as written.
 - Not done: answering a Session's own permission or question (see above); starting a Ghost (needs 59.1's director in the app); limits of further accounts (needs 52.2).
