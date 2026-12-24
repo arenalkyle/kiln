@@ -23,7 +23,10 @@ Decisions (61.1):
 - Thinking tokens are the reported count, else output minus the visible characters at 4 to a token; the rest is split by characters between text and tool input.
 - A cache is stored again when a request writes cache more than its lifetime (5 minutes, or 1 hour once such a write was seen) after the one before.
 - A normal form is the whole command line without `cd` and `rtk`, marked, at most 200 characters. A line that mentions a credential keeps only programs, a few subcommands and flag names.
-- "Nothing changed": no edit, no prompt and no command that writes between two runs of the same text by the same agent.
+- "Nothing changed": between two runs of the same text by the same agent, no prompt to it, and no edit or writing command by any agent (main or sub-agent), by timestamp.
+- Secrets in commands err on the side of too much: attached `-p` values of MySQL-like programs, everything after `login` or `net use`, `pass:` values; a guarded line keeps only the letter of a short flag and ends at an unquoted `-----begin`.
+- A `PowerShell` call is read with the backtick as its escape.
+- A transcript's last line without a newline counts as skipped.
 - A repair is a later command with the same program and subcommand, within 3, that succeeds with other text.
 - A sequence is 3 to 6 commands between two prompts, seen twice without overlap; at most 20 are kept.
 - Files are named relative to the Session's folder, else `<outside>`.

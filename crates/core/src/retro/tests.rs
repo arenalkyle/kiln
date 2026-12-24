@@ -27,6 +27,10 @@ fn line(kind: &str, sec: u32, message: &Value) -> String {
 
 /// A transcript that runs `commands` one after another; `true` means it failed.
 fn ran(commands: &[(&str, bool)]) -> String {
+    ran_in("Bash", commands)
+}
+
+fn ran_in(tool: &str, commands: &[(&str, bool)]) -> String {
     let mut out = String::new();
     for (i, (command, failed)) in commands.iter().enumerate() {
         let id = format!("t{i}");
@@ -34,7 +38,7 @@ fn ran(commands: &[(&str, bool)]) -> String {
             "assistant",
             i as u32,
             &json!({"id": id, "role": "assistant", "content":
-                [{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}),
+                [{"type": "tool_use", "id": id, "name": tool, "input": {"command": command}}]}),
         );
         out += &line(
             "user",
@@ -193,6 +197,107 @@ fn repeats_and_repairs() {
 }
 
 #[test]
+fn writing_commands_end_a_repeat() {
+    for writer in [
+        "git add -A",
+        "git commit -m x",
+        "git push",
+        "git fetch",
+        "git worktree prune",
+        "Remove-Item a",
+        "New-Item a",
+        "out-file a",
+        "npm install",
+        "python -m pip install x",
+        "sed -E -i s/a/b/ f",
+        "perl -w -pi -e s/a/b/ f",
+    ] {
+        let f = run_facts(&[("ls", false), (writer, false), ("ls", false)]);
+        assert!(f.repeats.is_empty(), "{writer}");
+    }
+    let f = run_facts(&[("ls", false), ("sed -E -n 1p f", false), ("ls", false)]);
+    assert_eq!(f.repeats.len(), 1);
+}
+
+#[test]
+fn a_write_by_any_agent_ends_a_repeat() {
+    let main = ran(&[("ls", false), ("ls", false)]);
+    let edit = |sec| {
+        line(
+            "assistant",
+            sec,
+            &json!({"id": "e", "role": "assistant", "content": [{"type": "tool_use", "id": "e",
+                "name": "Edit", "input": {"file_path": "a"}}]}),
+        )
+    };
+    let during = ran(&[("cat a", false), ("true", false), ("cat a", false)]);
+    // An edit by the sub-agent between the two runs, and one after them.
+    let f = facts(main.as_bytes(), &[("a", edit(0).as_bytes())], &[]);
+    assert_eq!(f.repeats.len(), 1, "same time as the first run");
+    let later = main.replace("10:00:01", "10:00:09");
+    let f = facts(later.as_bytes(), &[("a", edit(5).as_bytes())], &[]);
+    assert!(f.repeats.is_empty());
+    let f = facts(later.as_bytes(), &[("a", edit(20).as_bytes())], &[]);
+    assert_eq!(f.repeats.len(), 1);
+    // And the other way round: the main agent's edit ends the sub-agent's.
+    let f = facts(edit(1).as_bytes(), &[("a", during.as_bytes())], &[]);
+    assert!(f.repeats.is_empty());
+}
+
+#[test]
+fn huge_counts_do_not_overflow() {
+    let usage = json!({"input_tokens": u64::MAX, "cache_creation_input_tokens": u64::MAX,
+        "cache_read_input_tokens": u64::MAX, "output_tokens": u64::MAX});
+    let text: String = ["a", "b"]
+        .map(|id| {
+            line(
+                "assistant",
+                0,
+                &json!({"id": id, "role": "assistant", "model": "claude-haiku-5-5",
+                    "usage": usage, "content": [{"type": "text", "text": "x"}]}),
+            )
+        })
+        .concat();
+    let f = facts(text.as_bytes(), &[], &[]);
+    assert_eq!(f.usage[0].tokens.input, u64::MAX);
+    assert_eq!(f.context.start, u64::MAX);
+}
+
+#[test]
+fn paths_outside_share_a_row_and_drive_paths_ignore_case() {
+    let read = |id: &str, path: &str| {
+        line(
+            "assistant",
+            0,
+            &json!({"id": id, "role": "assistant", "content": [{"type": "tool_use", "id": id,
+                "name": "Read", "input": {"file_path": path}}]}),
+        )
+        .replace("/work/shop", "C:/work/shop")
+    };
+    let text: String = [
+        ("a", "/one/x"),
+        ("b", "/one/x"),
+        ("c", "/two/y"),
+        ("d", "/two/y"),
+        ("e", r"c:\Work\Shop\src\a.rs"),
+        ("f", r"c:\Work\Shop\src\a.rs"),
+    ]
+    .map(|(id, path)| read(id, path))
+    .concat();
+    let f = facts(text.as_bytes(), &[], &[]);
+    let rows: Vec<_> = f.reads.iter().map(|r| (r.file.as_str(), r.count)).collect();
+    assert_eq!(rows, [("<outside>", 4), ("src/a.rs", 2)]);
+}
+
+#[test]
+fn a_last_line_without_a_newline_is_counted() {
+    let text = ran(&[("ls", false)]);
+    let f = facts(text.trim_end().as_bytes(), &[], &[]);
+    assert_eq!(f.skipped_lines, 1);
+    assert_eq!(facts(text.as_bytes(), &[], &[]).skipped_lines, 0);
+}
+
+#[test]
 fn files_read_again_and_rewritten() {
     let f = session();
     assert_eq!(
@@ -309,14 +414,14 @@ fn normal_forms() {
         ("curl https://example.com/x?q=1", "curl <url>"),
         ("ssh me@host.invalid ls", "ssh <addr> ls"),
     ] {
-        assert_eq!(normal_form(command), form, "{command}");
+        assert_eq!(normal_form(command, false), form, "{command}");
     }
     // One thing written two ways.
     assert_eq!(
-        normal_form("head -20 a.rs"),
-        normal_form("head  -5  src/b.rs")
+        normal_form("head -20 a.rs", false),
+        normal_form("head  -5  src/b.rs", false)
     );
-    assert!(normal_form(&"word ".repeat(200)).chars().count() <= 201);
+    assert!(normal_form(&"word ".repeat(200), false).chars().count() <= 201);
 }
 
 #[test]
@@ -335,13 +440,40 @@ fn secrets_in_commands_are_not_kept() {
         format!("echo {key}"),
         format!("./{key}"),
         "cat <<EOF > .env\nPASSWORD=hunter2\nEOF".to_owned(),
+        "sshpass -p hunter2 ssh box ls".to_owned(),
+        "sshpass -phunter2 ssh box ls".to_owned(),
+        "mysql -uroot -phunterpass shop".to_owned(),
+        "docker exec db mariadb-dump -phunterpass shop".to_owned(),
+        "openssl enc -d -passin pass:hunter2".to_owned(),
+        "openssl enc -d -k x -pass pass:hunter2".to_owned(),
+        "net use z: share hunter2 /user:bob".to_owned(),
+        "vault login hunter2".to_owned(),
+        "az login -u bob -phunter2".to_owned(),
+        "curl -ubob:hunter2 host".to_owned(),
+        // Guarded: the line mentions a secret.
+        "mysql -psecretpw shop".to_owned(),
+        r#"git commit -m "$(echo "hunter2 words")""#.to_owned(),
+        r#"git commit -m "$(printf '%s)' "$(echo "hunter2")")""#.to_owned(),
+        "echo -----BEGIN RSA PRIVATE KEY-----\nhunter2\nbob".to_owned(),
+    ];
+    let powershell = [
+        "echo \"a `\" hunter2 `\" b\"",
+        "echo a`\"b \"x `\"; hunter2\"",
+        "Write-Output \"C:\\dir\\\"; mysql -phunterpass",
     ];
     let mut kept = String::new();
+    for c in powershell {
+        let t = ran_in("PowerShell", &[(c, true), (c, false)]);
+        let f = facts(t.as_bytes(), &[], &[]);
+        let _ = write!(kept, "{}", serde_json::to_string(&f).unwrap());
+    }
     for c in &commands {
         let f = run_facts(&[(c, true), (c, false)]);
         let _ = write!(kept, "{}", serde_json::to_string(&f).unwrap());
     }
     assert!(!kept.contains("hunter2"), "{kept}");
+    assert!(!kept.contains("hunterpass"), "{kept}");
+    assert!(!kept.contains("secretpw"), "{kept}");
     assert!(!kept.contains("a1B2"), "{kept}");
     assert!(!kept.contains("bob"), "{kept}");
 }

@@ -59,7 +59,9 @@ pub struct TokenCounts {
 
 impl TokenCounts {
     fn input_all(&self) -> u64 {
-        self.input + self.cache_write + self.cache_read
+        self.input
+            .saturating_add(self.cache_write)
+            .saturating_add(self.cache_read)
     }
 }
 
@@ -209,31 +211,40 @@ impl Request {
         let [input, write, write_1h, read, output] = PRICES.iter().find(|p| p.0 == model)?.1;
         let t = &self.tokens;
         let long = self.write_1h.min(t.cache_write);
-        let nanos = t.input * input
-            + (t.cache_write - long) * write
-            + long * write_1h
-            + t.cache_read * read
-            + t.output * output;
+        let nanos = [
+            (t.input, input),
+            (t.cache_write - long, write),
+            (long, write_1h),
+            (t.cache_read, read),
+            (t.output, output),
+        ]
+        .into_iter()
+        .fold(0u64, |sum, (n, price)| {
+            sum.saturating_add(n.saturating_mul(price))
+        });
         let times = if model == "claude-haiku-5-5" && t.input_all() > HAIKU_LONG {
             5
         } else {
             1
         };
-        Some(nanos * times)
+        Some(nanos.saturating_mul(times))
     }
 
     /// Thinking, text and tool input. Without a count of thinking tokens it is what the visible
     /// characters (4 to a token) do not explain.
     fn split(&self) -> OutputSplit {
         let out = self.tokens.output;
-        let chars = self.text_chars + self.tool_chars;
+        let chars = self.text_chars.saturating_add(self.tool_chars);
         let thinking = match self.thinking_tokens {
             Some(n) => n.min(out),
             None if self.has_thinking => out - (chars / 4).min(out),
             None => 0,
         };
         let rest = out - thinking;
-        let text = (rest * self.text_chars).checked_div(chars).unwrap_or(rest);
+        let text = rest
+            .saturating_mul(self.text_chars)
+            .checked_div(chars)
+            .map_or(rest, |t| t.min(rest));
         OutputSplit {
             thinking,
             text,
@@ -250,6 +261,7 @@ struct Cmd {
     head: String,
     /// Changes and prompts before it; equal for two runs with nothing changed in between.
     epoch: u64,
+    ts_ms: i64,
     /// Prompts before it; a sequence does not cross one.
     turn: u64,
     failed: bool,
@@ -274,6 +286,8 @@ struct Stream {
     calls: HashMap<String, (String, Call)>,
     commands: Vec<Cmd>,
     epoch: u64,
+    /// When it edited or ran a writing command; other agents' repeats end there too.
+    writes: Vec<i64>,
     turn: u64,
     interrupted: bool,
     /// Full paths.
@@ -284,6 +298,13 @@ struct Stream {
     kind: Option<String>,
     last_text: u64,
     handback: Option<u64>,
+}
+
+impl Stream {
+    fn changed(&mut self, ts_ms: i64) {
+        self.epoch += 1;
+        self.writes.push(ts_ms);
+    }
 }
 
 /// Reads a Session piece by piece.
@@ -344,10 +365,7 @@ fn scripted_files(steps: &[Segment], root: Option<&str>, known: &HashSet<String>
     for s in steps {
         let words: Vec<&str> = s.words.iter().map(|w| w.raw.as_str()).collect();
         let program = words.first().copied().unwrap_or("");
-        let in_place = matches!(program, "sed" | "perl")
-            && words[1..]
-                .iter()
-                .any(|w| w.starts_with("-i") || *w == "-pi");
+        let in_place = edits_in_place(program, &words[1..]);
         if in_place
             && let Some(file) = words.last().filter(|w| !w.starts_with('-'))
             && words.len() > 3
@@ -374,26 +392,69 @@ fn scripted_files(steps: &[Segment], root: Option<&str>, known: &HashSet<String>
     out
 }
 
+/// Whether `sed` or `perl` is told to edit its files, by a flag in any position.
+fn edits_in_place(program: &str, args: &[&str]) -> bool {
+    matches!(program, "sed" | "perl")
+        && args.iter().any(|w| {
+            w.starts_with("--in-place")
+                || w.strip_prefix('-').is_some_and(|f| {
+                    f.trim_start_matches(['E', 'r', 'n', 's', 'z', 'p'])
+                        .starts_with('i')
+                })
+        })
+}
+
 /// Whether a command may change files or the repository.
 fn changes(steps: &[Segment]) -> bool {
+    const CMDLETS: [&str; 7] = [
+        "Set-Content",
+        "Add-Content",
+        "Out-File",
+        "Remove-Item",
+        "Move-Item",
+        "Copy-Item",
+        "New-Item",
+    ];
     steps.iter().any(|s| {
-        let mut words = s.words.iter().map(|w| w.raw.as_str());
-        let program = words.next().unwrap_or("");
-        let sub = words.next().unwrap_or("");
+        let words: Vec<&str> = s.words.iter().map(|w| w.raw.as_str()).collect();
+        let program = words.first().copied().unwrap_or("");
+        let sub = words.get(1).copied().unwrap_or("");
+        let install = match program {
+            "npm" | "pnpm" | "yarn" | "bun" => matches!(
+                sub,
+                "install" | "i" | "ci" | "add" | "remove" | "uninstall" | "update"
+            ),
+            "apt" | "apt-get" | "brew" | "winget" | "choco" | "scoop" | "dnf" | "pipx" => {
+                matches!(sub, "install" | "uninstall" | "upgrade" | "remove")
+            }
+            _ => words
+                .windows(2)
+                .any(|w| matches!(w[0], "pip" | "pip3") && matches!(w[1], "install" | "uninstall")),
+        };
         let redirect = s.words.iter().any(|w| {
             let w = w.shown.trim_start_matches(['1', '2']);
             w.starts_with('>') && !w.starts_with(">&") && !w.ends_with("null")
         });
         redirect
+            || install
             || matches!(
                 program,
-                "mv" | "cp" | "rm" | "mkdir" | "touch" | "tee" | "patch" | "Set-Content"
+                "mv" | "cp" | "rm" | "mkdir" | "touch" | "tee" | "patch"
             )
-            || (matches!(program, "sed" | "perl") && (sub.starts_with("-i") || sub == "-pi"))
+            || CMDLETS.iter().any(|c| c.eq_ignore_ascii_case(program))
+            || edits_in_place(program, words.get(1..).unwrap_or_default())
             || (program == "git"
                 && matches!(
                     sub,
-                    "checkout"
+                    "add"
+                        | "commit"
+                        | "push"
+                        | "fetch"
+                        | "mv"
+                        | "rm"
+                        | "clean"
+                        | "worktree"
+                        | "checkout"
                         | "switch"
                         | "pull"
                         | "merge"
@@ -405,7 +466,11 @@ fn changes(steps: &[Segment]) -> bool {
                         | "cherry-pick"
                         | "revert"
                 ))
-            || (program == "cargo" && matches!(sub, "fmt" | "add" | "update" | "clean"))
+            || (program == "cargo"
+                && matches!(
+                    sub,
+                    "fmt" | "add" | "update" | "clean" | "install" | "remove"
+                ))
     })
 }
 
@@ -535,11 +600,12 @@ impl Reader {
         let call = match name {
             "Bash" | "PowerShell" => match str_at(input, "command") {
                 Some(text) => {
-                    let steps = normal::steps(text);
+                    let powershell = name == "PowerShell";
+                    let steps = normal::steps(text, powershell);
                     if main && let Some(stage) = stage_of(&steps) {
                         self.stages.push((ts_ms, stage));
                     }
-                    let form = normal_form(text);
+                    let form = normal_form(text, powershell);
                     let head = form
                         .split(' ')
                         .take(2)
@@ -554,13 +620,14 @@ impl Reader {
                         form,
                         head,
                         epoch: s.epoch,
+                        ts_ms,
                         turn: s.turn,
                         failed: false,
                         refused: false,
                         chars: 0,
                     });
                     if changes(&steps) {
-                        s.epoch += 1;
+                        s.changed(ts_ms);
                     }
                     Call::Command {
                         index,
@@ -577,12 +644,12 @@ impl Reader {
                 Call::Other
             }
             "Edit" | "MultiEdit" | "NotebookEdit" => {
-                s.epoch += 1;
+                s.changed(ts_ms);
                 s.touched.extend(file);
                 Call::Other
             }
             "Write" => {
-                s.epoch += 1;
+                s.changed(ts_ms);
                 match file {
                     Some(f) => Call::Write {
                         known: !s.touched.insert(f.clone()),
@@ -672,7 +739,13 @@ impl Reader {
     /// The facts of what has been read so far.
     pub fn facts(&self) -> Facts {
         let mut out = Facts {
-            skipped_lines: self.skipped,
+            // A last line without its newline has not been read.
+            skipped_lines: self.skipped
+                + self
+                    .streams
+                    .values()
+                    .filter(|s| !s.pending.iter().all(u8::is_ascii_whitespace))
+                    .count() as u64,
             asked: self.asked.clone(),
             refused: self.refused.clone(),
             corrections: self.corrections,
@@ -703,16 +776,20 @@ impl Reader {
                     && r.tokens.cache_write > 0
                 {
                     out.expired_caches.count += 1;
-                    out.expired_caches.tokens += r.tokens.cache_write.min(b.tokens.input_all());
+                    out.expired_caches.tokens = out
+                        .expired_caches
+                        .tokens
+                        .saturating_add(r.tokens.cache_write.min(b.tokens.input_all()));
                 }
                 if r.write_1h > 0 {
                     ttl = HOUR_MS;
                 }
                 before = Some(r);
                 let split = r.split();
-                out.output.thinking += split.thinking;
-                out.output.text += split.text;
-                out.output.tool_input += split.tool_input;
+                let sum = &mut out.output;
+                sum.thinking = sum.thinking.saturating_add(split.thinking);
+                sum.text = sum.text.saturating_add(split.text);
+                sum.tool_input = sum.tool_input.saturating_add(split.tool_input);
                 let stage = stages
                     .iter()
                     .take_while(|(at, _)| *at <= r.ts_ms)
@@ -722,11 +799,12 @@ impl Reader {
                 let row = rows
                     .entry((model, role, stage))
                     .or_insert((TokenCounts::default(), Some(0)));
-                row.0.input += r.tokens.input;
-                row.0.cache_write += r.tokens.cache_write;
-                row.0.cache_read += r.tokens.cache_read;
-                row.0.output += r.tokens.output;
-                row.1 = row.1.zip(r.cost_nanos()).map(|(a, b)| a + b);
+                let (sum, t) = (&mut row.0, &r.tokens);
+                sum.input = sum.input.saturating_add(t.input);
+                sum.cache_write = sum.cache_write.saturating_add(t.cache_write);
+                sum.cache_read = sum.cache_read.saturating_add(t.cache_read);
+                sum.output = sum.output.saturating_add(t.output);
+                row.1 = row.1.zip(r.cost_nanos()).map(|(a, b)| a.saturating_add(b));
             }
             let start = s.requests.first().map_or(0, |r| r.tokens.input_all());
             if role == Role::Main {
@@ -753,7 +831,7 @@ impl Reader {
                 agent,
                 stage,
                 tokens,
-                cost_micros: nanos.map(|n| (n + 500) / 1000),
+                cost_micros: nanos.map(|n| n.saturating_add(500) / 1000),
             })
             .collect();
     }
@@ -762,15 +840,29 @@ impl Reader {
         let mut commands: BTreeMap<&str, CommandFacts> = BTreeMap::new();
         let mut repeats: BTreeMap<&str, u64> = BTreeMap::new();
         let mut repairs: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+        let mut writes: Vec<i64> = self
+            .streams
+            .values()
+            .flat_map(|s| s.writes.iter().copied())
+            .collect();
+        writes.sort_unstable();
+        // Whether any agent wrote after `from` and before `to`.
+        let written = |from: i64, to: i64| {
+            writes
+                .get(writes.partition_point(|w| *w <= from))
+                .is_some_and(|w| *w < to)
+        };
         for s in self.streams.values() {
             let run: Vec<&Cmd> = s.commands.iter().filter(|c| !c.refused).collect();
-            let mut seen = HashSet::new();
+            let mut seen = HashMap::new();
             for (i, c) in run.iter().enumerate() {
                 let entry = commands.entry(&c.form).or_default();
                 entry.runs += 1;
                 entry.failed += u64::from(c.failed);
-                entry.output_chars += c.chars;
-                if !seen.insert((c.epoch, &c.text)) {
+                entry.output_chars = entry.output_chars.saturating_add(c.chars);
+                if let Some(before) = seen.insert((c.epoch, &c.text), c.ts_ms)
+                    && !written(before, c.ts_ms)
+                {
                     *repeats.entry(&c.form).or_default() += 1;
                 }
                 if !c.failed {
@@ -818,7 +910,16 @@ impl Reader {
         let inside = self
             .root
             .as_deref()
-            .and_then(|r| full.strip_prefix(r))
+            .and_then(|r| {
+                let head = full.get(..r.len())?;
+                // Windows paths do not tell cases apart.
+                let same = if r.get(1..2) == Some(":") {
+                    head.eq_ignore_ascii_case(r)
+                } else {
+                    head == r
+                };
+                same.then(|| &full[r.len()..])
+            })
             .and_then(|rest| rest.strip_prefix('/'))
             .filter(|rest| !rest.split('/').any(|part| part == ".."));
         match inside {
@@ -842,13 +943,15 @@ impl Reader {
                 rewrites.entry(self.file_name(f)).or_default().1 += n;
             }
         }
-        out.reads = reads
+        // Several paths go by one name, such as `<outside>`.
+        let mut named: BTreeMap<String, u64> = BTreeMap::new();
+        for (f, n) in reads.into_iter().filter(|(_, n)| *n > 1) {
+            let sum = named.entry(self.file_name(f)).or_default();
+            *sum = sum.saturating_add(n);
+        }
+        out.reads = named
             .into_iter()
-            .filter(|(_, n)| *n > 1)
-            .map(|(f, count)| FileCount {
-                file: self.file_name(f),
-                count,
-            })
+            .map(|(file, count)| FileCount { file, count })
             .collect();
         out.reads
             .sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));

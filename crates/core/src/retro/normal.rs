@@ -73,8 +73,67 @@ fn without_documents(command: &str) -> String {
     out
 }
 
+/// How deep quotes and substitutions are followed; past it the rest counts as quoted.
+const MAX_DEPTH: usize = 16;
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// Takes the text of a quoted string up to its closing `quote`.
+fn quoted(chars: &mut Chars, quote: char, powershell: bool, depth: usize, raw: &mut String) {
+    while let Some(q) = chars.next() {
+        if q == quote {
+            break;
+        }
+        if quote == '"' {
+            let escape = if powershell {
+                q == '`'
+            } else {
+                q == '\\' && matches!(chars.peek(), Some('"' | '\\'))
+            };
+            if escape {
+                raw.extend(chars.next());
+                continue;
+            }
+            if q == '$' && chars.peek() == Some(&'(') {
+                raw.push(q);
+                substitution(chars, powershell, depth + 1, raw);
+                continue;
+            }
+        }
+        raw.push(q);
+    }
+}
+
+/// Takes a `$(…)` inside a quoted string, whose own quotes do not end that string.
+fn substitution(chars: &mut Chars, powershell: bool, depth: usize, raw: &mut String) {
+    if depth > MAX_DEPTH {
+        raw.extend(chars.by_ref());
+        return;
+    }
+    let mut open = 0usize;
+    while let Some(c) = chars.next() {
+        raw.push(c);
+        match c {
+            '(' => open += 1,
+            ')' => {
+                open = open.saturating_sub(1);
+                if open == 0 {
+                    return;
+                }
+            }
+            '\'' | '"' => {
+                quoted(chars, c, powershell, depth, raw);
+                raw.push(c);
+            }
+            '\\' if !powershell => raw.extend(chars.next()),
+            '`' if powershell => raw.extend(chars.next()),
+            _ => {}
+        }
+    }
+}
+
 /// Splits a command line into its simple commands.
-pub(super) fn segments(command: &str) -> Vec<Segment> {
+pub(super) fn segments(command: &str, powershell: bool) -> Vec<Segment> {
     let text = without_documents(command);
     let mut chars = text.chars().peekable();
     let mut out = Vec::new();
@@ -84,22 +143,23 @@ pub(super) fn segments(command: &str) -> Vec<Segment> {
         match c {
             '\'' | '"' => {
                 let w = word.get_or_insert_default();
-                while let Some(q) = chars.next() {
-                    if q == c {
-                        break;
-                    }
-                    if q == '\\' && c == '"' && matches!(chars.peek(), Some('"' | '\\')) {
-                        w.raw.extend(chars.next());
-                        continue;
-                    }
-                    w.raw.push(q);
-                }
+                quoted(&mut chars, c, powershell, 0, &mut w.raw);
                 w.shown.push_str("<str>");
             }
-            '\\' if matches!(chars.peek(), Some('\n' | '\r')) => {
+            '`' if powershell => {
+                // Before a line end it continues the line, else the next character is literal.
+                if let Some(n) = chars.next().filter(|n| !matches!(n, '\n' | '\r')) {
+                    let w = word.get_or_insert_default();
+                    w.raw.push(n);
+                    w.shown.push(n);
+                }
+            }
+            '\\' if !powershell && matches!(chars.peek(), Some('\n' | '\r')) => {
                 chars.next();
             }
-            '\\' if matches!(chars.peek(), Some(' ' | '\'' | '"' | ';' | '|' | '&' | '(')) => {
+            '\\' if !powershell
+                && matches!(chars.peek(), Some(' ' | '\'' | '"' | ';' | '|' | '&' | '(')) =>
+            {
                 let w = word.get_or_insert_default();
                 if let Some(n) = chars.next() {
                     w.raw.push(n);
@@ -142,8 +202,8 @@ pub(super) fn segments(command: &str) -> Vec<Segment> {
 }
 
 /// The simple commands that do something: without changes of folder and the `rtk` wrapper.
-pub(super) fn steps(command: &str) -> Vec<Segment> {
-    let mut all = segments(command);
+pub(super) fn steps(command: &str, powershell: bool) -> Vec<Segment> {
+    let mut all = segments(command, powershell);
     for s in &mut all {
         while s.words.len() > 1 && matches!(s.words[0].raw.as_str(), "rtk" | "proxy") {
             s.words.remove(0);
@@ -162,10 +222,10 @@ fn is_move(s: &Segment) -> bool {
     )
 }
 
-/// The normal form of a command line.
-pub fn normal_form(command: &str) -> String {
+/// The normal form of a command line, read as PowerShell or else as a POSIX shell.
+pub fn normal_form(command: &str, powershell: bool) -> String {
     let guarded = looks_secret(command);
-    let steps = steps(command);
+    let steps = steps(command, powershell);
     let mut out = String::new();
     for (i, s) in steps.iter().enumerate() {
         if i > 0 {
@@ -176,6 +236,14 @@ pub fn normal_form(command: &str) -> String {
         } else {
             segment(&s.words)
         });
+        // What follows an unquoted key on further lines is the key itself.
+        if guarded
+            && s.words
+                .iter()
+                .any(|w| w.raw.to_ascii_lowercase().contains("-----begin"))
+        {
+            break;
+        }
         if i + 1 < steps.len() {
             if s.op != ";" {
                 out.push(' ');
@@ -215,6 +283,11 @@ fn guarded_segment(words: &[Word]) -> String {
             w.shown.clone()
         } else if w.shown.starts_with('-') {
             let name = w.shown.split('=').next().unwrap_or("");
+            // A short flag may have its value attached (`-pVALUE`): only the letter is kept.
+            let name = match name.char_indices().nth(2) {
+                Some((end, _)) if !name.starts_with("--") => &name[..end],
+                _ => name,
+            };
             if is_plain_word(name) {
                 name.to_owned()
             } else {
@@ -237,23 +310,56 @@ fn segment(words: &[Word]) -> String {
     let mut started = false;
     let mut secret_next = false;
     let mut curl = false;
+    // A program that takes `-pVALUE`, one that takes `-p VALUE`, and one whose every argument
+    // may be a credential.
+    let (mut attached, mut spaced, mut private) = (false, false, false);
+    let mut before = String::new();
     for w in words {
+        let attached_value =
+            |flag: &str| w.raw.len() > flag.len() && w.raw.starts_with(flag) && attached;
         let next = if secret_next {
             "<secret>".to_owned()
         } else if !started && !is_assignment(&w.shown) {
             started = true;
             curl = w.raw == "curl";
             program_name(w)
+        } else if attached_value("-p") {
+            "-p<secret>".to_owned()
+        } else if private {
+            private_argument(&w.shown)
         } else if curl && out.last().is_some_and(|p| p == "-u" || p == "--user") {
+            "<secret>".to_owned()
+        } else if curl && w.raw.len() > 2 && w.raw.starts_with("-u") {
+            "-u<secret>".to_owned()
+        } else if w.raw.starts_with("pass:") || w.raw.contains("=pass:") {
             "<secret>".to_owned()
         } else {
             argument(&w.shown)
         };
-        secret_next =
-            !secret_next && (is_secret_flag(&w.shown) || w.raw.eq_ignore_ascii_case("bearer"));
+        secret_next = (!secret_next
+            && (is_secret_flag(&w.shown) || w.raw.eq_ignore_ascii_case("bearer")))
+            || (spaced && w.raw == "-p");
+        let name = w.raw.rsplit(['/', '\\']).next().unwrap_or("");
+        let name = name.to_ascii_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        spaced |= name == "sshpass";
+        private |= name == "login"
+            || (matches!(before.as_str(), "net" | "net1") && matches!(name, "use" | "user"));
+        attached |=
+            spaced || name == "login" || name.starts_with("mysql") || name.starts_with("mariadb");
+        before = name.to_owned();
         out.push(next);
     }
     out.join(" ")
+}
+
+/// An argument after `login` or `net use`: only the names of flags are kept.
+fn private_argument(w: &str) -> String {
+    match w.split_once('=') {
+        Some((name, _)) => format!("{}=<secret>", argument(name)),
+        None if w.starts_with('-') => argument(w),
+        None => "<secret>".into(),
+    }
 }
 
 fn program_name(w: &Word) -> String {
@@ -292,7 +398,9 @@ fn is_secret_name(name: &str) -> bool {
 }
 
 fn is_secret_flag(w: &str) -> bool {
-    w.starts_with('-') && !w.contains('=') && is_secret_name(w)
+    w.starts_with('-')
+        && !w.contains('=')
+        && (is_secret_name(w) || matches!(w, "-pw" | "-pass" | "-passin" | "-passout"))
 }
 
 /// A value with the shape of a known kind of key.
