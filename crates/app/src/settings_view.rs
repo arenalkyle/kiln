@@ -326,7 +326,10 @@ impl SettingsView {
                 s.folder_accounts = disk.folder_accounts;
             }
             match s.save_to(&self.dirs) {
-                Ok(()) => cx.emit(SettingsEvent::Saved(Box::new(s))),
+                Ok(()) => {
+                    let _ = kiln_core::savings::observe(&self.dirs, &s);
+                    cx.emit(SettingsEvent::Saved(Box::new(s)));
+                }
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
             }
         } else {

@@ -46,6 +46,7 @@ pub mod restore;
 pub mod result;
 pub mod retro;
 pub mod review;
+pub mod savings;
 pub mod scripts;
 pub mod search;
 pub mod session;

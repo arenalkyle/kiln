@@ -36,3 +36,11 @@ Not in 56.1: `[models] hard` is not used yet; the plan does not say how a Ticket
 - Prices: a small table in the source with its date; an unknown model has tokens and no cost.
 - In the usage table a part "Changes"; `kiln usage savings --json`.
 - Tests: fixed records with known results; few Tickets; a mark during a running Ticket leaves that one out.
+
+Decisions (56.2):
+- Marks are `[[savings]]` in `savings.toml`. Changes are noticed when the Settings page saves and when a Claude Session starts.
+- "Switches" are the Tokens section's switches (trimming), not its limits. The Kit version is Kiln's own.
+- A project is the repository of a Session's folder, as for retro patterns. A Ticket is in the one that took most of its tokens.
+- Before is all finished work up to the mark, after all work started since; later marks do not end it.
+- Stored is input and cache writes. No percentages are shown.
+- Tokens are the retro record's, or the usage record's when that has counted more (cache writes then at the 5-minute price). The price table is the retro's.

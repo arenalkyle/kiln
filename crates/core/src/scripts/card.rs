@@ -705,7 +705,9 @@ pub fn save(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<PathBuf> {
                 OffsetDateTime::now_utc(),
                 &steps,
             );
-            create_new(&ws.root().join("scripts"), &name, &text)?
+            let made = create_new(&ws.root().join("scripts"), &name, &text)?;
+            let _ = crate::savings::mark(dirs, &format!("Script saved: {name}"));
+            made
         }
     };
     let _ = super::skill::refresh(ws);

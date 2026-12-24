@@ -469,6 +469,7 @@ pub fn prepare_session_opts(
             cwd,
             home: home.as_deref().map(Path::new),
         };
+        let _ = crate::savings::observe(dirs, settings);
         match crate::kit::write(dirs, settings, &of) {
             Ok(kit) => {
                 words.push("--plugin-dir".into());

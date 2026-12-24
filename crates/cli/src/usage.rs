@@ -4,11 +4,12 @@
 use std::collections::BTreeMap;
 
 use anyhow::Result;
-use clap::Args;
+use clap::{Args, Subcommand};
 use kiln_core::Dirs;
 use kiln_core::attention::AttentionCache;
 use kiln_core::error::Error;
 use kiln_core::restore::is_conversation_id;
+use kiln_core::savings;
 use kiln_core::session::SessionRecord;
 use kiln_core::ticket_usage::{ModelTokens, UsageCounter};
 use kiln_core::time::OffsetDateTime;
@@ -19,8 +20,22 @@ use serde_json::{Value, json};
 
 use crate::tickets::{Session, pref_id, print_json, stamp};
 
+#[derive(Subcommand)]
+enum UsageCommand {
+    /// Note a change that should save tokens, to compare what was used before and after it.
+    Mark { name: String },
+    /// Whether the marked changes saved anything, by project and difficulty.
+    Savings {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct UsageArgs {
+    #[command(subcommand)]
+    command: Option<UsageCommand>,
     /// What the Sessions of a Ticket (or External ticket) used, all time.
     #[arg(long, conflicts_with = "session")]
     ticket: Option<String>,
@@ -201,9 +216,68 @@ fn one_session(
     Ok(())
 }
 
+fn savings_lines(report: &savings::Report) -> Vec<String> {
+    let mut out = Vec::new();
+    for change in &report.changes {
+        out.push(format!("{}  {}", change.at, change.name));
+        if change.groups.is_empty() {
+            out.push(format!(
+                "  Tickets 0 before, 0 after: {}",
+                savings::NOT_ENOUGH
+            ));
+        }
+        for g in &change.groups {
+            out.push(format!("  {}, difficulty {}", g.project, g.difficulty));
+            for (what, pair) in [("Tickets", &g.tickets), ("Sessions", &g.sessions)] {
+                let counts = format!(
+                    "    {what} {} before, {} after",
+                    pair.before.count, pair.after.count
+                );
+                match (pair.before.mean, pair.after.mean) {
+                    (Some(before), Some(after)) => {
+                        out.push(counts);
+                        out.push(format!("      before  {}", before.text()));
+                        out.push(format!("      after   {}", after.text()));
+                    }
+                    _ => out.push(format!("{counts}: {}", savings::NOT_ENOUGH)),
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("No changes marked yet.".into());
+    } else {
+        out.push(format!(
+            "{} Prices of {}.",
+            savings::HINT,
+            report.prices_date
+        ));
+    }
+    out
+}
+
+fn saved(s: &mut Session, dirs: &Dirs, json: bool) -> Result<()> {
+    let prefixes = &s.settings.external_prefixes;
+    let report = savings::report(&s.ws, dirs, &mut s.index, prefixes)?;
+    if json {
+        return print_json(&serde_json::to_value(&report)?);
+    }
+    savings_lines(&report).iter().for_each(|l| println!("{l}"));
+    Ok(())
+}
+
 /// At `let _ = store.save(&dirs.usage_file());`: The cache is a convenience: a read-only data
 /// folder must not fail the command.
 pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
+    match &args.command {
+        Some(UsageCommand::Mark { name }) => {
+            let mark = savings::mark(dirs, name)?;
+            println!("{}  {}", mark.at, mark.name);
+            return Ok(());
+        }
+        Some(UsageCommand::Savings { json }) => return saved(s, dirs, *json),
+        None => {}
+    }
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let now = OffsetDateTime::now_utc();
     let sessions = s.index.sessions()?;
