@@ -5,7 +5,7 @@ use std::process::Command;
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::session::{Binding, workspace_key_of};
 use kiln_core::{Dirs, Workspace};
-use time::{Duration, OffsetDateTime};
+use time::{Duration, OffsetDateTime, Time};
 
 fn assistant(ts: OffsetDateTime, id: &str, out: u64) -> String {
     format!(
@@ -22,12 +22,14 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     let dirs = Dirs::new(root.join("config"), root.join("data"));
     let now = OffsetDateTime::now_utc();
 
+    // "Today" starts at midnight UTC: a run just after it must not date a message yesterday.
+    let midnight = now.replace_time(Time::MIDNIGHT);
     // A transcript with one message streamed twice and one more.
     let transcript = root.join("t.jsonl");
     let lines = [
-        assistant(now - Duration::minutes(10), "m1", 5),
-        assistant(now - Duration::minutes(10), "m1", 5),
-        assistant(now - Duration::minutes(5), "m2", 7),
+        assistant((now - Duration::minutes(10)).max(midnight), "m1", 5),
+        assistant((now - Duration::minutes(10)).max(midnight), "m1", 5),
+        assistant((now - Duration::minutes(5)).max(midnight), "m2", 7),
     ];
     std::fs::write(&transcript, lines.join("\n") + "\n").unwrap();
 

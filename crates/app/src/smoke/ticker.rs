@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::Cell;
 
 /// Step 12, status bar (8.2, 19.1): a Scratch Session whose fake agent asks for permission shows
 /// first as "needs you" and the chip's panel lists it; completing the call clears it. Two
@@ -117,9 +118,22 @@ pub(super) async fn ticker_step(
     .await;
     cx.update(|w, app| feed.update(app, |f, fcx| f.toggle(w, fcx)))
         .unwrap_or_else(|e| fail(&e.to_string()));
-    wait_for(cx, "the activity feed to paint", |_| {
-        has_painted("activity-feed")
-    })
+    // A log closed before it painted says when: after its idle time, no frame was drawn.
+    let opened = Instant::now();
+    let closed = Cell::new(None);
+    wait_for_or(
+        cx,
+        |cx| {
+            if closed.get().is_none() && !feed.read_with(cx, |f, _| f.is_open()) {
+                closed.set(Some(opened.elapsed()));
+            }
+            has_painted("activity-feed")
+        },
+        || match closed.get() {
+            Some(t) => format!("the activity feed did not paint: closed {t:.1?} after opening"),
+            None => "the activity feed did not paint, though it stayed open".into(),
+        },
+    )
     .await;
     println!("smoke: Ticker cleared the wait after PostToolUse");
 
