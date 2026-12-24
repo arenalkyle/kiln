@@ -4,13 +4,14 @@
 //! Everything here reads files and [`Retro::run`] and [`Retro::read`] wait for `claude`: keep it
 //! off the UI thread.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
 
 use super::outside;
 use super::score::{self, Finding, Input, Window};
@@ -180,6 +181,26 @@ pub(super) fn save(ws: &Workspace, record: &RetroRecord) -> Result<()> {
         message: e.to_string(),
     })?;
     write_atomic(&path(ws, &record.session), text.as_bytes())
+}
+
+/// Records whose reading failed in this process: how often, and when they are tried again.
+static FAILED: Mutex<BTreeMap<PathBuf, (u32, OffsetDateTime)>> = Mutex::new(BTreeMap::new());
+
+/// Whether a failed reading still waits, so that it does not block the Sessions behind it.
+pub(super) fn held_back(ws: &Workspace, session: &str, now: OffsetDateTime) -> bool {
+    let failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    failed
+        .get(&path(ws, session))
+        .is_some_and(|(_, again)| now < *again)
+}
+
+/// Doubles the wait with each failure: 10 minutes first, a day at most.
+pub(super) fn failed(ws: &Workspace, session: &str, now: OffsetDateTime) {
+    let mut failed = FAILED.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = failed.entry(path(ws, session)).or_insert((0, now));
+    entry.0 += 1;
+    let minutes = (5_i64 << entry.0.min(9)).min(24 * 60);
+    entry.1 = now + Duration::minutes(minutes);
 }
 
 /// Adds what a later call cost to the record of the first of `sessions` that has one.
@@ -414,7 +435,14 @@ impl<'a> Retro<'a> {
             account: session.account.clone(),
             used,
         };
-        let record = self.keep(of, &input, before.or_else(|| outside.clone()), now)?;
+        let before = match (before, outside.clone()) {
+            (Some(mut mine), Some(theirs)) => {
+                mine.spent.add(&theirs.spent);
+                Some(mine)
+            }
+            (mine, theirs) => mine.or(theirs),
+        };
+        let record = self.keep(of, &input, before, now)?;
         if outside.is_some() {
             outside::forget(self.ws, &transcripts)?;
         }
@@ -519,9 +547,13 @@ impl<'a> Retro<'a> {
                 run.stopped = Some(e.to_string());
                 continue;
             }
+            if held_back(self.ws, &id, now()) {
+                continue;
+            }
             match self.read_locked(&id, now()) {
                 Ok(record) => run.read.push(record),
                 Err(e) => {
+                    failed(self.ws, &id, now());
                     run.stopped = Some(e.to_string());
                     break;
                 }

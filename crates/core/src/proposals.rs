@@ -197,7 +197,8 @@ pub fn user_config(dirs: &Dirs, env: impl Fn(&str) -> Option<OsString>) -> Optio
 
 /// The project of a folder: its repository, else the folder itself; `None` when it is gone.
 pub(crate) fn project_of(cwd: &str) -> Option<String> {
-    if cwd.is_empty() || !Path::new(cwd).is_dir() {
+    // A bare folder name (a retro record of another computer) is not one.
+    if !Path::new(cwd).is_absolute() || !Path::new(cwd).is_dir() {
         return None;
     }
     let project = repository(cwd).unwrap_or_else(|| PathBuf::from(cwd));

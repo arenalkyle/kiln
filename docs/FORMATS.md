@@ -138,7 +138,7 @@ todo.md         Your todo list (Todo list, below); made on the first add
 - `kind` is `script`, `skill`, `hook`, `rule`, `model`, `tool` or `workflow`. `pattern` is a string of the facts, or `context`, `thinking`, `expired_caches` or `corrections`. In `summary` and `action`, words that look like secrets and absolute paths are replaced.
 - `Retro` is what reading this Session cost, over all reads.
 - Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is not read.
-- A Session run outside Kiln has a record under Claude's conversation id, with `outside`: `cwd`, `account` (absent for the first), `ended` (the last change of its transcript) and `missing` (facts that need Kiln's event log: `permission prompts`). A Kiln Session that resumes it is read again only once its use has doubled; the outside record is then removed.
+- A Session run outside Kiln has a record under Claude's conversation id, with `outside`: `folder` (the folder's name only, never its path), `account` (absent for the first), `ended` (the last change of its transcript) and `missing` (facts that need Kiln's event log: `permission prompts`). A Kiln Session that resumes it is read again only once its use has doubled; the outside record is then removed.
 - A Ticket's figures are added up from its Sessions' records and those of its sub-Tickets; nothing is stored for a Ticket.
 
 ### Patterns and their cards
@@ -150,6 +150,8 @@ A card raised for a pattern (in the card log) has in `meta`: `pattern` (`"<kind>
 Local app data: `<local app data>/retro-drafts/<16 hex>.md|json|txt` holds the text the model drafted for one pattern (Skill, hook, rule). An empty file is an answer that could not be used. Each pattern is drafted once; a Skill or hook card names its file, so it is needed until the card is resolved.
 
 `<local app data>/retro-outside.json` is `{"v": 1, "since": "<RFC 3339>"}`: when **Also read Claude Sessions run outside Kiln** was switched on, as this computer first saw it. It is removed when the switch goes off. A file with another `v` is left alone and nothing outside is read.
+
+`<local app data>/retro-outside-folders.json` is `{"v": 1, "folders": {"<conversation id>": "<full path>"}}`: the folder each Session outside Kiln ran in, which its record only names. It gives the project on this computer, and is kept when the switch goes off. A file with another `v` is left alone.
 
 ## .kiln/config.toml
 

@@ -11,7 +11,7 @@ use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
@@ -27,8 +27,10 @@ use crate::workspace::Workspace;
 /// The key of a record that says it is of a Session outside Kiln.
 pub const KEY: &str = "outside";
 
-/// The `v` of `retro-outside.json`.
+/// The `v` of `retro-outside.json` and of [`FOLDERS_FILE`].
 const VERSION: u64 = 1;
+
+const FOLDERS_FILE: &str = "retro-outside-folders.json";
 
 /// A transcript nothing wrote to for this long is of an ended Session.
 const QUIET: Duration = Duration::minutes(30);
@@ -137,13 +139,54 @@ fn used(facts: &Facts) -> u64 {
         .sum()
 }
 
-/// The record a Session outside Kiln left for one of `transcripts`, which a Kiln Session now has
-/// (it was resumed in Kiln).
+/// The full folders of the Sessions outside Kiln, which stay on this computer: their records
+/// name the folder only (ADR-0024). `None` for a file of another version, which is left alone.
+fn folders_read(dirs: &Dirs) -> Option<Map<String, Value>> {
+    let Some(mut v) = fs::read_to_string(dirs.data_dir().join(FOLDERS_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return Some(Map::new());
+    };
+    if v["v"] != VERSION {
+        return None;
+    }
+    match v["folders"].take() {
+        Value::Object(map) => Some(map),
+        _ => Some(Map::new()),
+    }
+}
+
+fn keep_folder(dirs: &Dirs, id: &str, cwd: &str) -> Result<()> {
+    let Some(mut folders) = folders_read(dirs) else {
+        return Ok(());
+    };
+    folders.insert(id.to_owned(), cwd.into());
+    let dir = dirs.data_dir();
+    fs::create_dir_all(dir).map_err(|e| Error::io("create", dir, e))?;
+    let text = json!({"v": VERSION, "folders": folders}).to_string();
+    write_atomic(&dir.join(FOLDERS_FILE), text.as_bytes())
+}
+
+fn folder_name(cwd: &str) -> &str {
+    Path::new(cwd)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+}
+
+/// What Sessions outside Kiln left for `transcripts`, which a Kiln Session now has (they were
+/// resumed in Kiln): the first record, with the use and spend of all of them.
 pub(super) fn read_before(ws: &Workspace, transcripts: &BTreeSet<String>) -> Option<RetroRecord> {
     transcripts
         .iter()
         .filter_map(|t| store::record(ws, stem(Path::new(t))?))
-        .find(|r| r.extra.contains_key(KEY))
+        .filter(|r| r.extra.contains_key(KEY))
+        .reduce(|mut all, r| {
+            all.used += r.used;
+            all.spent.add(&r.spent);
+            all
+        })
 }
 
 /// Removes those records, whose Sessions a Kiln Session's record now holds.
@@ -162,19 +205,23 @@ pub(super) fn forget(ws: &Workspace, transcripts: &BTreeSet<String>) -> Result<(
 }
 
 /// The Sessions outside Kiln that have a record, as far as counting and raising patterns need
-/// them: folder, account and end.
-pub fn sessions(ws: &Workspace) -> Vec<SessionRecord> {
+/// them: folder, account and end. The folder is the full path on the computer that ran the
+/// Session, else its name.
+pub fn sessions(ws: &Workspace, dirs: &Dirs) -> Vec<SessionRecord> {
+    let folders = folders_read(dirs).unwrap_or_default();
     store::records(ws)
         .into_iter()
         .filter_map(|r| {
             let o = r.extra.get(KEY)?;
             let ended = OffsetDateTime::parse(o["ended"].as_str()?, &Rfc3339).ok()?;
+            let cwd = folders.get(&r.session).and_then(Value::as_str);
+            let cwd = cwd.or_else(|| o["folder"].as_str()).unwrap_or_default();
             Some(SessionRecord {
                 id: r.session.clone(),
                 state: SessionState::Ended,
                 binding: Binding::Scratch,
                 workspace: String::new(),
-                cwd: o["cwd"].as_str().unwrap_or_default().to_owned(),
+                cwd: cwd.to_owned(),
                 agent: "claude".to_owned(),
                 branch: None,
                 terminal: None,
@@ -287,6 +334,9 @@ impl Retro<'_> {
                         looked.insert(path, changed);
                         continue;
                     }
+                    if store::held_back(self.ws, &id, now()) {
+                        continue;
+                    }
                     if let Some(percent) = full().filter(|p| *p > LIMIT_PERCENT) {
                         run.stopped = Some(format!("the 5-hour limit is at {percent}%"));
                         return Ok(run);
@@ -298,14 +348,26 @@ impl Retro<'_> {
                         account: account.clone(),
                         used,
                     };
-                    let mut record = self.keep(of, &input, before, now())?;
-                    record.extra.insert(
-                        KEY.to_owned(),
-                        json!({"cwd": cwd, "account": account, "ended": format_ts(ended),
-                            "missing": MISSING}),
-                    );
-                    store::save(self.ws, &record)?;
-                    run.read.push(record);
+                    let id = of.id.clone();
+                    let kept = keep_folder(self.dirs, &id, &cwd)
+                        .and_then(|()| self.keep(of, &input, before, now()))
+                        .and_then(|mut record| {
+                            record.extra.insert(
+                                KEY.to_owned(),
+                                json!({"folder": folder_name(&cwd), "account": account,
+                                    "ended": format_ts(ended), "missing": MISSING}),
+                            );
+                            store::save(self.ws, &record)?;
+                            Ok(record)
+                        });
+                    match kept {
+                        Ok(record) => run.read.push(record),
+                        Err(e) => {
+                            store::failed(self.ws, &id, now());
+                            run.stopped = Some(e.to_string());
+                            return Ok(run);
+                        }
+                    }
                 }
             }
         }
@@ -392,7 +454,74 @@ mod tests {
         assert_eq!(w.run(&[], true), 0);
         let record = store::record(&w.ws, ID).unwrap();
         assert_eq!(record.extra[KEY]["missing"][0], "permission prompts");
-        assert_eq!(sessions(&w.ws)[0].cwd, "work");
+        assert_eq!(sessions(&w.ws, &w.dirs)[0].cwd, "work");
+    }
+
+    #[test]
+    fn the_record_names_the_folder_and_only_this_computer_keeps_its_path() {
+        let w = World::new();
+        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        let repo = w.tmp.path().join("repo");
+        let cwd = repo.to_string_lossy().into_owned();
+        let at = format_ts(OffsetDateTime::now_utc());
+        let tool = |id: &str, name: &str, input: Value| {
+            json!({"type": "assistant", "cwd": cwd, "timestamp": at, "uuid": id,
+                "requestId": id, "message": {"id": id, "model": "claude-haiku-5-5",
+                    "role": "assistant", "usage": {"input_tokens": 1, "output_tokens": 500},
+                    "content": [{"type": "tool_use", "id": id, "name": name, "input": input}]}})
+        };
+        let other = w.tmp.path().join("elsewhere").join("x.rs");
+        let lines = [
+            tool("a", "Read", json!({"file_path": repo.join("src/a.rs")})),
+            tool("b", "Read", json!({"file_path": other})),
+            tool(
+                "c",
+                "Bash",
+                json!({"command": format!("cat \"{}\"", other.display())}),
+            ),
+        ];
+        let path = w.transcript(1);
+        fs::write(&path, lines.map(|l| format!("{l}\n")).concat()).unwrap();
+        assert_eq!(w.run(&[], true), 1);
+
+        let kept = w.ws.root().join(".kiln/retro").join(format!("{ID}.json"));
+        let text = fs::read_to_string(kept).unwrap();
+        let tmp_name = w.tmp.path().file_name().unwrap().to_str().unwrap();
+        assert!(!text.contains(tmp_name), "{text}");
+        assert_eq!(
+            store::record(&w.ws, ID).unwrap().extra[KEY]["folder"],
+            "repo"
+        );
+        assert_eq!(sessions(&w.ws, &w.dirs)[0].cwd, cwd);
+        let elsewhere = Dirs::new(w.tmp.path().join("c2"), w.tmp.path().join("d2"));
+        assert_eq!(sessions(&w.ws, &elsewhere)[0].cwd, "repo");
+    }
+
+    #[test]
+    fn a_session_resumed_in_kiln_takes_over_the_outside_record() {
+        let w = World::new();
+        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        let path = w.transcript(500);
+        assert_eq!(w.run(&[], true), 1);
+        let transcripts = BTreeSet::from([path.to_string_lossy().into_owned()]);
+        let before = read_before(&w.ws, &transcripts).unwrap();
+        assert_eq!((before.used, before.spent.calls), (501, 1));
+        forget(&w.ws, &transcripts).unwrap();
+        assert!(store::record(&w.ws, ID).is_none());
+        assert!(read_before(&w.ws, &transcripts).is_none());
+    }
+
+    #[test]
+    fn a_failed_call_is_not_repeated_on_the_next_pass() {
+        let w = World::new();
+        since(&w.dirs, &w.settings, OffsetDateTime::now_utc()).unwrap();
+        w.transcript(500);
+        let reply = w.tmp.path().join("reply.json");
+        let good = fs::read_to_string(&reply).unwrap();
+        fs::write(&reply, r#"{"is_error": true, "result": "no"}"#).unwrap();
+        assert_eq!(w.run(&[], true), 0);
+        fs::write(&reply, good).unwrap();
+        assert_eq!(w.run(&[], true), 0);
     }
 
     #[test]

@@ -57,7 +57,7 @@ fn raise_due(ws: &Workspace, dirs: &Dirs, settings: &Settings, mut sessions: Vec
     if !switched(dirs).0 || five_hour(dirs).is_some_and(|p| p > LIMIT_PERCENT) {
         return;
     }
-    sessions.extend(outside::sessions(ws));
+    sessions.extend(outside::sessions(ws, dirs));
     // A failure shows as no card; the next pass tries again.
     let _ = raise::raise(ws, dirs, settings, &sessions, OffsetDateTime::now_utc());
 }
@@ -265,7 +265,7 @@ pub fn overview(
 
 fn load(ws: &Workspace, dirs: &Dirs, settings: &Settings) -> Overview {
     let mut sessions = sessions_of(ws, dirs, settings).unwrap_or_default();
-    sessions.extend(outside::sessions(ws));
+    sessions.extend(outside::sessions(ws, dirs));
     let key = workspace_key_of(ws);
     let mut cards = CardStore::new(dirs.cards_file())
         .load()

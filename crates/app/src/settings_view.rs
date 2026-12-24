@@ -43,6 +43,15 @@ pub enum SettingsEvent {
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
+/// How many buttons the section list has.
+#[cfg(test)]
+pub(crate) fn listed_sections() -> usize {
+    SECTIONS
+        .iter()
+        .filter(|s| s.shown().next().is_some())
+        .count()
+}
+
 /// The section last shown, kept while Kiln runs.
 #[derive(Clone, Copy, Default)]
 struct ChosenSection(usize);
