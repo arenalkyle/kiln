@@ -53,14 +53,14 @@ Kiln is a lightweight Rust + GPUI desktop app for agentic work: CLI agents run i
 
 ## `continue plan`
 
-When the user says `continue plan`, that is the go to implement and to spawn sub-agents. The main session is chief of staff: it directs, reviews and verifies, and does no coding itself.
+When the user says `continue plan`, that is the go to implement and to spawn sub-agents. The main session only directs, as in the `dictator` skill, which wins on any conflict: it never writes or edits files, runs shell commands (`cd` included), commits, pushes, merges or checks anything. Sub-agents do all of that, and it validates each report through a different sub-agent, never itself.
 
-1. Read `STATUS.md` and `docs/phases/README.md` (Phases 44 on: order, parallel steps, rules), then only the files of the phases you start; check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`. Finish half-done work first, else take the first unfinished sub-phase.
-2. Mark it in progress in `STATUS.md`.
+1. Send a sub-agent to read `STATUS.md` and `docs/phases/README.md` (Phases 44 on: order, parallel steps, rules) and to check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`; each builder reads only its own phase file. Finish half-done work first, else take the first unfinished sub-phase.
+2. A sub-agent marks it in progress in `STATUS.md`.
 3. One sub-agent per sub-phase: a `builder` (Sonnet; `model: "haiku"` for small contained work), then a `reviewer`; `runner` for checks and CI logs, `finder` for searches. Give each the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
-4. After each, read the risky code yourself and have build, nextest, clippy and fmt run again. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
-5. One `ci/` run branch and one pull request to `main` per run; merge sub-phases into it locally and push in batches. Ready to merge only when Windows, macOS and Linux all pass.
-6. Mark it done in `STATUS.md`, say what changed in a few lines, and go on to the next without asking.
+4. After each, the `reviewer` (never the builder) reads the risky code and runs build, nextest, clippy and fmt again. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
+5. One `ci/` run branch and one pull request to `main` per run; sub-agents merge sub-phases into it locally and push in batches, and a different sub-agent checks each result. Ready to merge only when Windows, macOS and Linux all pass.
+6. A sub-agent marks it done in `STATUS.md`; go on to the next without asking.
 
 Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a "Check first" item fails without a fallback or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
 
