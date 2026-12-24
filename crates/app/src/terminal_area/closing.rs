@@ -67,8 +67,8 @@ impl TerminalArea {
         self.restore.background.remove(&id);
         self.notifications.forget(id);
         self.idle.forget(id);
-        if let Some(number) = self.numbers.get(id) {
-            self.running.terminal_closed(id, number);
+        if let Some(name) = self.ended_name(id) {
+            self.running.terminal_closed(id, name);
         }
         self.numbers.remove(id);
         self.headers.remove(&id);

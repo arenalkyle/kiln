@@ -18,8 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, KeyBinding, Pixels, Point, Size,
-    Subscription, Task, Window, WindowBounds, WindowOptions, actions, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, Focusable, KeyBinding, Pixels,
+    Point, Size, Subscription, Task, Window, WindowBounds, WindowOptions, actions, point,
+    prelude::*, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use kiln_core::activity::context_for;
@@ -95,7 +96,7 @@ use browser::BrowserLink;
 pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 use files::DOC_TAB_BASE;
-pub use keymap::bind_keys;
+pub use keymap::{GoToSession, bind_keys};
 use poll::{PollJob, TickerState};
 pub use windows::drag_source;
 
@@ -132,7 +133,8 @@ actions!(
         PrevTab,
         DetachTab,
         RedockTab,
-        MaximisePane
+        MaximisePane,
+        FocusSessionBar
     ]
 );
 
@@ -149,6 +151,8 @@ pub enum AreaEvent {
     ShowDiff,
     /// Quitting is asked about, which shows above the terminals.
     AskingToQuit,
+    /// The shortcut asked for the Session bar of this window.
+    FocusSessionBar(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.
@@ -185,6 +189,13 @@ pub struct AreaSummary {
     pub alive: usize,
     /// Model windows: the main one plus detached ones.
     pub windows: usize,
+}
+
+/// Whether the terminal `s` names is one of this process (`own`). An ended Session without a
+/// process could name another run's terminal.
+fn of_this_run(s: &SessionRecord, own: u32) -> bool {
+    s.pid
+        .map_or(s.state != SessionState::Ended, |pid| pid == own)
 }
 
 /// The shell of a new terminal. The e2e tests have a neutral one, as their screenshots are
@@ -443,13 +454,6 @@ impl TerminalArea {
         &self.running
     }
 
-    /// A terminal's number in the Session bar, kept after its tab closed.
-    pub fn terminal_number(&self, id: TerminalId) -> Option<u32> {
-        self.numbers
-            .get(id)
-            .or_else(|| self.running.closed_number(id))
-    }
-
     /// What the last poll read for the usage lines.
     pub fn usage_totals(&self) -> &Usage {
         &self.usage_totals
@@ -595,13 +599,10 @@ impl TerminalArea {
     }
 
     /// The number and terminal of a Session of this process whose terminal is still open.
-    ///
-    /// At `let own = std::process::id();`: An ended Session without a process could name another
-    /// run's terminal.
     pub fn session_terminal(&self, session: &str) -> Option<(u32, TerminalId)> {
         let s = self.sessions.iter().find(|s| s.id == session)?;
         let own = std::process::id();
-        if s.pid.is_some_and(|p| p != own) || (s.pid.is_none() && s.state == SessionState::Ended) {
+        if !of_this_run(s, own) {
             return None;
         }
         let terminal = TerminalId(s.terminal?);
@@ -622,13 +623,28 @@ impl TerminalArea {
         })
     }
 
-    /// What follows "Session " for `session`: its terminal's number, else its short ID.
+    /// What follows "Session " for `session`: its terminal's number while that terminal is open,
+    /// else the end of its ID.
     pub fn session_name(&self, session: &str) -> String {
-        self.sessions
+        self.session_terminal(session).map_or_else(
+            || kiln_core::session::short_id(session).to_owned(),
+            |(n, _)| n.to_string(),
+        )
+    }
+
+    /// What names the closed `terminal`: its Session's Ticket, else the end of the Session's ID.
+    /// `None` for a terminal that held no Session.
+    fn ended_name(&self, terminal: TerminalId) -> Option<String> {
+        let own = std::process::id();
+        let session = self
+            .sessions
             .iter()
-            .find(|s| s.id == session)
-            .and_then(|s| self.numbers.get(TerminalId(s.terminal?)))
-            .map_or_else(|| session.chars().take(8).collect(), |n| n.to_string())
+            .rev()
+            .find(|s| s.terminal == Some(terminal.0) && of_this_run(s, own))?;
+        Some(session.binding.id().map_or_else(
+            || format!("Session {}", kiln_core::session::short_id(&session.id)),
+            str::to_owned,
+        ))
     }
 
     /// The warnings of `session` not marked "Seen", newest first.
@@ -891,5 +907,41 @@ impl TerminalArea {
         l.pane(l.focus())
             .and_then(kiln_core::layout::Pane::active_tab)
             .map(|t| t.terminal)
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    #[test]
+    fn an_ended_session_without_a_process_names_no_terminal_of_this_run() {
+        let mut s = SessionRecord {
+            id: "s".into(),
+            state: SessionState::Ended,
+            binding: kiln_core::session::Binding::Scratch,
+            workspace: String::new(),
+            cwd: String::new(),
+            agent: "claude".into(),
+            branch: None,
+            terminal: Some(1),
+            pid: None,
+            started_at: OffsetDateTime::UNIX_EPOCH,
+            last_event_at: None,
+            ended_at: None,
+            end_reason: None,
+            exit_code: None,
+            agent_session: None,
+            events: 0,
+            subagent_events: 0,
+            prompts: 0,
+            tools: 0,
+            skipped_lines: 0,
+            account: None,
+        };
+        assert!(!of_this_run(&s, 7));
+        s.pid = Some(7);
+        assert!(of_this_run(&s, 7));
+        assert!(!of_this_run(&s, 8));
     }
 }

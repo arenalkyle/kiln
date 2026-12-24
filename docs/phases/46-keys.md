@@ -34,3 +34,12 @@ Decisions:
 - Tests: reuse after closing; two windows; a number above 9; an ended Session's card after its number was reused.
 - A "focus the Session bar" shortcut (`crates/app/src/terminal_area/keymap.rs`, with a test), so every bar action is reachable from a focused terminal.
 - Done when: closing Session 2 of 3 and opening another gives 2, and Ctrl+2 goes there.
+
+Check first, done 2026-12-24 from the key encoding (`crates/core/src/terminal/keys.rs`): in a terminal Ctrl+2 sends NUL, Ctrl+3 to Ctrl+7 send `ESC`, `0x1c` to `0x1f`, and Ctrl+1, 8 and 9 send nothing. PowerShell, bash, zsh and Claude Code are not known to bind Ctrl+digits (from their default keys, not tried live); the bytes keep their other keys (`Ctrl+[`, `Ctrl+\`, `Ctrl+Shift+6`). Cmd+digits send nothing.
+
+Decisions:
+- Ctrl+digits (macOS Cmd) are taken from the program, from a terminal area and from the Session bar. With the keyboard in a sidebar or a panel they do nothing.
+- "Focus the Session bar" is `Ctrl+Shift+J` (macOS `Cmd+Shift+J`); it lands on the entry of the tab in front, and `Esc` on an entry goes back.
+- A Session is its terminal (ADR-0010): it keeps its number while the terminal is open, also after its agent exited.
+- A closed terminal that left a process running is named by its Ticket, else by the end of its Session's ID.
+- `restore.json` keeps each terminal's number; a file without it gets the lowest free numbers in saved order.

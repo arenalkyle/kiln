@@ -134,10 +134,10 @@ fn an_older_reading_does_not_replace_a_newer_one() {
 }
 
 #[test]
-fn a_closed_terminal_keeps_its_number_and_ports_are_wanted_while_a_list_is_open() {
+fn a_closed_terminal_keeps_its_name_and_ports_are_wanted_while_a_list_is_open() {
     let mut running: Running<Fake> = Running::default();
-    running.terminal_closed(TerminalId(4), 2);
-    assert_eq!(running.closed_number(TerminalId(4)), Some(2));
+    running.terminal_closed(TerminalId(4), "kiln-2".into());
+    assert_eq!(running.closed_name(TerminalId(4)), Some("kiln-2"));
     assert!(running.want_ports(MAIN_WINDOW, true));
     assert!(!running.want_ports(MAIN_WINDOW, true));
     assert!(running.ports_wanted());

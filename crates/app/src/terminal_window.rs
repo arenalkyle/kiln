@@ -35,9 +35,9 @@ use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenP
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar};
 use crate::terminal_area::{
-    ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp,
-    MaximisePane, NewTab, NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight,
-    TerminalArea, drag_source,
+    AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
+    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, PaneBounds, PrevTab,
+    RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
@@ -1040,6 +1040,11 @@ impl Render for TerminalWindow {
         let snap = self.snapshot(cx);
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        } else if self.area.read(cx).focus_moved_away(self.id, window, cx) {
+            window.focus(&self.focus, cx);
+            let area = self.area.clone();
+            let id = self.id;
+            area.update(cx, |a, cx| a.focus_front(id, cx));
         }
         let tree = match snap.layout.maximised().and_then(|m| snap.layout.pane(m)) {
             Some(pane) => self.render_pane(&snap, pane, cx),
@@ -1100,6 +1105,12 @@ impl Render for TerminalWindow {
             }))
             .on_action(cx.listener(|this, _: &RedockTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.redock_active(w, acx));
+            }))
+            .on_action(cx.listener(|this, go: &GoToSession, _, cx| {
+                this.with_area(cx, |a, _, acx| a.go_to_session(go.0, acx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusSessionBar, _, cx| {
+                this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::FocusSessionBar(w)));
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
             .on_mouse_up(

@@ -116,8 +116,8 @@ pub struct Running<E = Left> {
     /// The entries the user pressed **Stop** on, as they were then.
     stops: Vec<(E, Stop)>,
     stopped: u64,
-    /// The numbers of closed terminals, whose processes may still run.
-    closed: HashMap<TerminalId, u32>,
+    /// What names closed terminals, whose processes may still run. Their numbers are free.
+    closed: HashMap<TerminalId, String>,
     /// The windows that have the list open: ports are read only then.
     wanted: HashSet<WindowId>,
     /// Entries that were stopped: a reading begun before the stop does not bring one back.
@@ -215,13 +215,13 @@ impl<E: Entry> Running<E> {
         self.list.retain(|l| l.key() != key);
     }
 
-    /// A terminal closed: what it leaves running keeps its number.
-    pub fn terminal_closed(&mut self, terminal: TerminalId, number: u32) {
-        self.closed.insert(terminal, number);
+    /// A terminal closed: what it leaves running is still told whose it was.
+    pub fn terminal_closed(&mut self, terminal: TerminalId, name: String) {
+        self.closed.insert(terminal, name);
     }
 
-    pub fn closed_number(&self, terminal: TerminalId) -> Option<u32> {
-        self.closed.get(&terminal).copied()
+    pub fn closed_name(&self, terminal: TerminalId) -> Option<&str> {
+        self.closed.get(&terminal).map(String::as_str)
     }
 
     /// True when `window` was not already counted as it now is.
@@ -373,7 +373,7 @@ impl ProcessesPanel {
         let area = self.area.read(cx);
         rows(
             &area.left_running().entries(),
-            |terminal| area.terminal_number(terminal),
+            |terminal| area.numbers().get(terminal),
             SystemTime::now(),
         )
     }
@@ -388,9 +388,13 @@ impl ProcessesPanel {
         let key = row.key;
         let (terminal, pid, started) = key;
         let id = format!("{}-{pid}-{started:?}", terminal.0);
-        let session = row
-            .session
-            .map_or_else(|| "Session".to_owned(), |n| format!("Session {n}"));
+        let session = row.session.map_or_else(
+            || {
+                let ended = self.area.read(cx).left_running().closed_name(terminal);
+                ended.unwrap_or("Session").to_owned()
+            },
+            |n| format!("Session {n}"),
+        );
         let command = SharedString::from(row.command);
         let full = command.clone();
         let folder = row.folder.map(|f| {

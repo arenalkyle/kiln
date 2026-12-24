@@ -760,6 +760,11 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
 
+## 46.2 Ctrl+number
+
+- [ ] With three Sessions, `Ctrl+2` (macOS `Cmd+2`) goes to Session 2 from Claude and from a shell, also when it is in a detached window, which comes to the front with the keyboard.
+- [ ] `Ctrl+Shift+J` (macOS `Cmd+Shift+J`) from a terminal reaches the bar; `Tab`, `Enter` and `Shift+F10` work there and `Esc` returns to the terminal.
+
 ## 47.1 The prompt stays while you scroll up
 
 1. In a Claude Session, ask for a long answer. While it streams, scroll up with the wheel. Pass: the prompt box and what is under it stay at the bottom above a thin line, and the text you are reading does not move by a pixel.

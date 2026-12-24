@@ -214,7 +214,8 @@ impl TicketsSidebar {
                 AreaEvent::ShowDiff
                 | AreaEvent::AskingToQuit
                 | AreaEvent::ShowCard(_)
-                | AreaEvent::ShowSessionCard(_) => {}
+                | AreaEvent::ShowSessionCard(_)
+                | AreaEvent::FocusSessionBar(_) => {}
             },
         ));
         subs.push(cx.on_app_quit(|this: &mut Self, _| {

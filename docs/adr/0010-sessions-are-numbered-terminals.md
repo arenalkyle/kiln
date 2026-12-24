@@ -19,4 +19,5 @@ This replaces the worktree and shared-checkout parts of [ADR-0005](0005-git-snap
 
 - Existing data still loads. `worktrees_dir` in `settings.toml` is kept as an unknown key and ignored; the `worktree` field of `session_started` is ignored; shared-checkout cards in `cards.jsonl` are not shown; files in `layouts/` are left alone and not read. Worktrees and `kiln/<ticket>` branches Kiln made stay where they are; remove them with `git worktree remove`.
 - `ui.json` moves to version 3 and holds the open tabs.
+- A new Session takes the lowest free number, so a number names a Session only while its terminal lives; what outlives it uses the Ticket or the end of the Session's ID.
 - The event log and snapshot formats do not change otherwise. They record agent runs; a shell Session has no record.

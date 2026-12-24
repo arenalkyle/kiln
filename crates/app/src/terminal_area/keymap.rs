@@ -1,6 +1,41 @@
 //! The keys the terminal area binds.
 
+use gpui::Action;
+
 use super::*;
+
+/// Ctrl+1 to Ctrl+9 (macOS Cmd): go to the Session that shows this number.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = kiln_terminal, no_json)]
+pub struct GoToSession(pub u32);
+
+/// Where [`GoToSession`] and its keys work: the terminal area and the Session bar.
+const NUMBER_CONTEXTS: [&str; 2] = ["TerminalArea", "SessionBar"];
+
+/// The keys of [`GoToSession`] for 1 to 9, in order: Windows/Linux, then macOS.
+const NUMBER_KEYS: [(&str, &str); 9] = [
+    ("ctrl-1", "cmd-1"),
+    ("ctrl-2", "cmd-2"),
+    ("ctrl-3", "cmd-3"),
+    ("ctrl-4", "cmd-4"),
+    ("ctrl-5", "cmd-5"),
+    ("ctrl-6", "cmd-6"),
+    ("ctrl-7", "cmd-7"),
+    ("ctrl-8", "cmd-8"),
+    ("ctrl-9", "cmd-9"),
+];
+
+impl TerminalArea {
+    /// Shows the terminal that has `number`, in the pane, tab and window it is in. Nothing when
+    /// no terminal has it.
+    pub fn go_to_session(&mut self, number: u32, cx: &mut Context<Self>) {
+        let found = self.numbers.list().into_iter().find(|(n, _)| *n == number);
+        if let Some((_, terminal)) = found {
+            self.activate(terminal, cx);
+            self.raise_window_of(terminal, cx);
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 const MAC: bool = true;
@@ -124,6 +159,11 @@ pub const KEYMAP: &[KeyRow] = &[
         other: "ctrl-shift-f",
         mac: "cmd-f",
     },
+    KeyRow {
+        action: "Focus the Session bar",
+        other: "ctrl-shift-j",
+        mac: "cmd-shift-j",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
@@ -178,7 +218,14 @@ pub fn bind_keys(cx: &mut App) {
             crate::terminal_view::SendBackTab,
             Some("Terminal"),
         ),
+        KeyBinding::new(by("Focus the Session bar"), FocusSessionBar, area),
     ]);
+    for context in NUMBER_CONTEXTS {
+        cx.bind_keys((1..).zip(NUMBER_KEYS).map(|(n, (other, mac))| {
+            let key = if MAC { mac } else { other };
+            KeyBinding::new(key, GoToSession(n), Some(context))
+        }));
+    }
 }
 
 #[cfg(test)]
@@ -203,6 +250,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ctrl_or_cmd_with_a_digit_goes_to_a_session() {
+        for (n, (other, mac)) in (1..).zip(NUMBER_KEYS) {
+            assert_eq!((other, mac), (&*format!("ctrl-{n}"), &*format!("cmd-{n}")));
+            for keys in [other, mac] {
+                assert!(gpui::Keystroke::parse(keys).is_ok(), "{keys}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_session_bar_has_a_shortcut() {
+        let row = KEYMAP.iter().find(|r| r.action == "Focus the Session bar");
+        let row = row.expect("a row");
+        assert_eq!((row.other, row.mac), ("ctrl-shift-j", "cmd-shift-j"));
     }
 
     #[test]
