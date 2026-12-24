@@ -50,7 +50,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `trim_output_chars` | integer | `8000` | 1000 to 1000000. |
 | `fresh_suggest_tokens` | integer | `200000` | 10000 to 10000000. Context size from which Kiln suggests a fresh Session. |
 | `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. |
-| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. |
+| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. `hard` is not used yet. |
 | `[ghosts]` `on` | boolean | `false` | |
 | `[ghosts]` `max_running` | integer | `2` | 1 to 8. |
 | `[ghosts]` `stop_at_percent` | integer | `80` | 1 to 100, of the account's 5-hour limit. |
