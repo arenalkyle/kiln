@@ -6,8 +6,8 @@ use std::path::PathBuf;
 
 use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Global, IntoElement, KeyDownEvent, Render, ScrollHandle, SharedString, Window, div, prelude::*,
-    px,
+    Global, IntoElement, KeyDownEvent, Render, ScrollHandle, SharedString, Stateful, Window, div,
+    prelude::*, px,
 };
 use gpui_base::ScrollBounce;
 use gpui_component::button::{Button, ButtonVariants};
@@ -23,9 +23,11 @@ use crate::motion::wipe_in;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{error_text, paint_probe, screen};
 
+mod preview;
 mod registry;
 mod sections;
 
+use preview::{PANEL_FROM, Previews};
 use registry::{Control, Errors, SECTIONS, Section, Setting, row_of};
 use sections::REPOS;
 
@@ -89,6 +91,9 @@ pub struct SettingsView {
     errors: Errors,
     banner: Option<String>,
     search: Entity<InputState>,
+    /// The search text at the last change, to scroll back to the top when it changes.
+    query: SharedString,
+    preview: Previews,
     scroll: ScrollHandle,
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
@@ -170,6 +175,8 @@ impl SettingsView {
             errors: HashMap::new(),
             banner: None,
             search,
+            query: SharedString::default(),
+            preview: Previews::new(cx),
             scroll: ScrollHandle::new(),
             reveal: None,
             asking: false,
@@ -188,10 +195,18 @@ impl SettingsView {
             &view.editor_command,
             &view.review_timeout,
             &view.idle_minutes,
-            &view.search,
         ] {
             Self::watch(input, cx);
         }
+        cx.observe(&view.search, |this, search, cx| {
+            let query = search.read(cx).value();
+            if query != this.query {
+                this.query = query;
+                this.scroll.set_offset(Default::default());
+            }
+            cx.notify();
+        })
+        .detach();
         for p in view.settings.external_prefixes.clone() {
             view.add_row(&p.prefix, &p.url_template, window, cx);
         }
@@ -202,6 +217,7 @@ impl SettingsView {
             view.baseline_errors.insert(row.key, errors);
         }
         view.baseline = baseline;
+        view.watch_rows(window, cx);
         cx.on_focus_lost(window, |this, window, cx| this.focus_search(window, cx))
             .detach();
         view.focus_search(window, cx);
@@ -304,6 +320,7 @@ impl SettingsView {
         else {
             return;
         };
+        self.keep_row_focus(key, window, cx);
         self.errors.retain(|k, _| row_of(k) != key);
         reset(self, &Settings::default(), window, cx);
         cx.notify();
@@ -353,6 +370,7 @@ impl SettingsView {
     fn choose(&mut self, section: usize, window: &mut Window, cx: &mut Context<Self>) {
         cx.set_global(ChosenSection(section));
         self.scroll = ScrollHandle::new();
+        self.query = SharedString::default();
         self.clear_search(window, cx);
     }
 
@@ -402,10 +420,19 @@ impl SettingsView {
         &self,
         row: &'static Setting,
         control: &'static Control,
+        inline: Option<&Settings>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let muted = cx.theme().muted_foreground;
         let mut col = div()
+            .id(SharedString::from(format!("row-{}", row.key)))
+            .track_focus(&self.preview.rows[row.key])
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                if *over {
+                    this.preview.hovered = Some(row.key);
+                    cx.notify();
+                }
+            }))
             .w_full()
             .max_w(px(ROW_WIDTH))
             .flex()
@@ -431,6 +458,7 @@ impl SettingsView {
                         .ghost()
                         .h(HIT_TARGET)
                         .label("Reset to default")
+                        .accessibility_label(format!("Reset {} to default", row.name))
                         .tooltip(format!("Default: {}", row.default))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.reset(row.key, window, cx);
@@ -438,12 +466,18 @@ impl SettingsView {
                 ),
             );
         }
+        if let Some(draft) = inline.filter(|_| self.preview.focused == Some(row.key)) {
+            col = col.child(wipe_in(
+                "settings-preview-under",
+                self.preview_of(row, draft, cx),
+            ));
+        }
         col
     }
 
     /// The rows on screen under a heading for each section, as direct children of the scrolled
     /// area so that it can scroll to one of them.
-    fn content(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn content(&self, inline: Option<&Settings>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let searching = !self.search.read(cx).value().trim().is_empty();
         for (section, rows) in self.listed(cx) {
@@ -458,7 +492,10 @@ impl SettingsView {
                     .into_any_element(),
             );
             for (row, control) in rows {
-                out.push(self.setting_row(row, control, cx).into_any_element());
+                out.push(
+                    self.setting_row(row, control, inline, cx)
+                        .into_any_element(),
+                );
             }
             if !searching && std::ptr::eq(section, SECTIONS[0]) && !cfg!(target_os = "macos") {
                 out.push(quit_row().into_any_element());
@@ -475,17 +512,25 @@ impl SettingsView {
         out
     }
 
-    fn section_list(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
+    fn section_list(&self, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let chosen = cx
             .try_global::<ChosenSection>()
             .copied()
             .unwrap_or_default();
         let searching = !self.search.read(cx).value().trim().is_empty();
-        let list = div().flex().flex_none().gap(space::XS);
+        let list = div()
+            .id("settings-sections")
+            .flex()
+            .flex_none()
+            .gap(space::XS);
         let list = if narrow {
             list.flex_row().flex_wrap().px(space::XL).pb(space::SM)
         } else {
-            list.flex_col().w(px(LIST_WIDTH)).p(space::MD)
+            list.flex_col()
+                .w(px(LIST_WIDTH))
+                .min_h_0()
+                .p(space::MD)
+                .overflow_y_scroll()
         };
         SECTIONS
             .iter()
@@ -617,6 +662,62 @@ impl SettingsView {
         self.footer.get()
     }
 
+    /// The scrolled area of the rows.
+    pub fn content_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
+        self.scroll.bounds()
+    }
+
+    pub fn scrolled_by(&self) -> gpui::Pixels {
+        self.scroll.offset().y
+    }
+
+    pub fn scroll_to_y(&self, y: gpui::Pixels) {
+        self.scroll.set_offset(gpui::point(px(0.0), y));
+    }
+
+    /// Opens the section of the row, as a click in the list of sections does.
+    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_row(key, window, cx);
+        cx.notify();
+    }
+
+    pub fn focus_row(&self, key: &str, window: &mut Window, cx: &mut App) {
+        window.focus(&self.preview.rows[key], cx);
+    }
+
+    pub fn row_has_focus(&self, key: &str, window: &Window, cx: &App) -> bool {
+        self.preview.rows[key].contains_focused(window, cx)
+    }
+
+    /// Where the row is on screen.
+    pub fn row_bounds(&self, key: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        let i = SECTIONS
+            .iter()
+            .find_map(|s| s.shown().position(|(row, _)| row.key == key))?;
+        self.scroll.bounds_for_item(i + 1)
+    }
+
+    /// As the pointer over the row would, for screenshots, which take the focus away.
+    pub fn point_at(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.preview.hovered = registry::shown()
+            .find(|(row, _)| row.key == key)
+            .map(|(row, _)| row.key);
+        cx.notify();
+    }
+
+    pub fn previewed(&self) -> Option<&'static str> {
+        self.preview.shown()
+    }
+
+    /// Whether the previewed setting draws the Ticket sidebar.
+    pub fn preview_has_sidebar(&self, cx: &App) -> bool {
+        let draft = self.draft(cx);
+        registry::shown()
+            .find(|(row, _)| Some(row.key) == self.preview.shown())
+            .and_then(|(row, _)| preview::picture(row, &draft))
+            .is_some_and(|p| p.sidebar.is_some())
+    }
+
     /// Whether the row of `key`, in the section on screen, is inside the scrolled area.
     pub fn is_in_view(&self, key: &str) -> bool {
         SECTIONS
@@ -660,7 +761,11 @@ impl Render for SettingsView {
         if let Some(key) = self.reveal.take() {
             self.show_row(key, window, cx);
         }
-        let narrow = window.viewport_size().width.as_f32() < NARROW_BELOW;
+        self.watch_rows(window, cx);
+        let width = window.viewport_size().width.as_f32();
+        let narrow = width < NARROW_BELOW;
+        let beside = width >= PANEL_FROM;
+        let draft = self.draft(cx);
         let header = div()
             .flex()
             .flex_none()
@@ -680,7 +785,7 @@ impl Render for SettingsView {
                     .child(Input::new(&self.search).cleanable(true)),
             )
             .children(self.refused_notice().map(|text| error_text(&text, cx)));
-        let content = self.content(cx);
+        let content = self.content((!beside).then_some(&draft), cx);
         let area = div()
             .id("settings-scroll")
             .size_full()
@@ -706,12 +811,30 @@ impl Render for SettingsView {
             .child(self.section_list(narrow, cx))
             .child(
                 div()
-                    .relative()
+                    .id("settings-rows")
+                    .flex()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(ScrollBounce::new("settings-bounce", &self.scroll, area).enabled(true))
-                    .vertical_scrollbar(&self.scroll),
+                    .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                        if !*over {
+                            this.preview.hovered = None;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(
+                                ScrollBounce::new("settings-bounce", &self.scroll, area)
+                                    .enabled(true),
+                            )
+                            .vertical_scrollbar(&self.scroll),
+                    )
+                    .children(beside.then(|| self.preview_panel(&draft, cx))),
             );
 
         screen(cx)
@@ -722,7 +845,11 @@ impl Render for SettingsView {
                 if key.key == "escape" {
                     cx.stop_propagation();
                     this.escape(window, cx);
-                } else if key.key == "s" && key.modifiers.secondary(cx) && !key.modifiers.shift {
+                } else if key.key == "s"
+                    && key.modifiers.secondary(cx)
+                    && !key.modifiers.shift
+                    && !key.modifiers.alt
+                {
                     cx.stop_propagation();
                     this.request_save(cx);
                 }

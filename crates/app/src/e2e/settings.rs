@@ -1,6 +1,9 @@
 //! The Settings page: search, unsaved changes, the footer, errors and the keyboard.
 
-use gpui::{AppContext as _, Entity, KeyUpEvent, Keystroke, PlatformInput, px, size};
+use gpui::{
+    AppContext as _, Entity, KeyUpEvent, Keystroke, MouseMoveEvent, PlatformInput, px, size,
+};
+use gpui_component::{Theme, ThemeMode};
 use kiln_core::Settings;
 
 use super::{Harness, ScreenKind};
@@ -198,6 +201,162 @@ fn a_setting_is_found_changed_and_saved_with_the_keyboard_alone() {
             .expect("settings")
             .tickets_enabled
     );
+    h.finish();
+}
+
+#[test]
+fn a_narrow_window_puts_the_sections_on_top() {
+    let mut h = Harness::new("settings-narrow");
+    h.open_workspace();
+    let page = open(&mut h);
+    let wide = page.read_with(&h.cx, |p, _| p.content_bounds());
+    assert!(wide.left() >= px(200.0), "{wide:?}");
+    resize(&mut h, 700.0, 500.0);
+    let narrow = page.read_with(&h.cx, |p, _| p.content_bounds());
+    assert_eq!(narrow.left(), px(0.0), "{narrow:?}");
+    h.finish();
+}
+
+#[test]
+fn the_chosen_section_is_kept() {
+    let mut h = Harness::new("settings-section");
+    h.open_workspace();
+    let page = open(&mut h);
+    h.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_section_of("terminal_font_size", window, cx);
+        });
+    });
+    h.settle();
+    h.press("escape");
+    assert_eq!(h.screen(), ScreenKind::Main);
+    let again = open(&mut h);
+    assert_eq!(listed(&mut h, &again), ["terminal_font_size"]);
+    h.finish();
+}
+
+#[test]
+fn typing_in_the_search_box_scrolls_back_to_the_top() {
+    let mut h = Harness::new("settings-scroll-reset");
+    h.open_workspace();
+    let page = open(&mut h);
+    resize(&mut h, 1000.0, 320.0);
+    h.type_text("e");
+    page.read_with(&h.cx, |p, _| p.scroll_to_y(px(-200.0)));
+    h.type_text("r");
+    assert_eq!(page.read_with(&h.cx, |p, _| p.scrolled_by()), px(0.0));
+    h.finish();
+}
+
+#[test]
+fn reset_by_keyboard_stays_on_its_row_and_ctrl_alt_s_does_not_save() {
+    let mut h = Harness::new("settings-reset-focus");
+    h.open_workspace();
+    let page = open(&mut h);
+    h.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.open_section_of("agent_command", window, cx);
+            p.set_agent_command("other", window, cx);
+        });
+    });
+    h.settle();
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-alt-s"
+    } else {
+        "ctrl-alt-s"
+    });
+    assert_eq!(h.screen(), ScreenKind::Settings);
+    h.update(|window, cx| page.update(cx, |p, cx| p.focus_row("agent_command", window, cx)));
+    h.settle();
+    h.press("tab");
+    h.press("tab");
+    h.press("space");
+    release(&mut h, "space");
+    assert_eq!(unsaved(&mut h, &page), 0, "Reset to default was pressed");
+    assert!(h.update(|window, cx| page.read(cx).row_has_focus("agent_command", window, cx)));
+    h.finish();
+}
+
+#[test]
+fn the_preview_follows_focus_pointer_and_unsaved_value() {
+    let mut h = Harness::new("settings-preview");
+    h.open_workspace();
+    let page = open(&mut h);
+    resize(&mut h, 1200.0, 700.0);
+    assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), None);
+
+    h.cx.update(|cx| page.update(cx, |p, cx| p.set_tickets_enabled(true, cx)));
+    h.settle();
+    assert_eq!(
+        page.read_with(&h.cx, |p, _| p.previewed()),
+        Some("tickets_enabled"),
+        "the last one changed"
+    );
+    assert!(h.cx.update(|cx| page.read(cx).preview_has_sidebar(cx)));
+
+    let row = page
+        .read_with(&h.cx, |p, _| p.row_bounds("keep_awake"))
+        .expect("row");
+    h.update(|window, cx| {
+        let event = MouseMoveEvent {
+            position: row.center(),
+            ..Default::default()
+        };
+        window.dispatch_event(PlatformInput::MouseMove(event), cx);
+    });
+    h.settle();
+    assert_eq!(
+        page.read_with(&h.cx, |p, _| p.previewed()),
+        Some("keep_awake"),
+        "under the pointer"
+    );
+    assert_eq!(unsaved(&mut h, &page), 1, "hovering changes nothing");
+    assert!(
+        !Settings::load_from(&h.dirs)
+            .expect("settings")
+            .tickets_enabled,
+        "nothing is written"
+    );
+
+    h.update(|window, cx| page.update(cx, |p, cx| p.focus_row("editor_command", window, cx)));
+    h.settle();
+    h.update(|window, _| window.refresh());
+    h.settle();
+    assert_eq!(
+        page.read_with(&h.cx, |p, _| p.previewed()),
+        Some("editor_command"),
+        "with the focus"
+    );
+    h.finish();
+}
+
+#[test]
+fn preview_screenshots_in_both_themes() {
+    let mut h = Harness::sized("settings-scenes", 1200.0);
+    h.open_workspace();
+    let page = open(&mut h);
+    for (scene, key) in [
+        ("sidebar", "tickets_enabled"),
+        ("terminal", "terminal_font_size"),
+        ("notification", "notifications"),
+        ("card", "scratch_result_cards"),
+    ] {
+        h.update(|window, cx| {
+            page.update(cx, |p, cx| {
+                p.set_tickets_enabled(true, cx);
+                p.set_scratch_result_cards(true, cx);
+                p.open_section_of(key, window, cx);
+                p.point_at(key, cx);
+            });
+        });
+        h.settle();
+        for (theme, mode) in [("dark", ThemeMode::Dark), ("light", ThemeMode::Light)] {
+            h.update(|window, cx| Theme::change(mode, Some(window), cx));
+            h.settle();
+            h.screenshot_pending(&format!("settings-preview-{scene}-{theme}"));
+            assert_eq!(page.read_with(&h.cx, |p, _| p.previewed()), Some(key));
+        }
+    }
     h.finish();
 }
 

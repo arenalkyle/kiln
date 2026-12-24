@@ -33,7 +33,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             control: Some(Control {
                 labelled: false,
                 draw: draw_font_size,
-                // Out of range only when the file held one: validate_settings reports it.
                 store: |view, s, _, _| s.terminal_font_size = view.font_size,
                 reset: Some(|view, s, _, cx| {
                     view.font_size = s.terminal_font_size;

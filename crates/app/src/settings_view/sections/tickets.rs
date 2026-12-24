@@ -167,7 +167,10 @@ fn draw_prefixes(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView
                         .ghost()
                         .ml(space::DESTRUCTIVE)
                         .label("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.keep_row_focus("external_prefixes", window, cx);
+                            this.remove_row(i, cx);
+                        })),
                 ),
         );
         for key in [format!("prefix:{i}"), format!("url:{i}")] {

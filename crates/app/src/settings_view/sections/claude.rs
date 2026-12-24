@@ -138,7 +138,10 @@ impl SettingsView {
                             .ghost()
                             .ml(space::DESTRUCTIVE)
                             .label("Remove")
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_repo(i, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.keep_row_focus(REPOS, window, cx);
+                                this.remove_repo(i, cx);
+                            })),
                     ),
             );
         }
