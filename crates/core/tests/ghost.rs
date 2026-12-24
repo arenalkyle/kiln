@@ -263,7 +263,17 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
 
     // Nothing above the worktree loads as project memory; the repository's own files do.
     let excluded = settings["claudeMdExcludes"].as_array().unwrap();
-    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    // The same rule as `memory_excludes`: separators to `/`, glob metacharacters to `?`.
+    let slashed = |p: &Path| {
+        p.to_string_lossy()
+            .chars()
+            .map(|c| match c {
+                '\\' => '/',
+                '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' => '?',
+                c => c,
+            })
+            .collect::<String>()
+    };
     let step = e.step(Prompt::Task(String::new()));
     let above = slashed(step.worktree.parent().unwrap());
     for file in ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/rules/**"] {
