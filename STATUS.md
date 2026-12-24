@@ -2,42 +2,37 @@
 
 _Last updated: 2026-12-23_
 
-Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Formats: [docs/FORMATS.md](docs/FORMATS.md) · CLI: [docs/CLI.md](docs/CLI.md) · UI decisions: [docs/UI.md](docs/UI.md) · CI: [docs/CI.md](docs/CI.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
+Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Formats: [docs/FORMATS.md](docs/FORMATS.md) · CLI: [docs/CLI.md](docs/CLI.md) · UI: [docs/UI.md](docs/UI.md) · CI: [docs/CI.md](docs/CI.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
-- **Done** (CI green on Windows, macOS, Linux incl. GUI smoke):
-  - Phase 1 spike; gate passed, keep GPUI ([ADR-0003](docs/adr/0003-phase-1-gate-keep-gpui.md)).
-  - Phase 2: Cargo workspace (`core`, `app`, `cli`, `hook`), settings, Workspace + `.kiln/`, first-run and Settings screens.
-  - Phase 3: round-trip-safe Ticket files, IDs, deps, Ready, SQLite index + watcher, duplicate-ID renumbering, `kiln` ticket CLI.
-  - Phase 4: terminal service in core, splits/tabs/layouts, multi-window detach/re-dock, scroll regression tests.
-  - Phase 5: std-only hook + event log, Session lifecycle and binding, Primer at SessionStart (verified with real `claude`), drift → Decision cards, stale Sessions.
-  - Phase 6: ticket sidebar + quick-create + detail; header chips per Session; Working Doc viewer with in-place block edits, HTML via helper webview; External ticket stubs ([ADR-0004](docs/adr/0004-working-doc-and-external-ticket-stubs.md)).
-  - Phase 7: git snapshots via temp index + `refs/kiln/` ([ADR-0005](docs/adr/0005-git-snapshots.md)), Session/Ticket diffs, diff panel + virtualised diff tab; file activity log; `kiln diff/activity/git prune`.
-  - Phase 8: card component + cards popover (filters, expand, options), Session result Info cards (opt-in per Ticket, in local `ticket_prefs.json`), attach result to Working Doc (`results.md` for HTML/URL docs). Ticker strip per window (needs-you first, decision/info badges, running Sessions, token usage 5h/7d; `kiln usage`).
-  - Phase 9: reviewer runner (Codex/Copilot CLI, command overridable in Settings), fixed prompt, JSON findings → Decision cards; `kiln review`, diff panel Review (CLI flags unverified against real CLIs, see MANUAL-CHECKS). Accept queues the finding and the app pastes it into the Session's agent terminal only when safe (never at a permission prompt or a shell); dismiss keeps it from coming back; `kiln cards deliveries`.
-- **Landed on `main` (2026-12-21)**: 9A.1, 9A.2, 9B.1, 9B.2 (design tokens, restyle per docs/UI.md), 10.1, 10.2 (Catch-up brief), 11.1, 11.2 (Script cards), 12.1 (Playwright MCP off by default), 12.2 (Browser screencast panel), 13.1, 13.2 (README, user guide, no console window on Windows). All phases in docs/PHASES.md are done.
-- **Approved by the user**: the 9B.2 and Catch up screenshots; `claude -p` summaries stay on by default (`summary_command = "off"` disables).
-- **Linux fixes** (title bar when the compositor draws none; typed folder path when there is no portal picker; `.deb` recommends `xdg-desktop-portal-gtk`): CI green on all three OSes, not yet seen on screen.
-- **Installed on the dev PC** (not released): CI-built 0.0.0 Windows installer (first launch not yet checked); in WSL, a per-user local build with the Linux fixes (`~/.local/lib/kiln`).
-- **UI overhaul done** (CI green on all three OSes, not yet seen by a human): 14.1 (Session meaning, ADR-0010; worktrees and layouts removed), 14.2 (Session bar), 17.1 (shell folder, repo tracking), 17.2 (diff sidebar), 18.1 (File tabs), 15.1 (drag panes, no Detach), 15.2 (clean launch, window state, terminal header), 16.1 (Tickets off by default), 18.2 (open from anywhere, Ctrl+P). Logo chosen (`assets/logo/`).
-- **Also done**: 16.2 (restyle to the artifact, app icons; screenshots in `docs/screenshots/`), 19.1 (one card panel grown from the status bar, Catch-up inside), 19.2 (usage from Claude Code's statusline, activity feed). CI and the package workflow (all three installers, no release) pass; not seen by a human, icons not checked on an installed app.
-- **Round 4 (2026-12-22)**: Windows hooks run without a shell (Claude Code 2.1.139+); Browser button only with a real page; draggable Session numbers, lone-tab window move, divider rubber band; repo-root terminal paths; HTML docs open as file; macOS second-display restore; 28 px hit targets; Ticket/card writes off the UI thread, finished before quit; unsaved edits prompt, or keep a recovery copy on an OS quit; dark editor theme fixed; screenshot baselines for cards, activity, diff, file tabs, light theme; LICENSE-MIT and LICENSE-APACHE.
-- **Feedback round** (landed on `main` 2026-12-22, CI green on all three OSes):
-  - Scrolling: Windows ships a newer ConPTY (`vendor/conpty`) so full-screen programs such as Claude Code get the wheel; terminals have a draggable scrollbar.
-  - Session bar, tabs and headers mark each terminal as Claude or shell; unfocused panes of a split are darkened.
-  - `.kiln/` is git-ignored; muted, simpler logo.
-  - Desktop notifications when a Claude Session you are not looking at needs you or finishes (OSC 7501 status reports, hook events, bell; verified with Claude Code 2.1.355 that the reports arrive through ConPTY). Two Settings switches.
-- **Phase 20 done** (20.1 and 20.2; [PR #1](https://github.com/arenalkyle/kiln/pull/1), on `main` 2026-12-23, CI green on all three OSes): Session bar is the only tab list, icon-only Claude and shell buttons, new toolbar buttons, Todo list ([ADR-0012](docs/adr/0012-todo-list.md)), 50-minute idle alert and permission sound, Shift+Enter, copy and paste keys, Claude scrollback, fuller status bar; README and artifact redone. Not yet tried by hand: sounds, dragging, and anything with a real Claude.
-- **Part 4 done** (on `main` 2026-12-23): P4.1 to P4.6 in [docs/PHASES.md](docs/PHASES.md) ([ADR-0013](docs/adr/0013-todo-medium-priority.md), [ADR-0014](docs/adr/0014-agents-raise-decision-cards.md)). Own scrollback per Claude run, status bar, terminal and Todo fixes, `kiln decide`, Decision cards answered in place. Cards not yet seen by the user.
-- **Faster, self-hosted CI** (on `main` 2026-12-23): the owner's Windows and Linux jobs run on their own runners (3 on the dev PC, 5 on a Linux PC), macOS stays hosted, Windows smoke only *runs* hosted ([docs/CI.md](docs/CI.md)).
-- **To do by the user**: rerun both runner setup scripts to install the stricter job gate (the installed one lets `if: always()` steps of a refused job run), until then approve no fork run; decide whether WSL stays (stopped, not disabled; it also holds other runners and k3s).
-- **Phases 21 to 25** (on `main` 2026-12-23): check runs in the status bar with a log, destructive-command and Session-collision warnings, live card data, restore of the last Sessions, per-repository no-comments setting.
-- **Phases 27 to 35, first part** (on `main` 2026-12-23, [PR #7](https://github.com/arenalkyle/kiln/pull/7) and [PR #9](https://github.com/arenalkyle/kiln/pull/9)): 23.2, 27.1, 27.2, 28.1, 28.2, 29.1, 29.2, 30.1, 30.2, 31.1, 31.2, 32.1, 33.1, 34.1, 34.2, 35.1, 35.2, 36.1, 38.1, 39.2 ([docs/PHASES.md](docs/PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round)). Not tried by hand.
-- **Round 3** (on `main`, [PR #10](https://github.com/arenalkyle/kiln/pull/10) and [PR #11](https://github.com/arenalkyle/kiln/pull/11)): 32.2 Kiln keeps running when its window closes, **Quit** ends it; 33.2 usage on Tickets, Session cards and the cards header; 36.2 drop a file on a terminal; 37.1 terminal text size; 40.1 Ticket timeline and `kiln timeline`; 41.1 images; 41.2 Mermaid diagrams; 42.1 page screenshots in `core`. Not tried by hand.
-- **Round 4** (on `main`, [PR #12](https://github.com/arenalkyle/kiln/pull/12)): 37.2 find in a terminal (**Filter tickets** moves to Ctrl+Shift+L); 38.2 left-running processes; 39.1 maximise a pane; 40.2 Ticket timeline view; 42.2 before and after page screenshots. Not tried by hand.
-- **On `ci/comments`** (one pull request, not on `main`): Phase 26, ordinary comments out of `crates/`; reasons moved into doc comments; no code changed.
-- **Next**: merge the `ci/comments` pull request. [ADR-0016](docs/adr/0016-closing-the-window-keeps-sessions.md) (keeping Sessions running: confirmed by the user) and [ADR-0017](docs/adr/0017-restore-last-sessions.md) (decided on delegation, open to review). Phase 43 is blocked.
-- **Seen in real use** (2026-12-23, the user running Claude in Kiln): the shell line and Claude's screen stay in the terminal scrollback percentages in the status bar are hard to read; cards are not good enough (all addressed in Part 4, unchecked by the user).
-- **Known limits**: split, sidebar and diff dividers keep a narrow grab area; no rubber band on virtualised lists or terminal scrollback; some motion effects missing (GPUI 0.3.0); no drag back into another window under Wayland; a kill or crash keeps no unsaved text; Team/Enterprise usage percentages unavailable.
-- **Unverified**: most screens not checked by a human; no notification seen on screen (Windows toast click, the installer's sender registration, Linux and macOS delivery); macOS window restore on a real second display; Browser panel and Script card visuals; live `claude -p` call; Windows has no screenshot baselines (hosted runner has no GPU renderer).
-- **Watch**: `cdp::tests::the_newest_page_is_followed` failed once during Phase 20 (CDP reads now poll, not yet proven to be the cause); rare `windows` smoke failure (`detach moved the scrolled-up viewport`); Changing Workspace from Settings still needs a system folder picker; WSL's `~/.local/bin/cc` shim breaks release builds (use `CC=/usr/bin/gcc`); a taskbar pin of the running Windows window (not the Start menu shortcut) starts `kiln-desktop.exe` and can flash a console. Repo is still public.
-- **Open**: manual checks in MANUAL-CHECKS.md not run by a human (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings).
+## Done (on `main`)
+
+- Phases 1 to 26 (Phase 26: comments out of `crates/`).
+- Phases 27 to 42, all sub-phases: [PHASES.md](docs/PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round). Includes PR #14 (build output capped, `cargo clean` after local builds).
+- Part 4 (P4.1 to P4.6): [ADR-0013](docs/adr/0013-todo-medium-priority.md), [ADR-0014](docs/adr/0014-agents-raise-decision-cards.md).
+- Self-hosted CI for Windows and Linux; macOS hosted ([CI.md](docs/CI.md)).
+
+Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
+
+## In progress
+
+- Nothing open. No open pull requests.
+
+## Blocked
+
+- Phase 43 (WSL Sessions): blocked.
+
+## Next
+
+- Design ideas for the next round: not decided, waiting for a grilling session.
+
+## User to do
+
+- Rerun the self-hosted runner setup scripts to install the stricter job gate. Until then, approve no fork run.
+- Manual checks in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings, sounds, notifications).
+
+## Watch
+
+- `cdp::tests::the_newest_page_is_followed` failed once in Phase 20 (cause not proven).
+- Rare `windows` smoke failure (`detach moved the scrolled-up viewport`).
+- Changing Workspace from Settings still needs a system folder picker.
+- Known limits: narrow grab area on dividers; no rubber band on virtualised lists or terminal scrollback; some motion effects missing (GPUI 0.3.0); no drag back into another window under Wayland.
