@@ -117,6 +117,23 @@ fn a_ticket_adds_up_its_sub_tickets() {
     assert_eq!(read(&e, &["retro", "show", "s2", "--json"])["used"], 300);
 }
 
+#[test]
+fn control_characters_are_not_printed() {
+    let e = env();
+    let dir = e.ws.root().join(".kiln").join("retro");
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({"v": 1, "session": "s1", "ticket": "kiln-1",
+        "read": "2026-12-24T10:00:00Z", "used": 1, "difficulty": 1.0,
+        "summary": "a\u{1b}[2Jb", "facts": facts_of(1), "Retro": {"calls": 1},
+        "findings": [{"kind": "script", "pattern": "c\u{7}d", "action": "e\rf"}]});
+    fs::write(dir.join("s1.json"), record.to_string()).unwrap();
+    let o = kiln(&e, &["retro", "show", "s1"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n");
+    assert!(out.chars().all(|c| c == '\n' || !c.is_control()), "{out:?}");
+    assert!(out.contains("a [2Jb") && out.contains("c d: e f"), "{out}");
+}
+
 fn facts_of(output: u64) -> Value {
     let mut facts = serde_json::to_value(kiln_core::retro::Facts::default()).unwrap();
     facts["usage"] = json!([{"model": "m", "agent": "main", "stage": null, "cost_micros": null,

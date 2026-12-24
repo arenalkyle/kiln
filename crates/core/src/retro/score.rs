@@ -24,6 +24,7 @@ use crate::events::Record;
 use crate::review::exec::{kill_pid_tree, resolve_program};
 use crate::scripts::looks_secret;
 use crate::session::{is_claude, split_command};
+use crate::settings::Account;
 use crate::settings::Settings;
 use crate::usage::subagent_transcripts;
 
@@ -126,10 +127,157 @@ pub fn scrub(text: &str) -> String {
 /// `text` without words that look like secrets or absolute paths. For the model's sentences,
 /// which speak of tokens too often to drop every line that names one.
 fn scrub_words(text: &str) -> String {
-    text.split_whitespace()
+    if assigns_pwd(text) {
+        return "<secret line>".into();
+    }
+    scrub_paths(text)
+        .split_whitespace()
         .map(scrub_word)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// `text` with every control character, line ends and escapes included, made a space. For the
+/// model's words, before they are stored or printed.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Whether `text` gives a value to a name with `pwd` in it (`DB_PWD=x`, `PWD: x`).
+fn assigns_pwd(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.match_indices("pwd").any(|(at, found)| {
+        low[at + found.len()..]
+            .trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            .trim_start_matches(['"', '\''])
+            .trim_start()
+            .strip_prefix(['=', ':'])
+            .is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+/// `text` with every absolute path, wherever in a word it starts, made `<path>`.
+fn scrub_paths(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut kept, mut at) = (String::new(), 0, 0);
+    while at < bytes.len() {
+        if path_starts(bytes, at) {
+            out.push_str(&text[kept..at]);
+            out.push_str("<path>");
+            at = path_end(bytes, at);
+            kept = at;
+        } else {
+            at += 1;
+        }
+    }
+    out.push_str(&text[kept..]);
+    out
+}
+
+/// Whether an absolute path starts at byte `at`: a drive, a share, `~` or a root.
+fn path_starts(s: &[u8], at: usize) -> bool {
+    let get = |i: usize| s.get(i).copied().unwrap_or(b' ');
+    let prev = at.checked_sub(1).map(|i| s[i]);
+    let edge = prev.is_none_or(|p| !(p.is_ascii_alphanumeric() || p >= 0x80));
+    let separator = |c: u8| c == b'/' || c == b'\\';
+    match s[at] {
+        c if c.is_ascii_alphabetic() => edge && get(at + 1) == b':' && separator(get(at + 2)),
+        b'~' => edge && separator(get(at + 1)),
+        b'\\' => {
+            prev.is_none_or(|p| b" \t\n\"'`=(:[{<,".contains(&p))
+                && get(at + 1) == b'\\'
+                && (get(at + 2).is_ascii_alphanumeric() || get(at + 2) == b'?')
+        }
+        b'/' => {
+            // A short flag such as `-I/usr/include`.
+            let flag = at >= 2
+                && s[at - 1].is_ascii_alphabetic()
+                && s[at - 2] == b'-'
+                && (at == 2 || s[at - 3].is_ascii_whitespace());
+            let open = edge && prev.is_none_or(|p| !b"._-~/*+)}]$%".contains(&p));
+            if !(flag || open) {
+                return false;
+            }
+            let run = s[at..].iter().take_while(|c| **c == b'/').count();
+            let file = s[..at].to_ascii_lowercase().ends_with(b"file:");
+            if prev == Some(b':') && run == 2 && !file {
+                return false;
+            }
+            let mut rest = s[at + run..]
+                .split(|c| c.is_ascii_whitespace() || b"\"'`".contains(c))
+                .next()
+                .unwrap_or_default()
+                .split(|c| *c == b'/');
+            let named = rest.next().is_some_and(|first| !first.is_empty());
+            named && (rest.next().is_some() || prev == Some(b'=') || file)
+        }
+        _ => false,
+    }
+}
+
+/// Where the path that starts at `start` ends. A quoted one ends at its quote. Any other may
+/// hold spaces, so it runs to the end of the line, to a mark no file name has, or to a space
+/// after a file name with an extension when no more of a path follows.
+fn path_end(s: &[u8], start: usize) -> usize {
+    let line = s[start..]
+        .iter()
+        .position(|c| *c == b'\n')
+        .map_or(s.len(), |n| start + n);
+    let quote = start
+        .checked_sub(1)
+        .map(|i| s[i])
+        .filter(|c| b"\"'`".contains(c));
+    if let Some(quote) = quote
+        && let Some(end) = (start..line)
+            .find(|&i| s[i] == quote && !s.get(i + 1).is_some_and(u8::is_ascii_alphanumeric))
+    {
+        return end;
+    }
+    let trimmed = |end: usize| start + s[start..end].trim_ascii_end().len();
+    for i in start + 1..line {
+        let next = s.get(i + 1).copied();
+        match s[i] {
+            b'"' | b'`' | b'<' | b'>' | b'|' | b';' => return trimmed(i),
+            b'&' if next == Some(b'&') => return trimmed(i),
+            // Not the colon of a drive.
+            b':' if i > start + 1 && !matches!(next, Some(b'/' | b'\\')) => return i,
+            b' ' | b'\t' if names_file(&s[start..i]) && !path_goes_on(s, i, line) => return i,
+            _ => {}
+        }
+    }
+    trimmed(line)
+}
+
+/// Whether the last part of `path` is a name with an extension.
+fn names_file(path: &[u8]) -> bool {
+    let name = path
+        .rsplit(|c| matches!(c, b'/' | b'\\' | b' '))
+        .next()
+        .unwrap_or_default();
+    let end = name
+        .iter()
+        .rposition(|c| !b"),]}.'".contains(c))
+        .map_or(0, |n| n + 1);
+    let mut parts = name[..end].rsplitn(2, |c| *c == b'.');
+    let ext = parts.next().unwrap_or_default();
+    parts.next().is_some_and(|stem| !stem.is_empty())
+        && (1..=5).contains(&ext.len())
+        && ext.iter().all(u8::is_ascii_alphanumeric)
+}
+
+/// Whether the word after the space at `space` is the rest of a path: it has a separator and
+/// starts no path of its own.
+fn path_goes_on(s: &[u8], space: usize, line: usize) -> bool {
+    let Some(from) = (space..line).find(|&i| !s[i].is_ascii_whitespace()) else {
+        return false;
+    };
+    let end = (from..line)
+        .find(|&i| s[i].is_ascii_whitespace())
+        .unwrap_or(line);
+    s[from..end].iter().any(|c| matches!(c, b'/' | b'\\'))
+        && !(from..end).any(|i| path_starts(s, i))
 }
 
 fn scrub_word(word: &str) -> &str {
@@ -141,17 +289,20 @@ fn scrub_word(word: &str) -> &str {
                 && p.bytes().any(|b| b.is_ascii_digit())
                 && p.bytes().any(|b| b.is_ascii_alphabetic())
         });
-    if is_secret_value(bare) || long_mix || (bare.contains("://") && bare.contains('@')) {
+    // A key cut up by `/`: long, and of both cases and digits. A file name is not one.
+    let slashed = !names_file(bare.as_bytes())
+        && bare
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '=' | '/')))
+            .any(|p| {
+                p.len() >= 20
+                    && p.contains('/')
+                    && p.bytes().any(|b| b.is_ascii_digit())
+                    && p.bytes().any(|b| b.is_ascii_uppercase())
+                    && p.bytes().any(|b| b.is_ascii_lowercase())
+            });
+    if is_secret_value(bare) || long_mix || slashed || (bare.contains("://") && bare.contains('@'))
+    {
         return "<secret>";
-    }
-    let drive = bare.as_bytes().get(1) == Some(&b':')
-        && matches!(bare.as_bytes().get(2), Some(b'\\' | b'/'));
-    let rooted = bare.starts_with('/') && bare[1..].contains('/');
-    let in_flag = bare
-        .split_once('=')
-        .is_some_and(|(_, v)| v.starts_with('/') || v.get(1..3) == Some(":\\"));
-    if drive || rooted || in_flag || bare.starts_with("~/") || bare.starts_with("\\\\") {
-        return "<path>";
     }
     word
 }
@@ -438,12 +589,12 @@ pub fn parse(text: &str, patterns: &BTreeSet<String>) -> Option<Answer> {
             .all(|f| patterns.contains(&f.pattern) && sentence(&f.action));
     fits.then(|| Answer {
         difficulty: tenths.round() / 10.0,
-        usage: scrub_words(&form.usage),
+        usage: scrub_words(&plain(&form.usage)),
         findings: form
             .findings
             .into_iter()
             .map(|f| Finding {
-                action: scrub_words(&f.action),
+                action: scrub_words(&plain(&f.action)),
                 extra: serde_json::Map::new(),
                 ..f
             })
@@ -462,6 +613,53 @@ fn program(settings: &Settings) -> String {
         .next()
         .filter(|p| is_claude(p))
         .unwrap_or_else(|| "claude".to_owned())
+}
+
+/// The further account a Session ran in; `None` for the first. One that is no longer in
+/// Settings is an error: its excerpts go to no other account.
+pub(super) fn further_account<'a>(
+    settings: &'a Settings,
+    id: Option<&str>,
+) -> Result<Option<&'a Account>> {
+    let Some(id) = id.filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    settings
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .map(Some)
+        .ok_or_else(|| Error::Session(format!("no Claude account {id:?} in Settings")))
+}
+
+/// Points `cmd` at the login of `account`. `inherited` is the `CLAUDE_CONFIG_DIR` Kiln runs
+/// with: inside a further account's Session it names that account, which is not the first.
+pub(super) fn account_env(
+    cmd: &mut Command,
+    settings: &Settings,
+    dirs: &Dirs,
+    account: Option<&str>,
+    inherited: Option<&Path>,
+) -> Result<()> {
+    let further = further_account(settings, account)?;
+    let foreign = inherited.is_some_and(|dir| {
+        dir.starts_with(dirs.data_dir().join("accounts"))
+            || settings
+                .accounts
+                .iter()
+                .any(|a| accounts::folder(dirs, a).is_ok_and(|f| f == dir))
+    });
+    if further.is_some() || foreign {
+        for name in LOGIN_ENV {
+            cmd.env_remove(name);
+        }
+    }
+    if let Some(account) = further {
+        cmd.env(ENV_CLAUDE_DIR, accounts::folder(dirs, account)?);
+    } else if foreign {
+        cmd.env_remove(ENV_CLAUDE_DIR);
+    }
+    Ok(())
 }
 
 /// Asks the `retro` model about `input`, on the account `account` (an id of Settings; `None` is
@@ -525,12 +723,8 @@ fn call(
     for var in ["KILN_SESSION", "KILN_TICKET", "KILN_WORKSPACE"] {
         cmd.env_remove(var);
     }
-    if let Some(account) = account.and_then(|id| settings.accounts.iter().find(|a| a.id == id)) {
-        for name in LOGIN_ENV {
-            cmd.env_remove(name);
-        }
-        cmd.env(ENV_CLAUDE_DIR, accounts::folder(dirs, account)?);
-    }
+    let inherited = std::env::var_os(ENV_CLAUDE_DIR).map(PathBuf::from);
+    account_env(&mut cmd, settings, dirs, account, inherited.as_deref())?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     #[cfg(windows)]

@@ -50,7 +50,9 @@ Decisions (61.1):
 
 Decisions (61.2):
 - The call is `claude -p --effort low` with `--tools ""`, `--strict-mcp-config`, `--setting-sources ""`, `--system-prompt-file`, an empty folder, thinking off and at most 600 output tokens. Without the low effort Haiku's thinking used up the limit.
-- The account is the Session's own.
+- The account is the Session's own. One no longer in Settings is an error, and the queue passes that Session by. A first-account call drops a further account's `CLAUDE_CONFIG_DIR` and login variables that Kiln inherited.
+- A path with spaces is scrubbed to its closing quote, else to the end of the line, a mark such as `:` or `&&`, or a file name with an extension that no more of the path follows. Losing text is preferred to leaking a name.
+- Control characters in the model's words become spaces.
 - The prompt is at most 50,000 bytes, under 20,000 tokens; lists of facts are cut first, then excerpts.
 - Excerpts are the results of up to 6 failed calls and of the largest others, 400 characters each, without lines that look secret and without absolute paths.
 - An answer outside the form is thrown away, but the Session counts as read and the call is recorded, so that it is not paid for again. A call that gave no answer records nothing and stops the queue.

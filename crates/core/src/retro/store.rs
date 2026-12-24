@@ -435,6 +435,16 @@ impl<'a> Retro<'a> {
                 run.stopped = Some(format!("the 5-hour limit is at {percent}%"));
                 break;
             }
+            // A removed account holds back its own Session only, not the ones behind it.
+            let account = self
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.account.as_deref());
+            if let Err(e) = score::further_account(self.settings, account) {
+                run.stopped = Some(e.to_string());
+                continue;
+            }
             match self.read_locked(&id, now()) {
                 Ok(record) => run.read.push(record),
                 Err(e) => {

@@ -7,6 +7,7 @@ use clap::Subcommand;
 use kiln_core::Dirs;
 use kiln_core::error::Error;
 use kiln_core::index::ListQuery;
+use kiln_core::retro::score::plain;
 use kiln_core::retro::store::{self, Retro, RetroRecord, Total};
 use kiln_core::session::SessionRecord;
 use kiln_core::time::OffsetDateTime;
@@ -53,8 +54,8 @@ fn print_record(r: &RetroRecord) {
     let total = store::add_up([r]);
     println!(
         "{}  {}  difficulty {}  {} tokens{}",
-        r.session,
-        r.ticket.as_deref().unwrap_or("Scratch"),
+        plain(&r.session),
+        plain(r.ticket.as_deref().unwrap_or("Scratch")),
         score(r.difficulty),
         format_tokens(sum(&total.tokens)),
         total
@@ -62,7 +63,7 @@ fn print_record(r: &RetroRecord) {
             .map_or_else(String::new, |c| format!("  {}", format_cost(c))),
     );
     match &r.summary {
-        Some(summary) => println!("  {summary}"),
+        Some(summary) => println!("  {}", plain(summary)),
         None => println!("  no score: the answer did not fit the form"),
     }
     for f in &r.findings {
@@ -70,8 +71,8 @@ fn print_record(r: &RetroRecord) {
         println!(
             "  [{}] {}: {}",
             kind.as_str().unwrap_or_default(),
-            f.pattern,
-            f.action
+            plain(&f.pattern),
+            plain(&f.action)
         );
     }
 }

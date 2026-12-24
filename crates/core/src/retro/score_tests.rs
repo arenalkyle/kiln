@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -12,7 +13,9 @@ use super::score::{self, Input, Kind};
 use super::store::{self, Retro, due};
 use super::{CommandFacts, Facts, FileCount};
 use crate::Dirs;
+use crate::accounts::{ENV_CLAUDE_DIR, LOGIN_ENV};
 use crate::session::{Binding, SessionRecord, SessionState};
+use crate::settings::Account;
 use crate::settings::Settings;
 use crate::workspace::Workspace;
 
@@ -79,6 +82,124 @@ fn secrets_and_absolute_paths_are_scrubbed() {
     let reply = answer(1.0, "cargo test").replace("Running the tests again and again.", spoken);
     let parsed = score::parse(&reply, &patterns(&["cargo test"])).unwrap();
     assert_eq!(parsed.usage, "Most tokens went on <path>");
+}
+
+#[test]
+fn paths_are_found_inside_words_and_with_spaces() {
+    for (text, want) in [
+        ("see file:///home/someone/a/b.rs", "see file:<path>"),
+        ("error:/home/someone/a.rs: no such", "error:<path>: no such"),
+        ("at C:\\Users\\Some Name\\proj\\a.rs", "at <path>"),
+        (
+            "at C:\\Users\\Some Name\\a.rs and more",
+            "at <path> and more",
+        ),
+        ("cd /home/Some Name && ls", "cd <path> && ls"),
+        ("open \"/Users/Some Name/x\" now", "open \"<path>\" now"),
+        ("cc -I/usr/some/include", "cc -I<path>"),
+        ("--out=/somedir", "--out=<path>"),
+        (
+            "see https://example.com/a/b and ./src/lib.rs",
+            "see https://example.com/a/b and ./src/lib.rs",
+        ),
+    ] {
+        assert_eq!(score::scrub(text), want, "{text}");
+    }
+}
+
+#[test]
+fn passwords_and_slashed_keys_are_scrubbed() {
+    for (text, gone) in [
+        ("DB_PWD=hunter2", "hunter2"),
+        ("PWD: Sup3rS3cret!", "Sup3r"),
+        ("key Ab3/Cd9/Ef2Gh4+Ij5Kl6Mn7Op8 end", "Cd9"),
+        ("aB3dE/fG7hI9jK/lM2nOpQrStUv", "fG7hI"),
+    ] {
+        let out = score::scrub(text);
+        assert!(!out.contains(gone), "{gone} in {out}");
+    }
+    for kept in [
+        "run pwd first",
+        "crates/core/src/retro/score_tests.rs",
+        "src/Win32/WindowHandle.rs",
+    ] {
+        assert_eq!(score::scrub(kept), kept);
+    }
+}
+
+#[test]
+fn control_characters_leave_the_models_words() {
+    let spoken = "a\u{1b}[2Jb\u{7}c";
+    let reply = json!({"difficulty": 1.0, "usage": spoken,
+        "findings": [{"kind": "rule", "pattern": "p", "action": spoken}]});
+    let parsed = score::parse(&reply.to_string(), &patterns(&["p"])).unwrap();
+    assert_eq!(parsed.usage, "a [2Jb c");
+    assert_eq!(parsed.findings[0].action, "a [2Jb c");
+}
+
+#[test]
+fn the_first_account_drops_a_further_accounts_login() {
+    let dirs = Dirs::new("config", "data");
+    let mut settings = Settings::default();
+    settings.accounts.push(Account {
+        id: "work".into(),
+        dir: Some("elsewhere".into()),
+        ..Account::default()
+    });
+    let envs = |account: Option<&str>, inherited: &Path| {
+        let mut cmd = Command::new("claude");
+        score::account_env(&mut cmd, &settings, &dirs, account, Some(inherited)).map(|()| {
+            cmd.get_envs()
+                .map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_some()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let further = dirs.data_dir().join("elsewhere");
+    for inherited in [
+        further.clone(),
+        dirs.data_dir().join("accounts").join("gone"),
+    ] {
+        let got = envs(None, &inherited).unwrap();
+        for name in LOGIN_ENV.into_iter().chain([ENV_CLAUDE_DIR]) {
+            assert!(got.contains(&(name.to_owned(), false)), "{name}: {got:?}");
+        }
+    }
+    assert_eq!(envs(None, Path::new("own")).unwrap(), []);
+    let got = envs(Some("work"), Path::new("own")).unwrap();
+    assert!(got.contains(&(ENV_CLAUDE_DIR.to_owned(), true)), "{got:?}");
+    assert!(envs(Some("gone"), Path::new("own")).is_err());
+}
+
+#[test]
+fn a_removed_account_is_an_error_and_calls_nothing() {
+    let mut w = World::new();
+    w.session(A, 0, 500);
+    w.session(B, 100, 500);
+    w.sessions[0].account = Some("gone".into());
+    w.replies(&answer(1.0, "cargo test"), 90);
+    assert!(w.retro().read(A, at(1000)).is_err());
+    assert_eq!(w.calls(), 0);
+    let run = w.retro().run(|| at(1000), || None).unwrap();
+    assert!(run.stopped.unwrap().contains("gone"));
+    assert_eq!((run.read.len(), run.waiting), (1, 1));
+    assert!(store::record(&w.ws, A).is_none());
+}
+
+#[test]
+fn a_second_retro_waits_its_turn() {
+    let mut w = World::new();
+    w.session(A, 0, 500);
+    w.replies(&answer(1.0, "cargo test"), 90);
+    fs::create_dir_all(w.dirs.data_dir()).unwrap();
+    let held = fs::File::create(w.dirs.data_dir().join("retro.lock")).unwrap();
+    held.try_lock().unwrap();
+    for error in [
+        w.retro().read(A, at(1000)).unwrap_err(),
+        w.retro().run(|| at(1000), || None).unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("another one is running"));
+    }
+    assert_eq!(w.calls(), 0);
 }
 
 #[test]
@@ -275,6 +396,14 @@ fn a_good_answer_is_recorded_once() {
     ];
     for flag in flags {
         assert!(args.contains(flag), "{flag} not in {args}");
+    }
+    // `cmd` keeps the quotes of an empty argument; `sh` prints nothing between the spaces.
+    let empty = if cfg!(windows) { "\"\"" } else { "" };
+    for pair in [
+        format!("--tools {empty} --strict-mcp-config"),
+        format!("--setting-sources {empty} --disable-slash-commands"),
+    ] {
+        assert!(args.contains(&pair), "{pair} not in {args}");
     }
 
     assert!(w.retro().waiting().is_empty());
