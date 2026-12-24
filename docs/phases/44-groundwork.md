@@ -16,6 +16,11 @@ Three files are touched by almost every later phase. Splitting them first is wha
 - Fields that a submodule needs become `pub(super)`, nothing wider. Unit tests move with what they test.
 - Done when: `git diff --color-moved` shows moves only, `terminal_area.rs` is under 900 lines, and the test count is the same as before.
 
+Decisions (44.1):
+- Shared types (`DropTarget`, `DragSource`, `AreaEvent`, `DocTarget`, `AreaSummary`), `new_shell`, `doc_target` and the plain accessors stay in `terminal_area.rs`.
+- No `TerminalArea` field is widened: submodules already see the private ones. Only items another module calls became `pub(super)`.
+- Each submodule opens with `use super::*;`, so the moved code is unchanged.
+
 ## 44.2 Split Settings and the card panel, add the keys (builder)
 - Files: `crates/app/src/settings_view.rs` and new `settings_view/`, `crates/app/src/cards_panel.rs` and new `cards_panel/`, `crates/core/src/settings.rs`, `docs/FORMATS.md`.
 - Settings view: `settings_view.rs` keeps the view, `save` and errors. Each group of rows moves to `settings_view/sections/<name>.rs` with one `render` and one `apply` function: `general`, `claude`, `terminal`, `notifications`, `tickets`, `reviewer`. Empty sections, not shown yet, for `accounts`, `layout`, `shortcuts`, `status_bar`, `tokens`, `ghosts`, `retro`, `phone`. It looks as it does today.
