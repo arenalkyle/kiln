@@ -5,8 +5,11 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use kiln_core::index::{Index, IndexedTicket, ListQuery};
+use kiln_core::session::SessionId;
 use kiln_core::ticket::{
-    Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
+    Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with, edit_ticket,
+    is_agent_ready, is_agent_ready_label, now_utc, request_agent_ready, resolve_repo,
+    revoke_agent_ready,
 };
 use kiln_core::{Dirs, Error, Settings, Workspace};
 use serde_json::{Value, json};
@@ -15,6 +18,7 @@ use time::format_description::well_known::Rfc3339;
 
 /// An opened Workspace with an up-to-date index.
 pub struct Session {
+    pub dirs: Dirs,
     pub ws: Workspace,
     pub index: Index,
     pub settings: Settings,
@@ -27,6 +31,7 @@ impl Session {
         let mut index = Index::open(&ws, dirs)?;
         index.sync()?;
         Ok(Self {
+            dirs: dirs.clone(),
             ws,
             index,
             settings,
@@ -95,6 +100,33 @@ pub fn opt_stamp(t: Option<OffsetDateTime>) -> Result<Value> {
     })
 }
 
+/// The `repo` that counts for a Ticket: its value and the Ticket that names it. A parent that
+/// cannot be read gives none.
+fn repo_of(s: &Session, t: &IndexedTicket) -> Option<(String, TicketId)> {
+    s.index.repo_of(&t.id).ok().flatten()
+}
+
+/// The Session this command runs in (`KILN_SESSION`); `None` when the user runs it.
+fn agent_session() -> Option<String> {
+    std::env::var_os("KILN_SESSION")
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string_lossy().into_owned())
+}
+
+/// `agent-ready` asked for from a Session: the user is asked instead (ADR-0020).
+fn ask_agent_ready(s: &Session, ticket: &Ticket, session: &str) -> Result<()> {
+    if is_agent_ready(&s.dirs, &s.ws, ticket) {
+        return Ok(());
+    }
+    let session = SessionId::parse(session).ok();
+    let card = request_agent_ready(&s.dirs, &s.ws, ticket, session)?;
+    eprintln!(
+        "agent-ready is the user's to set: card {} asks \"{}\"",
+        card.id, card.title
+    );
+    Ok(())
+}
+
 /// Summary object shared by `list`, `ready` and (as a base) `show`.
 pub fn summary_json(t: &IndexedTicket) -> Result<Value> {
     Ok(json!({
@@ -124,7 +156,16 @@ fn show_json(s: &Session, t: &IndexedTicket) -> Result<Value> {
         .iter()
         .map(|c| Ok(json!({"at": stamp(c.at)?, "author": c.author, "text": c.text})))
         .collect::<Result<Vec<Value>>>()?;
+    let repo = repo_of(s, t);
+    let repo_path = repo
+        .as_ref()
+        .and_then(|(value, _)| resolve_repo(&s.settings.repos, value).ok())
+        .map(|r| r.path);
     let extra = json!({
+        "repo": repo.as_ref().map(|(value, _)| value),
+        "repo_from": repo.as_ref().map(|(_, from)| from.to_string()),
+        "repo_path": repo_path,
+        "agent_ready": is_agent_ready(&s.dirs, &s.ws, &file),
         "blocks": file.blocks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "blocked_by": ids_json(&s.index.blockers(&t.id)?),
         "children": ids_json(&s.index.children(&t.id)?),
@@ -185,6 +226,23 @@ fn print_show(s: &Session, t: &IndexedTicket, json: bool) -> Result<()> {
     }
     if let Some(p) = &t.parent {
         println!("parent:   {p}");
+    }
+    if let Some((value, from)) = repo_of(s, t) {
+        let from = if from == t.id {
+            String::new()
+        } else {
+            format!(" (from {from})")
+        };
+        let unknown = match resolve_repo(&s.settings.repos, &value) {
+            Ok(_) => String::new(),
+            Err(why) => format!(" ({why})"),
+        };
+        println!("repo:     {value}{from}{unknown}");
+    }
+    if t.labels.iter().any(|l| is_agent_ready_label(l)) {
+        let allowed = is_agent_ready(&s.dirs, &s.ws, &file);
+        let allowed = if allowed { "yes" } else { "not allowed by you" };
+        println!("ghost:    {allowed}");
     }
     let list = |label: &str, ids: Vec<String>| {
         if !ids.is_empty() {
@@ -257,9 +315,15 @@ pub fn create(s: &mut Session, a: CreateArgs) -> Result<()> {
     if a.title.contains(['\n', '\r']) || a.title.trim().is_empty() {
         bail!("title must be a single non-empty line");
     }
+    let session = agent_session();
+    let asked = a.labels.iter().any(|l| is_agent_ready_label(l));
     let ticket = create_ticket_with(&s.ws, a.title.trim(), parent.as_ref(), |t| {
         t.priority = priority;
-        for label in a.labels.iter().filter(|l| !l.trim().is_empty()) {
+        for label in a
+            .labels
+            .iter()
+            .filter(|l| !l.trim().is_empty() && (session.is_none() || !is_agent_ready_label(l)))
+        {
             if !t.labels.contains(label) {
                 t.labels.push(label.clone());
             }
@@ -270,6 +334,12 @@ pub fn create(s: &mut Session, a: CreateArgs) -> Result<()> {
             t.set_body(body);
         }
     })?;
+    if asked {
+        match &session {
+            Some(session) => ask_agent_ready(s, &ticket, session)?,
+            None => allow_agent_ready(&s.dirs, &s.ws, &ticket)?,
+        }
+    }
     s.index.sync()?;
     if a.json {
         let t = s.resolve(&ticket.id.to_string())?;
@@ -371,7 +441,9 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
     {
         bail!("title must be a single non-empty line");
     }
-    edit_ticket(&s.ws, &target.path, |t| {
+    let session = agent_session();
+    let asked = a.add_label.iter().any(|l| is_agent_ready_label(l));
+    let edited = edit_ticket(&s.ws, &target.path, |t| {
         if let Some(title) = &a.title {
             t.title = title.trim().to_owned();
         }
@@ -390,6 +462,9 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
             t.priority = priority;
         }
         for label in &a.add_label {
+            if session.is_some() && is_agent_ready_label(label) {
+                continue;
+            }
             if !t.labels.contains(label) {
                 t.labels.push(label.clone());
             }
@@ -406,6 +481,16 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
         }
         Ok(())
     })?;
+    let removed = a.remove_label.iter().any(|l| is_agent_ready_label(l));
+    if !edited.labels.iter().any(|l| is_agent_ready_label(l)) {
+        revoke_agent_ready(&s.dirs, &s.ws, &edited.id.to_string())?;
+    }
+    if asked && !removed {
+        match &session {
+            Some(session) => ask_agent_ready(s, &edited, session)?,
+            None => allow_agent_ready(&s.dirs, &s.ws, &edited)?,
+        }
+    }
     s.index.sync()?;
     let t = s.resolve(&target.id.to_string())?;
     print_after_write(s, &t, a.json)

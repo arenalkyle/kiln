@@ -350,10 +350,11 @@ fn rebind(dirs: &Dirs, session: &str, binding: Binding) -> Result<()> {
 /// records the call (see [`crate::scripts::card`]); the caller must have shown the user the text
 /// from [`crate::scripts::card::steps_of`].
 pub fn resolve_card(ws: &Workspace, dirs: &Dirs, id: &str, option: &str) -> Result<Card> {
-    answer_card(ws, dirs, id, option, None)
+    answer_card(ws, dirs, id, option, None, false)
 }
 
-/// [`resolve_card`] with the user's text. Only agent Decision cards (ADR-0014) take text; they
+/// [`resolve_card`] with the user's text. `by_agent` is whether the caller runs inside a Session,
+/// which may not allow a Ghost (ADR-0020). Only agent Decision cards (ADR-0014) take text; they
 /// also take [`OTHER`] (text needed) and [`DECLINE`], and their answer is queued for the Session.
 ///
 /// At `crate::scripts::card::save(ws, dirs, &card)?;`: Saved before the card is resolved: a refusal
@@ -370,6 +371,7 @@ pub fn answer_card(
     id: &str,
     option: &str,
     text: Option<&str>,
+    by_agent: bool,
 ) -> Result<Card> {
     let store = CardStore::new(dirs.cards_file());
     let log = store.load()?;
@@ -412,6 +414,9 @@ pub fn answer_card(
     }
     if crate::review::cards::is_finding(&card) && option == "accept" {
         crate::review::deliver::DeliveryStore::for_dirs(dirs).queue(&card)?;
+    }
+    if crate::ticket::is_agent_ready_request(&card) {
+        crate::ticket::answer_agent_ready(ws, dirs, &card, option, by_agent)?;
     }
     if is_drift(&card) {
         let session = card.session.as_ref().map(|s| s.as_str().to_owned());

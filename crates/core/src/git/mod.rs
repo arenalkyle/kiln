@@ -10,6 +10,7 @@ pub mod overview;
 pub mod patch;
 pub mod report;
 pub mod snapshot;
+pub mod worktree;
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read;

@@ -713,3 +713,7 @@ sequenceDiagram
 ## 45.1 Status bar
 
 1. Resume a real Claude Session and send nothing for 2 minutes. Pass: its Session bar entry shows only the clock, and the status bar shows no "Needs you" chip and no "Tickets awaiting" for it.
+
+## 57.1 Repository and agent-ready
+
+- [ ] In a Ticket detail, the agent-ready switch and the repository picker look and move like the rest of the detail view, also with a narrow sidebar and long folder paths.

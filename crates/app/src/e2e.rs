@@ -53,6 +53,7 @@ mod settings;
 mod shots;
 mod split_diff;
 mod status_bar;
+mod ticket_repo;
 mod ticket_usage;
 mod timeline;
 mod todo;

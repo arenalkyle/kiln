@@ -200,7 +200,7 @@ fn each_kind_of_answer_reaches_the_session_as_one_message() {
     ] {
         let env = Env::new();
         let c = question(&env);
-        let done = answer_card(&env.ws, &env.dirs, &c.id, key, text).unwrap();
+        let done = answer_card(&env.ws, &env.dirs, &c.id, key, text, false).unwrap();
         assert_eq!(done.resolved.unwrap().text.as_deref(), text);
         let log = CardStore::new(env.dirs.cards_file()).load().unwrap();
         assert_eq!(
@@ -255,11 +255,11 @@ fn bad_answers_leave_the_card_open_and_queue_nothing() {
         ("3", None),
         ("1", Some(long.as_str())),
     ] {
-        assert!(answer_card(&env.ws, &env.dirs, &c.id, key, text).is_err());
+        assert!(answer_card(&env.ws, &env.dirs, &c.id, key, text, false).is_err());
     }
     let f = finding(&env, "Bug");
-    assert!(answer_card(&env.ws, &env.dirs, &f.id, "dismiss", Some("why")).is_err());
-    assert!(answer_card(&env.ws, &env.dirs, &f.id, "decline", None).is_err());
+    assert!(answer_card(&env.ws, &env.dirs, &f.id, "dismiss", Some("why"), false).is_err());
+    assert!(answer_card(&env.ws, &env.dirs, &f.id, "decline", None, false).is_err());
     let deliveries = DeliveryStore::for_dirs(&env.dirs).load().unwrap();
     assert!(deliveries.is_empty());
     let log = CardStore::new(env.dirs.cards_file()).load().unwrap();

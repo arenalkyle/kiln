@@ -151,6 +151,9 @@ Path: `<workspace>/tickets/<id>.md`. Encoding UTF-8 (an optional leading BOM is 
 | `closed` | RFC 3339 timestamp, UTC | optional | Omitted when unset. |
 | `close_reason` | string | optional | Written by `close --reason`. |
 | `working_doc` | URL or path string | optional | Overrides where the Working Doc lives (see Working Doc). Omitted when unset. |
+| `repo` | string | optional | The repository the Ticket's work is in: a `[[repos]]` name in Settings, or an absolute path for one that has no name yet (ADR-0020). Without it the nearest parent's counts. Omitted when unset; a value that is not text reads as unset and stays in the file. |
+
+The label `agent-ready` (compared ignoring case) only asks for a Ghost. It counts once the user allowed it, which is kept in `ticket_prefs.json`, never in the file.
 
 Unknown keys are preserved. Lists may use flow style (`[a, b]`) or block style (`- a`). Other YAML features (comments, quoting) are read normally.
 
@@ -519,6 +522,8 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
 
+- Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
+
 ### Session result cards
 
 An Info card with `meta.type` `session_result`, raised by a sync (app or CLI) for a Session of the Workspace that has ended, ran at least one agent event, ended less than 24 hours ago and has result cards on, and that has no result card yet (open or resolved). Sub-agents never get cards: only main-agent events count. The Session's start-time Ticket toggle is read at that moment: Ticket or External ticket Sessions follow `ticket_prefs.json` (by the Session's binding), Scratch Sessions the `scratch_result_cards` Setting. Off is the default everywhere. Rebuilding the index raises no new cards (the existing ones are found by Session).
@@ -661,6 +666,21 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 - Writes hold the Workspace lock, keep the BOM and line endings, replace the file atomically (temp file and rename) and are retried when another program wrote meanwhile. Files over 2 MiB, binary or not UTF-8 are not read.
 - The app looks for outside changes every second while the Todo panel is open (every 3 s while closed).
 
+## Ghost worktrees
+
+Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder.
+
+```json
+{
+  "v": 1,
+  "worktrees": [
+    { "repo": "/work/repo", "path": "/data/worktrees/repo/kiln-4", "branch": "ghost/kiln-4-limit-sign-ins", "base": "main", "ticket": "kiln-4" }
+  ]
+}
+```
+
+Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
+
 ## Ticket prefs file
 
 `<local app data>/ticket_prefs.json` (`KILN_DATA_DIR` overrides the data folder): per-Ticket viewing preferences of this machine. They are not part of the Ticket and never touch its file. Written atomically (temp file and rename), keeping keys this build does not know.
@@ -679,6 +699,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 
 - `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty (every toggle off) and is replaced by the next write.
 - `workspaces` is keyed by the 16-hex-digit hash of the canonical Workspace path (the name of its index file, `index/<hash>.sqlite`), then by the lower-cased Ticket or External ticket ID.
+- `agent_ready` (absent or `null` by default): what the user allowed a Ghost to work on, as `{"created": "...", "repo": "web" | null, "path": "/work/web" | null}`: the Ticket's `created` timestamp, the `repo` that counted (its own or the nearest parent's) and the folder Settings gave that name (`null` when none or unknown). The Ticket is agent-ready only while it has the label `agent-ready` and all three still hold, so a later Ticket with the same ID, another repository and another folder all start unapproved; the body and other fields may change. Any other shape, such as the timestamp alone, counts as unapproved. Every write of the file holds the Workspace lock. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it.
 - `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
 
 ## Catch-up file

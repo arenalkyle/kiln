@@ -2,10 +2,12 @@
 //! token parsing. Pure functions over a [`Snapshot`] of the index; no GPUI, unit-tested.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 use kiln_core::index::IndexedTicket;
 use kiln_core::session::{Binding, SessionRecord, SessionState};
-use kiln_core::ticket::{Priority, State, TicketId};
+use kiln_core::settings::Repo;
+use kiln_core::ticket::{Priority, State, TicketId, repo_name};
 
 const DAY: i64 = 86_400;
 
@@ -397,6 +399,54 @@ pub fn sessions_for<'a>(sessions: &'a [SessionRecord], id: &str) -> Vec<&'a Sess
     v
 }
 
+/// How many of the newest Sessions' folders the repository picker looks at.
+const RECENT_SESSIONS: usize = 20;
+
+/// What the repository picker offers, as (shown, value written to `repo`): the repositories of
+/// Settings, then pinned folders, then the folders of recent Sessions. A folder that Settings
+/// names is offered by that name only, and by its path when two repositories share the name.
+/// Kiln's own worktrees under `data` are left out.
+pub fn repo_choices(
+    repos: &[Repo],
+    pinned: &[PathBuf],
+    sessions: &[SessionRecord],
+    data: &Path,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = repos
+        .iter()
+        .map(|r| {
+            let name = repo_name(r);
+            let value = if repos.iter().filter(|o| repo_name(o) == name).count() > 1 {
+                r.path.display().to_string()
+            } else {
+                name
+            };
+            (value.clone(), value)
+        })
+        .collect();
+    let mut recent: Vec<&SessionRecord> = sessions.iter().collect();
+    recent.sort_by_key(|s| std::cmp::Reverse(s.started_at));
+    let folders = pinned.iter().map(PathBuf::as_path).chain(
+        recent
+            .iter()
+            .map(|s| Path::new(&s.cwd))
+            .take(RECENT_SESSIONS),
+    );
+    for folder in folders {
+        if folder.as_os_str().is_empty()
+            || folder.starts_with(data)
+            || repos.iter().any(|r| r.path == *folder)
+        {
+            continue;
+        }
+        let value = folder.display().to_string();
+        if !out.iter().any(|(_, v)| *v == value) {
+            out.push((value.clone(), value));
+        }
+    }
+    out
+}
+
 /// Relations of one Ticket for the detail view, from the snapshot.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Relations {
@@ -495,6 +545,51 @@ mod tests {
 
     fn id(s: &str) -> TicketId {
         TicketId::parse(s).unwrap()
+    }
+
+    #[test]
+    fn picker_offers_repositories_then_pinned_and_recent_folders() {
+        let data = Path::new("data");
+        let repos = [
+            Repo {
+                name: "web".into(),
+                path: "src/web-app".into(),
+                ..Repo::default()
+            },
+            Repo {
+                path: "src/tool".into(),
+                ..Repo::default()
+            },
+        ];
+        let pinned = [PathBuf::from("src/web-app"), PathBuf::from("src/notes")];
+        let used = |cwd: &str, when: i64| {
+            let mut s = session(Binding::Scratch, SessionState::Ended);
+            s.cwd = cwd.into();
+            s.started_at = at(when);
+            s
+        };
+        let sessions = [
+            used("src/old", NOW - 2),
+            used("src/notes", NOW),
+            used("data/worktrees/web/kiln-1", NOW),
+            used("", NOW),
+            used("src/new", NOW - 1),
+        ];
+        let got = repo_choices(&repos, &pinned, &sessions, data);
+        let values: Vec<&str> = got.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["web", "tool", "src/notes", "src/new", "src/old"]);
+    }
+
+    #[test]
+    fn repositories_that_share_a_name_are_offered_by_path() {
+        let repo = |path: &str| Repo {
+            path: path.into(),
+            ..Repo::default()
+        };
+        let repos = [repo("one/web"), repo("two/web"), repo("src/tool")];
+        let got = repo_choices(&repos, &[], &[], Path::new("data"));
+        let values: Vec<&str> = got.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(values, ["one/web", "two/web", "tool"]);
     }
 
     #[test]

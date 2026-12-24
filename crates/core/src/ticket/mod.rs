@@ -5,6 +5,7 @@
 //! `add_comment` inserts. Everything else, including unknown keys, comments, quoting, line
 //! endings and the body, is written back byte-for-byte.
 
+mod agent_ready;
 mod comments;
 mod deps;
 mod external;
@@ -12,6 +13,7 @@ mod file;
 mod frontmatter;
 mod id;
 mod renumber;
+mod repo;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +24,12 @@ use std::time::Duration;
 
 use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
+pub(crate) use agent_ready::answer_agent_ready;
+pub use agent_ready::{
+    AGENT_READY_LABEL, AGENT_READY_META, AGENT_READY_NO, AGENT_READY_YES, GhostState,
+    allow_agent_ready, forget_unlabelled, ghost_state, is_agent_ready, is_agent_ready_label,
+    is_agent_ready_request, request_agent_ready, revoke_agent_ready,
+};
 pub use comments::Comment;
 pub use deps::{is_ready, ready};
 pub use external::{
@@ -30,6 +38,7 @@ pub use external::{
 pub use id::TicketId;
 use id::{allocate_child, allocate_top};
 pub use renumber::{Renumbered, renumber_duplicates};
+pub use repo::{RepoRef, nearest_repo, repo_name, resolve_repo};
 
 use crate::error::{Error, Result};
 use crate::settings::write_atomic;
@@ -181,7 +190,7 @@ fn create_new(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Number of editable frontmatter fields, in file order (see `Ticket::field_values`).
-const FIELD_COUNT: usize = 13;
+const FIELD_COUNT: usize = 14;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ticket {
@@ -201,6 +210,9 @@ pub struct Ticket {
     /// `working_doc`: a URL, or a path relative to the Workspace root, overriding the default
     /// Working Doc location (`tickets/<id>/doc.md|html`).
     pub working_doc: Option<String>,
+    /// `repo` (ADR-0020): the name of a repository in Settings, or a path. `None` also when the
+    /// file holds something that is not one line of text, which is then left as it is.
+    pub repo: Option<String>,
     /// Legacy `blockedBy`: these Tickets block this one. Read-only; never written.
     pub legacy_blocked_by: Vec<TicketId>,
     pub comments: Vec<Comment>,
@@ -227,6 +239,7 @@ impl Ticket {
             closed: None,
             close_reason: None,
             working_doc: None,
+            repo: None,
             legacy_blocked_by: Vec::new(),
             comments: Vec::new(),
             doc: Document::empty(),
@@ -314,6 +327,11 @@ impl Ticket {
             closed: r.time("closed")?,
             close_reason: r.text("close_reason")?,
             working_doc: r.text("working_doc")?,
+            repo: r
+                .text("repo")
+                .ok()
+                .flatten()
+                .filter(|v| !v.trim().is_empty()),
             legacy_blocked_by: r.ids("blockedBy")?,
             comments: comments::parse(&doc.body),
             doc,
@@ -412,6 +430,7 @@ impl Ticket {
                 "working_doc",
                 self.working_doc.as_deref().map(render_scalar).transpose()?,
             ),
+            ("repo", self.repo.as_deref().map(render_scalar).transpose()?),
         ];
         debug_assert_eq!(values.len(), FIELD_COUNT);
         Ok(values)
