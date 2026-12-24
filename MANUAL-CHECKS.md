@@ -478,7 +478,7 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 
 ## 12.2 Screencast panel
 
-Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click the globe button on its Session bar entry (no button before a page is open).
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then right click its Session bar entry and choose Browser (no such item before a page is open).
 
 1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
 2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
@@ -613,7 +613,7 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] With three real Claude Sessions working, each card says what it does and what it needs without opening its terminal.
 - [ ] The card matches the terminal: asked, why, plan, permission and finished.
 - [ ] Keyboard: Tab reaches the cards and their buttons, Enter and Space open and press them, Esc closes the panel.
-- [ ] The card button on a Session bar entry opens the panel beside it, and a second press closes it.
+- [ ] "Session card" in the menu of a Session bar entry opens the panel beside it, and choosing it again closes it.
 
 ## 29.1 Exact copy
 
@@ -748,3 +748,8 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 2. **Shared.** In both, `/skills`, `/agents`, `/plugin` and `/mcp` list the same, and both follow the same `CLAUDE.md`.
 3. **Installed Kiln (Windows).** Start Kiln from the installer's "Start Kiln" box and repeat 2.
 4. **Sign-in without a console.** Sign in from the page, not a terminal. Pass: the browser opens and the row shows the email.
+
+## 45.2 Narrow Session bar
+
+- [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
+- [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.

@@ -33,3 +33,13 @@ Left for 49.1 (review findings of 45.1):
 - Check first: the mark's official SVG and Anthropic's rules for using it, and its contrast on both themes. If the rules do not allow it, keep the spark and tell the user.
 - Tests: width; badge order; menu actions by keyboard; grouping when a Session's folder changes, which moves the entry without losing focus; accessible names.
 - Done when: with 12 Sessions in 3 folders the bar is 68 px wide and every action is reachable without a pointer.
+
+### Decisions (45.2)
+- Logo: the check failed. Anthropic's [Trademark Guidelines](https://www.anthropic.com/legal/trademark-guidelines) require prior approval to use its logos, so Kiln keeps the spark and adds no Claude mark. Approval can be asked from marketing@anthropic.com.
+- The right edge's 1 px border counts as part of the 4 px on that side, so both buttons fit in 68 px.
+- "Sessions" in the grouping are all terminals, shells too. One with no known folder comes first, without a heading.
+- The badge sits on the icon's top right corner. An exit code and "has a browser page" are no marks: they are in the tooltip and accessible name.
+- Menu items show only when they apply: Session card for a Claude Session, Browser while a page is open, Close always.
+- Unsaved edits of a File or document tab are a dot badge; an exited terminal's number is struck through.
+- A popover closes when the focus leaves it, and the focus stays where it went.
+- A "focus the Session bar" shortcut is added in 46.2, so every action is reachable from a focused terminal.
