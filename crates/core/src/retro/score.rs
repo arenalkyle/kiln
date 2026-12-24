@@ -1,0 +1,584 @@
+//! One `claude -p` call that reads a Session's facts and a few excerpts and scores it.
+//!
+//! Everything here blocks: keep it off the UI thread.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs::{self, File};
+use std::io::{BufRead as _, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+use super::normal::is_secret_value;
+use super::{Facts, Reader, TokenCounts, normal_form};
+use crate::accounts::{self, ENV_CLAUDE_DIR, LOGIN_ENV};
+use crate::dirs::Dirs;
+use crate::error::{Error, Result};
+use crate::events::Record;
+use crate::review::exec::{kill_pid_tree, resolve_program};
+use crate::scripts::looks_secret;
+use crate::session::{is_claude, split_command};
+use crate::settings::Settings;
+use crate::usage::subagent_transcripts;
+
+const SYSTEM: &str = include_str!("prompt.md");
+/// Most bytes of the whole prompt: under 20,000 tokens at 2.5 bytes to a token.
+const PROMPT_BYTES: usize = 50_000;
+/// Most output tokens of the answer.
+pub const MAX_OUTPUT_TOKENS: u64 = 600;
+const MAX_EXCERPTS: usize = 12;
+const EXCERPT_CHARS: usize = 400;
+/// Most entries of each list of facts that are sent.
+const LIST: usize = 40;
+/// Longest sentence kept of an answer, and longest answer that is looked at.
+const SENTENCE_CHARS: usize = 300;
+const ANSWER_CHARS: usize = 3_000;
+const MAX_FINDINGS: usize = 3;
+const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// What a finding proposes to make.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Script,
+    Skill,
+    Hook,
+    Rule,
+    Model,
+    Tool,
+    Workflow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub kind: Kind,
+    /// One of the facts.
+    pub pattern: String,
+    pub action: String,
+    /// Keys added later, such as what became of the finding.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+/// An answer that fits the form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// 0.0 to 5.0, one decimal.
+    pub difficulty: f64,
+    /// What the usage went on.
+    pub usage: String,
+    pub findings: Vec<Finding>,
+}
+
+/// What one call cost, and its answer unless that was thrown away.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub answer: Option<Answer>,
+    pub tokens: TokenCounts,
+    pub cost_micros: u64,
+}
+
+/// A short piece of a transcript around a failed or an expensive call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Excerpt {
+    why: &'static str,
+    tool: String,
+    input: String,
+    output: String,
+}
+
+/// The facts of one Session and the places worth a look.
+#[derive(Debug, Clone, Default)]
+pub struct Input {
+    pub facts: Facts,
+    pub excerpts: Vec<Excerpt>,
+}
+
+struct Place {
+    size: usize,
+    failed: bool,
+    excerpt: Excerpt,
+}
+
+/// `text` without lines and words that look like secrets and without absolute paths.
+pub fn scrub(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if line.to_ascii_lowercase().contains("-----begin") {
+            out.push("<secret>".into());
+            break;
+        }
+        if looks_secret(line) {
+            out.push("<secret line>".into());
+            continue;
+        }
+        out.push(scrub_words(line));
+    }
+    out.join("\n")
+}
+
+/// `text` without words that look like secrets or absolute paths. For the model's sentences,
+/// which speak of tokens too often to drop every line that names one.
+fn scrub_words(text: &str) -> String {
+    text.split_whitespace()
+        .map(scrub_word)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn scrub_word(word: &str) -> &str {
+    let bare = word.trim_matches(|c: char| "\"'`()[]{},;:<>".contains(c));
+    let long_mix = bare
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '+' || c == '='))
+        .any(|p| {
+            p.len() >= 20
+                && p.bytes().any(|b| b.is_ascii_digit())
+                && p.bytes().any(|b| b.is_ascii_alphabetic())
+        });
+    if is_secret_value(bare) || long_mix || (bare.contains("://") && bare.contains('@')) {
+        return "<secret>";
+    }
+    let drive = bare.as_bytes().get(1) == Some(&b':')
+        && matches!(bare.as_bytes().get(2), Some(b'\\' | b'/'));
+    let rooted = bare.starts_with('/') && bare[1..].contains('/');
+    let in_flag = bare
+        .split_once('=')
+        .is_some_and(|(_, v)| v.starts_with('/') || v.get(1..3) == Some(":\\"));
+    if drive || rooted || in_flag || bare.starts_with("~/") || bare.starts_with("\\\\") {
+        return "<path>";
+    }
+    word
+}
+
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// Keeps the calls of a transcript line by ID and turns their results into places.
+fn places_of(line: &[u8], calls: &mut HashMap<String, (String, String)>, out: &mut Vec<Place>) {
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) else {
+        return;
+    };
+    for block in blocks {
+        let str_of = |key: &str| block.get(key).and_then(Value::as_str);
+        match str_of("type") {
+            Some("tool_use") => {
+                let (Some(id), Some(name)) = (str_of("id"), str_of("name")) else {
+                    continue;
+                };
+                let input = block.get("input");
+                let of = |key: &str| input.and_then(|i| i.get(key)).and_then(Value::as_str);
+                let what = match (of("command"), of("file_path")) {
+                    (Some(command), _) => normal_form(command, name == "PowerShell"),
+                    (None, Some(file)) => scrub(file.rsplit(['/', '\\']).next().unwrap_or("")),
+                    (None, None) => String::new(),
+                };
+                calls.insert(id.to_owned(), (name.to_owned(), what));
+            }
+            Some("tool_result") => {
+                let Some((tool, input)) = str_of("tool_use_id").and_then(|id| calls.remove(id))
+                else {
+                    continue;
+                };
+                let text = block.get("content").map(text_of).unwrap_or_default();
+                let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
+                out.push(Place {
+                    size: text.len(),
+                    failed,
+                    excerpt: Excerpt {
+                        why: if failed { "failed" } else { "large output" },
+                        tool,
+                        input,
+                        output: clip(&scrub(&clip(&text, 4 * EXCERPT_CHARS)), EXCERPT_CHARS),
+                    },
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Half for the failed places, the rest for the largest outputs.
+fn pick(mut places: Vec<Place>) -> Vec<Excerpt> {
+    places.sort_by_key(|p| std::cmp::Reverse(p.size));
+    let (failed, others): (Vec<_>, Vec<_>) = places.into_iter().partition(|p| p.failed);
+    let failures = failed.len().min(MAX_EXCERPTS / 2);
+    failed
+        .into_iter()
+        .take(failures)
+        .chain(others.into_iter().take(MAX_EXCERPTS - failures))
+        .map(|p| p.excerpt)
+        .collect()
+}
+
+fn time_of(line: &[u8]) -> Option<OffsetDateTime> {
+    const KEY: &[u8] = b"\"timestamp\":\"";
+    let at = line.windows(KEY.len()).position(|w| w == KEY)? + KEY.len();
+    let rest = &line[at..];
+    let end = rest.iter().position(|b| *b == b'"')?;
+    OffsetDateTime::parse(std::str::from_utf8(&rest[..end]).ok()?, &Rfc3339).ok()
+}
+
+/// The part of a shared conversation that is one Session's: from its start to the next one's.
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    pub from: OffsetDateTime,
+    pub to: Option<OffsetDateTime>,
+}
+
+impl Window {
+    fn holds(&self, time: OffsetDateTime) -> bool {
+        time >= self.from && self.to.is_none_or(|to| time < to)
+    }
+}
+
+/// Reads a Session's transcripts, sub-agents included, once. A transcript with a window is cut
+/// to it. `None` when no main transcript could be read.
+pub fn gather(
+    transcripts: &BTreeSet<String>,
+    windows: &HashMap<String, Window>,
+    log: &[Record],
+) -> Option<Input> {
+    let mut reader = Reader::default();
+    let mut places = Vec::new();
+    let mut calls = HashMap::new();
+    let mut read_any = false;
+    for transcript in transcripts {
+        let window = windows.get(transcript).copied();
+        let main = PathBuf::from(transcript);
+        let subagents = subagent_transcripts(&main).into_iter().map(|p| {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy();
+            (Some(name.into_owned()), p)
+        });
+        for (agent, path) in std::iter::once((None, main.clone())).chain(subagents) {
+            let Ok(file) = File::open(&path) else {
+                continue;
+            };
+            read_any |= agent.is_none();
+            let mut file = BufReader::new(file);
+            let mut line = Vec::new();
+            while file.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                if window.is_none_or(|w| time_of(&line).is_none_or(|t| w.holds(t))) {
+                    reader.transcript(agent.as_deref(), &line);
+                    places_of(&line, &mut calls, &mut places);
+                }
+                line.clear();
+            }
+        }
+    }
+    if !read_any {
+        return None;
+    }
+    reader.events(log);
+    Some(Input {
+        facts: reader.facts(),
+        excerpts: pick(places),
+    })
+}
+
+/// The facts as they are sent, each list cut to `n`.
+fn shown(facts: &Facts, n: usize) -> Value {
+    let mut f = facts.clone();
+    let mut failed: Vec<_> = f
+        .commands
+        .iter()
+        .filter(|c| c.failed > 0)
+        .cloned()
+        .collect();
+    failed.sort_by_key(|c| std::cmp::Reverse(c.failed));
+    f.commands.truncate(n);
+    for c in failed.into_iter().take(n / 2) {
+        if !f.commands.iter().any(|k| k.form == c.form) {
+            f.commands.push(c);
+        }
+    }
+    f.usage.truncate(n);
+    f.repeats.truncate(n);
+    f.repairs.truncate(n);
+    f.reads.truncate(n);
+    f.rewrites.truncate(n);
+    f.sequences.truncate(n);
+    f.subagents.truncate(n);
+    f.asked = f.asked.into_iter().take(n).collect();
+    f.refused = f.refused.into_iter().take(n).collect();
+    let mut v = serde_json::to_value(&f).unwrap_or_default();
+    if let Some(sequences) = v.get_mut("sequences").and_then(Value::as_array_mut) {
+        for (value, s) in sequences.iter_mut().zip(&f.sequences) {
+            *value = json!({"pattern": s.commands.join(" ; "), "count": s.count});
+        }
+    }
+    v
+}
+
+/// The strings a finding may rest on: those of the facts that were sent.
+fn patterns(sent: &Value) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let fields = [
+        ("commands", &["form"][..]),
+        ("repeats", &["form"]),
+        ("repairs", &["failed", "fixed"]),
+        ("reads", &["file"]),
+        ("rewrites", &["file"]),
+        ("sequences", &["pattern"]),
+        ("usage", &["model"]),
+        ("subagents", &["kind", "model"]),
+    ];
+    for (list, keys) in fields {
+        for item in sent[list].as_array().into_iter().flatten() {
+            out.extend(
+                keys.iter()
+                    .filter_map(|k| item[*k].as_str())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    for map in ["asked", "refused"] {
+        out.extend(
+            sent[map]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.keys().cloned()),
+        );
+    }
+    let nonzero = [
+        ("context", &sent["context"]["highest"]),
+        ("thinking", &sent["output"]["thinking"]),
+        ("expired_caches", &sent["expired_caches"]["count"]),
+        ("corrections", &sent["corrections"]),
+    ];
+    for (name, value) in nonzero {
+        if value.as_u64().is_some_and(|n| n > 0) {
+            out.insert(name.to_owned());
+        }
+    }
+    out
+}
+
+/// The message for the model and the patterns its findings may name. With the system prompt it
+/// stays within [`PROMPT_BYTES`].
+pub fn prompt(input: &Input) -> (String, BTreeSet<String>) {
+    let room = PROMPT_BYTES - SYSTEM.len();
+    let mut n = LIST;
+    let mut excerpts = input.excerpts.len().min(MAX_EXCERPTS);
+    loop {
+        let sent = shown(&input.facts, n);
+        let message = json!({"facts": sent, "excerpts": &input.excerpts[..excerpts]}).to_string();
+        if message.len() <= room {
+            return (message, patterns(&sent));
+        }
+        if n > 5 {
+            n /= 2;
+        } else if excerpts > 0 {
+            excerpts /= 2;
+        } else if n > 0 {
+            n /= 2;
+        } else {
+            let mut end = room;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            return (message[..end].to_owned(), patterns(&sent));
+        }
+    }
+}
+
+/// The answer in `text`, or `None` when it does not fit the form. A code fence around the
+/// object is allowed.
+pub fn parse(text: &str, patterns: &BTreeSet<String>) -> Option<Answer> {
+    #[derive(Deserialize)]
+    struct Form {
+        difficulty: f64,
+        usage: String,
+        findings: Vec<Finding>,
+    }
+    if text.chars().count() > ANSWER_CHARS {
+        return None;
+    }
+    let mut body = text.trim();
+    if let Some(inner) = body.strip_prefix("```") {
+        body = inner
+            .strip_prefix("json")
+            .unwrap_or(inner)
+            .strip_suffix("```")?;
+    }
+    let form: Form = serde_json::from_str(body.trim()).ok()?;
+    let tenths = form.difficulty * 10.0;
+    let sentence = |s: &str| !s.trim().is_empty() && s.chars().count() <= SENTENCE_CHARS;
+    let fits = (0.0..=5.0).contains(&form.difficulty)
+        && (tenths - tenths.round()).abs() < 1e-6
+        && sentence(&form.usage)
+        && form.findings.len() <= MAX_FINDINGS
+        && form
+            .findings
+            .iter()
+            .all(|f| patterns.contains(&f.pattern) && sentence(&f.action));
+    fits.then(|| Answer {
+        difficulty: tenths.round() / 10.0,
+        usage: scrub_words(&form.usage),
+        findings: form
+            .findings
+            .into_iter()
+            .map(|f| Finding {
+                action: scrub_words(&f.action),
+                extra: serde_json::Map::new(),
+                ..f
+            })
+            .collect(),
+    })
+}
+
+fn fail(message: impl Into<String>) -> Error {
+    Error::Session(format!("retro: {}", message.into()))
+}
+
+/// The agent's program when that is Claude, else `claude`.
+fn program(settings: &Settings) -> String {
+    split_command(&settings.agent_command)
+        .into_iter()
+        .next()
+        .filter(|p| is_claude(p))
+        .unwrap_or_else(|| "claude".to_owned())
+}
+
+/// Asks the `retro` model about `input`, on the account `account` (an id of Settings; `None` is
+/// the first). The call has no tools, no MCP servers, no settings, no project files and saves
+/// nothing. It thinks as little as it can: thinking counts against the output limit. An error means that no answer was paid for.
+pub fn ask(
+    settings: &Settings,
+    dirs: &Dirs,
+    account: Option<&str>,
+    input: &Input,
+) -> Result<Reply> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = dirs.data_dir().join("retro-call").join(format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
+    let outcome = call(settings, dirs, account, input, &dir);
+    let _ = fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn call(
+    settings: &Settings,
+    dirs: &Dirs,
+    account: Option<&str>,
+    input: &Input,
+    dir: &Path,
+) -> Result<Reply> {
+    let (message, patterns) = prompt(input);
+    let [system, stdin, stdout] = ["system.md", "message.json", "stdout.json"].map(|n| dir.join(n));
+    let write =
+        |path: &Path, text: &str| fs::write(path, text).map_err(|e| Error::io("write", path, e));
+    write(&system, SYSTEM)?;
+    write(&stdin, &message)?;
+    let mut cmd = Command::new(resolve_program(&program(settings)));
+    cmd.args(["-p", "--model", &settings.models.retro])
+        .args([
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
+        .args(["--disable-slash-commands", "--no-session-persistence"])
+        .args(["--effort", "low"])
+        .args(["--output-format", "json", "--system-prompt-file"])
+        .arg(&system)
+        .current_dir(dir)
+        .env(
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+            MAX_OUTPUT_TOKENS.to_string(),
+        )
+        .env("MAX_THINKING_TOKENS", "0")
+        .env("CLAUDE_CODE_DISABLE_THINKING", "1")
+        .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+        .stdin(File::open(&stdin).map_err(|e| Error::io("open", &stdin, e))?)
+        .stdout(File::create(&stdout).map_err(|e| Error::io("create", &stdout, e))?)
+        .stderr(Stdio::null());
+    for var in ["KILN_SESSION", "KILN_TICKET", "KILN_WORKSPACE"] {
+        cmd.env_remove(var);
+    }
+    if let Some(account) = account.and_then(|id| settings.accounts.iter().find(|a| a.id == id)) {
+        for name in LOGIN_ENV {
+            cmd.env_remove(name);
+        }
+        cmd.env(ENV_CLAUDE_DIR, accounts::folder(dirs, account)?);
+    }
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| fail(format!("cannot start claude: {e}")))?;
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                kill_pid_tree(child.id());
+                let _ = child.wait();
+                return Err(fail("claude took too long"));
+            }
+        }
+    };
+    let out = fs::read_to_string(&stdout).unwrap_or_default();
+    reply(&out, &patterns).ok_or_else(|| fail(format!("claude gave no answer ({status})")))
+}
+
+/// What `--output-format json` printed; `None` when nothing was paid for.
+fn reply(out: &str, patterns: &BTreeSet<String>) -> Option<Reply> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    let count = |key: &str| v["usage"][key].as_u64().unwrap_or(0);
+    let tokens = TokenCounts {
+        input: count("input_tokens"),
+        cache_write: count("cache_creation_input_tokens"),
+        cache_read: count("cache_read_input_tokens"),
+        output: count("output_tokens"),
+    };
+    if tokens.output == 0 {
+        return None;
+    }
+    let cost = v["total_cost_usd"].as_f64().unwrap_or(0.0);
+    let good = v["is_error"].as_bool() != Some(true) && tokens.output <= MAX_OUTPUT_TOKENS;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let cost_micros = (cost * 1e6).round().max(0.0) as u64;
+    Some(Reply {
+        answer: v["result"]
+            .as_str()
+            .filter(|_| good)
+            .and_then(|t| parse(t, patterns)),
+        tokens,
+        cost_micros,
+    })
+}

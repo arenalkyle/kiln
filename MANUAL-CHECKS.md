@@ -753,3 +753,8 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 
 - [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
 - [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 61.2 Retro scores
+
+- [ ] Set `on = true` under `[retro]` in settings.toml, then run `kiln retro run <session>` on ten real ended Sessions, small and large. Pass: each score feels comparable to the others, the sentence says what the usage went on, and the findings are worth doing.
+- [ ] Open the records in `.kiln/retro/`. Pass: no prompt, output, secret or path outside the repository is in them.
