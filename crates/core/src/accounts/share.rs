@@ -143,7 +143,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// One folder is the other or inside it. Neither needs to exist.
-pub(super) fn overlap(a: &Path, b: &Path) -> bool {
+pub fn overlap(a: &Path, b: &Path) -> bool {
     let (a, b) = (resolved(a), resolved(b));
     a.starts_with(&b) || b.starts_with(&a)
 }

@@ -30,6 +30,7 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
+mod accounts;
 mod background;
 mod bar;
 mod cards;

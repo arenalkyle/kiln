@@ -847,12 +847,19 @@ impl AppView {
             ws.prefix().to_string(),
         );
         let view = cx.new(|cx| SettingsView::new(dirs, settings, prefix, window, cx));
+        if let Some(area) = &self.terminals {
+            view.update(cx, |v, cx| v.watch_sessions(area, cx));
+        }
         let sub = cx.subscribe_in(
             &view,
             window,
             |this, _, ev: &SettingsEvent, window, cx| match ev {
                 SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), window, cx),
                 SettingsEvent::Cancelled => this.close_settings(cx),
+                SettingsEvent::AccountsChanged {
+                    accounts,
+                    folder_accounts,
+                } => this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx),
             },
         );
         self._subs.truncate(1);
@@ -902,6 +909,27 @@ impl AppView {
             });
         }
         self.close_settings(cx);
+    }
+
+    /// Takes up accounts the Settings page has written.
+    fn accounts_changed(
+        &mut self,
+        accounts: Vec<kiln_core::settings::Account>,
+        folder_accounts: std::collections::BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.accounts = accounts;
+        self.settings.folder_accounts = folder_accounts;
+        if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
+            let (ws, settings) = (ws.clone(), self.settings.clone());
+            area.update(cx, |a, _| a.set_context(ws, settings));
+        }
+    }
+
+    /// The settings the app goes by.
+    #[cfg(test)]
+    pub fn settings_for_test(&self) -> &Settings {
+        &self.settings
     }
 
     /// Whether the title bar's bell has Kiln muted.
