@@ -19,6 +19,12 @@ macro_rules! icon {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "icons/pin.svg",
+        icon!(
+            r#"<path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3z"/>"#
+        ),
+    ),
+    (
         "icons/asterisk.svg",
         icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
     ),

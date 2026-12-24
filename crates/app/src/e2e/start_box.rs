@@ -1,0 +1,190 @@
+//! The start box of the bar's buttons, by keyboard: one account and two, with a fake `claude`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use gpui::Entity;
+use kiln_core::Settings;
+use kiln_core::accounts::First;
+use kiln_core::recent_folders::FolderChange;
+use kiln_core::settings::Account;
+use kiln_core::windows::MAIN_WINDOW;
+
+use super::Harness;
+use crate::session_bar::{Launch, SessionBar};
+use crate::start_box::StartBox;
+use crate::terminal_area::TerminalArea;
+
+fn area(h: &Harness) -> Entity<TerminalArea> {
+    h.view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminal area")
+}
+
+fn bar(h: &Harness) -> Entity<SessionBar> {
+    h.view
+        .read_with(&h.cx, |v, _| v.session_bar().cloned())
+        .expect("Session bar")
+}
+
+fn open(h: &mut Harness, launch: Launch) -> Entity<StartBox> {
+    let bar = bar(h);
+    h.update(|window, cx| bar.update(cx, |b, cx| b.open_box(launch, window, cx)));
+    h.settle();
+    bar.read_with(&h.cx, |b, _| b.start_box().clone())
+}
+
+fn folder(h: &Harness, name: &str) -> PathBuf {
+    let folder = h.root.join("projects").join(name);
+    fs::create_dir_all(&folder).expect("a folder");
+    folder
+}
+
+fn pin(h: &mut Harness, folder: &Path) {
+    let area = area(h);
+    let change = FolderChange::Pin {
+        folder: folder.to_path_buf(),
+        pinned: true,
+    };
+    h.cx.update(|cx| area.update(cx, |a, cx| a.change_folders(change, cx)));
+    h.settle();
+}
+
+fn terminals(h: &Harness) -> usize {
+    area(h).read_with(&h.cx, |a, _| a.windows().terminal_ids().len())
+}
+
+fn started_in(h: &mut Harness, folder: &Path) {
+    let area = area(h);
+    let folder = folder.to_path_buf();
+    h.wait_for("the terminal in the folder", |h| {
+        if let Some(notice) = area.read_with(&h.cx, |a, _| a.notice().map(str::to_owned)) {
+            panic!("{notice}");
+        }
+        area.read_with(&h.cx, |a, _| {
+            a.active_terminal(MAIN_WINDOW)
+                .and_then(|t| a.view(t).cloned())
+                .is_some()
+        }) && area.read_with(&h.cx, |a, cx| {
+            a.active_terminal(MAIN_WINDOW)
+                .and_then(|t| a.view(t))
+                .and_then(|v| v.read(cx).handle().spec().cwd.clone())
+                == Some(folder.clone())
+        })
+    });
+}
+
+#[test]
+fn the_box_starts_a_shell_by_keyboard_in_a_filtered_folder_with_one_account() {
+    let mut h = Harness::new("start-box-keyboard");
+    h.open_workspace();
+    let (alpha, beta) = (folder(&h, "alpha"), folder(&h, "beta"));
+    pin(&mut h, &alpha);
+    pin(&mut h, &beta);
+
+    let start = open(&mut h, Launch::Shell);
+    let selected = start.read_with(&h.cx, |b, cx| b.selected_folder(cx));
+    assert_eq!(selected, Some(alpha.clone()), "pinned first");
+    h.press("down");
+    let selected = start.read_with(&h.cx, |b, cx| b.selected_folder(cx));
+    assert_eq!(selected, Some(beta.clone()));
+    h.type_text("alph");
+    let visible = start.read_with(&h.cx, |b, cx| b.visible(cx));
+    assert_eq!(visible.len(), 1);
+    h.press("enter");
+    started_in(&mut h, &alpha);
+    assert!(!bar(&h).read_with(&h.cx, |b, _| b.popover_open()));
+
+    let area = area(&h);
+    let mark = area.read_with(&h.cx, |a, _| {
+        a.account_mark(a.active_terminal(MAIN_WINDOW).expect("a terminal"), true)
+    });
+    assert_eq!(mark, None, "one account shows no edge");
+    h.finish();
+}
+
+/// A `claude` that says it is signed out and otherwise does nothing.
+fn fake_claude(h: &Harness) -> PathBuf {
+    let dir = std::path::absolute(h.root.join("bin")).expect("absolute");
+    fs::create_dir_all(&dir).expect("bin dir");
+    let (name, script) = if cfg!(windows) {
+        (
+            "claude.cmd",
+            "@echo off\r\nif \"%2\"==\"status\" echo {\"loggedIn\":false}\r\n",
+        )
+    } else {
+        (
+            "claude",
+            "#!/bin/sh\n[ \"$2\" = status ] && echo '{\"loggedIn\":false}'\n",
+        )
+    };
+    let path = dir.join(name);
+    fs::write(&path, script).expect("fake claude");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+    path
+}
+
+#[test]
+fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored() {
+    let mut h = Harness::new("start-box-accounts");
+    h.open_workspace();
+    let project = folder(&h, "work/app");
+    let fake = fake_claude(&h);
+    let first = h.root.join("first");
+    fs::create_dir_all(&first).expect("the first account");
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        playwright_mcp_command: String::new(),
+        accounts: vec![Account {
+            id: "work".into(),
+            name: "Work".into(),
+            colour: "teal".into(),
+            ..Account::default()
+        }],
+        pinned_folders: vec![project.clone()],
+        folder_accounts: [(
+            h.root.join("projects").join("work").display().to_string(),
+            "work".to_owned(),
+        )]
+        .into(),
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    let area = area(&h);
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.set_context(ws, settings);
+            a.set_first_account(First {
+                json: first.join(".claude.json"),
+                dir: first,
+            });
+        });
+    });
+
+    let start = open(&mut h, Launch::Claude);
+    let account = start.read_with(&h.cx, |b, cx| b.account(cx));
+    assert_eq!(account.as_deref(), Some("work"));
+    h.wait_for("the login to be read", |h| {
+        start.read_with(&h.cx, |b, cx| b.signed_out(cx))
+    });
+    h.press("enter");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
+    });
+    started_in(&mut h, &project);
+    h.wait_for("starting to be over", |h| {
+        area.read_with(&h.cx, |a, _| a.starting() == 0)
+    });
+    assert_eq!(terminals(&h), 1, "the second press started another");
+    let mark = area.read_with(&h.cx, |a, _| {
+        a.account_mark(a.active_terminal(MAIN_WINDOW).expect("a terminal"), true)
+    });
+    let (colour, name) = mark.expect("an account mark");
+    assert!(colour.is_some());
+    assert_eq!(name, "Work");
+    h.finish();
+}

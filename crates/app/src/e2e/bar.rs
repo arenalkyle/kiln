@@ -224,7 +224,7 @@ fn an_unsaved_file_tab_has_a_dot_and_says_so() {
     h.finish();
 }
 
-/// Tab out of a menu closes it, and Esc in the typed-path popover gives the keyboard back.
+/// Tab out of a menu closes it, and Esc in the start box gives the keyboard back.
 #[test]
 fn a_popover_closes_when_the_focus_leaves_it_and_esc_returns_it() {
     let mut h = Harness::new("bar-popover-focus");
@@ -252,7 +252,7 @@ fn a_popover_closes_when_the_focus_leaves_it_and_esc_returns_it() {
     focus_entry(&mut h, &bar, file);
     h.update(|window, cx| {
         bar.update(cx, |b, cx| {
-            b.open_typed(Launch::Shell, "no picker".into(), window, cx);
+            b.open_box(Launch::Shell, window, cx);
         })
     });
     h.settle();

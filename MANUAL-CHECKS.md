@@ -798,3 +798,9 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] Phone switched off and saved: `tailscale serve status` no longer shows Kiln's entry, and another entry is unchanged.
 - [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
 - [ ] With the phone on mobile data and Tailscale off, the address does not load.
+
+## 52.1 Start box
+
+- [ ] Right-click **Claude**, pick another folder, press **Start**: the Session runs in that folder and in the account shown, in three clicks. Holding the button opens the same box, and letting go starts nothing.
+- [ ] **Browse…** opens the system's folder dialog on Windows, macOS and Linux, and the chosen folder is selected in the box.
+- [ ] With a second real account signed out, the box says so; **Sign in** opens the browser and the line goes once signed in.

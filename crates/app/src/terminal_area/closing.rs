@@ -63,6 +63,7 @@ impl TerminalArea {
 
     pub(super) fn forget_terminal(&mut self, id: TerminalId) {
         self.session_labels.remove(&id);
+        self.terminal_accounts.remove(&id);
         self.restore.agents.remove(&id);
         self.restore.background.remove(&id);
         self.notifications.forget(id);

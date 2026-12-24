@@ -44,6 +44,7 @@ mod settings_view;
 mod sidebar;
 mod smoke;
 mod sound;
+mod start_box;
 mod status_bar_model;
 mod terminal_area;
 mod terminal_header;

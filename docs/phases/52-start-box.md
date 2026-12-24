@@ -22,3 +22,12 @@
 - The usage table has a part per account. `kiln usage` prints a part per account and takes `--account`; `--json` keeps its present fields as the total over all.
 - The 80% warning (27.2) names the account, and counts each on its own.
 - Tests: two accounts with alternating readings; the old file; a Session whose account was removed; one account looks as before.
+
+Decisions (52.1):
+
+- The order of use is `recent-folders.json` in local app data (`docs/FORMATS.md`); the list is filled up with Session folders and the Workspace root. `[folder_accounts]` keeps only the account, and only once there is more than one.
+- A click with a shell in front that Kiln did not start in a further account starts in the first account.
+- **Browse…** and the path field select the folder; **Start** starts it.
+- A shell in a further account gets that account's `CLAUDE_CONFIG_DIR`, as 51.1 sets for Sessions.
+- The first account has no colour, so its Sessions have no edge; the tooltip calls it "Your own login".
+- The account dropdown opens inside the box, so that it keeps the keyboard.

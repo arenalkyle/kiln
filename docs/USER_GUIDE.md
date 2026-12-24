@@ -29,7 +29,9 @@ The bell mutes Kiln: no sound and no desktop notification until you press it aga
 ## Sessions and terminals
 
 - The bar at the far left has two icon buttons side by side: **Claude** (spark) and **Shell** (prompt). Shell opens a plain shell: PowerShell (else `cmd`) on Windows, your login shell elsewhere. Claude opens one and types the agent command into it (a Scratch Session); the shell stays when the agent exits.
-- Both start in the focused terminal's current folder, else the Workspace folder. Right-click a button for **Choose folder…**.
+- A click starts at once in the focused terminal's current folder and account. With no terminal in front, it starts in the folder and account used last, else the Workspace folder.
+- Right-click a button (or press the menu key or Shift+F10, or hold it) for the start box. It lists your pinned folders, then the 8 latest; the pin keeps a folder or lets it go, and **Browse…** takes another. Type to filter, move with Up and Down, and press Enter or **Start**. A folder that is gone is struck through.
+- With more than one [Claude account](#settings), the box also has the account, set to the one last used in that folder or the nearest folder above it. An account that is not signed in says so, with **Sign in**. A Session's entry then has its account's colour on its left edge and its name in the tooltip. A shell started in a further account uses that account for a `claude` you type in it.
 - **Shift+Enter** puts a new line in Claude Code's prompt. In a plain shell it is an ordinary Enter.
 - **Line keys**, in Claude and in shells: `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line; `Ctrl+Left` and `Ctrl+Right` (macOS `Option+Left`, `Option+Right`) move by word. A full-screen program that is not Claude, such as Vim, gets these keys as they are.
 - **Dictation and IMEs** work in terminals (`Win+H`, the macOS dictation key, Japanese or Chinese input). Unfinished text is underlined at the cursor and reaches the program once you commit it. Text with a line break arrives as a paste, so nothing runs by itself.

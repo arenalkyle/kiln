@@ -10,6 +10,7 @@ use gpui::{
     actions, div, prelude::*, px,
 };
 use gpui_component::{ActiveTheme, TitleBar};
+use kiln_core::recent_folders::FolderChange;
 use kiln_core::settings::{PanelSides, Side};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
@@ -300,6 +301,9 @@ impl AppView {
             }
             if matches!(ev, AreaEvent::ShowDiff) {
                 this.set_diff_panel_collapsed(false, cx);
+            }
+            if let AreaEvent::Folders(change) = ev {
+                this.save_folders(change.clone(), cx);
             }
             let panel = this.main_terminals.as_ref();
             let panel = panel.map(|main| main.read(cx).cards_panel().clone());
@@ -919,6 +923,33 @@ impl AppView {
         }
         self.save_muted(cx);
         cx.notify();
+    }
+
+    /// Writes a change of the start box into the settings file as it is by then, like
+    /// [`Self::save_muted`].
+    fn save_folders(&mut self, change: FolderChange, cx: &mut Context<Self>) {
+        change.apply(&mut self.settings);
+        let Some(turn) = self.writes.begin("folders", &format!("{change:?}")) else {
+            return;
+        };
+        let id = turn.id;
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(turn.run(move || {
+            let mut settings = Settings::load_from(&dirs)?;
+            change.apply(&mut settings);
+            settings.save_to(&dirs)
+        }));
+        cx.spawn(async move |this, cx| {
+            let saved = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.writes.finish(id);
+                if let (Err(e), Some(area)) = (saved, &this.terminals) {
+                    let message = format!("Could not save the folder: {e}");
+                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     /// Writes `muted` alone into the settings file as it is by then, so that nothing saved by
