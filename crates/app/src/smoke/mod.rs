@@ -110,11 +110,12 @@ impl Scenario {
         }
     }
 
-    /// Whether the scenario runs with no other smoke window on screen. `windows` counts the
-    /// frames its detached window paints, and macOS and X11 paint nothing for a window that
-    /// another process's window covers.
+    /// Whether the scenario runs with no other smoke window on screen, as macOS and X11 paint
+    /// nothing for a window that another process's window covers. `windows` counts the frames
+    /// its detached window paints. `ticker` waits for the activity log, which closes itself
+    /// after a few idle seconds, painted or not.
     fn needs_the_screen(self) -> bool {
-        self == Self::Windows
+        matches!(self, Self::Windows | Self::Ticker)
     }
 
     fn parse(name: &str) -> Option<Self> {
@@ -287,13 +288,22 @@ fn run_child(exe: &Path, scenario: Scenario, slot: usize, log: &Path) -> Result<
 async fn wait_for(
     cx: &mut AsyncWindowContext,
     what: &str,
+    ok: impl FnMut(&mut AsyncWindowContext) -> bool,
+) {
+    wait_for_or(cx, ok, || format!("timed out waiting for {what}")).await;
+}
+
+/// [`wait_for`] with a failure message made when the wait gives up.
+async fn wait_for_or(
+    cx: &mut AsyncWindowContext,
     mut ok: impl FnMut(&mut AsyncWindowContext) -> bool,
+    why: impl FnOnce() -> String,
 ) {
     let step = Duration::from_millis(50);
     let mut waited = Duration::ZERO;
     while !ok(cx) {
         if waited >= TIMEOUT {
-            fail(&format!("timed out waiting for {what}"));
+            fail(&why());
         }
         cx.background_executor().timer(step).await;
         waited += step;
