@@ -95,27 +95,37 @@ fn picture(label: &str, shot: &Shot, width: f32, cx: &App) -> Div {
         })
 }
 
+/// How one page's row is drawn.
+#[derive(Debug, Clone, Copy)]
+pub struct Shown {
+    /// Names the viewport too.
+    pub sized: bool,
+    pub grown: bool,
+    /// Off for a folded row, whose pictures are then not decoded.
+    pub pictures: bool,
+    /// The width of a grown picture.
+    pub full: f32,
+}
+
 /// One page: its address and its pictures, which a click grows to `full` (one above the other,
-/// as they no longer fit side by side) and shrinks again. `sized` names the viewport too.
-#[allow(clippy::too_many_arguments)]
+/// as they no longer fit side by side) and shrinks again.
 pub fn page(
     key: &str,
     page: &Comparison,
-    sized: bool,
-    grown: bool,
-    full: f32,
+    shown: Shown,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let target = if grown { full } else { SMALL_WIDTH };
+    let target = if shown.grown { shown.full } else { SMALL_WIDTH };
     let id = ElementId::Name(SharedString::from(format!("live-page-{key}")));
     let width = motion::settle(id.clone(), target, window, cx);
     let mut address = page.url.clone();
-    if sized {
+    if shown.sized {
         address = format!("{address} \u{b7} {}\u{d7}{}", page.width, page.height);
     }
     let pictures = match &page.before {
+        _ if !shown.pictures => Vec::new(),
         Some(before) => vec![
             picture("Before", before, width, cx),
             picture("After", &page.after, width, cx),

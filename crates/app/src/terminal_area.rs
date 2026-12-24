@@ -693,8 +693,6 @@ impl PollJob {
             let _ = index.sync_sessions(&self.dirs, &self.settings.external_prefixes);
             let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
             let _ = index.prune_snapshots(age);
-            let root = self.dirs.page_shots_root();
-            kiln_core::page_shots::prune(&root, age, std::time::SystemTime::now(), "");
         }
         let opts = SyncOptions {
             live_terminals: Some(self.live),
@@ -705,6 +703,18 @@ impl PollJob {
             .ok()?;
         let own = std::process::id();
         let sessions = index.sessions().ok()?;
+        if let Some(days) = self.prune_days {
+            // Not those that can have a card.
+            let now = OffsetDateTime::now_utc();
+            let carded: Vec<&str> = sessions
+                .iter()
+                .filter(|s| crate::live_card::may_have_card(s, now))
+                .map(|s| s.id.as_str())
+                .collect();
+            let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
+            let root = self.dirs.page_shots_root();
+            kiln_core::page_shots::prune(&root, age, std::time::SystemTime::now(), &carded);
+        }
         let (attention, usage) =
             lock(&self.ticker).update(&self.ws, &self.dirs, &sessions, OffsetDateTime::now_utc());
         let labels = sessions

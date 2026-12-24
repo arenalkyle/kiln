@@ -502,6 +502,20 @@ fn fetch(path: PathBuf, cx: &mut App) {
     .detach();
 }
 
+/// Drops the picture of `path` from the cache, when it is not needed for a while.
+pub fn release(path: &Path, cx: &mut App) {
+    let entry = cx.default_global::<Cache>().entries.remove(path);
+    if let Some(Ok(p)) = entry.and_then(|e| e.picture) {
+        cx.drop_image(p.data, None);
+    }
+}
+
+/// Whether `path` was asked for and not released (tests).
+#[cfg(test)]
+pub fn is_cached(path: &Path, cx: &mut App) -> bool {
+    cx.default_global::<Cache>().entries.contains_key(path)
+}
+
 /// Drops pictures not drawn lately until `need` more bytes fit; false when they do not.
 fn trim(need: usize, cx: &mut App) -> bool {
     let cache = cx.default_global::<Cache>();

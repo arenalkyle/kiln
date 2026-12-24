@@ -32,7 +32,7 @@ use crate::motion::{expand, wipe_in};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::usage_line::{Subject, usage_line};
-use crate::{checks_panel, page_shots_view, warnings_model};
+use crate::{checks_panel, image_view, page_shots_view, warnings_model};
 
 /// How long an ended Session keeps its card.
 const ENDED_KEPT: Duration = Duration::from_secs(86_400);
@@ -42,6 +42,11 @@ const EVERY: Duration = Duration::from_secs(2);
 pub const FOLD_AFTER: usize = 5;
 /// Tallest the text of a permission gets before it scrolls.
 const PERMISSION_HEIGHT: f32 = 120.0;
+
+/// Running, or ended lately enough to be [`listed`].
+pub fn may_have_card(record: &SessionRecord, now: OffsetDateTime) -> bool {
+    record.state != SessionState::Ended || record.ended_at.is_some_and(|at| now - at <= ENDED_KEPT)
+}
 
 /// The Sessions that have a card: running ones of this process first, by `number`, then those
 /// that ended in the last 24 hours, the latest first. The one `asked` for comes before them all,
@@ -265,6 +270,8 @@ pub struct LivePanel {
     pages_read: Option<(String, u64)>,
     /// The pages whose pictures are grown, by [`page_shots_view::key`].
     grown: HashSet<String>,
+    /// The Session whose pictures were last drawn.
+    pictured: Option<String>,
     /// `None` while a read is running, so that there is one at a time.
     cache: Option<ChangedCache>,
     _sub: Subscription,
@@ -276,6 +283,8 @@ impl LivePanel {
             if this.showing(cx) {
                 this.refresh(cx);
                 cx.notify();
+            } else {
+                this.release_pictures(None, cx);
             }
         });
         Self {
@@ -293,6 +302,7 @@ impl LivePanel {
             pages: HashMap::new(),
             pages_read: None,
             grown: HashSet::new(),
+            pictured: None,
             cache: Some(ChangedCache::default()),
             _sub: sub,
         }
@@ -309,6 +319,7 @@ impl LivePanel {
         if !on {
             self.shown.clear();
             self.pages_read = None;
+            self.release_pictures(None, cx);
             let window = self.window;
             self.area.update(cx, |a, _| a.show_usage_card(window, None));
             return;
@@ -501,6 +512,29 @@ impl LivePanel {
             self.grown.insert(key.to_owned());
         }
         cx.notify();
+    }
+
+    /// Unfolds or folds the pages past [`FOLD_AFTER`] (tests).
+    #[cfg(test)]
+    pub fn toggle_pages_fold(&mut self, session: &str, cx: &mut Context<Self>) {
+        let key = (session.to_owned(), "pages");
+        if !self.unfolded.remove(&key) {
+            self.unfolded.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// Drops the decoded pictures of every Session's pages but `keep`'s.
+    fn release_pictures(&mut self, keep: Option<&str>, cx: &mut App) {
+        if self.pictured.as_deref() == keep {
+            return;
+        }
+        let old = std::mem::replace(&mut self.pictured, keep.map(str::to_owned));
+        let pages = old.and_then(|s| self.pages.get(&s));
+        for page in pages.into_iter().flatten() {
+            let shots = page.before.iter().chain([&page.after]);
+            shots.for_each(|shot| image_view::release(&shot.path, cx));
+        }
     }
 
     /// The pages read for a Session's card (tests).
@@ -762,9 +796,13 @@ impl LivePanel {
         let pages = self.pages.get(id).cloned().unwrap_or_default();
         if !pages.is_empty() {
             let full = f32::from(image_width());
+            let unfolded = self.unfolded.contains(&(id.clone(), "pages"));
             let rows: Vec<AnyElement> = pages
                 .iter()
-                .map(|page| {
+                .enumerate()
+                .map(|(n, page)| {
+                    // A folded row would be decoded though nobody sees it.
+                    let pictures = n < FOLD_AFTER || unfolded;
                     let key = page_shots_view::key(id, page);
                     let grown = self.grown.contains(&key);
                     let sized = pages.iter().filter(|p| p.url == page.url).count() > 1;
@@ -772,7 +810,13 @@ impl LivePanel {
                     let toggle = cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_page(&toggled, cx);
                     });
-                    page_shots_view::page(&key, page, sized, grown, full, toggle, window, cx)
+                    let shown = page_shots_view::Shown {
+                        sized,
+                        grown,
+                        pictures,
+                        full,
+                    };
+                    page_shots_view::page(&key, page, shown, toggle, window, cx)
                 })
                 .collect();
             body = body.child(self.folded(section("Pages", &theme), id, "pages", rows, window, cx));
@@ -936,6 +980,7 @@ impl Render for LivePanel {
             window.focus(&focus.clone(), cx);
             self.focus_next = None;
         }
+        self.release_pictures(open.as_deref(), cx);
         let (of, card) = (self.window, open.clone());
         self.area.update(cx, |a, _| a.show_usage_card(of, card));
         let rows: Vec<AnyElement> = cards

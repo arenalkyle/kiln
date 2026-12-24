@@ -119,5 +119,35 @@ fn a_session_card_shows_its_pages_before_and_after() {
     h.cx.update(|cx| live.update(cx, |l, cx| l.toggle_page(&first, cx)));
     h.settle();
     shots(&mut h, "page-shots-grown");
+
+    // Past five pages the rest are folded, and their pictures are not decoded until unfolded.
+    let pages: Vec<_> = (0..7)
+        .map(|n| {
+            let file = format!("fold-{n}.png");
+            picture(&folder.join(&file), [40, 100, 220], 200);
+            serde_json::json!({"url": format!("http://localhost:3000/{n}"), "width": 800,
+                "height": 600, "first": shot(&file, "10:00"),
+                "latest": shot("b.png", "10:05")})
+        })
+        .collect();
+    let index = serde_json::json!({"version": 1, "pages": pages});
+    std::fs::write(folder.join("index.json"), index.to_string()).expect("index");
+    h.cx.update(|cx| area.update(cx, |a, cx| a.page_shot_kept(cx)));
+    h.wait_for("seven pages", |h| {
+        live.read_with(&h.cx, |l, _| l.page_keys(&session).len() == 7)
+    });
+    h.settle();
+    let cached = |h: &mut Harness, n: u32| {
+        let path = folder.join(format!("fold-{n}.png"));
+        h.cx.update(|cx| crate::image_view::is_cached(&path, cx))
+    };
+    assert!(cached(&mut h, 4));
+    assert!(!cached(&mut h, 5) && !cached(&mut h, 6));
+    h.cx.update(|cx| live.update(cx, |l, cx| l.toggle_pages_fold(&session, cx)));
+    h.settle();
+    assert!(cached(&mut h, 6));
+    // Leaving the view gives the pictures back.
+    h.cx.update(|cx| live.update(cx, |l, cx| l.set_active(false, cx)));
+    assert!(!cached(&mut h, 4) && !cached(&mut h, 6));
     h.finish();
 }
