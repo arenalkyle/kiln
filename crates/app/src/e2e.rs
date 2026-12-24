@@ -45,6 +45,7 @@ mod maximise;
 mod no_comments;
 mod notify;
 mod page_shots;
+mod panels;
 mod processes;
 mod restore;
 mod scroll;

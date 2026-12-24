@@ -258,7 +258,7 @@ pub struct TerminalArea {
     usage_totals: Usage,
     /// The open card of a Sessions view, and its window.
     usage_card: Option<(WindowId, String)>,
-    /// The Ticket sidebar is collapsed.
+    /// The Ticket sidebar is off screen: collapsed, or closed for room.
     sidebar_hidden: bool,
     cards_window: WindowId,
     /// What the Ticker shows from the Session logs and transcripts, as of the last poll.
@@ -515,7 +515,7 @@ impl TerminalArea {
         )
     }
 
-    /// The Ticket sidebar is collapsed.
+    /// The Ticket sidebar is off screen: collapsed, or closed for room.
     pub fn sidebar_hidden(&self) -> bool {
         self.sidebar_hidden
     }

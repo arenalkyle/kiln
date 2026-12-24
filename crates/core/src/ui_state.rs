@@ -319,6 +319,25 @@ pub fn save_split_diff(dirs: &Dirs, split: bool) -> Result<()> {
     write_key(dirs, "split_diff", json!(split))
 }
 
+/// The names of the main window's panels, the one opened longest ago first; empty when unknown.
+pub fn load_panel_order(dirs: &Dirs) -> Vec<String> {
+    read_doc(dirs)
+        .and_then(|v| {
+            let names = v.get("panel_order")?.as_array()?;
+            Some(
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str().map(str::to_owned))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_panel_order(dirs: &Dirs, names: &[&str]) -> Result<()> {
+    write_key(dirs, "panel_order", json!(names))
+}
+
 impl SidebarState {
     /// Reads the saved state. A missing, unreadable or unknown-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
@@ -357,6 +376,16 @@ mod tests {
     #[test]
     fn missing_file_gives_defaults() {
         let (_t, d) = dirs();
+        assert_eq!(SidebarState::load(&d), SidebarState::default());
+    }
+
+    #[test]
+    fn the_panel_order_round_trips_beside_the_widths() {
+        let (_t, d) = dirs();
+        assert!(load_panel_order(&d).is_empty());
+        SidebarState::default().save(&d).unwrap();
+        save_panel_order(&d, &["diff", "tickets"]).unwrap();
+        assert_eq!(load_panel_order(&d), ["diff", "tickets"]);
         assert_eq!(SidebarState::load(&d), SidebarState::default());
     }
 

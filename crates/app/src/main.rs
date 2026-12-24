@@ -33,6 +33,7 @@ mod motion;
 mod notifications;
 mod notifier;
 mod page_shots_view;
+mod panel_sides;
 mod processes_panel;
 mod quick_open;
 mod restore_bar;

@@ -222,6 +222,8 @@ pub struct Wipe {
     progress: f32,
     /// Uncover from the bottom edge up instead of from the top down.
     from_bottom: bool,
+    /// Uncover sideways instead: `Some(true)` from the right edge, `Some(false)` from the left.
+    sideways: Option<bool>,
     child: AnyElement,
 }
 
@@ -230,6 +232,7 @@ impl Wipe {
         Self {
             progress,
             from_bottom: false,
+            sideways: None,
             child: child.into_any_element(),
         }
     }
@@ -237,6 +240,14 @@ impl Wipe {
     /// None once uncovered, so that shadows and outlines are no longer clipped.
     fn mask(&self, mut bounds: Bounds<Pixels>) -> Option<ContentMask<Pixels>> {
         (self.progress < 1.0).then(|| {
+            if let Some(from_right) = self.sideways {
+                let full = bounds.size.width;
+                bounds.size.width *= self.progress.max(0.0);
+                if from_right {
+                    bounds.origin.x += full - bounds.size.width;
+                }
+                return ContentMask { bounds };
+            }
             let full = bounds.size.height;
             bounds.size.height *= self.progress.max(0.0);
             if self.from_bottom {
@@ -270,6 +281,24 @@ pub fn grow(
         wipe.from_bottom = from_bottom;
         wipe
     })
+}
+
+/// [`wipe_in`] from a side edge of the window: from the right one with `from_right`.
+pub fn wipe_in_from_side(
+    id: impl Into<ElementId>,
+    from_right: bool,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    let mut wipe = Wipe::new(0.0, child);
+    wipe.sideways = Some(from_right);
+    wipe.with_animation(
+        id,
+        Animation::new(NORMAL).with_easing(ease_out),
+        |mut wipe, t| {
+            wipe.progress = t;
+            wipe
+        },
+    )
 }
 
 /// A [`Wipe`] that runs once when first drawn.

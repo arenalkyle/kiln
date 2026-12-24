@@ -297,6 +297,11 @@ impl DiffSidebar {
         self.reviewing.is_some()
     }
 
+    #[cfg(test)]
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.visible != visible {
             self.visible = visible;
@@ -867,8 +872,6 @@ impl Render for DiffSidebar {
             .flex_col()
             .bg(theme.background)
             .text_color(theme.foreground)
-            .border_l_1()
-            .border_color(theme.border)
             .child(
                 div()
                     .flex()

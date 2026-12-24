@@ -14,6 +14,7 @@ use super::scroll::{down, up};
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
+use super::settings::resize;
 use crate::live_card::vitals_of;
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
@@ -190,6 +191,7 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     click(&mut h, point(px(500.0), px(200.0)));
     assert!(!is_open(&h), "a press outside closes it");
 
+    resize(&mut h, 1600.0, 700.0);
     h.focus_app();
     let mut tabs = 0;
     while !is_open(&h) {
