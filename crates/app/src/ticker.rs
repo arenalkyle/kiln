@@ -352,11 +352,21 @@ impl Ticker {
         {
             status.context_percentage = None;
         }
-        status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc())
+        let segments =
+            status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc());
+        status_bar_model::visible(segments, self.area.read(cx).status_bar_hidden())
+    }
+
+    /// Whether the status bar item `name` is switched on.
+    fn shows(&self, name: &str, cx: &gpui::App) -> bool {
+        status_bar_model::is_shown(self.area.read(cx).status_bar_hidden(), name)
     }
 
     /// The check button's parts now, for the focused Claude Session of this window.
     pub fn check_label(&self, cx: &gpui::App) -> Option<checks_panel::Label> {
+        if !self.shows("checks", cx) {
+            return None;
+        }
         let focused = self.focused(cx).filter(|f| f.claude)?;
         let (session, ..) = focused.session?;
         checks_panel::label(self.area.read(cx).digests().get(&session)?)
@@ -1014,11 +1024,13 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
-        let activity =
-            focused.as_ref().is_some_and(|f| f.claude) && self.feed.read(cx).has_steps(cx);
+        let activity = self.shows("activity", cx)
+            && focused.as_ref().is_some_and(|f| f.claude)
+            && self.feed.read(cx).has_steps(cx);
         let open = self.usage.read(cx).is_open();
         let log_open = self.checks.read(cx).is_open();
-        let running = button_label(self.area.read(cx).left_running().count());
+        let running = button_label(self.area.read(cx).left_running().count())
+            .filter(|_| self.shows("running", cx));
         let list_open = self.processes.read(cx).is_open();
         let theme = cx.theme().clone();
         let over = settle("ticker-stretch", self.over, window, cx);

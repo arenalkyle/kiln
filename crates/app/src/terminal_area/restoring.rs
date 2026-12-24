@@ -20,7 +20,7 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
-use super::{TerminalArea, new_shell};
+use super::TerminalArea;
 use crate::writes::{QUIT_LIMIT, Writes};
 
 const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -416,7 +416,7 @@ impl TerminalArea {
         let cwd = item.cwd.clone();
         let mut opts = StartOptions {
             id: Some(SessionId::generate()),
-            shell: Some(new_shell()),
+            shell: Some(self.new_shell()),
             resume: item.conversation.clone(),
             first_account: self.first_account.clone(),
             ..StartOptions::default()

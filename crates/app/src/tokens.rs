@@ -5,8 +5,9 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Hsla, Pixels, px};
-use gpui_component::{Theme, ThemeSet, highlighter::HighlightTheme};
+use gpui::{App, Hsla, Pixels, WindowAppearance, px};
+use gpui_component::{Theme, ThemeMode, ThemeSet, highlighter::HighlightTheme};
+use kiln_core::settings::ThemeChoice;
 
 use crate::status_bar_model::{Level, Tone};
 
@@ -214,11 +215,24 @@ pub fn init(cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
+/// Shows every window in the theme of Settings `theme`. Terminals stay dark in all of them.
+pub fn apply_theme(choice: ThemeChoice, cx: &mut App) {
+    let (appearance, mode) = match choice {
+        ThemeChoice::System => (None, None),
+        ThemeChoice::Light => (Some(WindowAppearance::Light), Some(ThemeMode::Light)),
+        ThemeChoice::Dark => (Some(WindowAppearance::Dark), Some(ThemeMode::Dark)),
+    };
+    cx.set_window_appearance(appearance);
+    match mode {
+        Some(mode) => Theme::change(mode, None, cx),
+        None => Theme::sync_system_appearance(None, cx),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Hsla, Rgba};
-    use gpui_component::ThemeMode;
 
     #[gpui::test]
     fn kiln_themes_replace_the_stock_ones(cx: &mut gpui::TestAppContext) {

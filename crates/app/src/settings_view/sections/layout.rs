@@ -40,13 +40,6 @@ impl SettingsView {
 pub(in crate::settings_view) const SECTION: Section = Section {
     title: "Layout",
     rows: &[
-        Setting::hidden(
-            "theme",
-            "Theme",
-            "The colours of the window.",
-            "System",
-            Part::Text,
-        ),
         Setting {
             key: "panel_sides",
             name: "Panel sides",

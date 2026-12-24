@@ -227,15 +227,21 @@ All the phone can do so far is pair.
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool and summary commands, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
 
 **Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. Save to apply it: every open terminal takes the new size at once and keeps its scrollback. Text outside the terminals does not change.
+
+**Theme** is System (the default, which follows a change while Kiln runs), Light or Dark. It applies when you save, to every window. Terminals stay dark in both.
+
+**Shell** is the system's (PowerShell, else `cmd`, on Windows; your login shell elsewhere), one of those found on this PC, or a command of your own. It is used by new terminals only; open ones keep theirs. Saving a shell that is not there gives an error.
+
+**Status bar items** switches off single items: the 5h, 7d and spend limits, cost today, tokens, model, context, cache time, lines, the check button, the activity button and running processes. What needs you and the **Cards** button always show.
 
 **Keep the computer awake while Claude works** (on by default) stops the computer from sleeping by itself while any Session works, and for 30 s after the last one stopped; the screen may still turn off. A Claude that is idle or waits for you, and a command in a shell such as a dev server, do not count. Linux needs `systemd-inhibit`.
 
 **No code comments** lists repositories where agents are told to write no code comments. **Add repository…** takes any folder inside one, a worktree too, and stores its main checkout; linked worktrees are covered. Up to 10. Nothing is removed from existing code, and it applies to Sessions started from then on. If the paths are too long to name them all to an agent, Settings says so.
 
-`playwright_mcp_command` and `summary_command` are only in `settings.toml`; edit it while Kiln is closed. All keys are in [FORMATS.md](FORMATS.md). The file is in:
+All keys of `settings.toml` are in [FORMATS.md](FORMATS.md). The file is in:
 
 | OS | Folder |
 | --- | --- |

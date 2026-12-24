@@ -2,9 +2,11 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, Context, Div, PathPromptOptions, Window, div, prelude::*};
+use gpui::{App, Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
+use gpui_component::Selectable;
 use gpui_component::button::Button;
 use gpui_component::input::Input;
+use kiln_core::settings::ThemeChoice;
 use kiln_core::{Settings, Workspace};
 
 use crate::settings_view::registry::{Control, Errors, Part, Section, Setting};
@@ -64,6 +66,28 @@ impl SettingsView {
         self.keep_awake = on;
         cx.notify();
     }
+
+    pub fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+}
+
+fn draw_theme(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
+    [
+        (ThemeChoice::System, "System"),
+        (ThemeChoice::Light, "Light"),
+        (ThemeChoice::Dark, "Dark"),
+    ]
+    .into_iter()
+    .fold(div().flex().gap_2(), |row, (value, label)| {
+        row.child(
+            Button::new(SharedString::from(format!("theme-{label}")))
+                .label(label)
+                .selected(view.theme == value)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_theme(value, cx))),
+        )
+    })
 }
 
 pub(in crate::settings_view) const SECTION: Section = Section {
@@ -94,6 +118,20 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 draw: |view, _, cx| div().child(value_box(view.workspace_prefix.clone(), cx)),
                 store: |_, _, _, _| {},
                 reset: None,
+            }),
+        },
+        Setting {
+            key: "theme",
+            name: "Theme",
+            description: "The colours of the window, from when you save. System follows your \
+                          system. Terminals stay dark.",
+            default: "System",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_theme,
+                store: |view, s, _, _| s.theme = view.theme,
+                reset: Some(|view, s, _, cx| view.set_theme(s.theme, cx)),
             }),
         },
         Setting {

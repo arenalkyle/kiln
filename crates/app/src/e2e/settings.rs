@@ -232,7 +232,7 @@ fn the_chosen_section_is_kept() {
     h.press("escape");
     assert_eq!(h.screen(), ScreenKind::Main);
     let again = open(&mut h);
-    assert_eq!(listed(&mut h, &again), ["terminal_font_size"]);
+    assert_eq!(listed(&mut h, &again), ["terminal_font_size", "shell"]);
     h.finish();
 }
 

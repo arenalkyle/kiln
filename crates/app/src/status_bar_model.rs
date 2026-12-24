@@ -79,6 +79,34 @@ pub enum SegmentKey {
     Lines,
 }
 
+/// What can be switched off, by its name in Settings `status_bar_hidden` and on the page. What
+/// needs the user and the card button are not here: they always show.
+pub const ITEMS: [(&str, &str); 12] = [
+    ("five_hour", "5h limit"),
+    ("seven_day", "7d limit"),
+    ("spend", "Spend"),
+    ("cost_today", "Cost today"),
+    ("tokens", "Tokens today"),
+    ("model", "Model"),
+    ("context", "Context"),
+    ("cache", "Cache time"),
+    ("lines", "Lines changed"),
+    ("checks", "Check button"),
+    ("activity", "Activity button"),
+    ("running", "Running processes"),
+];
+
+/// Whether the item `name` is not switched off.
+pub fn is_shown(hidden: &[String], name: &str) -> bool {
+    !hidden.iter().any(|h| h == name)
+}
+
+/// The segments whose item is not switched off.
+pub fn visible(mut segments: Vec<Segment>, hidden: &[String]) -> Vec<Segment> {
+    segments.retain(|s| s.key.item().is_none_or(|name| is_shown(hidden, name)));
+    segments
+}
+
 /// The groups of the bar, a rule between those that show anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -93,6 +121,22 @@ pub enum Group {
 pub const RESET_PRIORITY: u8 = 40;
 
 impl SegmentKey {
+    /// Its name in [`ITEMS`]; the focused Session's cost has no switch.
+    pub fn item(self) -> Option<&'static str> {
+        match self {
+            Self::FiveHour => Some("five_hour"),
+            Self::SevenDay => Some("seven_day"),
+            Self::Spend => Some("spend"),
+            Self::CostToday => Some("cost_today"),
+            Self::SessionCost => None,
+            Self::TokensToday => Some("tokens"),
+            Self::Models => Some("model"),
+            Self::Context => Some("context"),
+            Self::Cache => Some("cache"),
+            Self::Lines => Some("lines"),
+        }
+    }
+
     /// Higher stays longer.
     pub fn priority(self) -> u8 {
         match self {
@@ -668,6 +712,32 @@ mod tests {
             let shown = fit(&items, 10.0 * kept as f32);
             let want: Vec<bool> = (0..items.len()).map(|i| i >= items.len() - kept).collect();
             assert_eq!(shown, want, "{kept} fit");
+        }
+    }
+
+    #[test]
+    fn a_switched_off_item_is_left_out_of_fit_and_groups() {
+        use SegmentKey as K;
+        let all = [
+            K::FiveHour,
+            K::CostToday,
+            K::SessionCost,
+            K::TokensToday,
+            K::Context,
+        ]
+        .map(|key| Segment::new(key, vec![part("x")]));
+        let hidden = vec!["cost_today".to_owned(), "tokens".to_owned()];
+        let got = visible(all.to_vec(), &hidden);
+        let keys: Vec<K> = got.iter().map(|s| s.key).collect();
+        assert_eq!(keys, [K::FiveHour, K::SessionCost, K::Context]);
+        let items: Vec<(u8, f32)> = got.iter().map(|s| (s.key.priority(), 10.0)).collect();
+        assert_eq!(fit(&items, 30.0), [true; 3]);
+        let mut groups: Vec<Group> = got.iter().map(|s| s.key.group()).collect();
+        groups.dedup();
+        assert_eq!(groups, [Group::Limits, Group::Spend, Group::Rest]);
+        for key in [K::FiveHour, K::Lines, K::Cache] {
+            let name = key.item().expect("an item");
+            assert!(ITEMS.iter().any(|(id, _)| *id == name), "{name}");
         }
     }
 

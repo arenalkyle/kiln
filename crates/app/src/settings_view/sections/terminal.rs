@@ -1,8 +1,9 @@
 //! Kiln's terminals.
 
-use gpui::{Context, Div, div, prelude::*};
-use gpui_component::Disableable;
+use gpui::{Context, Div, SharedString, Window, div, prelude::*};
 use gpui_component::button::Button;
+use gpui_component::input::Input;
+use gpui_component::{Disableable, Selectable};
 use kiln_core::settings::{TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN};
 
 use crate::settings_view::SettingsView;
@@ -16,6 +17,14 @@ impl SettingsView {
             .clamp(TERMINAL_FONT_SIZE_MIN as i32, TERMINAL_FONT_SIZE_MAX as i32);
         self.font_size = next as u32;
         self.errors.remove("terminal_font_size");
+        cx.notify();
+    }
+
+    pub fn set_shell(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let value = value.to_string();
+        self.shell
+            .update(cx, |i, cx| i.set_value(value, window, cx));
+        self.errors.remove("shell");
         cx.notify();
     }
 }
@@ -41,15 +50,46 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 }),
             }),
         },
-        Setting::hidden(
-            "shell",
-            "Shell",
-            "The command of the shell in new terminals.",
-            "The system's shell",
-            Part::Terminal,
-        ),
+        Setting {
+            key: "shell",
+            name: "Shell",
+            description: "The shell of new terminals: the system's, one found on this PC, or a \
+                          command. Open terminals keep theirs.",
+            default: "The system's shell",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_shell,
+                store: |view, s, _, cx| {
+                    s.shell = view.shell.read(cx).value().trim().to_string();
+                },
+                reset: Some(|view, s, window, cx| view.set_shell(&s.shell, window, cx)),
+            }),
+        },
     ],
 };
+
+fn draw_shell(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
+    let chosen = view.shell.read(cx).value();
+    let buttons = std::iter::once(("", "System"))
+        .chain(view.shells.iter().map(|name| (*name, *name)))
+        .fold(div().flex().flex_wrap().gap_2(), |row, (value, label)| {
+            row.child(
+                Button::new(SharedString::from(format!("shell-{label}")))
+                    .label(label)
+                    .selected(chosen.trim() == value)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_shell(value, window, cx);
+                    })),
+            )
+        });
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .child(buttons)
+        .child(Input::new(&view.shell))
+}
 
 fn draw_font_size(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
     div()

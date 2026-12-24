@@ -9,11 +9,11 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window,
     actions, div, prelude::*, px,
 };
-use gpui_component::{ActiveTheme, TitleBar};
+use gpui_component::{ActiveTheme, Theme, TitleBar};
 use kiln_core::recent_folders::FolderChange;
 #[cfg(test)]
 use kiln_core::settings::PanelSides;
-use kiln_core::settings::Side;
+use kiln_core::settings::{Side, ThemeChoice};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
     clamp_sidebar_width, load_panel_order, save_panel_order,
@@ -113,7 +113,7 @@ pub struct AppView {
     /// Writes of the settings file from outside the Settings page.
     writes: Writes,
     _quit: Subscription,
-    _window_subs: [Subscription; 2],
+    _window_subs: [Subscription; 3],
     _subs: Vec<Subscription>,
     /// Shells are being looked at before the window closes.
     pub(crate) closing_window: bool,
@@ -150,6 +150,9 @@ impl AppView {
         }
         cx.set_global(TerminalFontSize(settings.terminal_font_size));
         crate::terminal_area::apply_shortcuts(cx, &settings.shortcuts);
+        if settings.theme != ThemeChoice::System {
+            crate::tokens::apply_theme(settings.theme, cx);
+        }
         if workspace.is_none()
             && let Some(path) = &settings.workspace_path
         {
@@ -172,8 +175,16 @@ impl AppView {
         } else {
             ScreenKind::FirstRun
         };
+        let mut seen = window.appearance();
         let window_subs = [
             cx.observe_window_bounds(window, Self::window_moved),
+            // gpui also calls this once as the window opens, where nothing has changed.
+            cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
+                let changed = std::mem::replace(&mut seen, window.appearance()) != seen;
+                if changed && this.settings.theme == ThemeChoice::System {
+                    Theme::sync_system_appearance(Some(window), cx);
+                }
+            }),
             cx.on_app_quit(|this: &mut Self, _| {
                 this.save_window_state();
                 std::future::ready(())
@@ -885,6 +896,9 @@ impl AppView {
         }
         let muted = self.settings.muted;
         let stale = saved.muted != muted;
+        if saved.theme != self.settings.theme {
+            crate::tokens::apply_theme(saved.theme, cx);
+        }
         self.settings = Settings { muted, ..saved };
         crate::phone::sync(&self.dirs, &mut self.settings, cx);
         if stale {
