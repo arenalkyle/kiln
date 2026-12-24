@@ -43,7 +43,16 @@ pub(super) fn fixture(name: &str) -> PathBuf {
     };
     lock_fixture(&root, name);
     let dir = root.join(name);
-    let _ = fs::remove_dir_all(&dir);
+    if let Err(e) = fs::remove_dir_all(&dir)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        // Shown when the test fails: the folder is shared by every account on the machine.
+        eprintln!(
+            "e2e: {} keeps files of an earlier run (a program still running there, or another \
+             account's files): {e}",
+            dir.display()
+        );
+    }
     fs::create_dir_all(&dir).expect("fixture dir");
     dir
 }
