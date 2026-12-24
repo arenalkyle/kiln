@@ -17,6 +17,7 @@ Decisions (45.1):
 - The focused model is no longer bold: it is the only one.
 - A wait that only a status report knows of has no start time and sorts last in the "Needs you" list.
 - "Tickets awaiting" still counts decisions from the cards' Ticket field.
+- A live terminal with a Session and no typed agent counts as Claude for waiting: it runs the agent itself. One whose agent exited does not.
 
 Left for 49.1 (review findings of 45.1):
 - `ticker_model.rs` `wait_facts`: take the message and time only when the wait kind matches, and key on Session plus kind, so the chip does not pulse twice.

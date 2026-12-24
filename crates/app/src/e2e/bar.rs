@@ -1,6 +1,8 @@
 //! The Session bar as the only tab list: every tab is there, and a click, the `x`, a middle click
 //! and a drag do what a tab strip did.
 
+use std::cell::RefCell;
+
 use gpui::{
     Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, point, px,
@@ -10,7 +12,7 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
-use super::sessions::{active, area, click, send};
+use super::sessions::{active, area, click, screen_rows, send};
 use crate::session_bar::{Launch, SessionBar, rows};
 use crate::terminal_area::TerminalArea;
 
@@ -286,11 +288,28 @@ fn a_session_moves_to_its_new_folders_group_and_keeps_the_focus() {
 
     let bar = bar(&mut h);
     focus_entry(&mut h, &bar, second);
-    t.write(format!("cd \"{}\"\r", dir.display()).as_bytes());
-    h.wait_for("a second group", |h| {
-        h.settle();
-        gap(first, second) > together
+    h.wait_for("the shell's prompt", |_| {
+        screen_rows(&t).iter().any(|r| !r.trim().is_empty())
     });
+    t.write(format!("cd \"{}\"\r", dir.display()).as_bytes());
+    let folder = RefCell::new(None);
+    h.wait_for_or(
+        "a second group",
+        |h| {
+            h.settle();
+            *folder.borrow_mut() = area.read_with(&h.cx, |a, _| {
+                a.header(second).and_then(|x| x.folder.clone())
+            });
+            gap(first, second) > together
+        },
+        || {
+            format!(
+                "\nheader folder: {:?}\nscreen: {:#?}",
+                folder.borrow(),
+                screen_rows(&t)
+            )
+        },
+    );
     assert!(entry_has_focus(&mut h, &bar, second));
     h.finish();
 }

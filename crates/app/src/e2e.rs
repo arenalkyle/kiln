@@ -238,6 +238,7 @@ impl Harness {
     ) {
         let start = Instant::now();
         let end = start + TIMEOUT;
+        let mut last = start;
         loop {
             self.settle();
             if ok(self) {
@@ -249,7 +250,11 @@ impl Harness {
                 "timed out waiting for {what}{}",
                 detail()
             );
-            self.cx.advance_clock(Duration::from_millis(50));
+            // Never slower than real time, which a loaded machine's loop would otherwise be.
+            let now = Instant::now();
+            self.cx
+                .advance_clock(now.duration_since(last).max(Duration::from_millis(50)));
+            last = now;
             std::thread::sleep(Duration::from_millis(5));
         }
     }

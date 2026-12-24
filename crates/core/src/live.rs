@@ -692,7 +692,8 @@ impl ChangedCache {
             self.sessions.insert(
                 record.id.clone(),
                 Seen {
-                    at: now,
+                    // After the read: a slow one must not make the next due at once.
+                    at: now.max(Instant::now()),
                     ended,
                     files,
                 },
