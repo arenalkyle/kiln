@@ -15,8 +15,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Paused (Phases 44 to 64)
 
-- Run branch `ci/phases-44-64`: 31 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 53.1, 53.2, 54.1, 54.2, 55.1, 56.1, 57.1, 57.2, 58.1, 61.1, 61.2, 62.1, 62.2, 63.1. Pushed up to 79199f5, later work is local and passes local checks. No pull request yet.
-- CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally).
+- Run branch `ci/phases-44-64`: 31 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 53.1, 53.2, 54.1, 54.2, 55.1, 56.1, 57.1, 57.2, 58.1, 61.1, 61.2, 62.1, 62.2, 63.1. All pushed. Full local checks passed at 183729e (1581 passed, 5 skipped). No pull request yet.
+- CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally). Merges after 79199f5 have no CI result recorded here.
 - 58.2: built on `local/p58-2`, not merged. Re-review: do not merge yet; with one pull request per parent, a dependency between sub-Tickets deadlocks the queue.
 - Not started: 52.2, 55.2, 56.2, 59.1, 59.2, 60.1, 60.2, 63.2, 64.1, 64.2.
 
