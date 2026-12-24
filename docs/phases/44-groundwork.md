@@ -42,3 +42,11 @@ Three files are touched by almost every later phase. Splitting them first is wha
 - Check first: how `diff` is placed today, so that its default side keeps it there.
 - Tests: an old file loads to these defaults and saves without them; every key makes a round trip; unknown keys stay; a value out of range is reported by name.
 - Done when: the Settings screenshots are unchanged, and `FORMATS.md` lists every key.
+
+### 44.2 Decisions
+- Check first: today the order is Session bar, Tickets, terminals, Todo, diff, so `diff`, `todo` and `ghosts` default to right.
+- `[[repos]]` also has `name` (57.1 and ADR-0020 map a Ticket's `repo` name to a folder); a blank name means the folder's.
+- `[phone]` also has `notify_off` (64.2, a switch per notification kind) and `ntfy` (64.2's fallback).
+- An unusable value (unknown, wrong type, out of range) reads as the default, is kept, and is reported by `validate_settings`, which the Settings page's Save does not block on. Added keys at their default are not written.
+- Ranges: `trim_output_chars` 1000 to 1000000; `fresh_suggest_tokens` and per model 10000 to 10000000; `max_running` 1 to 8; `stop_at_percent` 1 to 100; `times`, `sessions` 1 to 1000; `days` 1 to 3650.
+- Until 48.1, each section's rows carry their place in the one column, so the page looks as before.

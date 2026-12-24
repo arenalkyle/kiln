@@ -121,6 +121,9 @@ pub fn validate_settings(settings: &Settings) -> Vec<FieldError> {
             "use absolute folder paths",
         ));
     }
+    errors.extend(settings.unusable_keys().map(|key| {
+        FieldError::new(key, "not a value Kiln can use; the default applies")
+    }));
     errors
 }
 

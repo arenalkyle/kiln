@@ -31,6 +31,44 @@ Location: OS config dir, `<config_dir>/settings.toml` (`directories::ProjectDirs
 | `muted` | boolean | `false` | No sound and no desktop notification, whatever the keys above say. Set by the bell in the title bar. |
 | `no_comment_repos` | array of strings | `[]` (absent) | Absolute folders of main checkouts where Claude writes no code comments; linked worktrees are covered. Up to 10 (more is a validation error); absolute paths only. Folders that are gone are left out of the Primer. Written only when non-empty. Files without the key read as empty. |
 
+### Keys added for Phases 45 to 64
+
+All optional. A key at its default is not written. A value Kiln cannot use (unknown word, wrong type, out of range) never stops the file from loading: the key reads as its default, settings validation reports it by name, and saving writes the value back for as long as the setting stays at its default. In `[[accounts]]` and `[[repos]]`, one entry that cannot be read puts the whole list aside in the same way (an unknown `merge` or `method` affects only its entry). Unknown keys inside these tables are preserved. Older builds keep all of them as unknown keys.
+
+| Key | Type | Default | Range and notes |
+| --- | --- | --- | --- |
+| `theme` | `"system"`, `"light"`, `"dark"` | `"system"` | Colours of the window. |
+| `shell` | string | `""` | Command of the shell in new terminals; blank means the system's. |
+| `status_bar_hidden` | array of strings | `[]` | Status bar items switched off. |
+| `[shortcuts]` | action name = keys (string) | empty | Only the keys the user changed. |
+| `[panel_sides]` `sessions`, `tickets` | `"left"` or `"right"` | `"left"` | Side of the Session bar and the Tickets panel. |
+| `[panel_sides]` `diff`, `todo`, `ghosts` | `"left"` or `"right"` | `"right"` | Side of each panel. |
+| `[[accounts]]` `id`, `name`, `colour`, `dir` | strings; `dir` a path | `[]` | Claude accounts besides the one of `~/.claude` (ADR-0019). `id` is required; a missing `dir` means Kiln's own folder for the `id`. |
+| `pinned_folders` | array of paths | `[]` | Folders pinned in the start box. |
+| `[folder_accounts]` | folder path = account `id` | empty | The account last used in a folder. |
+| `trim_output` | boolean | `true` | Shorten long command output before Claude reads it. |
+| `trim_output_chars` | integer | `8000` | 1000 to 1000000. |
+| `fresh_suggest_tokens` | integer | `200000` | 10000 to 10000000. Context size from which Kiln suggests a fresh Session. |
+| `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. |
+| `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. |
+| `[ghosts]` `on` | boolean | `false` | |
+| `[ghosts]` `max_running` | integer | `2` | 1 to 8. |
+| `[ghosts]` `stop_at_percent` | integer | `80` | 1 to 100, of the account's 5-hour limit. |
+| `[[repos]]` `name`, `path` | string, path | `[]` | A repository on this PC; a blank `name` means the folder's name (ADR-0020). |
+| `[[repos]]` `merge` | `"stop"` or `"when_green"` | `"stop"` | Whether Kiln may merge a Ghost's pull request. |
+| `[[repos]]` `method` | `"merge"` or `"squash"` | `"merge"` | |
+| `[[repos]]` `one_pr` | boolean | `false` | One pull request for all sub-Tickets. |
+| `[[repos]]` `mcp_servers` | array of strings | `[]` | MCP servers a Ghost may use there. |
+| `[retro]` `on`, `outside` | boolean | `false` | `outside` also reads Claude sessions run outside Kiln. |
+| `[retro]` `times`, `sessions` | integer | `3`, `2` | 1 to 1000. |
+| `[retro]` `days` | integer | `30` | 1 to 3650. |
+| `[retro]` `min_tokens` | integer | `200000` | 0 or more. Smaller Sessions are not read. |
+| `[phone]` `on` | boolean | `false` | |
+| `[phone]` `port` | integer | `0` | 0 to 65535; 0 until Kiln picks one, then kept. |
+| `[phone]` `keep_awake` | boolean | `true` | Stay awake while something waits for an answer. |
+| `[phone]` `notify_off` | array of strings | `[]` | Kinds of phone notification switched off. |
+| `[phone]` `ntfy` | string | `""` | ntfy address for notifications; blank means none. |
+
 On macOS and Linux the chimes are copied to `<local app data>/sounds/*.wav` for the program that plays them (a cache; safe to delete).
 
 ## Workspace layout

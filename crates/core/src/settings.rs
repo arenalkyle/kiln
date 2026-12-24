@@ -1,10 +1,13 @@
 //! `settings.toml`: user Settings stored in the OS-standard config dir.
 //! Unknown keys survive a load/save round trip.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::dirs::Dirs;
@@ -58,6 +61,392 @@ fn font_size_in_range<'de, D: serde::Deserializer<'de>>(
     };
     let (min, max) = (TERMINAL_FONT_SIZE_MIN, TERMINAL_FONT_SIZE_MAX);
     Ok(size.clamp(min.into(), max.into()) as u32)
+}
+
+/// Default for Settings `trim_output_chars`, and what it may be.
+pub const DEFAULT_TRIM_OUTPUT_CHARS: u32 = 8000;
+pub const TRIM_OUTPUT_CHARS_RANGE: RangeInclusive<u32> = 1000..=1_000_000;
+/// Default for Settings `fresh_suggest_tokens`; the range also holds for each model's value.
+pub const DEFAULT_FRESH_SUGGEST_TOKENS: u64 = 200_000;
+pub const FRESH_SUGGEST_TOKENS_RANGE: RangeInclusive<u64> = 10_000..=10_000_000;
+/// What `[ghosts] max_running` may be.
+pub const GHOSTS_MAX_RUNNING_RANGE: RangeInclusive<u32> = 1..=8;
+/// What `[ghosts] stop_at_percent` may be.
+pub const GHOSTS_STOP_AT_PERCENT_RANGE: RangeInclusive<u32> = 1..=100;
+/// What `[retro] times` and `sessions` may be.
+pub const RETRO_COUNT_RANGE: RangeInclusive<u32> = 1..=1000;
+/// What `[retro] days` may be.
+pub const RETRO_DAYS_RANGE: RangeInclusive<u32> = 1..=3650;
+
+/// Settings `theme`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// The side of the window a panel is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    Right,
+}
+
+/// `[panel_sides]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelSides {
+    pub sessions: Side,
+    pub tickets: Side,
+    pub diff: Side,
+    pub todo: Side,
+    pub ghosts: Side,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for PanelSides {
+    fn default() -> Self {
+        Self {
+            sessions: Side::Left,
+            tickets: Side::Left,
+            diff: Side::Right,
+            todo: Side::Right,
+            ghosts: Side::Right,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// One of `[[accounts]]`: a further Claude account (ADR-0019).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub colour: String,
+    /// Its config folder; absent means Kiln's own place for this `id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<PathBuf>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// What Kiln does with a Ghost's pull request. Anything but `WhenGreen` means `Stop`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MergeRule {
+    #[default]
+    Stop,
+    WhenGreen,
+    /// Written by someone else; kept, and read as `Stop`.
+    #[serde(untagged)]
+    Other(toml::Value),
+}
+
+/// How Kiln merges. Anything but `Squash` means `Merge`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeMethod {
+    #[default]
+    Merge,
+    Squash,
+    /// Written by someone else; kept, and read as `Merge`.
+    #[serde(untagged)]
+    Other(toml::Value),
+}
+
+/// One of `[[repos]]`: a repository on this PC (ADR-0020, ADR-0021).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Repo {
+    /// What a Ticket's `repo` calls it; blank means the folder's name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    pub path: PathBuf,
+    pub merge: MergeRule,
+    pub method: MergeMethod,
+    /// All sub-Tickets of this repository go into one pull request.
+    pub one_pr: bool,
+    /// Names of the MCP servers a Ghost may use here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+/// `[models]`: the Claude model for each job.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Models {
+    pub search: String,
+    pub run: String,
+    pub build: String,
+    pub review: String,
+    pub hard: String,
+    pub retro: String,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Models {
+    fn default() -> Self {
+        Self {
+            search: "haiku".into(),
+            run: "haiku".into(),
+            build: "sonnet".into(),
+            review: "sonnet".into(),
+            hard: "opus".into(),
+            retro: "haiku".into(),
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// `[ghosts]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ghosts {
+    pub on: bool,
+    pub max_running: u32,
+    /// No new step starts at or over this share of the account's 5-hour limit.
+    pub stop_at_percent: u32,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Ghosts {
+    fn default() -> Self {
+        Self {
+            on: false,
+            max_running: 2,
+            stop_at_percent: 80,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// `[retro]` (ADR-0024).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Retro {
+    pub on: bool,
+    /// Also read Claude Sessions run outside Kiln.
+    pub outside: bool,
+    /// A pattern raises a card after this many sightings,
+    pub times: u32,
+    /// in at least this many Sessions,
+    pub sessions: u32,
+    /// within this many days.
+    pub days: u32,
+    /// Smaller Sessions are not read.
+    pub min_tokens: u64,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Retro {
+    fn default() -> Self {
+        Self {
+            on: false,
+            outside: false,
+            times: 3,
+            sessions: 2,
+            days: 30,
+            min_tokens: 200_000,
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// `[phone]` (ADR-0023).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Phone {
+    pub on: bool,
+    /// The server's port; 0 until one is picked, and then kept.
+    pub port: u16,
+    /// Also keep the computer awake while something waits for an answer.
+    pub keep_awake: bool,
+    /// Kinds of notification switched off.
+    pub notify_off: Vec<String>,
+    /// An ntfy address for notifications; blank means none.
+    pub ntfy: String,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl Default for Phone {
+    fn default() -> Self {
+        Self {
+            on: false,
+            port: 0,
+            keep_awake: true,
+            notify_off: Vec::new(),
+            ntfy: String::new(),
+            extra: toml::Table::new(),
+        }
+    }
+}
+
+/// A value in the file that this build cannot use: its setting reads as the default, and saving
+/// writes it back while the setting stays at the default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rejected {
+    /// The setting's name, as in `docs/FORMATS.md`.
+    pub key: &'static str,
+    path: Vec<String>,
+    value: toml::Value,
+}
+
+/// Every key added with Phase 44 and what it accepts; a table comes before its keys, and `*` is
+/// each entry of a table.
+type Rule = (&'static str, fn(&toml::Value) -> bool);
+
+fn is<T: DeserializeOwned>(v: &toml::Value) -> bool {
+    T::deserialize(v.clone()).is_ok()
+}
+
+fn whole<T: TryFrom<i64> + PartialOrd>(v: &toml::Value, range: RangeInclusive<T>) -> bool {
+    v.as_integer()
+        .and_then(|n| T::try_from(n).ok())
+        .is_some_and(|n| range.contains(&n))
+}
+
+fn name(v: &toml::Value) -> bool {
+    v.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+const RULES: &[Rule] = &[
+    ("theme", is::<ThemeChoice>),
+    ("shell", is::<String>),
+    ("status_bar_hidden", is::<Vec<String>>),
+    ("shortcuts", toml::Value::is_table),
+    ("shortcuts.*", is::<String>),
+    ("panel_sides", toml::Value::is_table),
+    ("panel_sides.sessions", is::<Side>),
+    ("panel_sides.tickets", is::<Side>),
+    ("panel_sides.diff", is::<Side>),
+    ("panel_sides.todo", is::<Side>),
+    ("panel_sides.ghosts", is::<Side>),
+    ("accounts", is::<Vec<Account>>),
+    ("pinned_folders", is::<Vec<PathBuf>>),
+    ("folder_accounts", toml::Value::is_table),
+    ("folder_accounts.*", is::<String>),
+    ("trim_output", is::<bool>),
+    ("trim_output_chars", |v| whole(v, TRIM_OUTPUT_CHARS_RANGE)),
+    ("fresh_suggest_tokens", |v| {
+        whole(v, FRESH_SUGGEST_TOKENS_RANGE)
+    }),
+    ("fresh_suggest_models", toml::Value::is_table),
+    ("fresh_suggest_models.*", |v| {
+        whole(v, FRESH_SUGGEST_TOKENS_RANGE)
+    }),
+    ("models", toml::Value::is_table),
+    ("models.search", name),
+    ("models.run", name),
+    ("models.build", name),
+    ("models.review", name),
+    ("models.hard", name),
+    ("models.retro", name),
+    ("ghosts", toml::Value::is_table),
+    ("ghosts.on", is::<bool>),
+    ("ghosts.max_running", |v| whole(v, GHOSTS_MAX_RUNNING_RANGE)),
+    ("ghosts.stop_at_percent", |v| {
+        whole(v, GHOSTS_STOP_AT_PERCENT_RANGE)
+    }),
+    ("repos", is::<Vec<Repo>>),
+    ("retro", toml::Value::is_table),
+    ("retro.on", is::<bool>),
+    ("retro.outside", is::<bool>),
+    ("retro.times", |v| whole(v, RETRO_COUNT_RANGE)),
+    ("retro.sessions", |v| whole(v, RETRO_COUNT_RANGE)),
+    ("retro.days", |v| whole(v, RETRO_DAYS_RANGE)),
+    ("retro.min_tokens", is::<u64>),
+    ("phone", toml::Value::is_table),
+    ("phone.on", is::<bool>),
+    ("phone.port", is::<u16>),
+    ("phone.keep_awake", is::<bool>),
+    ("phone.notify_off", is::<Vec<String>>),
+    ("phone.ntfy", is::<String>),
+];
+
+/// Takes out of `table` what the rules refuse.
+fn reject(table: &mut toml::Table) -> Vec<Rejected> {
+    let mut out = Vec::new();
+    for &(key, accepts) in RULES {
+        let (parent, leaf) = key.split_once('.').map_or((None, key), |(p, l)| (Some(p), l));
+        let at = match parent {
+            None => Some(&mut *table),
+            Some(p) => table.get_mut(p).and_then(toml::Value::as_table_mut),
+        };
+        let Some(at) = at else { continue };
+        let refused: Vec<String> = at
+            .iter()
+            .filter(|(k, v)| (leaf == "*" || *k == leaf) && !accepts(v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in refused {
+            let Some(value) = at.remove(&k) else { continue };
+            let path = parent.map(str::to_owned).into_iter().chain([k]).collect();
+            out.push(Rejected { key, path, value });
+        }
+    }
+    out
+}
+
+/// Leaves out of `table` the added keys that are at their default, then puts the rejected values
+/// back where nothing else is.
+fn as_written(table: &mut toml::Table, defaults: &toml::Table, rejected: &[Rejected]) {
+    for &(key, _) in RULES {
+        match key.split_once('.') {
+            None => {
+                if table.get(key).is_some_and(|v| {
+                    defaults.get(key) == Some(v) && !v.is_table()
+                }) {
+                    table.remove(key);
+                }
+            }
+            Some((parent, leaf)) => {
+                let default = defaults.get(parent).and_then(|t| t.get(leaf));
+                if let Some(t) = table.get_mut(parent).and_then(toml::Value::as_table_mut)
+                    && t.get(leaf).is_some_and(|v| default == Some(v))
+                {
+                    t.remove(leaf);
+                }
+            }
+        }
+    }
+    for &(key, _) in RULES {
+        if table
+            .get(key)
+            .and_then(toml::Value::as_table)
+            .is_some_and(toml::Table::is_empty)
+        {
+            table.remove(key);
+        }
+    }
+    for r in rejected {
+        match r.path.as_slice() {
+            [key] => {
+                table.entry(key.clone()).or_insert_with(|| r.value.clone());
+            }
+            [parent, key] => {
+                let t = table
+                    .entry(parent.clone())
+                    .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+                if let Some(t) = t.as_table_mut() {
+                    t.entry(key.clone()).or_insert_with(|| r.value.clone());
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// An External ticket prefix (e.g. `UX`) and the URL template for its tickets.
@@ -129,6 +518,37 @@ pub struct Settings {
     /// A value outside the range in the file is brought into it on load.
     #[serde(deserialize_with = "font_size_in_range")]
     pub terminal_font_size: u32,
+    /// The colours of the window.
+    pub theme: ThemeChoice,
+    /// Command of the shell in new terminals; blank means the system's.
+    pub shell: String,
+    /// Status bar items switched off.
+    pub status_bar_hidden: Vec<String>,
+    /// Keys the user changed, by action name.
+    pub shortcuts: BTreeMap<String, String>,
+    pub panel_sides: PanelSides,
+    /// Claude accounts besides the one of `~/.claude`.
+    pub accounts: Vec<Account>,
+    /// Folders kept at the top of the start box.
+    pub pinned_folders: Vec<PathBuf>,
+    /// The account id last used in a folder, by the folder's path.
+    pub folder_accounts: BTreeMap<String, String>,
+    /// Shorten long command output before Claude reads it.
+    pub trim_output: bool,
+    /// The length that output is shortened to.
+    pub trim_output_chars: u32,
+    /// A context over this many tokens makes Kiln suggest a fresh Session.
+    pub fresh_suggest_tokens: u64,
+    /// The same limit for single models, by model name.
+    pub fresh_suggest_models: BTreeMap<String, u64>,
+    pub models: Models,
+    pub ghosts: Ghosts,
+    pub repos: Vec<Repo>,
+    pub retro: Retro,
+    pub phone: Phone,
+    /// What the file held that this build cannot use.
+    #[serde(skip)]
+    pub rejected: Vec<Rejected>,
     /// Keys this build does not know; kept so saving never drops them.
     #[serde(flatten)]
     pub extra: toml::Table,
@@ -162,12 +582,58 @@ impl Default for Settings {
             sound_finished: false,
             muted: false,
             no_comment_repos: Vec::new(),
+            theme: ThemeChoice::System,
+            shell: String::new(),
+            status_bar_hidden: Vec::new(),
+            shortcuts: BTreeMap::new(),
+            panel_sides: PanelSides::default(),
+            accounts: Vec::new(),
+            pinned_folders: Vec::new(),
+            folder_accounts: BTreeMap::new(),
+            trim_output: true,
+            trim_output_chars: DEFAULT_TRIM_OUTPUT_CHARS,
+            fresh_suggest_tokens: DEFAULT_FRESH_SUGGEST_TOKENS,
+            fresh_suggest_models: BTreeMap::new(),
+            models: Models::default(),
+            ghosts: Ghosts::default(),
+            repos: Vec::new(),
+            retro: Retro::default(),
+            phone: Phone::default(),
+            rejected: Vec::new(),
             extra: toml::Table::new(),
         }
     }
 }
 
 impl Settings {
+    /// The names of the settings the file gave a value this build cannot use.
+    pub fn unusable_keys(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let merge = self
+            .repos
+            .iter()
+            .any(|r| matches!(r.merge, MergeRule::Other(_)));
+        let method = self
+            .repos
+            .iter()
+            .any(|r| matches!(r.method, MergeMethod::Other(_)));
+        self.rejected
+            .iter()
+            .map(|r| r.key)
+            .chain(merge.then_some("repos.merge"))
+            .chain(method.then_some("repos.method"))
+    }
+
+    fn parse(text: &str) -> std::result::Result<Self, toml::de::Error> {
+        let mut table: toml::Table = toml::from_str(text)?;
+        let rejected = reject(&mut table);
+        if rejected.is_empty() {
+            return toml::from_str(text);
+        }
+        let mut settings = Self::deserialize(toml::Value::Table(table))?;
+        settings.rejected = rejected;
+        Ok(settings)
+    }
+
     /// Age in days after which a Session's git snapshots are pruned: twice the Done retention,
     /// never under a week.
     pub fn snapshot_prune_days(&self) -> u32 {
@@ -177,7 +643,7 @@ impl Settings {
     /// Load from `path`; a missing file yields defaults.
     pub fn load(path: &Path) -> Result<Self> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|e| Error::Parse {
+            Ok(text) => Self::parse(&text).map_err(|e| Error::Parse {
                 path: path.to_path_buf(),
                 message: e.to_string(),
             }),
@@ -191,10 +657,14 @@ impl Settings {
     }
 
     pub fn to_toml_string(&self) -> Result<String> {
-        toml::to_string_pretty(self).map_err(|e| Error::Serialize {
+        let failed = |e: toml::ser::Error| Error::Serialize {
             what: "settings",
             message: e.to_string(),
-        })
+        };
+        let mut table = toml::Table::try_from(self).map_err(failed)?;
+        let defaults = toml::Table::try_from(Self::default()).map_err(failed)?;
+        as_written(&mut table, &defaults, &self.rejected);
+        toml::to_string_pretty(&table).map_err(failed)
     }
 
     /// Atomic write: temp file in the same dir, then rename.
@@ -409,6 +879,185 @@ url_template = "https://example.test/{id}"
         assert_eq!(again.extra["future_table"]["answer"].as_integer(), Some(42));
         let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
         assert_eq!(names.len(), 1);
+    }
+
+    const EVERY_KEY: &str = r##"
+theme = "dark"
+shell = "fish"
+status_bar_hidden = ["spend", "lines"]
+pinned_folders = ["a/b"]
+trim_output = false
+trim_output_chars = 9000
+fresh_suggest_tokens = 150000
+
+[shortcuts]
+new_shell = "ctrl-alt-t"
+
+[panel_sides]
+sessions = "right"
+tickets = "right"
+diff = "left"
+todo = "left"
+ghosts = "left"
+
+[[accounts]]
+id = "work"
+name = "Work"
+colour = "teal"
+dir = "accounts/work"
+
+[folder_accounts]
+"a/b.c" = "work"
+
+[fresh_suggest_models]
+"model-4.5" = 500000
+
+[models]
+search = "s"
+run = "r"
+build = "b"
+review = "v"
+hard = "h"
+retro = "t"
+
+[ghosts]
+on = true
+max_running = 4
+stop_at_percent = 90
+
+[[repos]]
+name = "kiln"
+path = "code/kiln"
+merge = "when_green"
+method = "squash"
+one_pr = true
+mcp_servers = ["docs"]
+
+[retro]
+on = true
+outside = true
+times = 4
+sessions = 3
+days = 14
+min_tokens = 1000
+
+[phone]
+on = true
+port = 4123
+keep_awake = false
+notify_off = ["question"]
+ntfy = "https://example.test/topic"
+"##;
+
+    fn load_text(text: &str) -> (tempfile::TempDir, PathBuf, Settings) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, text).unwrap();
+        let s = Settings::load(&path).unwrap();
+        (dir, path, s)
+    }
+
+    fn written(path: &Path) -> toml::Table {
+        toml::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_older_file_loads_the_added_defaults_and_saves_without_them() {
+        let (_dir, path, s) = load_text("id_prefix = \"TIX\"\n");
+        assert_eq!(
+            s,
+            Settings {
+                id_prefix: "TIX".into(),
+                ..Settings::default()
+            }
+        );
+        assert_eq!(s.panel_sides.diff, Side::Right);
+        assert_eq!(s.panel_sides.tickets, Side::Left);
+        assert_eq!((s.trim_output, s.trim_output_chars), (true, 8000));
+        assert_eq!(s.fresh_suggest_tokens, 200_000);
+        assert_eq!((s.ghosts.max_running, s.ghosts.stop_at_percent), (2, 80));
+        assert_eq!((s.retro.times, s.retro.sessions, s.retro.days), (3, 2, 30));
+        assert_eq!(s.retro.min_tokens, 200_000);
+        assert!(!s.phone.on && s.phone.keep_awake && s.phone.port == 0);
+        assert_eq!(s.models.hard, "opus");
+        s.save(&path).unwrap();
+        let file = written(&path);
+        for (key, _) in RULES {
+            assert!(!file.contains_key(*key), "{key}");
+        }
+    }
+
+    #[test]
+    fn every_added_key_makes_a_round_trip() {
+        let (_dir, path, s) = load_text(EVERY_KEY);
+        assert_eq!(s.unusable_keys().count(), 0);
+        let file: toml::Table = toml::from_str(EVERY_KEY).unwrap();
+        for &(key, _) in RULES {
+            if !key.ends_with('*') {
+                let (table, leaf) = match key.split_once('.') {
+                    Some((p, l)) => (file[p].as_table().unwrap(), l),
+                    None => (&file, key),
+                };
+                assert!(table.contains_key(leaf), "{key} is not tested");
+            }
+        }
+        s.save(&path).unwrap();
+        let saved = written(&path);
+        for (key, value) in &file {
+            assert_eq!(saved.get(key), Some(value), "{key}");
+        }
+        assert_eq!(Settings::load(&path).unwrap(), s);
+    }
+
+    #[test]
+    fn unknown_keys_inside_the_added_tables_stay() {
+        let text = "[ghosts]\nsoon = 1\n[panel_sides]\nnotes = \"left\"\n\
+                    [[accounts]]\nid = \"a\"\nplan = \"max\"\n";
+        let (_dir, path, s) = load_text(text);
+        s.save(&path).unwrap();
+        let file = written(&path);
+        assert_eq!(file["ghosts"]["soon"].as_integer(), Some(1));
+        assert_eq!(file["panel_sides"]["notes"].as_str(), Some("left"));
+        assert_eq!(file["accounts"][0]["plan"].as_str(), Some("max"));
+    }
+
+    #[test]
+    fn an_unusable_value_reads_as_the_default_is_named_and_kept() {
+        let text = "theme = \"purple\"\ntrim_output = \"no\"\ntrim_output_chars = 5\n\
+                    retro = 3\n[ghosts]\non = true\nmax_running = 40\n\
+                    [models]\nrun = \"\"\n[[repos]]\npath = \"p\"\nmerge = \"always\"\n";
+        let (_dir, path, s) = load_text(text);
+        assert_eq!(s.theme, ThemeChoice::System);
+        assert!(s.trim_output && s.ghosts.on);
+        assert_eq!(s.trim_output_chars, DEFAULT_TRIM_OUTPUT_CHARS);
+        assert_eq!(s.ghosts.max_running, 2);
+        assert_eq!(s.models.run, "haiku");
+        let mut named: Vec<_> = s.unusable_keys().collect();
+        named.sort_unstable();
+        assert_eq!(
+            named,
+            [
+                "ghosts.max_running",
+                "models.run",
+                "repos.merge",
+                "retro",
+                "theme",
+                "trim_output",
+                "trim_output_chars",
+            ]
+        );
+        s.save(&path).unwrap();
+        let file = written(&path);
+        assert_eq!(file["theme"].as_str(), Some("purple"));
+        assert_eq!(file["trim_output_chars"].as_integer(), Some(5));
+        assert_eq!(file["retro"].as_integer(), Some(3));
+        assert_eq!(file["ghosts"]["max_running"].as_integer(), Some(40));
+        assert_eq!(file["repos"][0]["merge"].as_str(), Some("always"));
+
+        let mut changed = s.clone();
+        changed.theme = ThemeChoice::Dark;
+        changed.save(&path).unwrap();
+        assert_eq!(written(&path)["theme"].as_str(), Some("dark"));
     }
 
     #[test]
