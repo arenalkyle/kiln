@@ -23,6 +23,7 @@ use gpui::{
     prelude::*, px, size,
 };
 use gpui_component::{Root, TitleBar};
+use kiln_core::accounts;
 use kiln_core::activity::context_for;
 use kiln_core::attention::{AttentionCache, SessionAttention};
 use kiln_core::browser::Browser;
@@ -37,6 +38,7 @@ use kiln_core::layout::{
     Axis, DiffTarget, Direction, DropZone, Layout, PaneId, Rect, Tab, TabSpec,
 };
 use kiln_core::processes;
+use kiln_core::recent_folders::{self, FolderChange};
 use kiln_core::recovery;
 use kiln_core::restore::RestoreStore;
 use kiln_core::review::deliver::{self, Delivery, DeliveryStore, Verdict};
@@ -159,6 +161,8 @@ pub enum AreaEvent {
     ShowCard(String),
     /// Open the card panel on the card of this Session.
     ShowSessionCard(String),
+    /// The start box pinned a folder or started in one: Settings is to be written.
+    Folders(FolderChange),
 }
 
 /// What a Working Doc belongs to.
@@ -249,6 +253,12 @@ pub struct TerminalArea {
     starting_for: Vec<(Binding, SessionId)>,
     /// The bar's Claude button is still starting one.
     claude_starting: bool,
+    /// A shell in a further account is still being started.
+    shell_starting: bool,
+    /// The further account of the terminals that run in one, by its id.
+    terminal_accounts: HashMap<TerminalId, String>,
+    /// The first account's files; `None` takes them from Kiln's environment.
+    first_account: Option<accounts::First>,
     dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
     card_writes: Writes,
@@ -385,6 +395,9 @@ impl TerminalArea {
             starting: 0,
             starting_for: Vec::new(),
             claude_starting: false,
+            shell_starting: false,
+            terminal_accounts: HashMap::new(),
+            first_account: None,
             dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
             pr_sends: HashSet::new(),

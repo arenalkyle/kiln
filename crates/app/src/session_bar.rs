@@ -6,12 +6,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, IntoElement, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point, Render, SharedString,
-    Subscription, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, SharedString, Subscription,
+    Task, Window, anchored, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconName, Sizable};
 use kiln_core::clock::Clock;
@@ -22,6 +21,7 @@ use kiln_core::windows::WindowId;
 use crate::cards_panel::CardsPanel;
 use crate::live_card::{vitals_line, vitals_of};
 use crate::motion::{IconSwap, busy_after, pulse, wipe_in};
+use crate::start_box::{StartBox, StartBoxEvent};
 use crate::terminal_area::{AreaEvent, GoToSession, TerminalArea};
 use crate::terminal_header::short_folder;
 use crate::terminal_window::DragTab;
@@ -180,7 +180,7 @@ fn terminal_tip(kind: Launch, title: &str, ticket: Option<&str>, folder: Option<
 }
 
 /// A typed folder path, `~/` meaning the home folder.
-fn typed_folder(typed: &str) -> PathBuf {
+pub(crate) fn typed_folder(typed: &str) -> PathBuf {
     let typed = typed.trim();
     match (typed.strip_prefix("~/"), std::env::home_dir()) {
         (Some(rest), Some(home)) => home.join(rest),
@@ -188,13 +188,14 @@ fn typed_folder(typed: &str) -> PathBuf {
     }
 }
 
+/// How long a button is held to open its box.
+const LONG_PRESS: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The popover beside a button or an entry.
 #[derive(Clone, Copy)]
 enum Popover {
-    /// The right-click menu of the Claude or Shell button.
-    Menu(Launch),
-    /// The path is typed: there is no system folder picker.
-    Typed(Launch),
+    /// The start box of the Claude or Shell button.
+    Start,
     /// The right-click menu of an entry, and where it was pressed (none by keyboard).
     Entry(TerminalId, Option<Point<Pixels>>),
 }
@@ -396,6 +397,8 @@ struct Entry {
     idle: bool,
     /// File and document tabs only.
     unsaved: bool,
+    /// The account's colour, on a Session's entry once there is more than one account.
+    edge: Option<Hsla>,
 }
 
 /// The visible Claude and Shell buttons: 24 px high, side by side, inside a 28 px hit target.
@@ -421,8 +424,11 @@ pub struct SessionBar {
     return_to: Option<FocusHandle>,
     /// Around the open popover: the focus leaving it closes it.
     popover_focus: FocusHandle,
-    path: Entity<InputState>,
-    error: Option<String>,
+    start_box: Entity<StartBox>,
+    /// A button being held: when the time is up, its box opens.
+    press: Option<Task<()>>,
+    /// The press opened the box, so its release starts nothing.
+    long_pressed: bool,
     pulses: Pulses,
     _subs: Vec<Subscription>,
 }
@@ -435,7 +441,7 @@ impl SessionBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let path = cx.new(|cx| InputState::new(window, cx).placeholder("Folder path"));
+        let start_box = cx.new(|cx| StartBox::new(area.clone(), window, cx));
         let popover_focus = cx.focus_handle();
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
@@ -453,11 +459,21 @@ impl SessionBar {
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(&path, window, |this, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.use_typed(cx);
-                }
-            }),
+            cx.subscribe_in(
+                &start_box,
+                window,
+                |this, _, ev: &StartBoxEvent, window, cx| match ev {
+                    StartBoxEvent::Start {
+                        launch,
+                        folder,
+                        account,
+                    } => {
+                        this.close_menu(window, cx);
+                        this.start(*launch, Some((folder.clone(), account.clone())), cx);
+                    }
+                    StartBoxEvent::Close => this.close_menu(window, cx),
+                },
+            ),
         ];
         Self {
             area,
@@ -469,79 +485,43 @@ impl SessionBar {
             item_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             return_to: None,
             popover_focus,
-            path,
-            error: None,
+            start_box,
+            press: None,
+            long_pressed: false,
             pulses: Pulses::default(),
             _subs: subs,
         }
     }
 
-    fn start(&mut self, launch: Launch, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn start(
+        &mut self,
+        launch: Launch,
+        chosen: Option<(PathBuf, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
         self.popover = None;
         self.pulses.fire(launch.name());
         let id = self.window;
         self.area
-            .update(cx, |a, acx| a.start(id, launch, folder, acx));
+            .update(cx, |a, acx| a.start_in(id, launch, chosen, acx));
         cx.notify();
     }
 
-    fn choose_folder(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
-        self.popover = None;
-        self.error = None;
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Start here".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| match rx.await {
-            Ok(Ok(Some(paths))) => {
-                if let Some(path) = paths.into_iter().next() {
-                    let _ = this.update(cx, |this, cx| this.start(launch, Some(path), cx));
-                }
-            }
-            Ok(Err(e)) => {
-                let error = format!("No folder picker, type the path instead. ({e:#})");
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.open_typed(launch, error, window, cx);
-                });
-            }
-            Ok(Ok(None)) | Err(_) => {}
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Opens the typed-path popover and gives its input the keyboard.
-    pub(crate) fn open_typed(
-        &mut self,
-        launch: Launch,
-        error: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Opens the start box of `launch` and gives it the keyboard.
+    pub(crate) fn open_box(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
         if !self.popover_has_focus(window, cx) {
             self.return_to = window.focused(cx);
         }
-        self.popover = Some(Popover::Typed(launch));
-        self.error = Some(error);
-        self.path.update(cx, |input, cx| input.focus(window, cx));
+        self.popover = Some(Popover::Start);
+        self.start_box
+            .update(cx, |b, cx| b.open(launch, window, cx));
         cx.notify();
     }
 
-    fn use_typed(&mut self, cx: &mut Context<Self>) {
-        let Some(Popover::Typed(launch)) = self.popover else {
-            return;
-        };
-        let typed = self.path.read(cx).value().to_string();
-        let folder = typed_folder(&typed);
-        if folder.is_dir() {
-            self.error = None;
-            self.start(launch, Some(folder), cx);
-        } else {
-            self.error = Some(format!("\"{}\" is not a folder", typed.trim()));
-            cx.notify();
-        }
+    /// The start box, open or not (tests).
+    #[cfg(test)]
+    pub(crate) fn start_box(&self) -> &Entity<StartBox> {
+        &self.start_box
     }
 
     /// Gives the keyboard to the entry of the tab in front, where Tab goes on through the bar.
@@ -560,7 +540,7 @@ impl SessionBar {
     /// Whether the keyboard is in the open popover.
     fn popover_has_focus(&self, window: &Window, cx: &Context<Self>) -> bool {
         self.item_focus.iter().any(|f| f.is_focused(window))
-            || self.path.read(cx).focus_handle(cx).is_focused(window)
+            || self.start_box.read(cx).has_focus(window, cx)
             || self.popover_focus.contains_focused(window, cx)
     }
 
@@ -570,7 +550,6 @@ impl SessionBar {
             self.return_to = window.focused(cx);
         }
         self.popover = Some(popover);
-        self.error = None;
         window.focus(&self.item_focus[0], cx);
         cx.notify();
     }
@@ -729,7 +708,7 @@ impl SessionBar {
             .accessibility_label(name)
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.start(launch, None, cx);
+                this.click(launch, cx);
             }));
         let button = match launch {
             Launch::Claude => button
@@ -744,19 +723,32 @@ impl SessionBar {
             .relative()
             .cursor_pointer()
             .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.start(launch, None, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.click(launch, cx)))
+            .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if ev.button == MouseButton::Left {
+                    this.hold(launch, window, cx);
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, _, _| this.press = None))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| {
+                    this.press = None;
+                    this.long_pressed = false;
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     window.prevent_default();
                     cx.stop_propagation();
-                    this.open_menu(Popover::Menu(launch), window, cx);
+                    this.open_box(launch, window, cx);
                 }),
             )
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
                 if is_menu_key(&ev.keystroke) {
                     cx.stop_propagation();
-                    this.open_menu(Popover::Menu(launch), window, cx);
+                    this.open_box(launch, window, cx);
                 }
             }))
             .child(button)
@@ -771,6 +763,25 @@ impl SessionBar {
             .into_any_element()
     }
 
+    /// A click starts at once, unless the press that ends here opened the box.
+    fn click(&mut self, launch: Launch, cx: &mut Context<Self>) {
+        self.press = None;
+        if !std::mem::take(&mut self.long_pressed) {
+            self.start(launch, None, cx);
+        }
+    }
+
+    fn hold(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        self.long_pressed = false;
+        self.press = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(LONG_PRESS).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.long_pressed = true;
+                this.open_box(launch, window, cx);
+            });
+        }));
+    }
+
     /// The two buttons side by side, and the popover of whichever was right-clicked.
     fn render_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div()
@@ -781,38 +792,9 @@ impl SessionBar {
             .gap(space::XS)
             .child(self.render_button(Launch::Claude, cx))
             .child(self.render_button(Launch::Shell, cx));
-        let content = match self.popover {
-            Some(Popover::Menu(launch)) => Some(self.menu_item(
-                0,
-                "Choose folder\u{2026}",
-                false,
-                move |this, window, cx| {
-                    this.close_menu(window, cx);
-                    this.choose_folder(launch, window, cx);
-                },
-                cx,
-            )),
-            Some(Popover::Typed(_)) => Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .w(px(280.0))
-                    .children(self.error.clone())
-                    .child(Input::new(&self.path))
-                    .child(
-                        Button::new("bar-use-path")
-                            .small()
-                            .h(HIT_TARGET)
-                            .label("Use path")
-                            .on_click(cx.listener(|this, _, _, cx| this.use_typed(cx))),
-                    )
-                    .into_any_element(),
-            ),
-            Some(Popover::Entry(..)) | None => None,
-        };
-        if let Some(content) = content {
-            row = row.child(self.render_popover(content, 1, cx));
+        if matches!(self.popover, Some(Popover::Start)) {
+            let content = self.start_box.clone().into_any_element();
+            row = row.child(self.render_popover(content, 0, cx));
         }
         row.into_any_element()
     }
@@ -893,6 +875,11 @@ impl SessionBar {
                 if at != self.window {
                     tip = format!("{tip} \u{b7} in {}", TerminalArea::window_label(at));
                 }
+                let account = area.account_mark(terminal, cx.theme().mode.is_dark());
+                let edge = account.as_ref().and_then(|a| a.0);
+                if let Some((_, name)) = account {
+                    tip = format!("{tip} \u{b7} {name}");
+                }
                 Some(Entry {
                     terminal,
                     number,
@@ -908,6 +895,7 @@ impl SessionBar {
                     waiting,
                     idle,
                     unsaved,
+                    edge,
                     vitals: match mark {
                         Mark::Terminal(Launch::Claude) => area
                             .session_in(terminal)
@@ -1020,6 +1008,7 @@ impl SessionBar {
             waiting,
             idle,
             unsaved,
+            edge,
         } = entry;
         let theme = cx.theme().clone();
         let hover = theme.border;
@@ -1185,7 +1174,16 @@ impl SessionBar {
                     .when(struck(exit), |d| d.line_through())
                     .child(n.to_string())
             }))
-            .children(pulse("bar-pulse-tab", count, theme.foreground));
+            .children(pulse("bar-pulse-tab", count, theme.foreground))
+            .children(edge.map(|colour| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .w(px(3.0))
+                    .bg(colour)
+            }));
         #[cfg(test)]
         let row = row.child(
             gpui::canvas(

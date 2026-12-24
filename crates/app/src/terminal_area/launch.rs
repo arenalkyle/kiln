@@ -1,5 +1,11 @@
 //! Starting terminals: shells, Sessions, new tabs and splits.
 
+use gpui::Hsla;
+use kiln_core::session::account_of;
+
+use crate::accounts_model::colour;
+use crate::start_box::{FIRST_NAME, account_name};
+
 use super::*;
 
 impl TerminalArea {
@@ -116,12 +122,9 @@ impl TerminalArea {
         self.starting
     }
 
-    /// Starts a Session from the bar in `window`: in `folder`, else in the focused terminal's
-    /// current folder, else in the Workspace root. Finding that folder reads the process list,
-    /// off the UI thread.
-    ///
-    /// At `if launch == Launch::Claude && …`: A second click while the first is still starting is
-    /// the same request.
+    /// Starts from a button of the bar in `window`: in `folder` and the first account, else in
+    /// the focused terminal's folder and account, or with no terminal in front in those used
+    /// last, else in the Workspace root.
     pub fn start(
         &mut self,
         window: WindowId,
@@ -129,40 +132,226 @@ impl TerminalArea {
         folder: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        if launch == Launch::Claude && std::mem::replace(&mut self.claude_starting, true) {
+        self.start_in(window, launch, folder.map(|f| (f, None)), cx);
+    }
+
+    /// Like [`Self::start`], in the folder and account chosen in the start box. Finding the
+    /// focused terminal's folder reads the process list, off the UI thread. A second press
+    /// while the first is still starting is the same request.
+    pub fn start_in(
+        &mut self,
+        window: WindowId,
+        launch: Launch,
+        chosen: Option<(PathBuf, Option<String>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let busy = match launch {
+            Launch::Claude => std::mem::replace(&mut self.claude_starting, true),
+            Launch::Shell => self.shell_starting,
+        };
+        if busy {
             return;
         }
         self.starting += 1;
         cx.notify();
-        let run = move |a: &mut Self, folder: PathBuf, acx: &mut Context<Self>| {
-            a.starting -= 1;
-            match launch {
-                Launch::Shell => {
-                    let spec = TabSpec {
-                        cwd: Some(folder),
-                        ..a.default_spec()
-                    };
-                    a.open_tab(window, spec, acx);
-                }
-                Launch::Claude => {
-                    let result = a.context.clone().ok_or("no Workspace is open".to_owned());
-                    let result = result.and_then(|(_, settings)| {
-                        let shell = Some(new_shell());
-                        let binding = Binding::Scratch;
-                        a.launch_session(window, &settings, binding, folder, shell, acx)
-                    });
-                    if let Err(e) = result {
-                        a.claude_starting = false;
-                        a.set_notice(format!("Could not start Claude: {e}"), acx);
+        let front = self
+            .active_terminal(window)
+            .filter(|t| self.views.contains_key(t));
+        let focused = front.and_then(|t| self.service.get(t));
+        let account = front.and_then(|t| self.terminal_accounts.get(&t).cloned());
+        let (root, dirs) = (self.cwd.clone(), self.dirs.clone());
+        cx.spawn(async move |this, cx| {
+            let (folder, account) = cx
+                .background_executor()
+                .spawn(async move {
+                    match (chosen, focused) {
+                        (Some(chosen), _) => chosen,
+                        (None, Some(t)) => (start_folder(t.current_folder(), &root), account),
+                        (None, None) => recent_folders::load(&dirs)
+                            .into_iter()
+                            .find(|r| r.folder.is_dir())
+                            .map_or((root, None), |r| (r.folder, r.account)),
                     }
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| a.begin(window, launch, folder, account, acx));
+        })
+        .detach();
+    }
+
+    fn begin(
+        &mut self,
+        window: WindowId,
+        launch: Launch,
+        folder: PathBuf,
+        account: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.starting -= 1;
+        let accounts = self.context.as_ref().map(|(_, s)| &s.accounts);
+        let several = accounts.is_some_and(|a| !a.is_empty());
+        let account = account.filter(|id| accounts.is_some_and(|a| a.iter().any(|a| a.id == *id)));
+        if several {
+            let used = FolderChange::Used {
+                folder: folder.clone(),
+                account: account.clone(),
+            };
+            self.change_folders(used, cx);
+        }
+        let (dirs, recent, used) = (self.dirs.clone(), folder.clone(), account.clone());
+        cx.background_spawn(async move {
+            let _ = recent_folders::record(&dirs, &recent, used.as_deref());
+        })
+        .detach();
+        match (launch, account) {
+            (Launch::Shell, None) => {
+                let spec = TabSpec {
+                    cwd: Some(folder),
+                    ..self.default_spec()
+                };
+                self.open_tab(window, spec, cx);
+            }
+            (Launch::Shell, Some(account)) => {
+                self.open_account_shell(window, folder, account, cx);
+            }
+            (Launch::Claude, account) => {
+                let result = self
+                    .context
+                    .clone()
+                    .ok_or("no Workspace is open".to_owned());
+                let result = result.and_then(|(_, settings)| {
+                    let shell = Some(new_shell());
+                    let binding = Binding::Scratch;
+                    let opts = StartOptions {
+                        shell,
+                        account,
+                        ..StartOptions::default()
+                    };
+                    self.launch_session(window, &settings, binding, folder, opts, cx)
+                });
+                if let Err(e) = result {
+                    self.claude_starting = false;
+                    self.set_notice(format!("Could not start Claude: {e}"), cx);
                 }
             }
-            acx.notify();
-        };
-        match folder {
-            Some(folder) => run(self, folder, cx),
-            None => self.in_current_folder(window, cx, run),
         }
+        cx.notify();
+    }
+
+    /// A shell in a further account, so that `claude` typed in it uses that account. The
+    /// account's folder is brought up to date first, off the UI thread.
+    fn open_account_shell(
+        &mut self,
+        window: WindowId,
+        folder: PathBuf,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let account = self
+            .context
+            .as_ref()
+            .and_then(|(_, s)| s.accounts.iter().find(|a| a.id == id).cloned());
+        let (Some(account), Some(first)) = (account, self.first_account()) else {
+            self.set_notice("Could not start a shell: no such account".into(), cx);
+            return;
+        };
+        self.shell_starting = true;
+        self.starting += 1;
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let shared = cx
+                .background_executor()
+                .spawn(async move {
+                    let own = accounts::folder(&dirs, &account)?;
+                    let notices = accounts::share::share(&first, &own)?;
+                    Ok::<_, kiln_core::Error>((own, notices))
+                })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                a.starting -= 1;
+                a.shell_starting = false;
+                acx.notify();
+                let (own, notices) = match shared {
+                    Ok(shared) => shared,
+                    Err(e) => return a.set_notice(format!("Could not start a shell: {e}"), acx),
+                };
+                let window = a.open_window_or_main(window);
+                let spec = TabSpec {
+                    cwd: Some(folder),
+                    ..a.default_spec()
+                };
+                let spawn = SpawnSpec {
+                    program: spec.program.clone(),
+                    args: spec.args.clone(),
+                    cwd: spec.cwd.clone(),
+                    env: vec![(
+                        accounts::ENV_CLAUDE_DIR.to_owned(),
+                        own.to_string_lossy().into_owned(),
+                    )],
+                    env_remove: accounts::LOGIN_ENV.map(str::to_owned).to_vec(),
+                    size: GridSize::DEFAULT,
+                };
+                let terminal = match a.spawn_spec(spawn, acx) {
+                    Ok(terminal) => terminal,
+                    Err(e) => {
+                        return a.set_notice(format!("Could not start a terminal: {e}"), acx);
+                    }
+                };
+                if !a.windows.add_tab(window, Tab { terminal, spec }) {
+                    a.forget_terminal(terminal);
+                    return;
+                }
+                a.terminal_accounts.insert(terminal, id);
+                a.windows.set_focused(window);
+                a.after_change(acx);
+                if !notices.is_empty() {
+                    a.set_notice(notices.join("; "), acx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The first account's files, which the further ones share.
+    pub(crate) fn first_account(&self) -> Option<accounts::First> {
+        self.first_account
+            .clone()
+            .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)))
+    }
+
+    /// Stands in for the user's own Claude folder in tests.
+    #[cfg(test)]
+    pub(crate) fn set_first_account(&mut self, first: accounts::First) {
+        self.first_account = Some(first);
+    }
+
+    /// Changes the pins or the account of a folder: here at once, in the file by the app.
+    pub(crate) fn change_folders(&mut self, change: FolderChange, cx: &mut Context<Self>) {
+        if let Some((_, settings)) = &mut self.context {
+            change.apply(settings);
+        }
+        cx.emit(AreaEvent::Folders(change));
+        cx.notify();
+    }
+
+    /// The colour and name of the account of a Session's terminal, once there is more than one
+    /// account. The first account has no colour.
+    pub(crate) fn account_mark(
+        &self,
+        terminal: TerminalId,
+        dark: bool,
+    ) -> Option<(Option<Hsla>, String)> {
+        let (_, settings) = self.context.as_ref()?;
+        if settings.accounts.is_empty() || !self.restore.agents.contains_key(&terminal) {
+            return None;
+        }
+        Some(match self.terminal_accounts.get(&terminal) {
+            None => (None, FIRST_NAME.to_owned()),
+            Some(id) => settings.accounts.iter().find(|a| a.id == *id).map_or_else(
+                || (None, "A removed account".to_owned()),
+                |a| (colour(&a.colour, dark), account_name(a)),
+            ),
+        })
     }
 
     /// Starts a terminal from `spec` as a new tab in `window`'s focused pane.
@@ -198,7 +387,11 @@ impl TerminalArea {
         }
         let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
         let (cwd, shell) = (self.cwd.clone(), Some(new_shell()));
-        let id = self.launch_session(window, &settings, binding.clone(), cwd, shell, cx)?;
+        let opts = StartOptions {
+            shell,
+            ..StartOptions::default()
+        };
+        let id = self.launch_session(window, &settings, binding.clone(), cwd, opts, cx)?;
         self.starting_for.push((binding, id.clone()));
         Ok(id)
     }
@@ -214,7 +407,8 @@ impl TerminalArea {
         binding: Binding,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
-        self.launch_session(window, settings, binding, self.cwd.clone(), None, cx)
+        let cwd = self.cwd.clone();
+        self.launch_session(window, settings, binding, cwd, StartOptions::default(), cx)
     }
 
     /// Starts a Session in `cwd`; with a `shell`, the agent command is typed into it.
@@ -224,15 +418,16 @@ impl TerminalArea {
         settings: &Settings,
         binding: Binding,
         cwd: PathBuf,
-        shell: Option<ShellSpec>,
+        opts: StartOptions,
         cx: &mut Context<Self>,
     ) -> Result<SessionId, String> {
+        let first_account = self.first_account.clone();
         let (ws, _) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
         let id = SessionId::generate();
         let (dirs, settings) = (self.dirs.clone(), settings.clone());
         let session_id = id.clone();
-        let from_bar = shell.is_some() && binding == Binding::Scratch;
+        let from_bar = opts.shell.is_some() && binding == Binding::Scratch;
         let started = id.clone();
         self.starting += 1;
         cx.notify();
@@ -242,8 +437,8 @@ impl TerminalArea {
                 .spawn(async move {
                     let opts = StartOptions {
                         id: Some(session_id),
-                        shell,
-                        ..StartOptions::default()
+                        first_account,
+                        ..opts
                     };
                     prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                         .map_err(|e| e.to_string())
@@ -260,15 +455,19 @@ impl TerminalArea {
                     a.open_session_tab(window, &p, acx)
                         .inspect_err(|e| p.failed(e))
                         .map(|_| {
+                            let mut notices = p.notices.clone();
                             if let Some(e) = &p.browser_error {
-                                a.set_notice(format!("Session started without {e}"), acx);
-                            } else if let Some(e) = &p.kit_problem {
-                                a.set_notice(e.clone(), acx);
+                                notices.push(format!("Session started without {e}"));
                             } else if p.browser.as_ref().is_some_and(|b| b.headed()) {
-                                a.set_notice(
+                                notices.push(
                                     "No headless browser; this Session's has a window".into(),
-                                    acx,
                                 );
+                            }
+                            if let Some(e) = &p.kit_problem {
+                                notices.push(e.clone());
+                            }
+                            if !notices.is_empty() {
+                                a.set_notice(notices.join("; "), acx);
                             }
                         })
                 });
@@ -321,6 +520,17 @@ impl TerminalArea {
         );
         if let Some(handle) = self.service.get(terminal) {
             prepared.attached(&handle);
+        }
+        if self
+            .context
+            .as_ref()
+            .is_some_and(|(_, s)| !s.accounts.is_empty())
+            && let Some(account) = account_of(&self.dirs, &prepared.id)
+        {
+            self.terminal_accounts.insert(terminal, account);
+        }
+        if !prepared.notices.is_empty() {
+            self.set_notice(prepared.notices.join("; "), cx);
         }
         if let Some(browser) = &prepared.browser {
             let watch = self.watch_pages(terminal, browser.cdp_endpoint(), cx);

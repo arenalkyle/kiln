@@ -92,6 +92,16 @@ todo.md         Your todo list (Todo list, below); made on the first add
 
 `open` fails with a clear error when `.kiln/config.toml` is missing.
 
+## Recent folders
+
+`<local app data>/recent-folders.json` is the order in which folders were started from the Session bar, newest first, at most 32, each with the account used (`account` is left out for the first). The start box lists them, and the bar starts in the newest one when no terminal is in front.
+
+```json
+{ "version": 1, "folders": [{ "folder": "/code/app", "account": "account-6a1f" }] }
+```
+
+Written atomically. A file that does not parse reads as empty and is replaced at the next start; one with a newer `version` reads as empty and is left alone.
+
 ## Usage record
 
 `.kiln/usage/<session id>.json` (ADR-0018) is what one Claude Session used, counted from its whole transcripts, sub-agents included:

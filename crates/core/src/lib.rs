@@ -39,6 +39,7 @@ pub mod proc;
 pub mod processes;
 pub mod proposals;
 pub mod quickopen;
+pub mod recent_folders;
 pub mod recovery;
 pub mod repos;
 pub mod restore;

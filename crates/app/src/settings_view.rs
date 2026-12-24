@@ -268,6 +268,12 @@ impl SettingsView {
         self.errors = errors;
 
         if self.errors.is_empty() && self.banner.is_none() {
+            // The start box writes these while the page is open; what the page itself changes
+            // in them is on disk already.
+            if let Ok(disk) = Settings::load_from(&self.dirs) {
+                s.pinned_folders = disk.pinned_folders;
+                s.folder_accounts = disk.folder_accounts;
+            }
             match s.save_to(&self.dirs) {
                 Ok(()) => cx.emit(SettingsEvent::Saved(Box::new(s))),
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),

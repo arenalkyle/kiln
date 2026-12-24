@@ -56,6 +56,7 @@ mod settings;
 mod shortcuts;
 mod shots;
 mod split_diff;
+mod start_box;
 mod status_bar;
 mod ticket_repo;
 mod ticket_usage;

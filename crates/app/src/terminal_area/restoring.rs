@@ -13,7 +13,8 @@ use kiln_core::restore::{
     WindowKind, conversation, plan, saved_tree,
 };
 use kiln_core::session::{
-    Binding, PreparedSession, SessionId, StartOptions, default_hook_path, prepare_session_opts,
+    Binding, PreparedSession, SessionId, StartOptions, account_of, default_hook_path,
+    prepare_session_opts,
 };
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -327,7 +328,8 @@ impl TerminalArea {
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.restore.progress = Some((n + 1, steps.len()));
                     acx.notify();
-                    a.restore_job(item)
+                    let session = offer.file.tabs()[step.item].session.clone();
+                    a.restore_job(item, session)
                 }) else {
                     return;
                 };
@@ -402,7 +404,8 @@ impl TerminalArea {
         .detach();
     }
 
-    fn restore_job(&mut self, item: &Item) -> Result<Job, String> {
+    /// `session` is the Session that ran there, whose account it goes on in.
+    fn restore_job(&mut self, item: &Item, session: Option<String>) -> Result<Job, String> {
         if item.kind == TabKind::Shell {
             return Ok(Job::Shell(item.cwd.clone()));
         }
@@ -411,13 +414,17 @@ impl TerminalArea {
         let dirs = self.dirs.clone();
         let binding = item.binding.clone().unwrap_or(Binding::Scratch);
         let cwd = item.cwd.clone();
-        let opts = StartOptions {
+        let mut opts = StartOptions {
             id: Some(SessionId::generate()),
             shell: Some(new_shell()),
             resume: item.conversation.clone(),
+            first_account: self.first_account.clone(),
             ..StartOptions::default()
         };
         Ok(Job::Claude(Box::new(move || {
+            opts.account = session
+                .and_then(|s| SessionId::parse(&s).ok())
+                .and_then(|id| account_of(&dirs, &id));
             prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                 .map_err(|e| e.to_string())
         })))

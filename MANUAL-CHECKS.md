@@ -823,6 +823,12 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
 - [ ] With the phone on mobile data and Tailscale off, the address does not load.
 
+## 52.1 Start box
+
+- [ ] Right-click **Claude**, pick another folder, press **Start**: the Session runs in that folder and in the account shown, in three clicks. Holding the button opens the same box, and letting go starts nothing.
+- [ ] **Browse…** opens the system's folder dialog on Windows, macOS and Linux, and the chosen folder is selected in the box.
+- [ ] With a second real account signed out, the box says so; **Sign in** opens the browser and the line goes once signed in.
+
 ## 54.2 Proposal cards and mock-ups
 
 - [ ] `kiln decide ... --mock page.html`, then **Open mock-up**: the window opens and draws the page with a script and an image from its own folder, on Windows and Linux. On macOS the image draws and the script does not run.
