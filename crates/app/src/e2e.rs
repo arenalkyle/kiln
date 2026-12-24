@@ -41,6 +41,7 @@ mod files;
 mod live_card;
 mod no_comments;
 mod notify;
+mod page_shots;
 mod processes;
 mod restore;
 mod scroll;

@@ -201,6 +201,8 @@ struct BrowserLink {
     content: bool,
     /// Follows the pages; dropped with the link.
     _watch: Option<Task<()>>,
+    /// Takes the pictures of the Session's pages (42.2); dropped with the link.
+    _capture: Option<Task<()>>,
 }
 
 impl BrowserLink {
@@ -412,6 +414,7 @@ pub struct TerminalArea {
     subs: HashMap<TerminalId, Subscription>,
     /// Session browsers (ADR-0008) by terminal, and the screencast panels that are open.
     browsers: HashMap<TerminalId, BrowserLink>,
+    shots_kept: u64,
     browser_panels: HashMap<TerminalId, Entity<BrowserPanel>>,
     /// Working directory of new tabs (the Workspace root).
     cwd: PathBuf,
@@ -690,6 +693,8 @@ impl PollJob {
             let _ = index.sync_sessions(&self.dirs, &self.settings.external_prefixes);
             let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
             let _ = index.prune_snapshots(age);
+            let root = self.dirs.page_shots_root();
+            kiln_core::page_shots::prune(&root, age, std::time::SystemTime::now(), "");
         }
         let opts = SyncOptions {
             live_terminals: Some(self.live),
@@ -804,6 +809,7 @@ impl TerminalArea {
             held_tabs: Vec::new(),
             subs: HashMap::new(),
             browsers: HashMap::new(),
+            shots_kept: 0,
             browser_panels: HashMap::new(),
             cwd,
             dirs: dirs.clone(),
@@ -2159,6 +2165,7 @@ impl TerminalArea {
             headed: false,
             content: false,
             _watch: Some(watch),
+            _capture: None,
         };
         self.browsers.insert(id, link);
     }
@@ -2189,8 +2196,19 @@ impl TerminalArea {
             // The fake serves one client, the panel: nothing watches its pages.
             content: true,
             _watch: None,
+            _capture: None,
         };
         self.browsers.insert(id, link);
+    }
+
+    /// How many page pictures were kept: a change means the cards read theirs again.
+    pub fn page_shots_kept(&self) -> u64 {
+        self.shots_kept
+    }
+
+    pub fn page_shot_kept(&mut self, cx: &mut Context<Self>) {
+        self.shots_kept += 1;
+        cx.notify();
     }
 
     fn stop_browser_of_ended(&mut self, id: TerminalId, cx: &mut Context<Self>) {
@@ -3072,12 +3090,18 @@ impl TerminalArea {
         }
         if let Some(browser) = &prepared.browser {
             let watch = self.watch_pages(terminal, browser.cdp_endpoint(), cx);
+            let capture = self.context.as_ref().map(|(_, s)| {
+                let (session, days) = (prepared.id.to_string(), s.snapshot_prune_days());
+                let end = browser.cdp_endpoint();
+                crate::page_shots_view::capture(end, &self.dirs, &session, days, cx)
+            });
             let link = BrowserLink {
                 endpoint: browser.cdp_endpoint(),
                 browser: Some(Arc::downgrade(browser)),
                 headed: browser.headed(),
                 content: false,
                 _watch: Some(watch),
+                _capture: capture,
             };
             self.browsers.insert(terminal, link);
         }
