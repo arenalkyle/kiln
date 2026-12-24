@@ -234,6 +234,7 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
         "--permission-prompts none",
         "--strict-mcp-config",
         "--setting-sources",
+        "project,local",
         "--append-system-prompt-file",
         &format!("--session-id {}", ran.conversation),
     ] {
@@ -259,6 +260,23 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
     assert!(settings["permissions"].get("allow").is_none());
     assert!(settings["hooks"]["PreToolUse"].is_array());
     assert!(settings.get("statusLine").is_none() && settings.get("enabledPlugins").is_none());
+
+    // Nothing above the worktree loads as project memory; the repository's own files do.
+    let excluded = settings["claudeMdExcludes"].as_array().unwrap();
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let step = e.step(Prompt::Task(String::new()));
+    let above = slashed(step.worktree.parent().unwrap());
+    for file in ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/rules/**"] {
+        let pattern = json!(format!("{above}/{file}"));
+        assert!(excluded.contains(&pattern), "{pattern} in {excluded:?}");
+    }
+    let inside = format!("{}/", slashed(&step.worktree));
+    assert!(
+        !excluded
+            .iter()
+            .any(|p| p.as_str().unwrap().starts_with(&inside)),
+        "{excluded:?}"
+    );
 }
 
 #[test]

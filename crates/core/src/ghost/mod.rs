@@ -608,10 +608,52 @@ pub(crate) fn without_mentions(text: &str) -> String {
     out
 }
 
+/// The `claudeMdExcludes` of a step: every instruction file above the worktree. Claude Code takes
+/// each folder above it for part of the project, so the user's own `~/.claude/CLAUDE.md` would
+/// load although the user's settings source does not. The repository's files are not matched.
+fn memory_excludes(worktree: &Path) -> Vec<String> {
+    // Claude Code may name the worktree by the path its links lead to.
+    let real = std::fs::canonicalize(worktree).ok().map(|p| {
+        let p = p.to_string_lossy();
+        match p.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => p.strip_prefix(r"\\?\").unwrap_or(&p).to_owned(),
+        }
+    });
+    let mut found = BTreeSet::new();
+    for path in std::iter::once(worktree).chain(real.as_deref().map(Path::new)) {
+        for above in path.ancestors().skip(1) {
+            let above: String = above
+                .to_string_lossy()
+                .chars()
+                .map(|c| match c {
+                    '\\' if cfg!(windows) => '/',
+                    // A folder name must not read as a pattern.
+                    '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' => '?',
+                    c => c,
+                })
+                .collect();
+            let above = above.trim_end_matches('/');
+            for file in [
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                "AGENTS.md",
+                ".claude/CLAUDE.md",
+                ".claude/AGENTS.md",
+                ".claude/rules/**",
+            ] {
+                found.insert(format!("{above}/{file}"));
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// What the `--settings` file of a Ghost holds, and the variables of the user's `env` that may be
 /// secret, which go to the process and never to disk (ADR-0019). The file has Kiln's hooks and,
 /// because a Ghost does not load the user's settings source, the user's `permissions.deny` and
-/// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`.
+/// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`. It also keeps the memory
+/// files above the worktree from loading ([`memory_excludes`]).
 pub(crate) fn settings_json(
     hook: &Path,
     worktree: &Path,
@@ -640,6 +682,10 @@ pub(crate) fn settings_json(
         serde_json::from_str(&agent_settings_json(hook, &Map::new())).unwrap_or_else(|_| json!({}));
     if let Some(doc) = doc.as_object_mut() {
         doc.remove("statusLine");
+        doc.insert(
+            "claudeMdExcludes".to_owned(),
+            memory_excludes(worktree).into(),
+        );
         for key in ["autoMode", "sandbox", "env", "apiKeyHelper"] {
             if let Some(v) = user.get(key) {
                 doc.insert(key.to_owned(), v.clone());
