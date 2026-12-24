@@ -793,3 +793,12 @@ Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTT
 - [ ] Phone switched off and saved: `tailscale serve status` no longer shows Kiln's entry, and another entry is unchanged.
 - [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
 - [ ] With the phone on mobile data and Tailscale off, the address does not load.
+
+## 58.1 Ghost director
+
+Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks`, and `[ghosts] on = true`.
+
+- [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
+- [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
+- [ ] A check that fails once is fixed in the same conversation.
+- [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.

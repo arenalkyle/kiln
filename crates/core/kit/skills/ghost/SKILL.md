@@ -21,6 +21,8 @@ A refused command: do not work around it and do not raise a card for it. If you 
 
 Blocked means you need the user: a choice the Ticket does not settle, or missing access. Do not guess. Raise one card with `kiln decide --json-input` (`kiln decide --help` has the shape) with `"urgent": true`, commit what is sound, and end. The answer comes as your next prompt.
 
+A space after an `@` in your prompts is Kiln's doing: read `@ types` as `@types`. A review step ends with the findings JSON its prompt describes, instead of the object below.
+
 The end, as the whole last message:
 
 {"done": true, "title": "pull request title", "body": "at most 120 words", "problems": []}

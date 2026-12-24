@@ -31,6 +31,15 @@ Left over from the 57.2 review, to do in 58.1:
 - A base branch whose `.claude` changed makes later steps refuse.
 - A repository with committed Claude hooks gets no Ghost run (a card puts this to the user; this is the default until answered).
 
+Decisions (58.1):
+- The director is hosted by whoever makes a `Director`: `kiln ghost start` now, the app in 59.1.
+- A sub-Ticket needs the user's own `agent-ready`; a parent's label does not cover it, and a parent with sub-Tickets is never a unit of work itself.
+- Check commands are `[[repos]]` `checks`, split into words and run without a shell, 30 minutes each; the fixing step gets the last 4,000 characters of the one that failed.
+- Every review finding, of any severity, goes to fixing.
+- The 5-hour limit is known for the first account only; for another, one Claude step at a time.
+- A run whose review is clean rests until 58.2 opens its pull request.
+- A card's answer counts when all the run's cards are answered.
+
 ## 58.2 Pull requests and merging (builder)
 - Files: new `crates/core/src/ghost/pr.rs`, `ghost/merge.rs`, `crates/core/src/pr_card.rs`, `docs/USER_GUIDE.md`.
 - **One pull request per repository** and Ticket tree. Sub-Tickets in other repositories get their own there.

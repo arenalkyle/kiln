@@ -505,7 +505,8 @@ fn a_step_that_cannot_start_leaves_no_file() {
         Limits::default(),
         &stop,
     );
-    assert!(ran.is_err(), "{ran:?}");
+    let ran = ran.unwrap();
+    assert!(matches!(ran.outcome, Outcome::Failed { .. }), "{ran:?}");
     assert!(e.step_files().is_empty());
 }
 
@@ -561,7 +562,11 @@ fn an_mcp_server_comes_from_the_commit_and_the_account_never_from_the_worktree()
         Limits::default(),
         &stop,
     );
-    assert!(ran.is_err(), "only the worktree names it");
+    let outcome = ran.unwrap().outcome;
+    assert!(
+        matches!(outcome, Outcome::Failed { .. }),
+        "only the worktree names it: {outcome:?}"
+    );
 }
 
 /// A repository with `files` committed, and its worktree for a Ghost.

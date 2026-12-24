@@ -330,6 +330,7 @@ impl SessionRecord {
             Entry::Kiln(
                 KilnEvent::SessionStarted { .. }
                 | KilnEvent::SessionGhost
+                | KilnEvent::GhostStage
                 | KilnEvent::SnapshotTaken { .. }
                 | KilnEvent::SnapshotFailed { .. },
             ) => {}

@@ -117,6 +117,24 @@ kiln propose skill|hook|script --file <draft> --why "..." [--check] [--json]
 - Only the user answers: with `KILN_SESSION` set `resolve` is refused. Skill and hook cards take `save_project`, `save_all` and `dismiss`; `resolve` prints everything it would write and asks `y/N` on an interactive terminal. `--text <name>` saves under a new name when the name is taken.
 - `--json` prints the `<card>` plus `"existing": true|false`; with `--check`, `{"ok": true}`.
 
+## Ghosts
+
+[ADR-0021](adr/0021-ghost-sessions.md).
+
+```
+kiln ghost list [--json]
+kiln ghost start [<ticket>] [--json]
+kiln ghost stop [<ticket>] [--json]
+kiln ghost log [<ticket>] [--json]
+kiln stage implementing
+```
+
+- `start` directs the Ghosts in this process until nothing is left to start or run; runs that wait for a card, or for a pull request, stay saved. It needs `[ghosts] on`. Only one director works on a data folder. With a Ticket it lets that Ticket's stopped run go on, or its failed one start over; without, every stopped run.
+- `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back.
+- `start` and `stop` are refused where `KILN_SESSION` is set.
+- `list --json` is an array of `{"ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
+- `stage` is the builder's: it says that the Ghost changes code now. It needs `KILN_SESSION`.
+
 ## Todo
 
 The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"). Open items are numbered from 1, highest priority first; the order is the priority. Numbers are read from the file at the moment of the command, so list again after any change.

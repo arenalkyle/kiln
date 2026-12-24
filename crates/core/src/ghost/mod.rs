@@ -2,7 +2,10 @@
 //! (its worktree, task, settings, skill and MCP servers) and which cards Kiln raises for it;
 //! [`run`] runs one step. Call everything here off the UI thread.
 
+pub mod director;
+pub mod queue;
 pub mod run;
+pub mod stage;
 
 use std::path::{Path, PathBuf};
 
@@ -212,8 +215,10 @@ fn is_secret(name: &str, value: &str) -> bool {
         "CREDENTIAL",
         "HEADER",
         "AUTH",
+        "COOKIE",
     ];
     accounts::LOGIN_ENV.contains(&name.as_str())
+        || ["_PAT", "_PASS", "_PWD"].iter().any(|s| name.ends_with(s))
         || parts.iter().any(|p| name.contains(p))
         // A URL with a login, as of a proxy.
         || value
@@ -345,6 +350,22 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Optio
     let mut committed = std::collections::BTreeMap::new();
     let known = known_worktree(dirs, worktree)?;
     if let Some(known) = &known {
+        // Claude Code also loads `.claude` folders further down, as it reads files there.
+        let nested = [
+            "ls-files",
+            "-z",
+            "--others",
+            "--modified",
+            "--",
+            ":(glob)*/**/.claude/**",
+        ];
+        let loose = crate::git::git(worktree, nested, &[], crate::git::SHORT)?;
+        if let Some(name) = String::from_utf8_lossy(&loose)
+            .split('\0')
+            .find(|n| !n.is_empty())
+        {
+            return why(name, "is not committed");
+        }
         let mut args = vec![
             "--no-replace-objects",
             "ls-tree",
@@ -382,6 +403,33 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Optio
         }
     }
     Ok(None)
+}
+
+/// The first committed file of the worktree's `.claude` that defines hooks. Call after
+/// [`claude_files_changed`] found the files as committed.
+pub(crate) fn committed_hooks(worktree: &Path) -> Option<String> {
+    let settings = CLAUDE_FILES[0];
+    if read_json(&worktree.join(settings))["hooks"]
+        .as_object()
+        .is_some_and(|h| !h.is_empty())
+    {
+        return Some(settings.to_owned());
+    }
+    let mut found = Vec::new();
+    for name in &CLAUDE_FILES[1..] {
+        // What cannot be listed was refused before.
+        let _ = files_under(worktree, name, &mut found);
+    }
+    // A skill or command can bring hooks in its frontmatter.
+    found.into_iter().find(|name| {
+        std::fs::read_to_string(worktree.join(name)).is_ok_and(|text| {
+            let mut lines = text.trim_start_matches('\u{feff}').lines();
+            lines.next().is_some_and(|l| l.trim_end() == "---")
+                && lines
+                    .take_while(|l| l.trim_end() != "---")
+                    .any(|l| l.starts_with("hooks:"))
+        })
+    })
 }
 
 /// `text` with a space after every `@` that Claude Code could read as a mention of a file, which
@@ -549,7 +597,8 @@ fn runs_from(value: &str, worktree: &Path, interpreter: bool) -> bool {
 /// the worktree, so a relative command or script argument is one. `npx` and other package runners
 /// also look in the folder they start in, which is not refused (docs/phases/57-ghost-runs.md).
 fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
-    let command = server["command"].as_str().unwrap_or_default();
+    let command = expanded(server["command"].as_str().unwrap_or_default(), worktree);
+    let command = command.as_str();
     if let Some(cwd) = server["cwd"].as_str()
         && (!Path::new(cwd).has_root() || runs_from(cwd, worktree, true))
     {
@@ -576,8 +625,14 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
         } else {
             vec![arg]
         };
-        shell_text = interpreter && ["-c", "/c", "/k"].contains(&arg.to_ascii_lowercase().as_str());
+        let flag = arg.to_ascii_lowercase();
+        // `-lc` and the like also take the text to run.
+        shell_text = interpreter
+            && (["/c", "/k"].contains(&flag.as_str())
+                || flag.starts_with('-') && !flag.starts_with("--") && flag.ends_with('c'));
         for word in words {
+            let word = expanded(word, worktree);
+            let word = word.as_str();
             let value = match word.split_once('=') {
                 Some((_, value)) => value,
                 None if word.starts_with('-') => {
@@ -600,6 +655,17 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
     {
         return Some(word.to_owned());
     }
+    let searched = server["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| ["PYTHONPATH", "NODE_PATH", "PATH"].contains(&name.as_str()))
+        .filter_map(|(_, v)| v.as_str())
+        .flat_map(|v| std::env::split_paths(&expanded(v, worktree)).collect::<Vec<_>>())
+        .find(|p| !p.as_os_str().is_empty() && (!p.has_root() || p.starts_with(worktree)));
+    if let Some(path) = searched {
+        return Some(path.to_string_lossy().into_owned());
+    }
     server["env"]
         .as_object()
         .into_iter()
@@ -615,6 +681,32 @@ fn from_worktree(server: &Value, worktree: &Path) -> Option<String> {
 }
 
 /// The name of the program `command` without folders and extension, in lower case.
+/// `text` with `${NAME}` and `${NAME:-default}` filled in as Claude Code fills them in. A name
+/// without a value stays.
+fn expanded(text: &str, worktree: &Path) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once("${") {
+        let Some((inside, after)) = after.split_once('}') else {
+            break;
+        };
+        out.push_str(before);
+        let (name, default) = match inside.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inside, None),
+        };
+        let value = if name == "CLAUDE_PROJECT_DIR" {
+            Some(worktree.to_string_lossy().into_owned())
+        } else {
+            std::env::var(name).ok().or(default.map(str::to_owned))
+        };
+        out.push_str(&value.unwrap_or_else(|| format!("${{{inside}}}")));
+        rest = &rest[rest.len() - after.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn program_stem(command: &str) -> String {
     let name = command.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.to_ascii_lowercase();
@@ -649,10 +741,9 @@ pub(crate) fn mcp_config(
     let sources = [local, committed_mcp(dirs, worktree)?, account];
     let mut servers = Map::new();
     for name in &repo.mcp_servers {
-        let found = sources
-            .iter()
-            .find_map(|s| s["mcpServers"].get(name))
-            .ok_or_else(|| Error::Session(format!("no MCP server named {name:?}")))?;
+        let Some(found) = sources.iter().find_map(|s| s["mcpServers"].get(name)) else {
+            return Ok(Err(format!("There is no MCP server named {name:?}.")));
+        };
         let mut server = found.clone();
         if let Some(word) = from_worktree(&server, worktree) {
             return Ok(Err(format!(

@@ -125,6 +125,26 @@ fn merge(into: &mut ModelTokens, other: &ModelTokens) {
     }
 }
 
+/// Writes the record of a Ghost's Session with about how many tokens each stage used
+/// (ADR-0021), under `stages`.
+pub(crate) fn record_stages(
+    ws: &Workspace,
+    session: &str,
+    ticket: &str,
+    models: &ModelTokens,
+    stages: &BTreeMap<String, u64>,
+) -> Result<()> {
+    let now = OffsetDateTime::now_utc();
+    write_record(ws, session, Some(ticket), Some(models), now)?;
+    let path = record_path(ws, session);
+    let Stored::Found(mut record) = read_record(&path) else {
+        return Ok(());
+    };
+    record.doc.insert("stages".into(), json!(stages));
+    let text = Value::Object(record.doc).to_string();
+    crate::settings::write_atomic(&path, text.as_bytes())
+}
+
 /// Writes `session`'s record. `counted` is `None` when no transcript could be read: an existing
 /// record then keeps its counts and only takes the new ticket, and none is made.
 fn write_record(
