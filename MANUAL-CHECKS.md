@@ -704,3 +704,12 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## 51.1 Claude accounts
+
+Needs the Accounts page of 51.2 and a second real Claude login.
+
+1. **Two at once (Windows and macOS).** Add a second account and sign in. Start a Session in each. Pass: `/status` in each names its own account, both answer, and signing one out leaves the other signed in (on macOS this shows that the keychain keeps one entry per config folder).
+2. **Shared.** In both, `/skills`, `/agents`, `/plugin` and `/mcp` list the same, and both follow the same `CLAUDE.md`.
+3. **Installed Kiln (Windows).** Start Kiln from the installer's "Start Kiln" box and repeat 2.
+4. **Sign-in without a console.** Sign in from the page, not a terminal. Pass: the browser opens and the row shows the email.

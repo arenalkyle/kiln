@@ -355,6 +355,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 ```
 
 - `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored. `resumed_from` (optional, absent for a new conversation; older versions ignore it) is the agent conversation ID the Session was started with `--resume` on ([ADR-0017](adr/0017-restore-last-sessions.md)); the resumed Session is a new one.
+- `session_account`: `{"type":"session_account","account":"work"}`. Written after `session_started` when the Session runs in a further Claude account ([ADR-0019](adr/0019-claude-accounts.md)); `account` is its id in `[[accounts]]`. Without this line the Session is in the first account. Older versions skip it.
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
@@ -373,6 +374,17 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 ```
 
 It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
+
+### Claude accounts
+
+The first account is `CLAUDE_CONFIG_DIR` of Kiln's environment, else `~/.claude`; Kiln only reads it. A further account's config folder is `<local app data>/accounts/<id>`, or its `dir` (a relative one is in local app data). Its Sessions' terminals get `CLAUDE_CONFIG_DIR`. Before each such start:
+
+- `skills`, `agents`, `commands`, `rules` and `output-styles` are links to the first account's (junctions on Windows). A folder that cannot be followed as a link, or already holds files, is copied like the files. `plugins` is always copied: Claude Code stores absolute paths below the account's own folder in it.
+- `settings.json`, `keybindings.json`, `CLAUDE.md` and the files it includes by relative path (inside the folder) are copied when they differ from the last copy. Changed on both sides: the first account's wins and the other is kept as `<name>.kiln-backup` (`-2`, `-3` … after that), except inside `.git`. A copy whose source is gone is removed if unchanged.
+- `mcpServers` of the first account's `.claude.json` is written into the other's, its other keys kept, unless a Claude runs there (`sessions/<pid>.json` of a live process).
+- Never shared: `.credentials.json`, `projects/`, `history.jsonl`, the rest of `.claude.json`.
+
+`<folder>/.kiln-share.json` records the copies: `{"version":1,"files":{"settings.json":"<SHA-256>"},"mcp":true}`. A damaged file or another version counts as empty, so differing files are backed up before they are replaced.
 
 ### Primer file
 

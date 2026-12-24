@@ -33,6 +33,10 @@ _Avoid_: Linear ticket, synced ticket
 One numbered terminal, running an agent or a plain shell, optionally linked to one Ticket. An agent's result may be a diff, an answer, or research for another Session.
 _Avoid_: Run, chat
 
+**Account**:
+One Claude login with its own config folder, conversations and limits; skills, settings and the rest are shared from the first account, the user's own.
+_Avoid_: Profile, user
+
 **Usage record**:
 The tokens one Claude Session used, per model, kept in the Workspace. A Ticket's total is the sum over its Sessions; a Session without a record is "not recorded", never zero.
 _Avoid_: Cost, spend

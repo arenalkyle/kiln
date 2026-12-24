@@ -12,10 +12,11 @@ use time::OffsetDateTime;
 
 use super::typed::{AgentWatch, Seen, command_line};
 use super::{Binding, SessionId, statusline};
+use crate::accounts::{self, ENV_CLAUDE_DIR};
 use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
-use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
+use crate::events::{Entry, KilnEvent, SnapKind, append_line, kiln_line, parse_line};
 use crate::folders::ProcessTable;
 use crate::settings::{Settings, write_atomic};
 use crate::terminal::{
@@ -200,6 +201,8 @@ pub struct PreparedSession {
     pub browser_error: Option<String>,
     /// The agent command line to type into [`Self::spawn`]'s shell ([`StartOptions::shell`]).
     pub typed: Option<String>,
+    /// What bringing the account's folder up to date should tell the user.
+    pub notices: Vec<String>,
     /// The agent is Claude Code (by its program name).
     claude: bool,
     log: PathBuf,
@@ -246,6 +249,45 @@ pub struct StartOptions {
     pub shell: Option<ShellSpec>,
     /// Resume this Claude conversation (`--resume <id>`); it is logged as `resumed_from`.
     pub resume: Option<String>,
+    /// The id of the further Claude account to run in; `None` (or blank) means the first.
+    pub account: Option<String>,
+    /// The first account, whose files the other shares; `None` takes it from Kiln's environment.
+    pub first_account: Option<accounts::First>,
+}
+
+/// The account of a Session, from its log; `None` for the first account.
+pub fn account_of(dirs: &Dirs, id: &SessionId) -> Option<String> {
+    let text = std::fs::read_to_string(log_path(dirs, id)).ok()?;
+    text.lines()
+        .filter(|l| l.contains("\"session_account\""))
+        .find_map(|l| match parse_line(l) {
+            Ok(record) => match record.entry {
+                Entry::Kiln(KilnEvent::SessionAccount { account }) => Some(account),
+                _ => None,
+            },
+            Err(_) => None,
+        })
+}
+
+/// The config folder of the account `id`, brought up to date, and the notices of doing that.
+fn use_account(
+    dirs: &Dirs,
+    settings: &Settings,
+    id: &str,
+    first: Option<&accounts::First>,
+) -> Result<(PathBuf, Vec<String>)> {
+    let account = settings
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| Error::Session(format!("no Claude account {id:?} in Settings")))?;
+    let folder = accounts::folder(dirs, account)?;
+    let first = first
+        .cloned()
+        .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)))
+        .ok_or(Error::NoHomeDir)?;
+    let notices = accounts::share::share(&first, &folder)?;
+    Ok((folder, notices))
 }
 
 impl Default for StartOptions {
@@ -255,6 +297,8 @@ impl Default for StartOptions {
             snapshot: true,
             shell: None,
             resume: None,
+            account: None,
+            first_account: None,
         }
     }
 }
@@ -323,6 +367,15 @@ pub fn prepare_session_opts(
         )));
     }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
+    let account = opts.account.as_deref().filter(|a| !a.is_empty());
+    let (folder, notices) = match account {
+        Some(account) => {
+            let (folder, notices) =
+                use_account(dirs, settings, account, opts.first_account.as_ref())?;
+            (Some(folder), notices)
+        }
+        None => (None, Vec::new()),
+    };
     let (mut browser, mut browser_error) = (None, None);
     if claude {
         let mcp = split_command(&settings.playwright_mcp_command);
@@ -336,7 +389,10 @@ pub fn prepare_session_opts(
                 Err(e) => browser_error = Some(e.to_string()),
             }
         }
-        let keys = statusline::user_keys(cwd, |k| std::env::var_os(k));
+        let keys = statusline::user_keys(cwd, |k| match &folder {
+            Some(folder) if k == ENV_CLAUDE_DIR => Some(folder.clone().into_os_string()),
+            _ => std::env::var_os(k),
+        });
         let name = if keys.is_empty() {
             "claude-settings.json".to_owned()
         } else {
@@ -379,6 +435,15 @@ pub fn prepare_session_opts(
         &log,
         &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
     )?;
+    if let Some(account) = account {
+        let event = KilnEvent::SessionAccount {
+            account: account.to_owned(),
+        };
+        append_line(
+            &log,
+            &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
+        )?;
+    }
     if opts.snapshot {
         crate::git::snapshot::record(&log, id.as_str(), SnapKind::Start, cwd);
     }
@@ -400,6 +465,12 @@ pub fn prepare_session_opts(
     if let Binding::Ticket(ticket) = &binding {
         env.push(("KILN_TICKET".to_owned(), ticket.clone()));
     }
+    if let Some(folder) = folder {
+        env.push((
+            ENV_CLAUDE_DIR.to_owned(),
+            folder.to_string_lossy().into_owned(),
+        ));
+    }
     if let Some(path) = path_with_cli(hook, std::env::var_os("PATH")) {
         env.push(("PATH".to_owned(), path));
     }
@@ -411,6 +482,7 @@ pub fn prepare_session_opts(
         browser_error,
         typed,
         claude,
+        notices,
         spawn: SpawnSpec {
             program: Some(program),
             args: words,

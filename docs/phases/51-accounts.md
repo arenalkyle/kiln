@@ -17,6 +17,22 @@
 - Tests: links and copies on the three systems in temp folders; changed on both sides; a broken link; `.claude.json` keeps unknown keys; the first account's folder is byte for byte unchanged after every operation. A fake `claude` for sign-in.
 - Done when: with a fake `claude`, two Sessions start with two config folders and see the same skill and the same `CLAUDE.md`.
 
+Check first, done 2026-12-23 on Windows with Claude Code 2.1.358 and throwaway folders:
+
+- Junctions: **fail** where Kiln has Windows' Redirection Guard, which a Kiln started by its installer has and passes to every terminal: a junction made without administrator rights cannot be followed (`claude` found no skills, agents, commands or plugins). Fallback used: Kiln tries the link, checks that it can read through it, and copies the folder otherwise. Claude Code did see the skill, agent, command and plugin in copied folders. Following a junction without the guard is untried.
+- `plugins`: `installed_plugins.json` and `known_marketplaces.json` hold absolute paths below the config folder. Through a link, an install from a further account would record paths that break when it is removed, so `plugins` is always copied.
+- Two accounts at once: a throwaway folder reported signed out beside the signed-in first one, so Windows keeps logins per folder. A second real login, and the macOS keychain, are in MANUAL-CHECKS.md.
+
+Decisions (51.1):
+
+- The Session's account is its own log line, `session_account`, read by `session::account_of`; older builds skip it.
+- `status`, `sign_in` and `sign_out` take no folder for the first account: naming `~/.claude` would move its `.claude.json`.
+- `status` also reads `subscriptionType`, the plan 51.2 shows.
+- A folder that already holds files is copied, not replaced by a link.
+- `remove_folder` deletes only Kiln's own folder for the id; a `dir` the user chose is left.
+- A copied file removed in the first account is removed in the other, unless changed there.
+- No backups inside `.git`: the first account wins there without a notice.
+
 ## 51.2 The Accounts section (builder)
 - Files: `settings_view/sections/accounts.rs`, new `crates/app/src/accounts_model.rs`, `e2e/accounts.rs` (new), `docs/USER_GUIDE.md`, `MANUAL-CHECKS.md`.
 - One row per account: colour, name, email, plan, signed in or not. The present login is the first row, without setup.
