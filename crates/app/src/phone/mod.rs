@@ -361,6 +361,19 @@ impl TestServer {
         self.server.address
     }
 
+    /// A code for one more phone.
+    pub fn code(&self) -> String {
+        let (now, clock) = (std::time::Instant::now(), std::time::SystemTime::now());
+        let mut pairing = self.hub.pairing();
+        pairing.begin(now, clock).expect("a code");
+        pairing.code(now, clock).expect("a code").to_string()
+    }
+
+    /// Where the server leaves its work for the app, for a test that hands it on itself.
+    pub fn door(&self) -> api::Door {
+        self.hub.door.clone()
+    }
+
     /// As when every phone is unpaired on the computer.
     pub fn unpair(&self) {
         let mut pairing = self.hub.pairing();

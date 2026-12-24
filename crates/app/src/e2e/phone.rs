@@ -4,13 +4,20 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kiln_core::cards::{Card, CardStore};
+use kiln_core::cards::{Card, CardStore, FileRef};
+use kiln_core::ghost;
+use kiln_core::ghost::director::{Director, Runner};
+use kiln_core::ghost::run::{Outcome, Step, StepResult};
 use kiln_core::github::Checks;
 use kiln_core::pr_card::{self, PrFacts};
-use kiln_core::session::workspace_key_of;
+use kiln_core::session::{SessionId, workspace_key_of};
+use kiln_core::settings::{Repo, Settings};
+use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
 use kiln_core::todo;
 use serde_json::{Value, json};
 
@@ -27,15 +34,20 @@ struct Paired {
 
 /// Sends `raw` from another thread and runs the app until the answer is whole.
 fn send(h: &mut Harness, to: SocketAddr, raw: String) -> String {
-    let call = std::thread::spawn(move || {
+    let call = start(to, raw);
+    h.wait_for("the answer", |_| call.is_finished());
+    call.join().expect("the call")
+}
+
+/// Sends `raw` from another thread and does not run the app.
+fn start(to: SocketAddr, raw: String) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
         let mut stream = TcpStream::connect(to).expect("the server");
         stream.write_all(raw.as_bytes()).expect("a request");
         let mut answer = Vec::new();
         let _ = stream.read_to_end(&mut answer);
         String::from_utf8_lossy(&answer).into_owned()
-    });
-    h.wait_for("the answer", |_| call.is_finished());
-    call.join().expect("the call")
+    })
 }
 
 fn request(method: &str, path: &str, headers: &str, body: &str) -> String {
@@ -51,21 +63,22 @@ fn pair(h: &mut Harness) -> Paired {
     let dir = h.root.join("phone");
     std::fs::create_dir_all(&dir).expect("folder");
     let (server, code) = h.cx.update(|cx| TestServer::start(&dir, cx));
-    let body = json!({ "code": code, "name": "Pixel" }).to_string();
+    let cookie = join(h, server.address(), &code, "Pixel");
+    Paired { server, cookie }
+}
+
+/// Pairs a phone called `name` with `code` and returns its cookie.
+fn join(h: &mut Harness, to: SocketAddr, code: &str, name: &str) -> String {
+    let body = json!({ "code": code, "name": name }).to_string();
     let headers = "Content-Type: application/json\r\n\
                    Tailscale-User-Login: someone@example.com\r\n";
-    let answer = send(
-        h,
-        server.address(),
-        request("POST", "/pair", headers, &body),
-    );
-    let cookie = answer
+    let answer = send(h, to, request("POST", "/pair", headers, &body));
+    answer
         .lines()
         .find_map(|l| l.strip_prefix("Set-Cookie: "))
         .and_then(|c| c.split(';').next())
         .unwrap_or_else(|| panic!("{answer}"))
-        .to_owned();
-    Paired { server, cookie }
+        .to_owned()
 }
 
 impl Paired {
@@ -252,7 +265,7 @@ fn a_phone_merges_and_discards_only_on_a_second_request() {
         cx.default_global::<PrLinks>().github = Some(github.clone());
     });
     pull_request(&mut h, &ws, "card-pr");
-    let phone = pair(&mut h);
+    let mut phone = pair(&mut h);
     let merged = || github.merged.lock().expect("lock").clone();
     let path = "/api/cards/card-pr/answer";
 
@@ -273,6 +286,15 @@ fn a_phone_merges_and_discards_only_on_a_second_request() {
     let (status, _) = phone.post(&mut h, path, with(discard.clone(), &first["confirm"]));
     assert_eq!(status, 403);
     assert!(merged().is_empty());
+
+    // Nor does it allow the same choice to another phone.
+    let code = phone.server.code();
+    let other = join(&mut h, phone.server.address(), &code, "Tablet");
+    let pixel = std::mem::replace(&mut phone.cookie, other);
+    let (status, said) = phone.post(&mut h, path, with(merge.clone(), &first["confirm"]));
+    assert_eq!(status, 403, "{said}");
+    assert!(merged().is_empty() && stored(&h, "card-pr").is_open());
+    phone.cookie = pixel;
 
     let (status, said) = phone.post(&mut h, path, with(merge.clone(), &first["confirm"]));
     assert_eq!(status, 200, "{said}");
@@ -351,6 +373,222 @@ fn a_phone_reaches_nothing_else_and_its_stream_ends_with_its_right_to_it() {
     wait_for_text(&mut h, &got, "event: cards");
     phone.server.unpair();
     h.wait_for("the stream's end", |_| reading.is_finished());
+    drop(phone);
+    h.finish();
+}
+
+#[test]
+fn allowing_a_refused_command_takes_a_second_request() {
+    let mut h = Harness::new("phone-allow");
+    let ws = h.open_workspace();
+    let mut card = agent_card(&ws, "card-refused", "Run the refused command?", 3);
+    card.meta = json!({
+        "type": ghost::PERMISSION_META,
+        "asked": ["Bash(cargo publish)"],
+        "allow": ["Bash(cargo publish)"],
+    });
+    card.options[0].key = ghost::YES.to_owned();
+    card.options[1].key = ghost::NO.to_owned();
+    raise(&mut h, &[card]);
+    let phone = pair(&mut h);
+    let path = "/api/cards/card-refused/answer";
+    let body = json!({ "option": ghost::YES });
+
+    let (status, first) = phone.post(&mut h, path, body.clone());
+    assert_eq!(status, 200, "{first}");
+    assert!(first["confirm"].is_string(), "{first}");
+    assert!(stored(&h, "card-refused").is_open());
+    let mut again = body;
+    again["confirm"] = first["confirm"].clone();
+    let (status, said) = phone.post(&mut h, path, again);
+    assert_eq!(status, 200, "{said}");
+    let answered = stored(&h, "card-refused");
+    assert_eq!(outcome(&answered).0.as_deref(), Some(ghost::YES));
+    assert_eq!(answered.meta["answered_from"], "Pixel");
+    drop(phone);
+    h.finish();
+}
+
+#[test]
+fn a_card_answered_on_both_sides_at_once_counts_once() {
+    let mut h = Harness::new("phone-overlap");
+    let ws = h.open_workspace();
+    let cards = [
+        agent_card(&ws, "card-app-first", "Add the backoff now?", 9),
+        agent_card(&ws, "card-phone-first", "Log each failed attempt?", 4),
+    ];
+    raise(&mut h, &cards);
+    let area = area(&mut h);
+    let phone = pair(&mut h);
+
+    for (id, app_first) in [("card-app-first", true), ("card-phone-first", false)] {
+        // The phone's work is held back, so that the app answers between its look at the card
+        // and its write.
+        let (send, held) = flume::unbounded();
+        let door = phone.server.door();
+        let real = door.lock().expect("lock").replace(send);
+        let headers = format!(
+            "Cookie: {}\r\nContent-Type: application/json\r\n",
+            phone.cookie
+        );
+        let path = format!("/api/cards/{id}/answer");
+        let body = json!({ "option": "1" }).to_string();
+        let call = start(
+            phone.server.address(),
+            request("POST", &path, &headers, &body),
+        );
+        h.wait_for("the look", |_| !held.is_empty());
+        let look = held.recv().expect("the look");
+        h.cx.update(|cx| area.update(cx, |a, cx| look(a, cx)));
+        h.wait_for("the write", |_| !held.is_empty());
+        let write = held.recv().expect("the write");
+        h.cx.update(|cx| {
+            area.update(cx, |a, cx| {
+                if app_first {
+                    drop(a.answer_card_option(id, "2", None, cx));
+                    write(a, cx);
+                } else {
+                    write(a, cx);
+                    drop(a.answer_card_option(id, "2", None, cx));
+                }
+            });
+        });
+        *door.lock().expect("lock") = real;
+        h.wait_for("the answer", |_| call.is_finished());
+        let said = call.join().expect("the call");
+        h.settle();
+        let card = stored(&h, id);
+        if app_first {
+            assert!(said.starts_with("HTTP/1.1 409"), "{said}");
+            assert!(said.contains("Kiln on the computer"), "{said}");
+            assert_eq!(outcome(&card).0.as_deref(), Some("2"));
+            assert!(card.meta["answered_from"].is_null());
+        } else {
+            assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+            assert_eq!(outcome(&card).0.as_deref(), Some("1"));
+            assert_eq!(card.meta["answered_from"], "Pixel");
+        }
+    }
+    drop(phone);
+    h.finish();
+}
+
+/// An agent whose step goes on until it is stopped.
+struct Hangs;
+
+impl Runner for Hangs {
+    fn step(&self, _: &Settings, step: &Step, stop: &AtomicBool) -> kiln_core::Result<StepResult> {
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(StepResult {
+            session: step.id.clone().unwrap_or_else(SessionId::generate),
+            conversation: String::new(),
+            ran: true,
+            outcome: Outcome::Stopped,
+            first_request_tokens: None,
+            output_tokens: None,
+        })
+    }
+
+    fn checks(&self, _: &Path, _: &[String], _: &AtomicBool) -> kiln_core::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git");
+    assert!(done.success(), "git {args:?}");
+}
+
+#[test]
+fn a_phone_stops_a_running_ghost() {
+    let mut h = Harness::new("phone-stop");
+    let ws = h.open_workspace();
+    let repo = tempfile::tempdir().expect("folder");
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["commit", "-qm", "start", "--allow-empty"]);
+    let mut settings = Settings::load_from(&h.dirs).expect("settings");
+    settings.repos = vec![Repo {
+        name: "app".into(),
+        path: repo.path().to_owned(),
+        ..Repo::default()
+    }];
+    settings.ghosts.on = true;
+    settings.save_to(&h.dirs).expect("settings");
+    let id = create_ticket(&ws, "One", None).expect("Ticket").id;
+    let path = ws.tickets_dir().join(format!("{id}.md"));
+    let mut ticket = Ticket::read(&path).expect("Ticket");
+    ticket.repo = Some("app".into());
+    ticket.labels = vec![AGENT_READY_LABEL.into()];
+    ticket.save(&path).expect("Ticket");
+    allow_agent_ready(&h.dirs, &ws, &ticket).expect("allowed");
+    let id = id.to_string();
+
+    let mut director =
+        Director::new(ws.clone(), h.dirs.clone(), Arc::new(Hangs)).expect("director");
+    director.tick(&settings).expect("a tick");
+    assert!(director.busy(), "{:#?}", director.state());
+
+    let phone = pair(&mut h);
+    let (status, said) = phone.post(&mut h, "/api/ghosts/stop", json!({ "ticket": id }));
+    assert_eq!(status, 200, "{said}");
+    h.wait_for("the Ghost's stop", |_| {
+        director.tick(&settings).expect("a tick");
+        !director.busy()
+    });
+    assert!(director.state().runs[&id].stopped);
+    drop(director);
+    drop(phone);
+    h.finish();
+}
+
+#[test]
+fn no_path_of_this_computer_is_told_to_a_phone() {
+    let mut h = Harness::new("phone-paths");
+    let ws = h.open_workspace();
+    let tmp = tempfile::tempdir().expect("folder");
+    let repo = tmp.path().join("app");
+    std::fs::create_dir_all(repo.join(".git")).expect("folder");
+    let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    let folder = text(repo.clone());
+    let mut card = agent_card(&ws, "card-paths", "Add the backoff now?", 9);
+    card.body_md = format!("- Folder: {folder}");
+    card.meta["path"] = json!(folder);
+    card.meta["draft"] = json!(text(tmp.path().join("steps.sh")));
+    card.evidence.files = vec![
+        FileRef {
+            path: text(repo.join("src").join("main.rs")),
+            line: Some(3),
+        },
+        FileRef {
+            path: text(tmp.path().join("notes.txt")),
+            line: None,
+        },
+    ];
+    raise(&mut h, &[card]);
+    let phone = pair(&mut h);
+
+    let (status, state) = phone.get(&mut h, "/api/state");
+    assert_eq!(status, 200, "{state}");
+    let card = &state["cards"][0];
+    assert_eq!(
+        card["evidence"]["files"],
+        json!(["src/main.rs:3", "notes.txt"])
+    );
+    assert_eq!(card["evidence"]["script"], "steps.sh");
+    assert_eq!(card["body"], "- Folder: app");
+    let all = state.to_string();
+    let temp_root = tmp.path().file_name().expect("a name").to_string_lossy();
+    assert!(!all.contains(temp_root.as_ref()), "{all}");
+    let root = std::path::absolute(&h.root).expect("root");
+    let root = json!(root.to_string_lossy()).to_string();
+    assert!(!all.contains(root.trim_matches('"')), "{all}");
     drop(phone);
     h.finish();
 }
