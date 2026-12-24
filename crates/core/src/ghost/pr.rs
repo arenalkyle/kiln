@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees};
 use crate::git::{LONG, git};
 use crate::github::{NewPr, PrRef, PrState};
-use crate::index::Index;
+use crate::index::{Index, IndexedTicket};
 use crate::settings::{Settings, write_atomic};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 use crate::trim_rules::failures_and_edges;
@@ -145,18 +145,53 @@ impl Director {
                 Some(r) if r.failed || matches!(r.todo, Todo::OpenPr | Todo::Watch) => {}
                 Some(_) => return Ok(true),
                 None => {
-                    let file = Ticket::read(&child.path)?;
-                    let here = index.repo_of(&child.id)?.is_some_and(|(value, _)| {
-                        crate::ticket::resolve_repo(&settings.repos, &value)
-                            .is_ok_and(|r| r.path == run.repo)
-                    });
-                    if here && is_agent_ready_with(self.dirs(), self.ws(), &file, &settings.repos) {
+                    if self.coming(settings, &index, run, &child, &mut Vec::new())? {
                         return Ok(true);
                     }
                 }
             }
         }
         Ok(false)
+    }
+
+    /// Whether a sub-Ticket without a run will still come onto the shared branch: Ghosts may work
+    /// on it there, and all that blocks it is done, on the branch or itself still to come.
+    fn coming(
+        &self,
+        settings: &Settings,
+        index: &Index,
+        run: &Run,
+        ticket: &IndexedTicket,
+        above: &mut Vec<String>,
+    ) -> Result<bool> {
+        let id = ticket.id.to_string();
+        if above.contains(&id) {
+            return Ok(false);
+        }
+        let file = Ticket::read(&ticket.path)?;
+        let here = index.repo_of(&ticket.id)?.is_some_and(|(value, _)| {
+            crate::ticket::resolve_repo(&settings.repos, &value).is_ok_and(|r| r.path == run.repo)
+        });
+        if !here || !is_agent_ready_with(self.dirs(), self.ws(), &file, &settings.repos) {
+            return Ok(false);
+        }
+        above.push(id);
+        let mut free = true;
+        for blocker in index.blockers(&ticket.id)? {
+            if blocker.state == TicketState::Done {
+                continue;
+            }
+            free = blocker.parent == ticket.parent
+                && match self.state().runs.get(&blocker.id.to_string()) {
+                    Some(r) => !r.failed && r.repo == run.repo,
+                    None => self.coming(settings, index, run, &blocker, above)?,
+                };
+            if !free {
+                break;
+            }
+        }
+        above.pop();
+        Ok(free)
     }
 
     /// Pushes the reviewed commit and opens the run's pull request, or adds to the one there is.
@@ -220,7 +255,25 @@ impl Director {
             None if run.target.is_empty() => default_branch(&work.repo)?,
             None => run.target.clone(),
         };
-        push(&work.repo, &work.branch, &commit, &run.head)?;
+        // A shared branch can outlast its merged pull request: it is then still where Kiln
+        // left it.
+        let mut was = run.head.clone();
+        if was.is_empty() && run.group.is_some() {
+            let there = run_git(
+                &work.repo,
+                &["ls-remote", "--heads", "origin", &work.branch],
+            )?;
+            let there = there.split_whitespace().next().unwrap_or_default();
+            if self
+                .state()
+                .runs
+                .values()
+                .any(|r| r.group == run.group && r.merged && r.head == there)
+            {
+                there.clone_into(&mut was);
+            }
+        }
+        push(&work.repo, &work.branch, &commit, &was)?;
         let pr = if run.number != 0 {
             PrRef {
                 repo: slug.clone(),

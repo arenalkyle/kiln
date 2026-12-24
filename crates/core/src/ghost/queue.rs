@@ -53,9 +53,15 @@ fn rank(priority: Option<Priority>) -> u8 {
     }
 }
 
-/// Whether a run's work is on its branch, checked and reviewed, for another to start from.
-fn carries(run: &super::stage::Run) -> bool {
-    run.todo == super::stage::Todo::Watch && !run.failed
+/// Whether a run's work is on its branch, checked and reviewed, for another to start from. On a
+/// shared branch that is so before the pull request, which waits for the others of the branch.
+fn carries(settings: &Settings, run: &super::stage::Run) -> bool {
+    use super::stage::Todo;
+    let shared = settings
+        .repos
+        .iter()
+        .any(|r| r.path == run.repo && r.one_pr);
+    !run.failed && (run.todo == Todo::Watch || shared && run.todo == Todo::OpenPr)
 }
 
 /// `None` while `ticket` is blocked. A sub-Ticket may start from the branch of a sibling of the
@@ -76,7 +82,7 @@ fn stacked(
         let id = blocker.id.to_string();
         let sibling = ticket.parent.is_some() && blocker.parent == ticket.parent;
         match known.get(&id) {
-            Some(run) if sibling && run.repo == repo && carries(run) => {
+            Some(run) if sibling && run.repo == repo && carries(settings, run) => {
                 if !run.merged {
                     below.push(id);
                 }
@@ -122,7 +128,7 @@ pub fn read(
         }
     }
     let mut open = index.ready()?;
-    for run in known.values().filter(|r| carries(r)) {
+    for run in known.values().filter(|r| carries(settings, r)) {
         let Some(parent) = index.resolve(&run.ticket).ok().and_then(|t| t.parent) else {
             continue;
         };

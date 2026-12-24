@@ -637,6 +637,96 @@ fn a_dependent_one_starts_with_the_merged_work_of_its_blocker() {
     assert!(landed.contains(&format!("{}-", t[0])), "{landed}");
 }
 
+/// A chain of sub-Tickets on one branch ends in one pull request that holds all of them.
+fn one_shared_pull_request(size: usize) {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].one_pr = true;
+    env.settings.save_to(&env.dirs).unwrap();
+    let t = env.stack(size);
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        t.iter()
+            .all(|t| d.state().runs.get(t).is_some_and(|r| r.todo == Todo::Watch))
+    });
+    let prs = env.hub.prs.lock().unwrap();
+    assert_eq!(prs.len(), 1);
+    let pushed = git(
+        &env.hub.bare,
+        &["diff", "--name-only", "main", &prs[0].head],
+    );
+    for ticket in &t {
+        assert!(pushed.contains(&format!("{ticket}-")), "{pushed}");
+    }
+}
+
+#[test]
+fn a_shared_chain_of_two_opens_one_pull_request() {
+    one_shared_pull_request(2);
+}
+
+#[test]
+fn a_shared_chain_of_three_opens_one_pull_request() {
+    one_shared_pull_request(3);
+}
+
+#[test]
+fn a_shared_pull_request_does_not_wait_for_what_is_blocked_from_outside() {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].one_pr = true;
+    env.settings.save_to(&env.dirs).unwrap();
+    let t = env.subtickets(3, false);
+    let blocks = |ticket: &str, blocked: &str| {
+        let path = env.ws.tickets_dir().join(format!("{ticket}.md"));
+        let mut file = Ticket::read(&path).unwrap();
+        file.blocks = vec![
+            Ticket::read(&env.ws.tickets_dir().join(format!("{blocked}.md")))
+                .unwrap()
+                .id,
+        ];
+        file.save(&path).unwrap();
+        if file.labels.iter().any(|l| l == AGENT_READY_LABEL) {
+            allow_agent_ready(&env.dirs, &env.ws, &file).unwrap();
+        }
+    };
+    let outside = create_ticket(&env.ws, "outside", None).unwrap().id;
+    // The second waits for another Ticket, and the third for the second.
+    blocks(&outside.to_string(), &t[1]);
+    blocks(&t[1], &t[2]);
+    env.opened(&t[..1]);
+}
+
+#[test]
+fn a_sibling_added_after_the_shared_pull_request_merged_gets_its_own() {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].one_pr = true;
+    env.settings.save_to(&env.dirs).unwrap();
+    let t = env.subtickets(2, false);
+    env.allow(&t[1], false);
+    let mut director = env.opened(&t[..1]);
+    // It is under way when the first is merged, so the shared branch stays.
+    *env.builder.breaks.lock().unwrap() = Some(t[1].clone());
+    env.allow(&t[1], true);
+    env.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&t[1])
+            .is_some_and(|r| !r.cards.is_empty())
+    });
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+    env.hub.hold.store(true, Ordering::SeqCst);
+    let card = run(&director, &t[1]).cards[0].clone();
+    let cards = CardStore::new(env.dirs.cards_file());
+    let again = cards.load().unwrap().find(&card).unwrap().options[0]
+        .key
+        .clone();
+    cards
+        .append_answered(&card, &again, None, time::OffsetDateTime::now_utc())
+        .unwrap();
+    env.until(&mut director, |d| run(d, &t[1]).number != 0);
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn passing_checks_are_not_complete_right_after_the_push() {
     let env = Env::may_merge(MergeRule::WhenGreen);
