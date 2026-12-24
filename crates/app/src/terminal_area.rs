@@ -8,7 +8,7 @@
 //! # Keymap
 //!
 //! Terminal key bindings use `ctrl-shift` on Windows and Linux (plain `ctrl-` is left to the
-//! shell) and `cmd` on macOS. See [`KEYMAP`].
+//! shell) and `cmd` on macOS. See [`KEYMAP`](keymap::KEYMAP).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
