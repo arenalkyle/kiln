@@ -23,7 +23,10 @@ fn has_keys(h: &mut Harness, view: &Entity<TerminalView>) -> bool {
 fn find_steps_through_matches_and_closes() {
     let mut h = Harness::new("find");
     h.open_workspace();
+    // The header draws the folder and its branch: neither may be the checkout's.
+    let cwd = h.neutral().to_path_buf();
     let area = super::sessions::area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
     h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(kiln_core::windows::MAIN_WINDOW, cx)));
     h.settle();
     let (view, t) = area.read_with(&h.cx, |a, _| {
@@ -77,6 +80,12 @@ fn find_steps_through_matches_and_closes() {
     h.type_text("needle");
     h.press("enter");
     t.write(b"\r");
+    // Typed before the prompt, the line would be echoed twice.
+    if cfg!(unix) {
+        h.wait_for("the prompt again", |_| {
+            t.with_model(|m| m.has_line_anywhere("$"))
+        });
+    }
     let again = if cfg!(windows) {
         "\"nee\" + \"dle more\"\r"
     } else {
