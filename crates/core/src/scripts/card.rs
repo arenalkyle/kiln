@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    Candidate, CandidateKind, SessionSteps, StepRef, Thresholds, call_at, detect, flat,
+    Candidate, CandidateKind, Occurrence, SessionSteps, StepRef, Thresholds, call_at, detect, flat,
     is_trivial_part, looks_secret, parts, program,
 };
 use crate::cards::{Card, CardKind, CardOption, CardStore};
@@ -29,6 +29,7 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{format_ts, read_from};
 use crate::index::Index;
+use crate::retro::normal_form;
 use crate::session::{SessionId, SessionState, workspace_key_of};
 use crate::workspace::Workspace;
 
@@ -443,6 +444,110 @@ pub fn raise(
         open += 1;
     }
     Ok(created)
+}
+
+/// The shell calls of a Session's log that are `forms` one after another, each a match.
+fn runs_of(dirs: &Dirs, session: &str, forms: &[String]) -> Vec<(OffsetDateTime, Vec<usize>)> {
+    let Ok(id) = SessionId::parse(session) else {
+        return Vec::new();
+    };
+    let Ok(tail) = read_from(&dirs.events_dir().join(format!("{id}.jsonl")), 0) else {
+        return Vec::new();
+    };
+    let calls: Vec<(usize, String)> = (0..tail.records.len())
+        .filter_map(|record| {
+            let at = StepRef {
+                session: session.to_owned(),
+                record,
+            };
+            let (tool, text) = call_at(&tail.records, &at)?;
+            matches!(tool.as_str(), "Bash" | "PowerShell")
+                .then(|| (record, normal_form(&text, tool == "PowerShell")))
+        })
+        .collect();
+    calls
+        .windows(forms.len().max(1))
+        .filter(|w| w.len() == forms.len() && w.iter().zip(forms).all(|((_, f), want)| f == want))
+        .map(|w| {
+            (
+                tail.records[w[0].0].ts,
+                w.iter().map(|(record, _)| *record).collect(),
+            )
+        })
+        .collect()
+}
+
+/// A Script card for commands whose normal forms are `forms`, run one after another, taken from
+/// the first of `sessions` (newest first) whose log has them. `None` when none has, their text
+/// cannot be shown, or a saved Script or a card of another `pattern` covers them.
+pub(crate) fn card_for_forms(
+    dirs: &Dirs,
+    ws: &Workspace,
+    cards: &[Card],
+    forms: &[String],
+    sessions: &[&str],
+    pattern: &str,
+    again: bool,
+) -> Option<Card> {
+    let mut occurrences = Vec::new();
+    let mut newest = None;
+    for session in sessions {
+        let found = runs_of(dirs, session, forms);
+        for (ts, records) in &found {
+            occurrences.push(Occurrence {
+                ts: *ts,
+                refs: records
+                    .iter()
+                    .map(|&record| StepRef {
+                        session: (*session).to_owned(),
+                        record,
+                    })
+                    .collect(),
+            });
+        }
+        if newest.is_none() {
+            newest = occurrences.last().map(|o| o.refs.clone());
+        }
+    }
+    let at = newest?;
+    let id = SessionId::parse(&at.first()?.session).ok()?;
+    let numbers: Vec<usize> = at.iter().map(|r| r.record).collect();
+    let steps = read_steps(dirs, &id, &numbers).ok()?;
+    let others: Vec<&Card> = cards
+        .iter()
+        .filter(|c| is_script(c) && c.meta["pattern"] != pattern)
+        .collect();
+    let covered = others.iter().any(|c| {
+        steps_of(dirs, c).is_ok_and(|had| {
+            let had: Vec<String> = had
+                .iter()
+                .map(|s| normal_form(&s.text, s.tool == "PowerShell"))
+                .collect();
+            forms.iter().all(|f| had.contains(f))
+        })
+    });
+    let suffix = if again { "-again" } else { "" };
+    let key = format!(
+        "retro-{}{suffix}",
+        &crate::proposals::sha(pattern.as_bytes())[..16]
+    );
+    if !reviewable(&steps)
+        || covered
+        || asked_before(others.into_iter(), &steps)
+        || saved_as(ws, &key).is_some()
+    {
+        return None;
+    }
+    let candidate = Candidate {
+        kind: CandidateKind::Repeated,
+        key,
+        steps: Vec::new(),
+        occurrences,
+        maybe_secret: false,
+    };
+    let mut card = card_for(&candidate, &steps, &at, &workspace_key_of(ws));
+    card.session = Some(id);
+    Some(card)
 }
 
 /// The Script file that records the candidate `key`, if any.

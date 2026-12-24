@@ -138,6 +138,14 @@ todo.md         Your todo list (Todo list, below); made on the first add
 - Unknown keys are kept. A file that does not parse, or has another `v`, is left alone and its Session is not read.
 - A Ticket's figures are added up from its Sessions' records and those of its sub-Tickets; nothing is stored for a Ticket.
 
+### Patterns and their cards
+
+Patterns are not stored; they are counted from the records each time. A pattern is a finding's `kind` and `pattern` (spaces collapsed). A record that shows it in its facts counts as a sighting, with a finding or without; `context`, `thinking`, a model and a sub-agent only count where a finding names them. The date is the Session's end, else `read`; the project is the Session's repository (else its folder), known only on the computer that ran it.
+
+A card raised for a pattern (in the card log) has in `meta`: `pattern` (`"<kind>:<pattern>"`), `times` (the count when last looked at, for "Later"), `again` (`true` for the one raised after a saved fix) and `evidence` (one sighting per Session). A `script` pattern is a Script card, `skill` and `hook` are Proposal cards, and the other kinds are Decision cards with `meta.type` `retro`, `what` the kind, and options `done` and `dismiss`. A resolved card with `dismiss` silences its pattern; one with `save`, `save_project`, `save_all` or `done` lets it be raised once more if it comes back. An open card that is put aside is brought back after three more sightings.
+
+Local app data: `<local app data>/retro-drafts/<16 hex>.md|json|txt` holds the text the model drafted for one pattern (Skill, hook, rule). An empty file is an answer that could not be used. Each pattern is drafted once; a Skill or hook card names its file, so it is needed until the card is resolved.
+
 ## .kiln/config.toml
 
 | Key | Type | Default | Notes |

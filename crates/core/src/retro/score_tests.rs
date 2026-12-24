@@ -339,7 +339,7 @@ struct World {
 }
 
 /// A `claude` that notes its arguments and prints `reply.json`.
-fn fake_claude(dir: &Path) -> PathBuf {
+pub(super) fn fake_claude(dir: &Path) -> PathBuf {
     let reply = dir.join("reply.json");
     let args = dir.join("args.txt");
     let (reply, args) = (reply.display(), args.display());

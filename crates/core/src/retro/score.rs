@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -842,6 +842,44 @@ pub fn ask(
     account: Option<&str>,
     input: &Input,
 ) -> Result<Reply> {
+    let (message, patterns) = prompt(input);
+    let (out, status) = claude(settings, dirs, account, SYSTEM, &message)?;
+    reply(&out, &patterns).ok_or_else(|| fail(format!("claude gave no answer ({status})")))
+}
+
+/// What a drafting call cost, and its text unless the call failed or said too much.
+pub(super) struct Draft {
+    pub text: Option<String>,
+    pub tokens: TokenCounts,
+    pub cost_micros: u64,
+}
+
+/// Asks the `retro` model for free text, under the same limits as [`ask`].
+pub(super) fn draft(
+    settings: &Settings,
+    dirs: &Dirs,
+    account: Option<&str>,
+    system: &str,
+    message: &str,
+) -> Result<Draft> {
+    let (out, status) = claude(settings, dirs, account, system, message)?;
+    paid(&out)
+        .map(|(v, tokens, cost_micros, good)| Draft {
+            text: v["result"].as_str().filter(|_| good).map(str::to_owned),
+            tokens,
+            cost_micros,
+        })
+        .ok_or_else(|| fail(format!("claude gave no answer ({status})")))
+}
+
+/// One call in an empty folder of its own. Returns what it printed.
+fn claude(
+    settings: &Settings,
+    dirs: &Dirs,
+    account: Option<&str>,
+    system: &str,
+    message: &str,
+) -> Result<(String, ExitStatus)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = dirs.data_dir().join("retro-call").join(format!(
         "{}-{}",
@@ -849,7 +887,7 @@ pub fn ask(
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
-    let outcome = call(settings, dirs, account, input, &dir);
+    let outcome = call(settings, dirs, account, system, message, &dir);
     let _ = fs::remove_dir_all(&dir);
     outcome
 }
@@ -858,15 +896,15 @@ fn call(
     settings: &Settings,
     dirs: &Dirs,
     account: Option<&str>,
-    input: &Input,
+    system_text: &str,
+    message: &str,
     dir: &Path,
-) -> Result<Reply> {
-    let (message, patterns) = prompt(input);
+) -> Result<(String, ExitStatus)> {
     let [system, stdin, stdout] = ["system.md", "message.json", "stdout.json"].map(|n| dir.join(n));
     let write =
         |path: &Path, text: &str| fs::write(path, text).map_err(|e| Error::io("write", path, e));
-    write(&system, SYSTEM)?;
-    write(&stdin, &message)?;
+    write(&system, system_text)?;
+    write(&stdin, message)?;
     let mut cmd = Command::new(resolve_program(&program(settings)));
     cmd.args(["-p", "--model", &settings.models.retro])
         .args([
@@ -917,12 +955,12 @@ fn call(
             }
         }
     };
-    let out = fs::read_to_string(&stdout).unwrap_or_default();
-    reply(&out, &patterns).ok_or_else(|| fail(format!("claude gave no answer ({status})")))
+    Ok((fs::read_to_string(&stdout).unwrap_or_default(), status))
 }
 
-/// What `--output-format json` printed; `None` when nothing was paid for.
-fn reply(out: &str, patterns: &BTreeSet<String>) -> Option<Reply> {
+/// What `--output-format json` printed: the answer, its tokens and cost, and whether it may be
+/// used. `None` when nothing was paid for.
+fn paid(out: &str) -> Option<(Value, TokenCounts, u64, bool)> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     let count = |key: &str| v["usage"][key].as_u64().unwrap_or(0);
     let tokens = TokenCounts {
@@ -938,6 +976,11 @@ fn reply(out: &str, patterns: &BTreeSet<String>) -> Option<Reply> {
     let good = v["is_error"].as_bool() != Some(true) && tokens.output <= MAX_OUTPUT_TOKENS;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let cost_micros = (cost * 1e6).round().max(0.0) as u64;
+    Some((v, tokens, cost_micros, good))
+}
+
+fn reply(out: &str, patterns: &BTreeSet<String>) -> Option<Reply> {
+    let (v, tokens, cost_micros, good) = paid(out)?;
     Some(Reply {
         answer: v["result"]
             .as_str()
