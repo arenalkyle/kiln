@@ -17,8 +17,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 - Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 47.1, 48.1, 48.2, 50.1, 51.1, 53.1, 53.2, 54.1, 57.1, 57.2, 61.1, 61.2, 63.1, plus new screenshot baselines and CI test fixes. No pull request yet.
 - CI run 51636643873 on e9327d6: smoke and lint green, tests red (9 screenshot mismatches on Linux and macOS; macOS `e2e::closing::a_working_claude_is_asked_about_and_idle_things_are_not`; Windows dubious ownership in the shared `C:/Users/Public/kiln-shots`). Green on all three only up to 44.2.
-- Stopped by the user after this round; the merges since e9327d6 are local, not pushed.
-- Unmerged: 46.2, 51.2, 54.2, 55.1. Each on its own local branch.
+- Stopped by the user after this round; 18 of 42 sub-phases merged; the work since e9327d6 is local, not pushed.
+- Unmerged, each on its own local branch: 46.2 (fixed, needs re-review), 51.2 (review failed), 54.2 (review failed, do not merge), 55.1 (not reviewed), CI fix 3 (not reviewed).
 
 ## Blocked
 
@@ -31,6 +31,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## User to do
 
+- Answer the two open Ghost hook cards (`kiln cards list`).
+- Decide: mock-up scripts on macOS (54.2); accept untrimmed output for failing commands (55.1).
 - Rerun the self-hosted runner setup scripts to install the stricter job gate. Until then, approve no fork run.
 - Manual checks in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings, sounds, notifications).
 
