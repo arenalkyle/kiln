@@ -250,6 +250,28 @@ fn a_git_that_makes_no_folder_leaves_no_list_entry() {
 }
 
 #[test]
+fn a_worktree_whose_add_was_cut_off_is_not_handed_out() {
+    let e = env();
+    let add = || {
+        e.trees
+            .add(&e.repo, "my project", "kiln-4", "ghost/kiln-4", "HEAD")
+    };
+    let made = add().unwrap();
+    // What a killed `git worktree add` leaves in the list.
+    let file = e.tmp.path().join("app data").join("worktrees.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    doc["worktrees"][0]["unfinished"] = true.into();
+    fs::write(&file, doc.to_string()).unwrap();
+    let err = add().unwrap_err();
+    assert!(err.to_string().contains("not made completely"), "{err}");
+
+    fs::remove_dir_all(&made.path).unwrap();
+    assert!(!add().unwrap().unfinished);
+    assert!(!e.trees.list().unwrap()[0].unfinished);
+}
+
+#[test]
 fn a_repository_without_commits_gets_no_worktree() {
     let e = env();
     let empty = e.tmp.path().join("empty");

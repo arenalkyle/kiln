@@ -769,3 +769,10 @@ Needs the Accounts page of 51.2 and a second real Claude login.
 5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
 6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
 7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.
+
+## 57.2 Ghost run
+
+- [ ] With the Ticket detail of an allowed Ticket open, change its repository folder in Settings and save: the agent-ready switch follows without reopening.
+- [ ] Raise the agent-ready card for the open Ticket and answer yes: the switch turns on.
+
+No way to start a Ghost from the app or `kiln` yet; its trial comes with 58.1.

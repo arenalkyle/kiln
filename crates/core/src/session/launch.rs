@@ -253,6 +253,20 @@ pub struct StartOptions {
     pub account: Option<String>,
     /// The first account, whose files the other shares; `None` takes it from Kiln's environment.
     pub first_account: Option<accounts::First>,
+    /// A Ghost's Session (ADR-0021): no browser, no Primer and no status line, and of the agent
+    /// command only the program counts.
+    pub ghost: bool,
+}
+
+/// Whether the Session is a Ghost's, from its log.
+pub fn is_ghost(dirs: &Dirs, id: &SessionId) -> bool {
+    std::fs::read_to_string(log_path(dirs, id)).is_ok_and(|text| {
+        text.lines()
+            .filter(|l| l.contains("\"session_ghost\""))
+            .any(|l| {
+                parse_line(l).is_ok_and(|r| matches!(r.entry, Entry::Kiln(KilnEvent::SessionGhost)))
+            })
+    })
 }
 
 /// The account of a Session, from its log; `None` for the first account.
@@ -299,6 +313,7 @@ impl Default for StartOptions {
             resume: None,
             account: None,
             first_account: None,
+            ghost: false,
         }
     }
 }
@@ -359,6 +374,14 @@ pub fn prepare_session_opts(
     }
     let program = words.remove(0);
     let claude = is_claude(&program);
+    if opts.ghost {
+        if !claude {
+            return Err(Error::Session(
+                "a Ghost needs Claude Code as the agent command in Settings".into(),
+            ));
+        }
+        words.clear();
+    }
     if let Some(conversation) = &opts.resume
         && !(claude && crate::restore::is_conversation_id(conversation))
     {
@@ -377,7 +400,12 @@ pub fn prepare_session_opts(
         None => (None, Vec::new()),
     };
     let (mut browser, mut browser_error) = (None, None);
-    if claude {
+    if opts.ghost {
+        // The step writes the file and removes it again.
+        let file = crate::ghost::settings_file(dirs, &id);
+        words.push("--settings".into());
+        words.push(file.to_string_lossy().into_owned());
+    } else if claude {
         let mcp = split_command(&settings.playwright_mcp_command);
         if !mcp.is_empty() {
             match start_browser(dirs, &id, &mcp) {
@@ -429,7 +457,9 @@ pub fn prepare_session_opts(
         pid: Some(std::process::id()),
         resumed_from: opts.resume.clone(),
     };
-    crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
+    if !opts.ghost {
+        crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
+    }
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
     append_line(
         &log,
@@ -439,6 +469,13 @@ pub fn prepare_session_opts(
         let event = KilnEvent::SessionAccount {
             account: account.to_owned(),
         };
+        append_line(
+            &log,
+            &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
+        )?;
+    }
+    if opts.ghost {
+        let event = KilnEvent::SessionGhost;
         append_line(
             &log,
             &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
@@ -500,7 +537,7 @@ pub fn prepare_session_opts(
 impl PreparedSession {
     /// At `let _ = append_line`: Best effort: a Session still works when its log cannot be appended
     /// to.
-    fn record(&self, event: &KilnEvent) {
+    pub(crate) fn record(&self, event: &KilnEvent) {
         let _ = append_line(
             &self.log,
             &kiln_line(self.id.as_str(), OffsetDateTime::now_utc(), event),

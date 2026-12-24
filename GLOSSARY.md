@@ -33,6 +33,10 @@ _Avoid_: Linear ticket, synced ticket
 One numbered terminal, running an agent or a plain shell, optionally linked to one Ticket. An agent's result may be a diff, an answer, or research for another Session.
 _Avoid_: Run, chat
 
+**Ghost**:
+An agent Session without a terminal or a number that works on one allowed Ticket in a worktree of its own, one step at a time. It asks only through Cards.
+_Avoid_: Background agent, bot, headless session
+
 **Account**:
 One Claude login with its own config folder, conversations and limits; skills, settings and the rest are shared from the first account, the user's own.
 _Avoid_: Profile, user

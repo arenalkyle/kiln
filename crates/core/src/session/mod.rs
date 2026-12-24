@@ -16,8 +16,8 @@ use crate::settings::ExternalPrefix;
 pub(crate) use launch::is_claude;
 pub use launch::{
     AGENT_HOOK_EVENTS, PreparedSession, StartOptions, StartedSession, account_of,
-    agent_settings_json, current_branch, default_hook_path, prepare_session, prepare_session_opts,
-    split_command, start_session, workspace_key_of,
+    agent_settings_json, current_branch, default_hook_path, is_ghost, prepare_session,
+    prepare_session_opts, split_command, start_session, workspace_key_of,
 };
 
 /// Time-sortable unique ID: 12 hex digits of Unix milliseconds, then 8 random hex digits.
@@ -329,6 +329,7 @@ impl SessionRecord {
         match &rec.entry {
             Entry::Kiln(
                 KilnEvent::SessionStarted { .. }
+                | KilnEvent::SessionGhost
                 | KilnEvent::SnapshotTaken { .. }
                 | KilnEvent::SnapshotFailed { .. },
             ) => {}

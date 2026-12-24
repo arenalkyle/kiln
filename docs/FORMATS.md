@@ -359,6 +359,7 @@ Kiln line, written by Kiln itself, same envelope with `kiln` instead of `payload
 
 - `session_started`: written before the terminal is spawned (and before the start snapshot). `binding` is `{"kind":"ticket","id":"kiln-12"}`, `{"kind":"external","id":"UX-12","url":"..."}` or `{"kind":"scratch"}`. `workspace` is the canonical Workspace root the Session belongs to; `branch` is `git rev-parse --abbrev-ref HEAD` of `cwd` at start, or `null`. `pid` is the process ID of the Kiln process that started the Session (absent in logs written before 5.2). Logs written before [ADR-0010](adr/0010-sessions-are-numbered-terminals.md) may carry a `worktree` field, which is ignored. `resumed_from` (optional, absent for a new conversation; older versions ignore it) is the agent conversation ID the Session was started with `--resume` on ([ADR-0017](adr/0017-restore-last-sessions.md)); the resumed Session is a new one.
 - `session_account`: `{"type":"session_account","account":"work"}`. Written after `session_started` when the Session runs in a further Claude account ([ADR-0019](adr/0019-claude-accounts.md)); `account` is its id in `[[accounts]]`. Without this line the Session is in the first account. Older versions skip it.
+- `session_ghost`: `{"type":"session_ghost"}`. Written after `session_started` (and `session_account`) when the Session is one step of a Ghost ([ADR-0021](adr/0021-ghost-sessions.md)): it has no terminal and no number. It ends with `session_ended`. Each step is its own Session; a resumed one carries `resumed_from`. Older versions skip the line.
 - `terminal_attached`: `{"type":"terminal_attached","terminal":3}` (the terminal's number in that Kiln process).
 - `terminal_exited`: `{"type":"terminal_exited","code":0}` (`code` may be `null`).
 - `terminal_closed`: `{"type":"terminal_closed"}`. Written before Kiln stops a Session's still-running terminal (closed by hand, or Kiln quitting). The Session ends with reason `terminal closed`, and the `terminal_exited` that follows has `code: null`: the status of a killed process (non-zero on every OS) is not the Session's outcome. Older versions skip this line.
@@ -377,6 +378,8 @@ When Kiln starts a Session whose agent command is `claude` (program name `claude
 ```
 
 It is rewritten (atomically) only when its content changes. Other agent commands get no extra arguments. The agent's terminal gets `KILN_SESSION` (Session ID), `KILN_DATA_DIR` and `KILN_CONFIG_DIR` (resolved), `KILN_WORKSPACE` (Workspace root) and, for a Ticket Session, `KILN_TICKET`.
+
+A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`.
 
 ### Claude accounts
 
@@ -602,6 +605,8 @@ The block's fence is longer than any run of backticks in the step. The file is t
 
 Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, removed by [ADR-0010](adr/0010-sessions-are-numbered-terminals.md)) may be in `cards.jsonl`; readers ignore them.
 
+- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read.
+
 ## Reviews
 
 Local app data. Manual runs only (`kiln review`, or Review in the diff sidebar).
@@ -694,7 +699,7 @@ Saved layouts (`<local app data>/layouts/<name>.json`) are gone ([ADR-0010](adr/
 
 ## Ghost worktrees
 
-Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder.
+Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on branch `ghost/<ticket>-<short title>`. `<local app data>/worktrees.json` lists them; only a listed one is ever removed. An entry is written before git runs and taken back if git leaves no folder. It has `"unfinished": true` until `git worktree add` ends by itself; after a kill or a timeout the folder may be partial and is not handed out again until it is deleted.
 
 ```json
 {
@@ -706,6 +711,12 @@ Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on bra
 ```
 
 Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
+
+## Ghost step files
+
+While a step runs, `<local app data>/agent/` holds `ghost-settings-<session>.json` (its `--settings`) and, when the repository names MCP servers, `ghost-mcp-<session>.json` (their definitions: the account's own for the repository, else the worktree's base commit's `.mcp.json`, else the account's own). On Unix only the user can read them (`0600`). Both are removed when the step ends, also on an error; the step holds a shared lock on each, and the next step removes any that nobody holds, left by a Kiln that died. A variable of the user's `env` that may be a secret (the login variables, a name with `KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, `HEADER` or `AUTH`, or a URL with a login) is never in them: the process gets it in its environment ([ADR-0019](adr/0019-claude-accounts.md)). `<local app data>/ghost-rules.md` is the `ghost` skill's text, which each step appends to the system prompt.
+
+No step runs, and a `ghost_stuck` card is raised, when the worktree's `.claude/settings.json`, `skills` or `commands` differ from the base commit's (line endings aside) or hold a link, when `.claude/settings.local.json` exists, or when an MCP server's definition would run something from the worktree (a relative command or script argument).
 
 ## Ticket prefs file
 

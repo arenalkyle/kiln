@@ -419,6 +419,12 @@ pub fn answer_card(
         let gh = crate::github::GhCli::default();
         return crate::pr_card::answer(&store, &card, option, &gh);
     }
+    if by_agent && option == crate::ghost::YES && crate::ghost::is_permission_request(&card) {
+        return Err(Error::Card(format!(
+            "card {}: only the user can allow a Ghost what was refused",
+            card.id
+        )));
+    }
     if by_agent && crate::proposals::is_proposed(&card) {
         return Err(Error::Card(format!(
             "card {} is a proposal: only the user saves it or says no",

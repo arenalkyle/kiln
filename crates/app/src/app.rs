@@ -887,7 +887,10 @@ impl AppView {
         self.ensure_sidebar(window, cx);
         if let Some(s) = &self.sidebar {
             let days = self.settings.done_retention_days;
-            s.update(cx, |s, cx| s.set_retention_days(days, cx));
+            s.update(cx, |s, cx| {
+                s.set_retention_days(days, cx);
+                s.refresh_ghost(cx);
+            });
         }
         if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
             let (root, ws, settings) = (ws.root().to_path_buf(), ws.clone(), self.settings.clone());
