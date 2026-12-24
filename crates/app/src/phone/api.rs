@@ -393,6 +393,31 @@ fn tick_todo(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
     todo_write(hub, phone, "tick todo", text, op)
 }
 
+/// `path` as a phone is told it: from the root of its repository, else its name alone.
+fn short_path(path: &str) -> String {
+    let full = Path::new(path);
+    if !full.is_absolute() {
+        return path.to_owned();
+    }
+    let root = full.ancestors().skip(1).find(|a| a.join(".git").exists());
+    let short = match root.and_then(|r| full.strip_prefix(r).ok()) {
+        Some(below) => Some(below),
+        None => full.file_name().map(Path::new),
+    };
+    short.map_or_else(String::new, |s| s.to_string_lossy().replace('\\', "/"))
+}
+
+/// `text` with the folders and files that `card` itself is about shortened the same way.
+fn without_paths(card: &Card, text: &str) -> String {
+    ["draft", "path", "repo"]
+        .iter()
+        .filter_map(|key| card.meta[*key].as_str())
+        .filter(|path| Path::new(path).is_absolute())
+        .fold(text.to_owned(), |text, path| {
+            text.replace(path, &short_path(path))
+        })
+}
+
 fn card_json(card: &Card) -> Value {
     let options: Vec<Value> = offered(card)
         .into_iter()
@@ -413,8 +438,8 @@ fn card_json(card: &Card) -> Value {
         .files
         .iter()
         .map(|f| match f.line {
-            Some(line) => format!("{}:{line}", f.path),
-            None => f.path.clone(),
+            Some(line) => format!("{}:{line}", short_path(&f.path)),
+            None => short_path(&f.path),
         })
         .collect();
     let pr = PrFacts::of(card).map(|f| {
@@ -437,14 +462,14 @@ fn card_json(card: &Card) -> Value {
             "after": f.after.is_some(),
         })
     });
-    let script = card.meta["draft"].as_str();
+    let script = card.meta["draft"].as_str().map(short_path);
     json!({
         "id": card.id,
         "kind": card.kind.as_str(),
         "label": card.label().as_str(),
         "title": card.title,
-        "body": card.body_md,
-        "answer": card.answer,
+        "body": without_paths(card, &card.body_md),
+        "answer": card.answer.as_deref().map(|a| without_paths(card, a)),
         "urgent": card.urgent,
         "ticket": card.ticket,
         "session": card.session.as_ref().map(|s| s.as_str()),
