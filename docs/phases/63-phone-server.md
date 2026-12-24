@@ -31,6 +31,15 @@
 - Paired phones are in `<local app data>/phones.json`.
 - Under the Phone switch, **Run it**, pairing and **Unpair** act at once; the switch itself takes effect on Save.
 
+Left over (all minor, `crates/app/src/phone/`):
+
+- `pair.rs` `save()` needs `sync_all` before persist.
+- Switching off then on quickly races the old watcher's `serve off`.
+- A live code is ended only for Funnel, and `found()` can land between the check and `begin`.
+- A successful unpair clears the leftover-serve warning, which is also lost on restart.
+- With the saved port taken by another program, switching off can remove that program's sole `serve` entry.
+- A test checks `status.note` too early.
+
 ## 63.2 What the phone can do (builder)
 - Files: new `crates/app/src/phone/api.rs`, `phone/events.rs`, `crates/app/src/terminal_area/cards.rs`, `docs/FORMATS.md`.
 - Reading: Ghosts with stage and tokens, cards with their evidence as text and pictures, waiting Sessions with what they ask, todos, limits per account. Changes come as server-sent events. An open event stream checks its token, and Funnel, again before each event, and ends when either fails.
