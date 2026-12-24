@@ -148,6 +148,9 @@ fn refuse(rules: &[String]) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// At `let (session, synced) = match s.index.session(&id)`: `--check` and refused cards write
+/// nothing, so Sessions are synced only for a card about to be raised, or when this one is not
+/// indexed yet.
 pub fn run(s: &mut Session, dirs: &Dirs, a: DecideArgs) -> Result<ExitCode> {
     let Some(id) = std::env::var("KILN_SESSION").ok().filter(|v| !v.is_empty()) else {
         bail!(
@@ -162,8 +165,6 @@ pub fn run(s: &mut Session, dirs: &Dirs, a: DecideArgs) -> Result<ExitCode> {
         },
         None => from_flags(&a),
     };
-    // `--check` and refused cards write nothing, so Sessions are synced only for a card about to
-    // be raised, or when this one is not indexed yet.
     let (session, synced) = match s.index.session(&id) {
         Ok(session) => (session, false),
         Err(_) => {

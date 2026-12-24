@@ -158,6 +158,8 @@ fn script_candidates_as_json() {
     assert_eq!(c["occurrences"].as_array().unwrap().len(), 3);
 }
 
+/// At `let out = kiln(&e, &["cards", "resolve", id, …`: No terminal (an agent's shell): the command
+/// is printed and nothing is saved.
 #[test]
 fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
     let e = env();
@@ -199,7 +201,6 @@ fn saving_a_script_needs_a_person_and_shows_the_whole_command() {
     let shown = json(&kiln(&e, &["cards", "show", id, "--json"]));
     assert_eq!(shown["script"]["steps"][0]["text"], command);
 
-    // No terminal (an agent's shell): the command is printed and nothing is saved.
     let out = kiln(&e, &["cards", "resolve", id, "save"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);

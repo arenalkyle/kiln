@@ -86,8 +86,9 @@ fn print_stat(d: &RepoDiff) {
     );
 }
 
+/// At `s.index.sync_sessions(dirs, …`: Reads new events first, which also takes the end snapshots
+/// of Sessions that just ended.
 pub fn diff(s: &mut Session, dirs: &Dirs, args: DiffArgs) -> Result<()> {
-    // Reads new events first, which also takes the end snapshots of Sessions that just ended.
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     if let Some(ticket) = args.ticket {
         let diffs = ticket_diff(&s.index, &ticket)?;

@@ -127,6 +127,7 @@ fn print_counts(models: &ModelTokens) {
     }
 }
 
+/// At `let known = t.sessions > t.unrecorded;`: Nothing recorded is not zero.
 fn ticket(
     s: &Session,
     dirs: &Dirs,
@@ -136,7 +137,6 @@ fn ticket(
 ) -> Result<()> {
     let id = pref_id(s, text)?;
     let t = UsageCounter::default().ticket_total(&s.ws, dirs, sessions, &id);
-    // Nothing recorded is not zero.
     let known = t.sessions > t.unrecorded;
     if json {
         return print_json(&json!({
@@ -159,6 +159,7 @@ fn ticket(
     Ok(())
 }
 
+/// At `Err(e @ Error::SessionNotFound(_)) =>`: A Session of another computer has its record only.
 fn one_session(
     s: &Session,
     dirs: &Dirs,
@@ -172,7 +173,6 @@ fn one_session(
             let models = counter.session_total(&s.ws, dirs, sessions, &found.id);
             (found.id, found.binding.id().map(str::to_owned), models)
         }
-        // A Session of another computer has its record only.
         Err(e @ Error::SessionNotFound(_)) => {
             let id = text.trim();
             let models = is_conversation_id(id)
@@ -201,6 +201,8 @@ fn one_session(
     Ok(())
 }
 
+/// At `let _ = store.save(&dirs.usage_file());`: The cache is a convenience: a read-only data
+/// folder must not fail the command.
 pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let now = OffsetDateTime::now_utc();
@@ -217,7 +219,6 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     store.refresh_all(&attention.states());
     store.refresh_reported(&dirs.statusline_dir(), now);
     store.prune(now);
-    // The cache is a convenience: a read-only data folder must not fail the command.
     let _ = store.save(&dirs.usage_file());
     let report = store.report(now);
     if args.json {

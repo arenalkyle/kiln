@@ -53,6 +53,7 @@ fn candidate_json(c: &Candidate) -> Result<Value> {
     }))
 }
 
+/// At `for record in s`: Newest first; IDs sort by start time.
 pub fn run(s: &mut Session, dirs: &Dirs, command: ScriptsCmd) -> Result<()> {
     let ScriptsCmd::Candidates(args) = command;
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
@@ -61,7 +62,6 @@ pub fn run(s: &mut Session, dirs: &Dirs, command: ScriptsCmd) -> Result<()> {
         None => None,
     };
     let mut steps = Vec::new();
-    // Newest first; IDs sort by start time.
     for record in s
         .index
         .sessions()?

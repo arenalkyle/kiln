@@ -191,8 +191,11 @@ fn script_json(dirs: &Dirs, c: &Card) -> Value {
     }
 }
 
+/// At `s.index.sync_sessions(dirs, …`: Bring Sessions (and so drift cards) up to date first.
+///
+/// At `let c = answer_card(&s.ws, dirs, &card.id, …`: The full ID: what was confirmed is what is
+/// resolved.
 pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
-    // Bring Sessions (and so drift cards) up to date first.
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let key = workspace_key_of(&s.ws);
     let store = CardStore::new(dirs.cards_file());
@@ -325,7 +328,6 @@ pub fn run(mut s: Session, dirs: &Dirs, cmd: CardsCmd) -> Result<()> {
             if script::is_script(card) && card.is_open() && option == script::SAVE {
                 confirm_script(dirs, card)?;
             }
-            // The full ID: what was confirmed is what is resolved.
             let c = answer_card(&s.ws, dirs, &card.id, &option, text.as_deref())?;
             let ds = deliveries.load()?;
             if json {

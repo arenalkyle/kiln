@@ -105,7 +105,6 @@ fn a_drift_card_is_listed_shown_and_resolved() {
     assert_eq!(keys, ["rebind", "keep", "discovered"]);
     let id = c["id"].as_str().unwrap().to_owned();
 
-    // Listing again raises nothing new; text output works.
     assert_eq!(
         json(&kiln(&e, &["cards", "list", "--json"]))["cards"]
             .as_array()
@@ -118,7 +117,6 @@ fn a_drift_card_is_listed_shown_and_resolved() {
     let shown = json(&kiln(&e, &["cards", "show", &id, "--json"]));
     assert_eq!(shown["id"], id.as_str());
 
-    // Bad options and unknown cards fail.
     assert_eq!(
         kiln(&e, &["cards", "resolve", &id, "nope"]).status.code(),
         Some(1)
@@ -163,6 +161,7 @@ fn hook_line(e: &Env, payload: &str) {
     append_line(&log, &line).unwrap();
 }
 
+/// At `let card = json(&kiln`: The card is resolved with `attach`.
 #[test]
 fn result_cards_toggle_list_filters_result_and_attach() {
     let e = env();
@@ -173,7 +172,6 @@ fn result_cards_toggle_list_filters_result_and_attach() {
     );
     hook_line(&e, r#"{"hook_event_name":"SessionEnd","reason":"other"}"#);
 
-    // Off by default: only the drift card exists.
     let prefs = json(&kiln(&e, &["ticket", "prefs", "KILN-1", "--json"]));
     assert_eq!(prefs["result_cards"], false);
     assert_eq!(prefs["id"], "kiln-1");
@@ -237,13 +235,11 @@ fn result_cards_toggle_list_filters_result_and_attach() {
         "{text}"
     );
     assert!(text.contains("Fixed it.\n\nSee the diff."));
-    // The card is resolved with `attach`.
     let card = json(&kiln(
         &e,
         &["cards", "show", cards[0]["id"].as_str().unwrap(), "--json"],
     ));
     assert_eq!(card["resolved"]["option"], "attach");
-    // Attaching again writes nothing.
     let again = json(&kiln(&e, &["session", "attach", S, "--json"]));
     assert_eq!(again["already"], true);
     assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
@@ -280,7 +276,6 @@ fn accepting_a_finding_queues_a_delivery_and_dismissing_does_not() {
     assert_eq!(v["delivery"]["status"], "pending");
     assert_eq!(v["delivery"]["session"], S);
     assert!(!v["delivery"]["text"].as_str().unwrap().contains('\u{1b}'));
-    // A second accept fails and queues nothing more.
     assert!(
         !kiln(&e, &["cards", "resolve", &a, "accept"])
             .status
@@ -293,7 +288,6 @@ fn accepting_a_finding_queues_a_delivery_and_dismissing_does_not() {
     assert_eq!(list["deliveries"][0]["card"], a);
     let shown = json(&kiln(&e, &["cards", "show", &a, "--json"]));
     assert_eq!(shown["delivery"]["status"], "pending");
-    // Cancel it.
     let c = json(&kiln(&e, &["cards", "cancel-delivery", &a, "--json"]));
     assert_eq!(c["status"], "cancelled");
     let pending = json(&kiln(&e, &["cards", "deliveries", "--json"]));

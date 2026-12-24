@@ -279,9 +279,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// At `let argv: Vec<String> = …`: Hidden modes: the runner a review's background terminal starts,
+/// and the fake reviewer that tests and smoke runs point `reviewer_command` at.
+///
+/// At `let cli = match Cli::try_parse()`: Exit codes: 0 ok, 1 error (including bad usage), 2 not
+/// found or a refused `decide`.
 fn main() -> ExitCode {
-    // Hidden modes: the runner a review's background terminal starts, and the fake reviewer
-    // that tests and smoke runs point `reviewer_command` at.
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some(kiln_core::review::exec::EXEC_FLAG) => {
@@ -294,7 +297,6 @@ fn main() -> ExitCode {
         }
         _ => {}
     }
-    // Exit codes: 0 ok, 1 error (including bad usage), 2 not found or a refused `decide`.
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {
