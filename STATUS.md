@@ -13,24 +13,28 @@ Plan: [docs/PLAN.md](docs/PLAN.md) Â· Phases: [docs/PHASES.md](docs/PHASES.md) Â
 
 Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
-## In progress
+## Paused (Phases 44 to 64)
 
-- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 53.1, 53.2, 54.1, 54.2, 55.1, 56.1, 57.1, 57.2, 58.1, 61.1, 61.2, 62.1, 62.2, 63.1, plus new screenshot baselines and CI test fixes. No pull request yet.
-- CI run 51636643873 on e9327d6: smoke and lint green, tests red (9 screenshot mismatches on Linux and macOS; macOS `e2e::closing::a_working_claude_is_asked_about_and_idle_things_are_not`; Windows dubious ownership in the shared `C:/Users/Public/kiln-shots`). Green on all three only up to 44.2.
-- 30 of 42 sub-phases merged; pushed up to e791e26, later work is local.
-- CI fix 3 (macOS closing test, Windows fixture root) and the fixed date for the search screenshot are merged and pass local checks; not yet run in CI.
-- Not merged: 49.1, 52.2, 55.2, 56.2, 58.2, 59.1, 59.2, 60.1, 60.2, 63.2, 64.1, 64.2.
+- Run branch `ci/phases-44-64`: 31 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 53.1, 53.2, 54.1, 54.2, 55.1, 56.1, 57.1, 57.2, 58.1, 61.1, 61.2, 62.1, 62.2, 63.1. Pushed up to 79199f5, later work is local and passes local checks. No pull request yet.
+- CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally).
+- 58.2: built on `local/p58-2`, not merged. Needs a re-review of its fixes, then a live trial, then the merge.
+- Not started: 52.2, 55.2, 56.2, 59.1, 59.2, 60.1, 60.2, 63.2, 64.1, 64.2.
 
 ## Blocked
 
 - Phase 43 (WSL Sessions): blocked.
+- The overview artifact cannot be reached from the signed-in account.
 
 ## Next
 
-- [Phases 44 to 64](docs/phases/README.md): finish the other sub-phases; get CI green (baselines from CI); then the pull request.
+1. 58.2: re-review by a different agent; live trial in the private repo `arenalkyle/kiln-ghost-trial` (dummy data only; not run yet); merge.
+2. Build the sub-phases not started ([Phases 44 to 64](docs/phases/README.md)).
+3. Push; new screenshot baselines from CI (look at them first; search-box now uses a fixed date); README pictures; package workflow.
+4. One pull request that lists anything unfinished.
 
 ## User to do
 
+- Decide: parent `agent-ready` over sub-Tickets; the `hard` label; Kit name clashes.
 - Answer the two open Ghost hook cards (`kiln cards list`).
 - Rerun the self-hosted runner setup scripts to install the stricter job gate. Until then, approve no fork run.
 - Manual checks in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings, sounds, notifications).
