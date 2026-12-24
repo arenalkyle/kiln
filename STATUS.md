@@ -15,8 +15,9 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress
 
-- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2; CI green on Windows, macOS and Linux. No pull request yet.
-- Running: review of 48.1, 51.1, 53.1 and 57.1; building 45.1, 45.2, 46.1 and 61.1 (each on its own local branch, not pushed).
+- Run branch `ci/phases-44-64` (Phases 44 to 64). Merged there: 44.1, 44.2, 48.1; CI green on Windows, macOS and Linux for 44.1 and 44.2, not yet run for 48.1. No pull request yet.
+- Running: reviews of 51.1 and 57.1; building 45.1, 45.2, 46.1 and 61.1 (each on its own local branch, not pushed).
+- 53.1: reviewed, one fix queued.
 
 ## Blocked
 
@@ -24,7 +25,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-- [Phases 44 to 64](docs/phases/README.md): review and merge 48.1, 51.1, 53.1 and 57.1; then 45.1, 45.2, 46.1, 61.1; then step 3 of [docs/phases/README.md](docs/phases/README.md).
+- [Phases 44 to 64](docs/phases/README.md): merge 51.1, 53.1 and 57.1; then 45.1, 45.2, 46.1, 61.1; then step 3 of [docs/phases/README.md](docs/phases/README.md).
 - Local branch `local/dictation` (`1f7bf2a`, dictation and IME text in terminals): goes in with 46.1.
 
 ## User to do
