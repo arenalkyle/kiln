@@ -11,8 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kiln_core::cards::CardStore;
-use kiln_core::ghost::director::{Director, Runner};
+use kiln_core::ghost::director::{Director, Runner, request_stop, stop_requests};
 use kiln_core::ghost::merge::{Rule, add_rule, rule_on_base, sentence};
+use kiln_core::ghost::pr_of;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Run, Todo};
 use kiln_core::github::{
@@ -54,12 +55,15 @@ struct Builder {
     steps: AtomicU64,
     /// This Ticket's first step commits and then breaks down.
     breaks: Mutex<Option<String>>,
+    /// This Ticket's first step commits and then runs until it is stopped.
+    stalls: Mutex<Option<String>>,
     /// The files each review was shown.
     reviewed: Mutex<Vec<String>>,
 }
 
 impl Runner for Builder {
-    fn step(&self, _: &Settings, step: &Step, _: &AtomicBool) -> Result<StepResult> {
+    fn step(&self, _: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult> {
+        let mut stalled = false;
         if step.job != Job::Review {
             let n = self.steps.fetch_add(1, Ordering::SeqCst);
             let known = self.writes.lock().unwrap().get(&step.ticket).cloned();
@@ -80,6 +84,19 @@ impl Runner for Builder {
             {
                 return Err(kiln_core::Error::Session("broke down".into()));
             }
+            if self
+                .stalls
+                .lock()
+                .unwrap()
+                .take_if(|t| *t == step.ticket)
+                .is_some()
+            {
+                let end = Instant::now() + Duration::from_secs(90);
+                while !stop.load(Ordering::SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                stalled = true;
+            }
         } else if let Prompt::Named { task, .. } | Prompt::Resume { text: task, .. } = &step.prompt
             && let Some((_, rest)) = task.split_once("`git diff ")
             && let Some((range, _)) = rest.split_once('`')
@@ -93,7 +110,9 @@ impl Runner for Builder {
             }
             Prompt::Task(_) => String::new(),
         };
-        let outcome = if step.job == Job::Review {
+        let outcome = if stalled {
+            Outcome::Stopped
+        } else if step.job == Job::Review {
             Outcome::Reviewed(Findings {
                 summary: String::new(),
                 findings: Vec::new(),
@@ -790,4 +809,143 @@ fn the_sentence_is_found_missing_or_only_in_the_checkout() {
     git(repo, &["commit", "-qam", "rule"]);
     git(repo, &["push", "-q", "origin", "other"]);
     assert_eq!(rule_on_base(repo).unwrap().1, Rule::OnlyHere);
+}
+
+/// Sub-Tickets of one parent, none blocking another, on one shared branch.
+fn shared(size: usize) -> (Env, Vec<String>) {
+    let mut env = Env::may_merge(MergeRule::WhenGreen);
+    env.settings.repos[0].one_pr = true;
+    env.settings.save_to(&env.dirs).unwrap();
+    let t = env.subtickets(size, false);
+    (env, t)
+}
+
+/// Two sub-Tickets, the second stopped in the middle of its build, the first waiting for it.
+fn stopped_sibling() -> (Env, Vec<String>, Director) {
+    let (env, t) = shared(2);
+    *env.builder.stalls.lock().unwrap() = Some(t[1].clone());
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        d.state().runs.get(&t[1]).is_some_and(|r| r.running)
+            && env.builder.stalls.lock().unwrap().is_none()
+    });
+    request_stop(&env.dirs, &t[1]).unwrap();
+    env.until(&mut director, |d| run(d, &t[1]).stopped && !d.busy());
+    for _ in 0..3 {
+        director.tick(&env.settings).unwrap();
+        director.skip(61);
+    }
+    (env, t, director)
+}
+
+/// Answers the one card of `ticket`'s run with the option `key`.
+fn answer(env: &Env, director: &Director, ticket: &str, key: &str) {
+    let held = &run(director, ticket).cards;
+    assert_eq!(held.len(), 1, "{held:?}");
+    CardStore::new(env.dirs.cards_file())
+        .append_answered(&held[0], key, None, time::OffsetDateTime::now_utc())
+        .unwrap();
+}
+
+#[test]
+fn a_child_the_queue_never_starts_does_not_hold_the_pull_request() {
+    let (env, t) = shared(2);
+    let path = env.ws.tickets_dir().join(format!("{}.md", t[1]));
+    let mut file = Ticket::read(&path).unwrap();
+    file.state = State::InProgress;
+    file.save(&path).unwrap();
+    allow_agent_ready(&env.dirs, &env.ws, &file).unwrap();
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        !d.busy()
+            && d.state()
+                .runs
+                .get(&t[0])
+                .is_some_and(|r| matches!(r.todo, Todo::OpenPr | Todo::Watch))
+    });
+    for _ in 0..3 {
+        director.tick(&env.settings).unwrap();
+        director.skip(61);
+    }
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_stopped_sibling_raises_one_card_that_says_so() {
+    let (env, t, director) = stopped_sibling();
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 0);
+    let held = &run(&director, &t[1]).cards;
+    assert_eq!(held.len(), 1, "{held:?}");
+    let cards = CardStore::new(env.dirs.cards_file()).load().unwrap();
+    assert_eq!(cards.find(&held[0]).unwrap().meta["type"], "ghost-stopped");
+}
+
+#[test]
+fn opening_without_a_stopped_sibling_opens_the_pull_request() {
+    let (env, t, mut director) = stopped_sibling();
+    answer(&env, &director, &t[1], "no");
+    env.until(&mut director, |d| run(d, &t[0]).number != 0);
+    assert!(run(&director, &t[1]).failed);
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn going_on_with_a_stopped_sibling_lets_both_into_one_pull_request() {
+    let (env, t, mut director) = stopped_sibling();
+    answer(&env, &director, &t[1], "yes");
+    env.until(&mut director, |d| {
+        t.iter().all(|t| run(d, t).todo == Todo::Watch)
+    });
+    assert!(!stop_requests(&env.dirs).contains(&t[1]));
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
+    let with = t.iter().filter(|t| run(&director, t).with.is_some());
+    assert_eq!(with.count(), 1);
+}
+
+#[test]
+fn a_shared_branch_after_a_squash_merge_leaves_the_merged_commits_behind() {
+    let (mut env, t) = shared(2);
+    env.settings.repos[0].method = settings::MergeMethod::Squash;
+    env.settings.save_to(&env.dirs).unwrap();
+    env.allow(&t[1], false);
+    let mut director = env.opened(&t[..1]);
+    // It is under way when the first is merged, so the shared branch stays.
+    *env.builder.breaks.lock().unwrap() = Some(t[1].clone());
+    env.allow(&t[1], true);
+    env.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&t[1])
+            .is_some_and(|r| !r.cards.is_empty())
+    });
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+    env.hub.hold.store(true, Ordering::SeqCst);
+    answer(&env, &director, &t[1], "yes");
+    env.until(&mut director, |d| run(d, &t[1]).number != 0);
+    let first = run(&director, &t[0]).head.clone();
+    let branch = env.hub.prs.lock().unwrap()[1].head.clone();
+    let out = Command::new("git")
+        .args(["merge-base", "--is-ancestor", &first])
+        .arg(format!("origin/{branch}"))
+        .current_dir(&env.settings.repos[0].path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn a_follower_shows_the_pull_request_of_the_run_it_joined() {
+    let (env, t) = shared(2);
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        t.iter()
+            .all(|t| d.state().runs.get(t).is_some_and(|r| r.todo == Todo::Watch))
+    });
+    let state = director.state();
+    let follower = state.runs.values().find(|r| r.with.is_some()).unwrap();
+    let leader = &state.runs[follower.with.as_ref().unwrap()];
+    let shown = pr_of(state, leader);
+    assert!(shown.is_some());
+    assert_eq!(pr_of(state, follower), shown);
 }

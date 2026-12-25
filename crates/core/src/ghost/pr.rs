@@ -5,17 +5,22 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
+use crate::cards::CardOption;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees};
 use crate::git::{LONG, git};
 use crate::github::{NewPr, PrRef, PrState};
 use crate::index::{Index, IndexedTicket};
-use crate::settings::{Settings, write_atomic};
+use crate::session::SessionId;
+use crate::settings::{MergeMethod, Settings, write_atomic};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 use crate::trim_rules::failures_and_edges;
+use serde_json::json;
 
-use super::director::Director;
+use super::director::{Director, EVERY, State};
+use super::merge::repo_of;
 use super::stage::{Run, Todo};
+use super::{NO, STOPPED_META, YES, option, raise};
 
 /// Branches Kiln never pushes to, and merges into only where the project's rules allow it.
 pub const PROTECTED: [&str; 4] = ["main", "master", "development", "develop"];
@@ -127,11 +132,26 @@ pub(super) fn tip(work: &Worktree) -> Result<String> {
     Ok(head)
 }
 
+/// The number and address of the pull request that holds the run's commits: its own, else that of
+/// the run it was added to.
+pub fn pr_of<'a>(state: &'a State, run: &'a Run) -> Option<(u64, &'a str)> {
+    let own = |run: &'a Run| run.pr.as_deref().map(|url| (run.number, url));
+    own(run).or_else(|| own(state.runs.get(run.with.as_ref()?)?))
+}
+
+/// Where the other sub-Tickets of a shared branch stand, for its pull request.
+enum Group {
+    Ready,
+    Waits,
+    /// A sibling is stopped, and nothing asks yet whether to go on with it.
+    Stopped(String),
+}
+
 impl Director {
     /// Whether another sub-Ticket of the run's shared branch is still to be done.
-    fn group_pending(&self, settings: &Settings, run: &Run) -> Result<bool> {
+    fn group_pending(&self, settings: &Settings, run: &Run) -> Result<Group> {
         let Some(group) = &run.group else {
-            return Ok(false);
+            return Ok(Group::Ready);
         };
         let mut index = Index::open(self.ws(), self.dirs())?;
         index.sync()?;
@@ -143,15 +163,18 @@ impl Director {
             }
             match self.state().runs.get(&id) {
                 Some(r) if r.failed || matches!(r.todo, Todo::OpenPr | Todo::Watch) => {}
-                Some(_) => return Ok(true),
+                Some(r) if r.stopped && !r.running && r.cards.is_empty() => {
+                    return Ok(Group::Stopped(id));
+                }
+                Some(_) => return Ok(Group::Waits),
                 None => {
                     if self.coming(settings, &index, run, &child, &mut Vec::new())? {
-                        return Ok(true);
+                        return Ok(Group::Waits);
                     }
                 }
             }
         }
-        Ok(false)
+        Ok(Group::Ready)
     }
 
     /// Whether a sub-Ticket without a run will still come onto the shared branch: Ghosts may work
@@ -166,6 +189,15 @@ impl Director {
     ) -> Result<bool> {
         let id = ticket.id.to_string();
         if above.contains(&id) {
+            return Ok(false);
+        }
+        // As the queue: what it would never start is not to come.
+        let stop = self.stop_requests();
+        if ticket.state != TicketState::NotStarted
+            || !index.children(&ticket.id)?.is_empty()
+            || stop.contains(EVERY)
+            || stop.contains(&id)
+        {
             return Ok(false);
         }
         let file = Ticket::read(&ticket.path)?;
@@ -194,6 +226,111 @@ impl Director {
         Ok(free)
     }
 
+    /// Holds the stopped sibling with a card that asks whether to go on with it.
+    fn ask_about_stopped(&mut self, run: &Run, sibling: &str) -> Result<()> {
+        let Some(stopped) = self.state().runs.get(sibling) else {
+            return Ok(());
+        };
+        let session = stopped
+            .session
+            .as_deref()
+            .and_then(|s| SessionId::parse(s).ok())
+            .unwrap_or_else(SessionId::generate);
+        let parent = run.group.as_deref().unwrap_or_default();
+        let card = raise(
+            self.ws(),
+            self.dirs(),
+            (&session, sibling),
+            format!(
+                "The pull request of {parent} waits for {sibling}, which is stopped. Go on with \
+                 {sibling}?"
+            ),
+            String::new(),
+            json!({ "type": STOPPED_META }),
+            vec![
+                CardOption {
+                    key: YES.into(),
+                    label: "Go on".into(),
+                    ..CardOption::default()
+                },
+                option(
+                    NO,
+                    "Open without it",
+                    "Its commits stay on the branch and are reviewed again with the others.",
+                ),
+            ],
+        )?;
+        if let Some(stopped) = self.run_mut(sibling) {
+            stopped.cards = vec![card];
+        }
+        self.save(sibling, "stopped, and the pull request waits for it")
+    }
+
+    /// Takes the commits an earlier pull request of the shared branch squashed into the target out
+    /// of the branch, so that the next one lists only its own. Returns whether that conflicted
+    /// and went to fixing.
+    fn leave_merged(&mut self, settings: &Settings, run: &Run, work: &Worktree) -> Result<bool> {
+        if run.group.is_none()
+            || run.number != 0
+            || repo_of(settings, run).method != MergeMethod::Squash
+        {
+            return Ok(false);
+        }
+        let target = if run.target.is_empty() {
+            default_branch(&work.repo)?
+        } else {
+            run.target.clone()
+        };
+        let onto = format!("refs/remotes/origin/{target}");
+        let within = |commit: &str, of: &str| {
+            run_git(&work.path, &["merge-base", "--is-ancestor", commit, of]).is_ok()
+        };
+        let merged: Vec<String> = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| r.group == run.group && r.merged && !r.head.is_empty())
+            .map(|r| r.head.clone())
+            .filter(|head| within(head, "HEAD"))
+            .collect();
+        if merged.is_empty() {
+            return Ok(false);
+        }
+        let base = fetch_branch(&work.repo, &target)?;
+        let Some(head) = merged.into_iter().find(|head| !within(head, &onto)) else {
+            return Ok(false);
+        };
+        let conflict = run_git(&work.path, &["rebase", "--onto", &onto, &head]).is_err();
+        if conflict {
+            let _ = run_git(&work.path, &["rebase", "--abort"]);
+            if let Some(run) = self.run_mut(&run.ticket) {
+                run.base = base;
+                run.fix(format!(
+                    "The pull request of this branch was merged into {target} and the commits \
+                     since conflict with it. Run `git rebase --onto origin/{target} {head}`, \
+                     solve the conflicts and commit."
+                ));
+            }
+            self.save(&run.ticket, "conflicts with what was merged")?;
+            return Ok(true);
+        }
+        // Everyone on the branch is reviewed from where it now starts.
+        let ids: Vec<String> = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| r.group == run.group && !r.merged)
+            .map(|r| r.ticket.clone())
+            .collect();
+        for id in ids {
+            if let Some(run) = self.run_mut(&id) {
+                run.base.clone_from(&base);
+            }
+        }
+        self.save(&run.ticket, "left the merged commits behind")?;
+        Ok(false)
+    }
+
     /// Pushes the reviewed commit and opens the run's pull request, or adds to the one there is.
     pub(super) fn open_pr(&mut self, settings: &Settings, ticket: &str) -> Result<()> {
         let Some(gh) = self.github() else {
@@ -205,10 +342,15 @@ impl Director {
         let Some(run) = self.state().runs.get(ticket).cloned() else {
             return Ok(());
         };
-        if self.group_pending(settings, &run)? {
-            return Ok(());
+        match self.group_pending(settings, &run)? {
+            Group::Ready => {}
+            Group::Waits => return Ok(()),
+            Group::Stopped(sibling) => return self.ask_about_stopped(&run, &sibling),
         }
         let work = listed(self, &run)?;
+        if self.leave_merged(settings, &run, &work)? {
+            return Ok(());
+        }
         let commit = tip(&work)?;
         if run.reviewed != commit {
             if let Some(run) = self.run_mut(ticket) {

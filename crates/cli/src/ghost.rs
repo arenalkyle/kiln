@@ -12,6 +12,7 @@ use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::ghost::director::{
     Action, Director, Programs, load_state, read_ghost_log, request_stop, take_back_stop,
 };
+use kiln_core::ghost::pr_of;
 use kiln_core::github::GhCli;
 use kiln_core::session::default_hook_path;
 use kiln_core::settings::Settings;
@@ -87,7 +88,8 @@ fn print_rows(rows: &[Value], json: bool, keys: &[&str]) {
 pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result<()> {
     match command {
         GhostCmd::List { json } => {
-            let rows: Vec<Value> = load_state(dirs)?
+            let state = load_state(dirs)?;
+            let rows: Vec<Value> = state
                 .runs
                 .values()
                 .map(|r| {
@@ -98,7 +100,7 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
                         "running": r.running,
                         "stopped": r.stopped,
                         "cards": r.cards,
-                        "pr": r.pr,
+                        "pr": pr_of(&state, r).map(|(_, url)| url),
                         "tokens": r.tokens,
                     })
                 })

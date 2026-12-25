@@ -107,7 +107,7 @@ pub fn verdict(f: MergeFacts) -> Verdict {
     }
 }
 
-fn repo_of(settings: &Settings, run: &Run) -> Repo {
+pub(super) fn repo_of(settings: &Settings, run: &Run) -> Repo {
     settings
         .repos
         .iter()

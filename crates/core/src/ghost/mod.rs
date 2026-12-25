@@ -10,6 +10,8 @@ pub mod run;
 pub mod stage;
 pub mod take;
 
+pub use pr::pr_of;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -31,6 +33,8 @@ use crate::workspace::Workspace;
 pub const PERMISSION_META: &str = "ghost_permission";
 /// `meta.type` of the card that says a Ghost cannot go on by itself.
 pub const STUCK_META: &str = "ghost_stuck";
+/// `meta.type` of the card that asks whether to go on with a stopped sub-Ticket.
+pub(crate) const STOPPED_META: &str = "ghost-stopped";
 pub const YES: &str = "yes";
 pub const NO: &str = "no";
 
@@ -1039,6 +1043,7 @@ pub fn answer_prompt(card: &Card) -> Option<(String, Vec<String>)> {
             Vec::new(),
         )),
         STUCK_META if key == YES => Some(("Try again.".to_owned(), Vec::new())),
+        STOPPED_META if key == YES => Some(("Go on.".to_owned(), Vec::new())),
         DECISION_META if key != DECLINE => {
             let chosen = card
                 .options

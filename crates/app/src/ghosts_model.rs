@@ -4,6 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kiln_core::ghost::director::State;
+use kiln_core::ghost::pr_of;
 use kiln_core::ghost::stage::{Run, Stage, Todo};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::time::format_description::well_known::Rfc3339;
@@ -262,7 +264,7 @@ fn short(commit: &str) -> String {
     }
 }
 
-fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
+fn run_row(facts: &Facts, state: &State, f: &RunFacts, running: usize) -> Option<Row> {
     let run = &f.run;
     let stopped =
         run.stopped || facts.stop.contains("*") || facts.stop.contains(run.ticket.as_str());
@@ -318,7 +320,7 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
         stage: words,
         icon: sign,
         repo: f.repo.clone(),
-        pr: run.pr.clone().map(|url| (run.number, url)),
+        pr: pr_of(state, run).map(|(number, url)| (number, url.to_owned())),
         since: began(&lines),
         tokens: run.tokens.values().sum::<u64>() + f.unbooked,
         reason: why.filter(|_| !taken),
@@ -347,10 +349,17 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
 /// The rows in their order. `running` counts the runs with a step running.
 pub fn rows(facts: &Facts) -> Vec<Row> {
     let running = facts.runs.iter().filter(|r| r.run.running).count();
+    let state = State {
+        runs: facts
+            .runs
+            .iter()
+            .map(|f| (f.run.ticket.clone(), f.run.clone()))
+            .collect(),
+    };
     let mut rows: Vec<Row> = facts
         .runs
         .iter()
-        .filter_map(|r| run_row(facts, r, running))
+        .filter_map(|r| run_row(facts, &state, r, running))
         .collect();
     rows.sort_by_cached_key(|r| (r.group, natural(&r.ticket)));
     let at = rows.partition_point(|r| r.group <= Group::Queued);
