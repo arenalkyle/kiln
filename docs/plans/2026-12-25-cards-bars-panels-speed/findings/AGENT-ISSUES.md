@@ -8,4 +8,6 @@
 | 3 | Findings failed the plan check only at the end | fixed: the skills repository, pull request 4 |
 | 3 | A hook that rewrites commands made auto mode refuse calls | open: measured in R-V1 |
 | 2 | Account names are made in four files with two rules | open: one function (R-S3) |
-| 1 | `gate.ts` does not start on Node 22.14 without an option | open: decide while planning |
+| 1 | `gate.ts` does not start on Node 22.14 without an option | closed: a lean plan uses no gate script |
+| 2 | Several commands in one Bash call get no verdict from the auto mode check after a hook rewrites them | open: measured in SP-17 |
+| 2 | Command output is cut without a way to page inside the call | open: SP-17 compares the trimming |

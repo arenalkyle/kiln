@@ -1,0 +1,6 @@
+# 032: Exact rules for panel widths
+**Status:** decided
+**Decision:** The Session bar and the 4 px dividers do not count towards the 50%. Limit = min(half the window, window - Session bar - 480 - dividers). A panel is at least 200 px; when the open ones cannot all have that, the one opened longest ago closes for room. Opening shares max(width in use, 300 px times the number of panels), at most the limit, evenly. Each panel remembers the width it had before a share; on closing, the freed width goes evenly to the rest, each up to that. A drag between two panels on one side moves width between them; a drag beside the terminals changes only that panel. In a smaller window widths are drawn in proportion and the saved ones stay, so a larger window brings them back. Double-click on a divider shares evenly again.
+**Why:** 300 px is today's default panel, so opening Tickets beside a 360 px Diff gives two useful panels instead of two of 180 px. All of decision 013 holds. Decided by: delegated to the planner (owner, 2026-12-25: "you decide the questions for the rest. UX in mind.").
+**Rejected:** Splitting exactly the width in use at any size, which gives panels too narrow to read.
+**Affects:** SPEC.md R-P1, R-P2, R-P4; panel_sides.rs, ui_state.rs.

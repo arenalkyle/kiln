@@ -1,6 +1,6 @@
 # Decision tree
 
-Stage: grilled. No decision is open.
+Stage: planned. 028 to 036 were decided by the planner; 037 waits for the owner and has a safe default.
 
 Input for 007 to 010 (UX agents, 2026-12-25): boxes Pictures, Changed, Numbers, Notes, Parts, Cost and checks, empty ones not drawn; one column at 460 px, two in a wide view of about 960 px grown from the card; a picture opens large with a divider between before and after; agent text and Kiln facts look different; cost beside the usual cost of finished Tickets here, never a score; "Save as page" on request plus a setting for finished Ghost trees, off by default; Kiln already collects page pairs.
 
@@ -33,6 +33,16 @@ Input for 007 to 010 (UX agents, 2026-12-25): boxes Pictures, Changed, Numbers, 
 | 025 | Kit agents with the same name as the owner's | 001 | decided |
 | 026 | Speed target (in 019) | | decided |
 | 027 | What the "leave my hooks out" switch does, as Claude Code cannot leave out only the hooks | 001 | decided |
+| 028 | Place of the marks in the Session bar |  | decided (planner) |
+| 029 | Limits of a result and its pictures | 002, 008 | decided (planner) |
+| 030 | How a yes on a parent reaches its tree | 023 | decided (planner) |
+| 031 | Stored review model | 011 | decided (planner) |
+| 032 | Exact width rules | 013 | decided (planner) |
+| 033 | Details of the bars and the start box | 014, 015, 017 | decided (planner) |
+| 034 | What the usage panel counts | 016 | decided (planner) |
+| 035 | When a result card appears, settles and counts | 003, 005 | decided (planner) |
+| 036 | How rtk is measured | 019 | decided (planner) |
+| 037 | Settings a run changed itself | 001, 006 | open, non-blocking, with a default |
 
 Facts found by the main session:
 - Haiku runs in auto mode: a run of `claude -p --model haiku --permission-mode auto` reported `permissionMode` auto and ran a shell command, no refusal (2026-12-25).

@@ -81,6 +81,7 @@ Pictures: [1, the owner's card sketch](images/1-session-card-sketch.png), 2 and 
 - **R-B4** (015) One card button at all times; with something waiting its text is in the same box, and a press on either part opens the cards. No Session item. `verify: test`.
 - **R-B5** (015) Dragging the bar's top edge and the setting change one value, 11 to 18 px, saved and clamped. Items that do not fit drop in today's order. `verify: test`: 10, 11, 18 and 40 px, `owner check`.
 - **R-B6** (015) The 5h and 7d bars are 72 px wide at the default size and grow with it. `verify: test`.
+- **R-B7** (028) In the Session bar a status mark never overlaps the icon or the number, and neither moves when it appears. `verify: test`: numbers 1, 10 and 99 with each mark; `owner check` for the look.
 
 ### Agents and rules
 - **R-A1** (020) Every agent brief asks for the Issues block, and a report without one is sent back. `verify: review`.

@@ -1,0 +1,6 @@
+# 030: How a parent's yes reaches the Tickets below it
+**Status:** decided
+**Decision:** A Ticket is allowed when it, or the nearest Ticket above it with a valid yes, is allowed. A descendant counts as made in the tree when its ID continues the ID of the allowed parent (`kiln-7.2.1` below `kiln-7`), as `kiln new --parent` numbers it. A Ticket with another ID was moved in: it needs its own yes. When the user moves it (the app, or `kiln` outside a Session) Kiln records that yes at once; when an agent moves it, Kiln raises the existing agent-ready card. A new yes also covers Tickets with other IDs that are below the parent at that moment. A yes given earlier to a parent counts for its tree too. Taking the label off the parent stops every new start below it, except for Tickets with their own yes.
+**Why:** The ID is the only mark of origin a Ticket file carries, and it needs no new record. Decided by: delegated to the planner (owner, 2026-12-25: "you decide the questions for the rest. UX in mind.").
+**Rejected:** A stored list of covered Tickets, which goes stale; asking for each added Ticket (owner said no).
+**Affects:** SPEC.md R-G6; ticket/agent_ready.rs, ghost/queue.rs, cli/src/tickets.rs.
