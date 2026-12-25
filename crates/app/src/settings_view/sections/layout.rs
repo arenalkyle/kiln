@@ -115,8 +115,6 @@ pub(in crate::settings_view) const SECTION: Section = Section {
     ],
 };
 
-/// `hidden` in the default order of the buttons, unknown names last, so that switching a button
-/// off and on again is no change.
 pub(in crate::settings_view) fn in_top_order(mut hidden: Vec<String>) -> Vec<String> {
     hidden.sort_by_key(|h| {
         TOP_ITEMS

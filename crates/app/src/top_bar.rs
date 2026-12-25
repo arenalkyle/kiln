@@ -1,5 +1,3 @@
-//! The top bar: which buttons it shows and in what order.
-
 use gpui::{
     ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Subscription, Window,
     div, prelude::*,
@@ -97,7 +95,6 @@ pub fn ghosts_mark(running: usize, reduce_motion: bool) -> Option<Mark> {
     }
 }
 
-/// A press on a button, and the drag it becomes past the threshold.
 pub struct Drag {
     item: TopItem,
     from: f32,
@@ -139,8 +136,6 @@ impl AppView {
         });
     }
 
-    /// Another button makes room only when the pointer moves towards it, so that two of unequal
-    /// width do not swap back and forth under a resting pointer.
     pub(crate) fn top_drag_move(
         &mut self,
         ev: &MouseMoveEvent,

@@ -78,6 +78,47 @@ fn the_ghosts_button_shows_while_ghosts_are_off() {
 }
 
 #[test]
+fn the_settings_lines_move_hide_and_reset_the_buttons() {
+    let mut h = Harness::new("top-bar-settings");
+    h.open_workspace();
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let page = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.move_top_item(Ghosts, -1, cx);
+            p.set_top_item(Diff, false, cx);
+            p.set_top_item(Gear, false, cx);
+            p.save(cx);
+        });
+    });
+    h.settle();
+    assert_eq!(top(&mut h), [Search, Ghosts, Todo, Mute, Gear]);
+    assert_eq!(file(&h).top_bar.hidden, ["diff"]);
+
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let page = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.update(|window, cx| {
+        page.update(cx, |p, cx| {
+            p.reset("top_bar", window, cx);
+            p.save(cx);
+        });
+    });
+    h.settle();
+    assert_eq!(top(&mut h), [Search, Diff, Todo, Ghosts, Mute, Gear]);
+    let saved = file(&h).top_bar;
+    assert!(saved.order.is_empty() && saved.hidden.is_empty());
+}
+
+#[test]
 fn a_change_keeps_what_another_process_wrote() {
     let mut h = Harness::new("top-bar-merge");
     h.open_workspace();
