@@ -189,6 +189,7 @@ fn kit_section(agents: &[String]) -> String {
     format!(
         "\n- For search use the agent `{search}`, for commands `{run}`, to build `{build}`, to review `{review}`; not a general one.\n\
          - Report work that keeps repeating with `kiln propose`.\n\
+         - If something slowed or blocked you, or you rebuilt something another agent would need, raise `kiln propose script --file <draft> --why \"...\"`.\n\
          - Keep reports short.\n"
     )
 }
@@ -647,6 +648,10 @@ mod comments_budget_tests {
         let with_kit = build_with(&Binding::Scratch, None, &[], false, &long, &agents);
         assert!(with_kit.len() <= PRIMER_CAP);
         assert!(with_kit.contains("`kiln:reviewer`") && with_kit.contains("`kiln propose`"));
+        assert!(
+            with_kit.contains("`kiln propose script --file <draft>"),
+            "{with_kit}"
+        );
         assert!(text.len() <= PRIMER_CAP, "{}", text.len());
         assert!(text.contains("## Code comments"));
         assert!(text.contains("and "), "{text}");
