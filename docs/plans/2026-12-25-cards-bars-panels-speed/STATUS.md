@@ -2,11 +2,13 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** paused for a context clear on the user message of 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents." (quoted below); resume at the next `/dictator` or "continue"
-- **Running now:** none
+- **Stage:** running, resumed 2026-12-25
+- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill, local/sp-41 and local/fix-phone-e2e; finder mapping the remaining sub-plans
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
+- **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
+- **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** run head 20971c4 (SP-20 and SP-05 landed, 22 of 47): Linux on `server` build, clippy, fmt, 1843 tests (5 skipped), smoke all pass; Windows on this PC clippy and 547 covering tests pass, not the full Windows suite. Commits after 20971c4 are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
 - **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
