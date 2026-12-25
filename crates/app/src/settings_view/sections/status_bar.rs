@@ -51,20 +51,29 @@ fn draw_items(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) 
 
 pub(in crate::settings_view) const SECTION: Section = Section {
     title: "Status bar",
-    rows: &[Setting {
-        key: "status_bar_hidden",
-        name: "Status bar items",
-        description: "What the status bar shows. What needs you and the Cards button always show.",
-        default: "All shown",
-        changes: Part::StatusBar,
-        control: Some(Control {
-            labelled: false,
-            draw: draw_items,
-            store: |view, s, _, _| s.status_bar_hidden = view.status_hidden.clone(),
-            reset: Some(|view, s, _, cx| {
-                view.status_hidden = s.status_bar_hidden.clone();
-                cx.notify();
+    rows: &[
+        Setting {
+            key: "status_bar_hidden",
+            name: "Status bar items",
+            description: "What the status bar shows. What needs you and the Cards button always show.",
+            default: "All shown",
+            changes: Part::StatusBar,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_items,
+                store: |view, s, _, _| s.status_bar_hidden = view.status_hidden.clone(),
+                reset: Some(|view, s, _, cx| {
+                    view.status_hidden = s.status_bar_hidden.clone();
+                    cx.notify();
+                }),
             }),
-        }),
-    }],
+        },
+        Setting::hidden(
+            "status_bar_text",
+            "Status bar text size",
+            "The size of the status bar's text, 11 to 18 px.",
+            "12",
+            Part::Text,
+        ),
+    ],
 };

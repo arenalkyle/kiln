@@ -149,6 +149,13 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 }),
             }),
         },
+        Setting::hidden(
+            "result_cards",
+            "Result cards",
+            "Cards are raised when work is done.",
+            "On",
+            Part::Text,
+        ),
     ],
 };
 
