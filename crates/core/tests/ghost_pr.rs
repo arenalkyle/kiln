@@ -851,7 +851,7 @@ fn stopped_sibling() -> (Env, Vec<String>, Director) {
         d.state().runs.get(&t[1]).is_some_and(|r| r.running)
             && env.builder.stalls.lock().unwrap().is_none()
     });
-    request_stop(&env.dirs, &t[1]).unwrap();
+    request_stop(&env.dirs, None, &t[1]).unwrap();
     env.until(&mut director, |d| run(d, &t[1]).stopped && !d.busy());
     for _ in 0..3 {
         director.tick(&env.settings).unwrap();
@@ -917,7 +917,7 @@ fn going_on_with_a_stopped_sibling_lets_both_into_one_pull_request() {
     env.until(&mut director, |d| {
         t.iter().all(|t| run(d, t).todo == Todo::Watch)
     });
-    assert!(!stop_requests(&env.dirs).contains(&t[1]));
+    assert!(!stop_requests(&env.dirs, &env.ws).contains(&t[1]));
     assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
     let with = t.iter().filter(|t| run(&director, t).with.is_some());
     assert_eq!(with.count(), 1);
@@ -1110,10 +1110,10 @@ fn an_answer_to_an_older_card_does_not_start_a_stopped_ghost_again() {
             .get(&t[0])
             .is_some_and(|r| !r.cards.is_empty())
     });
-    request_stop(&env.dirs, &t[0]).unwrap();
+    request_stop(&env.dirs, None, &t[0]).unwrap();
     env.until(&mut director, |d| run(d, &t[0]).stopped);
     answer(&env, &director, &t[0], "yes");
     env.until(&mut director, |d| run(d, &t[0]).cards.is_empty());
     assert!(run(&director, &t[0]).stopped);
-    assert!(stop_requests(&env.dirs).contains(&t[0]));
+    assert!(stop_requests(&env.dirs, &env.ws).contains(&t[0]));
 }

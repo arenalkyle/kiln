@@ -13,8 +13,8 @@ use kiln_core::Workspace;
 use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
-    Director, Programs, Windowless, load_state, load_state_of, read_ghost_log, request_stop,
-    stop_requests, take_back_stop,
+    Director, Programs, Windowless, load_state_of, read_ghost_log, request_stop, stop_requests,
+    take_back_stop,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -177,7 +177,7 @@ impl Worker {
                     let _ = reply.send(started);
                 }
                 Some(Command::Stop(ticket)) => {
-                    if let Err(e) = request_stop(&self.dirs, &ticket) {
+                    if let Err(e) = request_stop(&self.dirs, Some(&self.ws), &ticket) {
                         error = Some(e.to_string());
                     }
                 }
@@ -215,7 +215,7 @@ impl Worker {
         settings: &Settings,
         director: Option<&Director>,
     ) -> kiln_core::Result<Snapshot> {
-        let (own, elsewhere) = load_state_of(&self.dirs, &self.ws)?;
+        let (own, _) = load_state_of(&self.dirs, &self.ws)?;
         let state = director.map_or(own, |d| d.state().clone());
         let running = state.runs.values().filter(|r| r.running).count();
         if director.is_some_and(Director::busy) {
@@ -228,7 +228,7 @@ impl Worker {
         let own = own.filter(|(at, ..)| at.elapsed() < BETWEEN_STEPS);
         let mut merging = BTreeSet::new();
         if director.is_some() && settings.ghosts.on {
-            merging = to_be_merged(settings, &state.runs, &stop_requests(&self.dirs));
+            merging = to_be_merged(settings, &state.runs, &stop_requests(&self.dirs, &self.ws));
         }
         if let Some((.., on)) = own {
             merging.retain(|t| !on.contains(t));
@@ -303,10 +303,7 @@ impl Worker {
             let found = queue::read(&self.ws, &self.dirs, settings, &state.runs)?;
             let ready = found.ready.iter().map(|c| (c.ticket.clone(), None));
             let held = found.held.iter().map(|(t, b)| (t.clone(), Some(b.clone())));
-            let ours = ready
-                .chain(held)
-                .filter(|(t, _)| !elsewhere.contains_key(t));
-            for (ticket, blocked_by) in ours {
+            for (ticket, blocked_by) in ready.chain(held) {
                 let account = found
                     .ready
                     .iter()
@@ -347,7 +344,7 @@ impl Worker {
                 .unwrap_or_default(),
             runs,
             queued,
-            stop: stop_requests(&self.dirs),
+            stop: stop_requests(&self.dirs, &self.ws),
             taken: take::taken(&self.dirs, &self.ws)?,
             log: read_ghost_log(&self.dirs),
             // In steps of 10 s, so that a waiting Ghost does not repaint the window each second.
@@ -504,7 +501,8 @@ impl Ghosts {
 impl TerminalArea {
     /// Watches for Ghosts to direct: now if Ghosts have run before, else once they are on.
     pub(super) fn start_ghosts(&mut self, cx: &mut Context<Self>) {
-        if load_state(&self.dirs).is_ok_and(|s| !s.runs.is_empty()) {
+        let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
+        if self.workspace().is_some_and(saved) {
             self.direct_ghosts();
         }
         cx.spawn(async move |this, cx| {
@@ -653,7 +651,8 @@ impl TerminalArea {
         if self.ghosts.host.is_some() {
             return self.tell_ghosts(Command::Stop(ticket.to_owned()));
         }
-        request_stop(&self.dirs, ticket).map_err(|e| e.to_string())
+        let ws = self.workspace().ok_or("no Workspace is open")?;
+        request_stop(&self.dirs, Some(ws), ticket).map_err(|e| e.to_string())
     }
 
     /// Takes `ticket` over (59.2): its step ends after the tool call it is in, and its

@@ -39,7 +39,7 @@ Read only these sections. SPEC R-M1; row 65 in `docs/plans/2026-12-25-cards-bars
 
 ## Files
 - Modify: `crates/core/src/ghost/director.rs`, `crates/cli/src/ghost.rs`, `crates/app/src/terminal_area/ghosts.rs`, `crates/app/src/phone/api.rs`, `crates/app/src/phone/redact.rs`
-- Test: `crates/core/tests/ghost_director.rs`, `crates/app/src/e2e/phone.rs` (new signatures)
+- Test: `crates/core/tests/ghost_director.rs`, `crates/app/src/e2e/phone.rs`, `crates/core/tests/ghost_pr.rs` (new signatures)
 - Docs: `docs/FORMATS.md`, `docs/CLI.md`
 
 ## Interfaces

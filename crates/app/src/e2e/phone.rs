@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use kiln_core::cards::{Card, CardStore, FileRef};
 use kiln_core::ghost;
-use kiln_core::ghost::director::{Director, Runner, load_state, request_stop, stop_requests};
+use kiln_core::ghost::director::{Director, Runner, load_state_of, request_stop, stop_requests};
 use kiln_core::ghost::run::{Outcome, Step, StepResult};
 use kiln_core::github::Checks;
 use kiln_core::pr_card::{self, PrFacts};
@@ -614,26 +614,26 @@ fn a_phone_starts_a_stopped_ghost_only_with_ghosts_on() {
     assert!(!started());
     drop(held);
 
-    let runs = |h: &Harness| load_state(&h.dirs).expect("state").runs;
+    let runs = |h: &Harness| load_state_of(&h.dirs, &ws).expect("state").0.runs;
     let running = |h: &Harness, id: &str| runs(h).get(id).is_some_and(|r| r.running);
     // With no known limit only one Ghost runs at a time.
     h.wait_for("the first Ghost", |h| running(h, one));
-    request_stop(&h.dirs, one).expect("stopped");
+    request_stop(&h.dirs, None, one).expect("stopped");
     h.wait_for("the second Ghost", |h| running(h, two));
-    request_stop(&h.dirs, "*").expect("stopped");
+    request_stop(&h.dirs, None, "*").expect("stopped");
     h.wait_for("the stop of all", |h| {
         runs(h).values().all(|r| r.stopped && !r.running)
     });
 
     let (status, said) = phone.post(&mut h, "/api/ghosts/start", json!({ "ticket": other }));
     assert_eq!(status, 409, "{said}");
-    assert!(stop_requests(&h.dirs).contains("*"));
+    assert!(stop_requests(&h.dirs, &ws).contains("*"));
 
     let (status, said) = phone.post(&mut h, "/api/ghosts/start", body);
     assert_eq!(status, 200, "{said}");
     assert!(started());
     h.wait_for("the Ghost again", |h| runs(h)[one].running);
-    let stops = stop_requests(&h.dirs);
+    let stops = stop_requests(&h.dirs, &ws);
     assert!(
         stops.contains(two) && !stops.contains(one) && !stops.contains("*"),
         "{stops:?}"

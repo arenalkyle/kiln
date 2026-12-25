@@ -12,13 +12,14 @@ use std::time::{Duration, Instant};
 
 use kiln_core::cards::CardStore;
 use kiln_core::ghost::director::{
-    Director, EVERY, Programs, Runner, load_state, request_stop, stop_requests, take_back_stop,
+    Director, EVERY, Programs, Runner, State, load_runs, load_state_of, request_stop,
+    stop_requests, take_back_stop,
 };
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
 use kiln_core::ghost::take::{give_back, link, links, take_over};
 use kiln_core::review::schema::Findings;
-use kiln_core::session::SessionId;
+use kiln_core::session::{SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
 use kiln_core::{Dirs, Error, Result, Workspace};
@@ -157,6 +158,19 @@ impl Env {
         t.id.to_string()
     }
 
+    fn state(&self) -> State {
+        load_state_of(&self.dirs, &self.ws).unwrap().0
+    }
+
+    fn other(&self) -> Env {
+        Env {
+            ws: Workspace::init(self.tmp.path().join("other"), "kiln").unwrap(),
+            tmp: tempfile::tempdir().unwrap(),
+            dirs: self.dirs.clone(),
+            settings: self.settings.clone(),
+        }
+    }
+
     fn director(&self, fake: &Arc<Fake>) -> Director {
         let runner: Arc<dyn Runner> = fake.clone();
         Director::new(self.ws.clone(), self.dirs.clone(), runner).unwrap()
@@ -201,7 +215,7 @@ fn two_ghosts_in_one_repository_go_their_way() {
     assert_eq!(fixes.len(), 1);
     assert!(fixes[0].2, "fixing goes on in the builder's conversation");
     assert!([a, b].contains(&fixes[0].0));
-    assert_eq!(load_state(&e.dirs).unwrap(), *director.state());
+    assert_eq!(e.state(), *director.state());
 }
 
 #[test]
@@ -214,12 +228,12 @@ fn a_restart_goes_on_and_a_stop_waits_for_the_next_start() {
     director.tick(&e.settings).unwrap();
     assert!(director.busy());
     drop(director);
-    let run = load_state(&e.dirs).unwrap().runs[&id].clone();
+    let run = e.state().runs[&id].clone();
     assert!(!run.running && run.todo == Todo::Build, "{run:?}");
 
     let mut director = e.director(&fake);
     director.tick(&e.settings).unwrap();
-    request_stop(&e.dirs, &id).unwrap();
+    request_stop(&e.dirs, None, &id).unwrap();
     e.until(&mut director, |d| !d.busy());
     assert!(director.state().runs[&id].stopped);
 
@@ -239,7 +253,7 @@ fn taking_one_ticket_out_of_a_stop_of_all_leaves_the_others_stopped() {
     let mut director = e.director(&fake);
     director.tick(&settings).unwrap();
     drop(director);
-    let runs = load_state(&e.dirs).unwrap().runs;
+    let runs = e.state().runs;
     assert_eq!(runs.len(), 1);
     let (run, queued) = if runs.contains_key(&run) {
         (run, queued)
@@ -248,9 +262,9 @@ fn taking_one_ticket_out_of_a_stop_of_all_leaves_the_others_stopped() {
     };
     let third = e.ticket("Three");
 
-    request_stop(&e.dirs, EVERY).unwrap();
+    request_stop(&e.dirs, None, EVERY).unwrap();
     take_back_stop(&e.ws, &e.dirs, &settings, Some(&third)).unwrap();
-    assert_eq!(stop_requests(&e.dirs), BTreeSet::from([run, queued]));
+    assert_eq!(stop_requests(&e.dirs, &e.ws), BTreeSet::from([run, queued]));
 }
 
 #[test]
@@ -262,7 +276,7 @@ fn another_workspace_leaves_a_run_alone() {
     let mut director = e.director(&fake);
     director.tick(&e.settings).unwrap();
     drop(director);
-    let before = load_state(&e.dirs).unwrap().runs[&id].clone();
+    let before = e.state().runs[&id].clone();
     assert!(!before.workspace.is_empty());
 
     // The other Workspace has a Ticket of the same ID, allowed for a Ghost too.
@@ -273,13 +287,10 @@ fn another_workspace_leaves_a_run_alone() {
         settings: e.settings.clone(),
     };
     assert_eq!(other.ticket("Another"), id);
-    let jobs = fake.jobs.lock().unwrap().len();
     let mut director = other.director(&fake);
     director.tick(&other.settings).unwrap();
-    assert!(director.state().runs.is_empty() && !director.busy());
-    assert_eq!(fake.jobs.lock().unwrap().len(), jobs);
     drop(director);
-    assert_eq!(load_state(&e.dirs).unwrap().runs[&id], before);
+    assert_eq!(e.state().runs[&id], before);
 }
 
 #[test]
@@ -323,7 +334,7 @@ fn a_fixing_step_that_was_lost_once_is_still_told_what_failed() {
     let path = e.dirs.usage_file().with_file_name("ghosts.json");
     let mut saved: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    saved["runs"][&id]["lost"] = 1.into();
+    saved["runs"][0]["lost"] = 1.into();
     fs::write(&path, saved.to_string()).unwrap();
     let mut director = e.director(&fake);
     e.until(&mut director, |d| all_at(d, Todo::OpenPr));
@@ -468,4 +479,84 @@ fn a_give_back_with_no_director_is_gone_on_from_by_the_next() {
     e.until(&mut director, |d| all_at(d, Todo::OpenPr));
     let jobs = fake.jobs.lock().unwrap();
     assert_eq!(jobs.iter().filter(|j| j.1 == Job::Fix(1)).count(), 1);
+}
+
+#[test]
+fn two_workspaces_with_the_same_ticket_id_keep_both_runs() {
+    let a = Env::new();
+    let id = a.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let mut director = a.director(&fake);
+    director.tick(&a.settings).unwrap();
+    drop(director);
+
+    let b = a.other();
+    assert_eq!(b.ticket("Another"), id);
+    let mut director = b.director(&fake);
+    director.tick(&b.settings).unwrap();
+    drop(director);
+
+    let runs = load_runs(&a.dirs).unwrap();
+    assert_eq!(runs.len(), 2, "{runs:#?}");
+    assert_ne!(runs[0].workspace, runs[1].workspace);
+}
+
+#[test]
+fn a_stop_in_one_workspace_leaves_the_other_running() {
+    let a = Env::new();
+    let b = a.other();
+    request_stop(&a.dirs, Some(&a.ws), "kiln-1").unwrap();
+    assert_eq!(
+        stop_requests(&a.dirs, &a.ws),
+        BTreeSet::from(["kiln-1".to_owned()])
+    );
+    assert_eq!(stop_requests(&a.dirs, &b.ws), BTreeSet::new());
+}
+
+#[test]
+fn a_state_file_of_version_1_loads() {
+    let a = Env::new();
+    let file = a.dirs.usage_file().with_file_name("ghosts.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let old = serde_json::json!({
+        "v": 1,
+        "runs": { "kiln-1": { "ticket": "kiln-1", "todo": Todo::Build } },
+    });
+    fs::write(&file, old.to_string()).unwrap();
+
+    let (state, elsewhere) = load_state_of(&a.dirs, &a.ws).unwrap();
+    assert_eq!(state.runs.keys().collect::<Vec<_>>(), ["kiln-1"]);
+    assert_eq!(state.runs["kiln-1"].workspace, workspace_key_of(&a.ws));
+    assert!(elsewhere.is_empty(), "{elsewhere:#?}");
+}
+
+#[test]
+fn a_stop_file_of_bare_ids_stops_them_in_every_workspace() {
+    let a = Env::new();
+    let b = a.other();
+    let file = a.dirs.usage_file().with_file_name("ghosts-stop.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, r#"["kiln-1"]"#).unwrap();
+    let both = BTreeSet::from(["kiln-1".to_owned()]);
+    assert_eq!(stop_requests(&a.dirs, &a.ws), both);
+    assert_eq!(stop_requests(&a.dirs, &b.ws), both);
+}
+
+#[test]
+fn taking_one_ticket_out_of_a_stop_of_all_keeps_other_workspaces_stopped() {
+    let a = Env::new();
+    let b = a.other();
+    let id = b.ticket("Another");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let mut director = b.director(&fake);
+    director.tick(&b.settings).unwrap();
+    drop(director);
+    assert_eq!(a.ticket("One"), id);
+
+    request_stop(&a.dirs, None, "*").unwrap();
+    take_back_stop(&a.ws, &a.dirs, &a.settings, Some(&id)).unwrap();
+    assert!(stop_requests(&a.dirs, &b.ws).contains(&id));
+    assert!(!stop_requests(&a.dirs, &a.ws).contains(&id));
 }
