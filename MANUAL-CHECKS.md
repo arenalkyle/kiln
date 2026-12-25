@@ -885,3 +885,11 @@ Needs what 58.1 needs, in the app.
 
 - [ ] With Ghosts on and a Ticket labelled `agent-ready`, the button and the panel show it working; no console window flashes during a check (Windows).
 - [ ] Close the window while it works: Kiln stays, the computer stays awake; quitting asks, and ends the step.
+
+## 59.2 Settings and taking over
+
+Needs what 58.2 needs, in the app: a test repository on GitHub with CI.
+
+- [ ] In Settings, Ghosts, add the repository, pick merging, **Add it**, commit the line and bring it to the base branch: the page says the base branch has it.
+- [ ] A real Ticket goes from the `agent-ready` label to a merged pull request.
+- [ ] **Open** a working one: its step stops after the present tool call and the conversation resumes in a numbered pane in the worktree. Change a file, then **Give back** (and once by closing the Session): the Ghost commits it and goes on.

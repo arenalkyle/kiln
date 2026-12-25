@@ -756,7 +756,7 @@ impl TerminalArea {
     }
 
     /// Starts a Session in `cwd`; with a `shell`, the agent command is typed into it.
-    fn launch_session(
+    pub(super) fn launch_session(
         &mut self,
         window: WindowId,
         settings: &Settings,

@@ -1,6 +1,8 @@
 //! When Kiln merges a Ghost's pull request, and what follows: the next one of a stack is moved
 //! onto the new base, the Ticket closed, the worktree removed and the branch deleted.
 
+use std::path::{Path, PathBuf};
+
 use time::OffsetDateTime;
 
 use crate::cards::CardStore;
@@ -14,7 +16,7 @@ use crate::settings::{self, MergeRule, Repo, Settings};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 
 use super::director::Director;
-use super::pr::{PROTECTED, fetch_branch, listed, push, run_git, tip};
+use super::pr::{PROTECTED, default_branch, fetch_branch, listed, push, run_git, tip};
 use super::stage::{Run, Todo};
 
 /// The files of the base branch that may hold the sentence.
@@ -111,6 +113,80 @@ fn repo_of(settings: &Settings, run: &Run) -> Repo {
         .find(|r| r.path == run.repo)
         .cloned()
         .unwrap_or_default()
+}
+
+/// What Settings says about the sentence for one repository.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// Kiln may merge into this base branch without it.
+    NotNeeded,
+    OnBase,
+    /// The user's checkout has it, the base branch does not.
+    OnlyHere,
+    Missing,
+}
+
+/// The default branch of `repo`'s remote and whether it has the sentence. Fetches: call it off
+/// the UI thread.
+pub fn rule_on_base(repo: &Path) -> Result<(String, Rule)> {
+    let base = default_branch(repo)?;
+    if !PROTECTED.contains(&base.as_str()) {
+        return Ok((base, Rule::NotNeeded));
+    }
+    let commit = fetch_branch(repo, &base)?;
+    let on_base = RULE_FILES.iter().any(|file| {
+        run_git(
+            repo,
+            &["--no-replace-objects", "show", &format!("{commit}:{file}")],
+        )
+        .is_ok_and(|text| allows(&text, &base))
+    });
+    let here = || {
+        RULE_FILES.iter().any(|file| {
+            std::fs::read_to_string(repo.join(file)).is_ok_and(|text| allows(&text, &base))
+        })
+    };
+    let rule = match () {
+        () if on_base => Rule::OnBase,
+        () if here() => Rule::OnlyHere,
+        () => Rule::Missing,
+    };
+    Ok((base, rule))
+}
+
+/// Writes the sentence for `base` into the rule file of the checkout at `repo`: `CLAUDE.md`, or
+/// `AGENTS.md` where only that exists. Committing it is the user's.
+pub fn add_rule(repo: &Path, base: &str) -> Result<PathBuf> {
+    let path = RULE_FILES
+        .iter()
+        .map(|file| repo.join(file))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| repo.join(RULE_FILES[0]));
+    let mut text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(Error::io("read", &path, e)),
+    };
+    if allows(&text, base) {
+        return Ok(path);
+    }
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push_str(end);
+        }
+        text.push_str(end);
+    }
+    text.push_str(&sentence(base));
+    text.push_str(end);
+    if !allows(&text, base) {
+        return Err(Error::Git(format!(
+            "{} ends inside a code block or a comment: add the sentence by hand.",
+            path.display()
+        )));
+    }
+    std::fs::write(&path, text).map_err(|e| Error::io("write", &path, e))?;
+    Ok(path)
 }
 
 /// Whether the rules on the remote's `base`, fetched now, let Kiln merge into it.
@@ -363,6 +439,8 @@ impl Director {
                 r.below.as_ref().is_some_and(|b| all.contains(b))
                     && !all.contains(&r.ticket)
                     && r.todo == Todo::Watch
+                    // The user's worktree: restacked once given back.
+                    && !r.taken
             })
             .map(|r| r.ticket.clone())
             .collect();

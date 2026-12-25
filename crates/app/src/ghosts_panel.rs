@@ -26,6 +26,8 @@ pub enum GhostsEvent {
     Close,
     /// The user wants to turn Ghosts on.
     Settings,
+    /// The user takes the Ticket over.
+    Open(String),
 }
 
 pub struct GhostsPanel {
@@ -112,6 +114,27 @@ impl GhostsPanel {
                     });
                 }))
         });
+        let ticket = row.ticket.clone();
+        let take = row.can_open.then(|| {
+            Button::new(SharedString::from(format!("ghost-open-{ticket}")))
+                .label("Open")
+                .small()
+                .h(HIT_TARGET)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(GhostsEvent::Open(ticket.clone()));
+                }))
+        });
+        let ticket = row.ticket.clone();
+        let give = row.taken.then(|| {
+            Button::new(SharedString::from(format!("ghost-give-{ticket}")))
+                .label("Give back")
+                .small()
+                .h(HIT_TARGET)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let ticket = ticket.clone();
+                    this.area.update(cx, |a, cx| a.give_back_ghost(&ticket, cx));
+                }))
+        });
         let pr = row.pr.clone().map(|(_, url)| {
             Button::new(SharedString::from(format!("ghost-pr-{}", row.ticket)))
                 .label("Pull request")
@@ -146,6 +169,8 @@ impl GhostsPanel {
                 div()
                     .flex()
                     .gap(space::SM)
+                    .children(take)
+                    .children(give)
                     .children(start)
                     .children(stop)
                     .children(pr),

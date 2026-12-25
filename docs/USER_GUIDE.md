@@ -233,6 +233,12 @@ All the phone can do so far is pair.
 - **Sign in again** for an expired login.
 - **Remove** asks first. It removes the login and that account's conversations on this PC, not the account itself, and is off while one of its Sessions runs.
 
+## Ghost settings and taking over
+
+**Settings, Ghosts** has the switch, how many Ghosts work at once (1 to 8), the share of the 5-hour limit past which none starts, and one block per repository: its folder and name, **Stop at the pull request** or **Merge when CI passes and the review is clean**, merge commit or squash, one pull request only, and the connectors (MCP servers) a Ghost may use there. Choosing to merge shows the sentence the project's `CLAUDE.md` needs and whether the base branch has it. **Add it** writes the line into your checkout; committing it and bringing it to the base branch is up to you. Turning Ghosts off lets running steps end and starts no more.
+
+In the Ghosts panel, **Open** takes a Ticket over: the running step stops after its present tool call, and the conversation resumes in a pane in the Ghost's worktree, with a number like any Session. **Give back** (in the panel or the Session's menu), or closing the Session, lets the Ghost go on from what is in the worktree; uncommitted work is committed by it first. While a Ticket is taken over nothing is started for it.
+
 ## Ghost pull requests
 
 After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and opens a pull request with the agent's title and body. It needs `gh`, signed in, and an `origin` on GitHub. It never pushes to `main`, `master`, `development` or `develop`, and runs no git hooks of the repository when it pushes.

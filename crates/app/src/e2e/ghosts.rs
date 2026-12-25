@@ -38,6 +38,8 @@ fn row(n: usize) -> Row {
         doing: None,
         can_stop: true,
         can_start: false,
+        can_open: true,
+        taken: false,
     }
 }
 

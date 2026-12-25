@@ -53,6 +53,10 @@ pub struct Row {
     pub can_stop: bool,
     /// A stopped or failed one that can be taken up again.
     pub can_start: bool,
+    /// Its conversation can be resumed in a pane.
+    pub can_open: bool,
+    /// The user took it over and has not given it back.
+    pub taken: bool,
 }
 
 /// Everything the panel and its button show.
@@ -107,6 +111,8 @@ pub struct Facts {
     pub queued: Vec<QueuedFacts>,
     /// Tickets the user asked to stop, or `*`.
     pub stop: BTreeSet<String>,
+    /// Tickets the user took over.
+    pub taken: BTreeSet<String>,
     /// The director's log, oldest first.
     pub log: Vec<Value>,
     pub now: i64,
@@ -290,7 +296,10 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
             .then(|| reason(facts, &run.account, f.blocked_by.as_deref(), running))
     };
     let stage = run.stage();
-    let (words, sign) = if group == Group::Queued {
+    let taken = facts.taken.contains(&run.ticket);
+    let (words, sign) = if taken {
+        ("Taken over", "icons/hand.svg")
+    } else if group == Group::Queued {
         ("Queued", "icons/clock.svg")
     } else {
         (stage.label(), icon(stage))
@@ -310,19 +319,26 @@ fn run_row(facts: &Facts, f: &RunFacts, running: usize) -> Option<Row> {
         pr: run.pr.clone().map(|url| (run.number, url)),
         since: began(&lines),
         tokens: run.tokens.values().sum::<u64>() + f.unbooked,
-        reason: why,
+        reason: why.filter(|_| !taken),
         passed: passed(&lines, &run.tokens, facts.now),
         branch: f.branch.clone(),
         base: (!target.is_empty()).then_some(target),
         stack: stack(&facts.runs, &run.ticket),
-        doing: f.doing.clone().filter(|_| group == Group::Working),
+        doing: f
+            .doing
+            .clone()
+            .filter(|_| group == Group::Working && !taken),
         can_stop: !stopped
+            && !taken
             && matches!(
                 group,
                 Group::Waiting | Group::Working | Group::PrOpen | Group::Queued
             ),
         can_start: facts.on
+            && !taken
             && (group == Group::Failed || (stopped && !run.running && group != Group::Finished)),
+        can_open: !run.worktree.as_os_str().is_empty() && group != Group::Finished,
+        taken,
     })
 }
 
@@ -361,6 +377,8 @@ pub fn rows(facts: &Facts) -> Vec<Row> {
             doing: None,
             can_stop: !stopped,
             can_start: facts.on && stopped,
+            can_open: false,
+            taken: false,
         }
     });
     let queued: Vec<Row> = queued.collect();
@@ -429,6 +447,20 @@ mod tests {
             now: at("2026-05-02T12:00:00Z"),
             ..Facts::default()
         }
+    }
+
+    #[test]
+    fn a_taken_ticket_offers_open_and_give_back_only() {
+        let mut facts = base();
+        facts.runs = vec![run("T-1", |r| {
+            r.running = true;
+            r.worktree = "tree".into();
+        })];
+        facts.taken = BTreeSet::from(["T-1".to_owned()]);
+        let row = &rows(&facts)[0];
+        assert_eq!(row.stage, "Taken over");
+        assert!(row.taken && row.can_open);
+        assert!(!row.can_stop && !row.can_start && row.doing.is_none());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use kiln_core::cards::CardStore;
 use kiln_core::ghost::director::{Director, Runner};
-use kiln_core::ghost::merge::sentence;
+use kiln_core::ghost::merge::{Rule, add_rule, rule_on_base, sentence};
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Run, Todo};
 use kiln_core::github::{
@@ -767,4 +767,27 @@ fn what_is_stacked_on_a_part_of_a_merged_pull_request_moves_with_it() {
     env.until(&mut director, |d| run(d, &t[2]).below.is_none());
     assert_eq!(run(&director, &t[2]).target, "main");
     assert_eq!(env.hub.prs.lock().unwrap()[2].base, "main");
+}
+
+#[test]
+fn the_sentence_is_found_missing_or_only_in_the_checkout() {
+    let found = Env::may_merge(MergeRule::WhenGreen);
+    assert_eq!(
+        rule_on_base(&found.settings.repos[0].path).unwrap(),
+        ("main".to_owned(), Rule::OnBase)
+    );
+
+    let e = Env::new("# Rules\n", MergeRule::WhenGreen);
+    let repo = &e.settings.repos[0].path;
+    assert_eq!(rule_on_base(repo).unwrap().1, Rule::Missing);
+    // Committed on another branch, which is checked out: the base branch still lacks it.
+    git(repo, &["switch", "-qc", "other"]);
+    let file = add_rule(repo, "main").unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert_eq!(text, format!("# Rules\n\n{}\n", sentence("main")));
+    add_rule(repo, "main").unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text, "added once");
+    git(repo, &["commit", "-qam", "rule"]);
+    git(repo, &["push", "-q", "origin", "other"]);
+    assert_eq!(rule_on_base(repo).unwrap().1, Rule::OnlyHere);
 }
