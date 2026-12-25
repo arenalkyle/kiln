@@ -67,7 +67,7 @@ Decided here:
 
 ## Tests
 - `an_old_summary_command_loads_and_is_kept` (R-C3), in `crates/core/src/settings.rs`: load `summary_command = "claude -p"` with `id_prefix = "AB"`: `unusable_keys()` is empty, `id_prefix == "AB"`, `extra["summary_command"]` is the string `claude -p`, and the saved text holds that line.
-- `kiln_has_no_catchup_command` (R-C3), in `crates/cli/tests/sessions.rs`: `kiln catchup --json` exits 2 and stderr contains `unrecognized subcommand`.
+- `kiln_has_no_catchup_command` (R-C3), in `crates/cli/tests/sessions.rs`: `kiln catchup --json` exits 1 and stderr contains `unrecognized subcommand`.
 
 The tests of the removed code are deleted with it.
 

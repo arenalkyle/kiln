@@ -26,7 +26,6 @@ use kiln_core::windows::{MAIN_WINDOW, WindowId};
 use crate::activity_feed::ActivityFeed;
 use crate::app::DIVIDER_STRETCH;
 use crate::browser_panel::BrowserPanel;
-use crate::cards_model::PanelTarget;
 use crate::cards_panel::CardsPanel;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
@@ -217,13 +216,6 @@ impl TerminalWindow {
     /// The Ticker strip of this window.
     pub fn ticker(&self) -> &Entity<Ticker> {
         &self.ticker
-    }
-
-    /// The Catch up button: the card panel on "Since you last looked".
-    pub fn toggle_catch_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cards_panel.update(cx, |p, pcx| {
-            p.toggle(PanelTarget::CatchUp, None, window, pcx)
-        });
     }
 
     /// The card panel of this window.
@@ -546,8 +538,8 @@ impl TerminalWindow {
     }
 
     /// The status bar and the card panel: `(bar, under_button)`. A panel opened from a chip is
-    /// part of the bar and grows up out of that chip; one opened by the Catch up button is
-    /// returned separately, to hang from the top under the button.
+    /// part of the bar and grows up out of that chip; one opened without a chip is returned
+    /// separately, to hang from the top.
     fn render_status(
         &self,
         window: &mut Window,

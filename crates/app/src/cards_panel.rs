@@ -1,6 +1,6 @@
-//! The card panel (19.1): the one panel that grows out of a status bar chip (or the Catch up
-//! button). Its views are the chips' contents (Sessions that need you, cards, Tickets awaiting
-//! you) and "Since you last looked". [`render_card`] is the reusable card component: Session and
+//! The card panel (19.1): the one panel that grows out of a status bar chip. Its views are the
+//! chips' contents (Sessions that need you, cards, Tickets awaiting you).
+//! [`render_card`] is the reusable card component: Session and
 //! Ticket with the age, the title, the answer (or the body from the core markdown block model,
 //! condensed), a row per option of a Decision, the folded evidence, one button per option and
 //! "Open". A Decision is answered in place: choose a row, add a note, send; or something else,
@@ -35,7 +35,6 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
-use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
     CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
     is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
@@ -232,11 +231,10 @@ pub type CardHandler<V> = fn(&mut V, CardCmd, &mut Window, &mut Context<V>);
 pub struct CardsPanel {
     area: Entity<TerminalArea>,
     window: WindowId,
-    brief: Entity<BriefPanel>,
     retro: Entity<RetroPanel>,
     live: Entity<LivePanel>,
     view: PanelTarget,
-    /// The chip the panel grew from; `None` when the Catch up button opened it.
+    /// The chip the panel grew from, when it grew from one.
     origin: Option<&'static str>,
     /// Where the element of a [`SESSION_BAR`] panel was pressed, in window coordinates.
     pressed_at: Option<Point<Pixels>>,
@@ -294,7 +292,6 @@ impl CardsPanel {
             }
             cx.notify();
         });
-        let brief = cx.new(|_| BriefPanel::new(area.clone()));
         let live = cx.new(|cx| LivePanel::new(area.clone(), window, cx));
         let retro = cx.new(|_| RetroPanel::new(area.clone()));
         Self {
@@ -303,7 +300,6 @@ impl CardsPanel {
             window,
             live,
             pressed_at: None,
-            brief,
             view: PanelTarget::Cards(CardFilter::All),
             origin: None,
             state: PanelState::default(),
@@ -375,12 +371,9 @@ impl CardsPanel {
         }
     }
 
-    /// At `if target == PanelTarget::CatchUp && …`: The facts are read each time the view comes up,
+    /// At `if target == PanelTarget::Retro && …`: The facts are read each time the view comes up,
     /// not while it stays.
     fn switch(&mut self, target: PanelTarget, cx: &mut Context<Self>) {
-        if target == PanelTarget::CatchUp && !self.showing(target, cx) {
-            self.brief.update(cx, BriefPanel::refresh);
-        }
         if target == PanelTarget::Retro && !self.showing(target, cx) {
             self.retro.update(cx, RetroPanel::refresh);
         }
@@ -1199,7 +1192,6 @@ impl CardsPanel {
             ("Needs you", PanelTarget::NeedsYou, needs),
             ("Cards", PanelTarget::Cards(CardFilter::All), cards),
             ("Tickets", PanelTarget::Tickets, tickets),
-            ("Since you last looked", PanelTarget::CatchUp, true),
         ];
         let mut row = div().flex().flex_wrap().items_center().gap(space::XS);
         for (label, target, has) in tabs {
@@ -1639,7 +1631,6 @@ impl Render for CardsPanel {
                 }
                 scrolling(rows).into_any_element()
             }
-            PanelTarget::CatchUp => self.brief.clone().into_any_element(),
             PanelTarget::Retro => self.retro.clone().into_any_element(),
             PanelTarget::Sessions => self.live.clone().into_any_element(),
         };

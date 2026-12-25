@@ -96,7 +96,6 @@ pub struct SettingsView {
     /// The status bar items switched off, in the order of the page.
     status_hidden: Vec<String>,
     browser_command: Entity<InputState>,
-    summary_command: Entity<InputState>,
     scratch_result_cards: bool,
     tickets_enabled: bool,
     notifications: bool,
@@ -174,7 +173,6 @@ impl SettingsView {
         let idle_value = settings.idle_alert_minutes.to_string();
         let shell_value = settings.shell.clone();
         let browser_value = settings.playwright_mcp_command.clone();
-        let summary_value = settings.summary_command.clone().unwrap_or_default();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
         let mut view = Self {
             dirs,
@@ -207,11 +205,6 @@ impl SettingsView {
                 InputState::new(window, cx)
                     .default_value(browser_value)
                     .placeholder("Off")
-            }),
-            summary_command: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .default_value(summary_value)
-                    .placeholder("Default: claude -p")
             }),
             scratch_result_cards: settings.scratch_result_cards,
             tickets_enabled: settings.tickets_enabled,
@@ -261,7 +254,6 @@ impl SettingsView {
             &view.idle_minutes,
             &view.shell,
             &view.browser_command,
-            &view.summary_command,
         ] {
             Self::watch(input, cx);
         }

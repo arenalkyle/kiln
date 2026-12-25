@@ -21,7 +21,6 @@ use kiln_core::ui_state::{
 use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::background;
-use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
 use crate::ghosts_model::working_tip;
@@ -304,9 +303,6 @@ impl AppView {
     ///
     /// At `cx.defer(|cx| background::show(cx).detach());`: Asked from a detached window, the
     /// question is behind it.
-    ///
-    /// At `let panel = main.read(cx).cards_panel().clone();`: The Catch up button shows whether its
-    /// view is open.
     fn attach_terminals(
         &mut self,
         area: Entity<TerminalArea>,
@@ -1210,18 +1206,6 @@ impl Render for AppView {
                                     if let Some(t) = &this.main_terminals {
                                         let at = ev.position();
                                         t.update(cx, |t, cx| t.press_search(at, window, cx));
-                                    }
-                                })),
-                        )
-                        .child(
-                            button("toggle-brief", "icons/history.svg", "Catch up")
-                                .active(self.main_terminals.as_ref().is_some_and(|t| {
-                                    let panel = t.read(cx).cards_panel().read(cx);
-                                    panel.showing(PanelTarget::CatchUp, cx)
-                                }))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if let Some(t) = &this.main_terminals {
-                                        t.update(cx, |t, cx| t.toggle_catch_up(window, cx));
                                     }
                                 })),
                         )

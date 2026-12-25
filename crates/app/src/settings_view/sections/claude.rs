@@ -248,26 +248,5 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 }),
             }),
         },
-        Setting {
-            key: "summary_command",
-            name: "Summary command",
-            description: "Command that writes the summaries of the Catch-up brief. Blank runs \
-                          claude -p without tools; off turns summaries off.",
-            default: "claude -p",
-            changes: Part::Text,
-            control: Some(Control {
-                labelled: false,
-                draw: |view, _, _| div().child(Input::new(&view.summary_command)),
-                store: |view, s, _, cx| {
-                    let command = view.summary_command.read(cx).value().trim().to_string();
-                    s.summary_command = (!command.is_empty()).then_some(command);
-                },
-                reset: Some(|view, s, window, cx| {
-                    let value = s.summary_command.clone().unwrap_or_default();
-                    view.summary_command
-                        .update(cx, |i, cx| i.set_value(value, window, cx));
-                }),
-            }),
-        },
     ],
 };

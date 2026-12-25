@@ -294,6 +294,15 @@ fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
 }
 
 #[test]
+fn kiln_has_no_catchup_command() {
+    let e = env();
+    let out = kiln(&e, &["catchup", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
+}
+
+#[test]
 fn timeline_of_a_ticket_and_of_a_session() {
     let e = env();
     seed(&e);

@@ -149,7 +149,6 @@ mod tests {
             reviewer_cli,
             reviewer_command,
             review_timeout_secs,
-            summary_command,
             editor_command,
             done_retention_days,
             external_prefixes,

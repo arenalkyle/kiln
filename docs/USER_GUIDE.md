@@ -6,13 +6,13 @@ Terms are defined in [GLOSSARY.md](../GLOSSARY.md). The installers and requireme
 
 A Workspace is a folder of markdown files: `tickets/`, `external/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. The files are the truth; Kiln's index can be rebuilt from them.
 
-Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden (the Catch-up brief leaves Tickets out too); nothing is deleted, and the `kiln` command and hook work as usual.
+Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden; nothing is deleted, and the `kiln` command and hook work as usual.
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
 ## Title bar
 
-**Search**, **Catch up**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+**Search**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
 
 The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 
@@ -188,10 +188,6 @@ Other ways to open a file:
 
 On Windows and Linux, `Ctrl+P` stays with full-screen programs (an editor, a pager, anything that reads the mouse): use `Ctrl+Shift+P` there. At a shell prompt, press `Ctrl+P` twice to send it to the shell.
 
-## Catch up
-
-**Catch up** opens the card panel on "Since you last looked", which lists what happened since then. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
-
 ## Scripts
 
 When a Session ends, Kiln looks for long or repeated commands and multi-step lookups in its log and raises at most 3 Script cards per Workspace. A card shows the whole command; **Save Script** appears once it is drawn, and **Dismiss** stops Kiln asking. Nothing is saved without that approval. Commands that look like they hold a secret get no card, but the check is a heuristic: read before you save.
@@ -266,7 +262,7 @@ After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and 
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool and summary commands, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool command, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
 
 **Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. Save to apply it: every open terminal takes the new size at once and keeps its scrollback. Text outside the terminals does not change.
 

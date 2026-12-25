@@ -576,10 +576,6 @@ pub struct Settings {
     pub reviewer_command: Option<String>,
     /// A review that runs longer than this is killed and recorded as failed.
     pub review_timeout_secs: u64,
-    /// Command that writes the Catch-up brief's summaries: the prompt on stdin, the answer on
-    /// stdout. Blank means `claude -p` without tools; `off` turns summaries off.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub summary_command: Option<String>,
     /// Command for "Open in external editor" (`{path}` is replaced, else the path is appended).
     /// Blank means the system's default application.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -670,7 +666,6 @@ impl Default for Settings {
             reviewer_cli: ReviewerCli::None,
             reviewer_command: None,
             review_timeout_secs: DEFAULT_REVIEW_TIMEOUT_SECS,
-            summary_command: None,
             editor_command: String::new(),
             done_retention_days: 30,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
@@ -1318,6 +1313,18 @@ hidden = ["todo"]
     fn a_written_review_model_is_kept() {
         let (_dir, _path, s) = load_text("[models]\nreview = \"sonnet\"\n");
         assert_eq!(s.models.review, "sonnet");
+    }
+
+    #[test]
+    fn an_old_summary_command_loads_and_is_kept() {
+        let (_dir, path, s) = load_text("summary_command = \"claude -p\"\nid_prefix = \"AB\"\n");
+        assert!(s.unusable_keys().is_empty());
+        assert_eq!(s.id_prefix, "AB");
+        let kept = s.extra.get("summary_command").and_then(|v| v.as_str());
+        assert_eq!(kept, Some("claude -p"));
+        s.save(&path).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("summary_command = \"claude -p\""), "{saved}");
     }
 
     #[test]

@@ -114,8 +114,8 @@ impl CardFilter {
     }
 }
 
-/// What the card panel shows: the views a status bar chip or the Catch up button can open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What the card panel shows: the views a status bar chip can open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PanelTarget {
     /// Sessions at a permission prompt or a question.
     NeedsYou,
@@ -124,9 +124,6 @@ pub enum PanelTarget {
     Sessions,
     /// Tickets that wait on you.
     Tickets,
-    /// "Since you last looked".
-    #[default]
-    CatchUp,
     /// What the retro read and what repeats.
     Retro,
 }
