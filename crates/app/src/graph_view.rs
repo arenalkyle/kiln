@@ -17,7 +17,9 @@ use gpui::{
 use gpui_base::{Transition, transition};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon};
-use kiln_core::graph::layout::{self, BOX_HEIGHT, BOX_WIDTH, PULL_GAP, PULL_HEIGHT, Placement};
+use kiln_core::graph::layout::{
+    self, BOX_HEIGHT, BOX_WIDTH, PULL_GAP, PULL_HEIGHT, Placement, Slot,
+};
 use kiln_core::graph::{EdgeKind, Graph, Node, Status};
 use kiln_core::layout::Direction;
 use kiln_core::ticket::TicketId;
@@ -76,6 +78,8 @@ pub struct GraphView {
     tree: Entity<GraphTree>,
     focus: FocusHandle,
     boxes: HashMap<TicketId, FocusHandle>,
+    frames: HashMap<TicketId, FocusHandle>,
+    last_focused: Option<TicketId>,
     placement: Placement,
     zoom: f32,
     /// Where the graph's top left is in the view; `None` until the view has been measured.
@@ -114,6 +118,8 @@ impl GraphView {
             tree,
             focus: cx.focus_handle(),
             boxes: HashMap::new(),
+            frames: HashMap::new(),
+            last_focused: None,
             placement: Placement::default(),
             zoom: 1.0,
             pan: None,
@@ -234,7 +240,7 @@ impl GraphView {
             _ => return,
         };
         cx.stop_propagation();
-        let focused = self.focused(window);
+        let focused = self.focused(window, cx);
         let next = match focused {
             Some(from) => self.placement.step(from, direction),
             None => (!self.placement.boxes.is_empty()).then_some(0),
@@ -243,7 +249,7 @@ impl GraphView {
         let handle = self
             .boxes
             .entry(self.placement.boxes[at].id.clone())
-            .or_insert_with(|| cx.focus_handle());
+            .or_insert_with(|| cx.focus_handle().tab_stop(true));
         window.focus(handle, cx);
         self.reveal(at);
         cx.notify();
@@ -255,19 +261,34 @@ impl GraphView {
     }
 
     /// The box with the keyboard, as an index into the placement.
-    fn focused(&self, window: &Window) -> Option<usize> {
+    fn focused(&self, window: &Window, cx: &App) -> Option<usize> {
         self.placement.boxes.iter().position(|b| {
             self.boxes
                 .get(&b.id)
                 .is_some_and(|handle| handle.is_focused(window))
+                || self
+                    .frames
+                    .get(&b.id)
+                    .is_some_and(|frame| frame.contains_focused(window, cx))
         })
+    }
+
+    pub(crate) fn is_grown(&self, ticket: &TicketId, cx: &App) -> bool {
+        self.tree.read(cx).is_grown(ticket)
+    }
+
+    pub(crate) fn expanded(&self, ticket: &TicketId, cx: &App) -> bool {
+        self.zoom >= 1.0 && self.is_grown(ticket, cx)
     }
 
     /// Grows the Ticket's box, or lets it shrink back. A box grows at its own size or larger, so
     /// that what is in it can be read and pressed.
     pub fn toggle(&mut self, ticket: &TicketId, cx: &mut Context<Self>) {
-        self.tree.update(cx, |t, cx| t.toggle(ticket, cx));
-        if self.zoom < 1.0 && self.tree.read(cx).is_grown(ticket) {
+        let zoomed_out = self.zoom < 1.0;
+        if !zoomed_out || !self.is_grown(ticket, cx) {
+            self.tree.update(cx, |t, cx| t.toggle(ticket, cx));
+        }
+        if zoomed_out && self.is_grown(ticket, cx) {
             let found = self.placement.boxes.iter().find(|b| b.id == *ticket);
             if let (Some(b), Some((x, y))) = (found, self.pan) {
                 let at = (x + (b.x + BOX_WIDTH / 2.0) * self.zoom, y + b.y * self.zoom);
@@ -382,7 +403,7 @@ impl GraphView {
         let handle = self
             .boxes
             .entry(node.id.clone())
-            .or_insert_with(|| cx.focus_handle())
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
         let tip = SharedString::from(status);
         let ticket = node.id.clone();
@@ -413,7 +434,7 @@ impl GraphView {
             .id(SharedString::from(format!("graph-box-{id}")))
             .role(Role::Button)
             .aria_label(SharedString::from(name))
-            .aria_expanded(self.tree.read(cx).is_grown(&node.id))
+            .aria_expanded(self.expanded(&node.id, cx))
             .track_focus(&handle)
             .tab_index(0)
             .flex()
@@ -489,9 +510,9 @@ impl GraphView {
     }
 
     /// What a box has grown by, measured as it grows so that the rows below follow.
-    fn details(&self, node: &Node, z: f32, cx: &mut Context<Self>) -> gpui::Div {
+    fn details(&mut self, node: &Node, z: f32, cx: &mut Context<Self>) -> gpui::Div {
         let ticket = node.id.clone();
-        let open = z >= 1.0 && self.tree.read(cx).is_grown(&ticket);
+        let open = self.expanded(&ticket, cx);
         if !open && !self.grown.contains_key(&ticket) {
             return div();
         }
@@ -503,7 +524,7 @@ impl GraphView {
         let cards = card_pulls(self.area.read(cx));
         let content = self
             .tree
-            .update(cx, |t, cx| t.details(node, &cards, parent, cx));
+            .update(cx, |t, cx| t.details(node, &cards, parent, z, cx));
         let view = cx.entity().downgrade();
         let measured = self.grown.get(&ticket).copied().unwrap_or_default();
         let measure = canvas(
@@ -523,7 +544,12 @@ impl GraphView {
         .absolute()
         .inset_0();
         let id = SharedString::from(format!("graph-grown-{}", node.id));
+        let frame = self
+            .frames
+            .entry(node.id.clone())
+            .or_insert_with(|| cx.focus_handle());
         div()
+            .track_focus(frame)
             .relative()
             .overflow_hidden()
             .child(measure)
@@ -548,7 +574,8 @@ impl RenderOnce for GrownDetails {
 /// The lines, from the boxes as they are drawn: straight from a parent's foot to its sub-Ticket,
 /// and dashed with an arrow from a blocker to what it blocks.
 fn paint_lines(
-    lines: &[(EdgeKind, Spot, Spot)],
+    lines: &[(EdgeKind, usize, usize)],
+    boxes: &[Slot],
     origin: Point<Pixels>,
     z: f32,
     (solid, dashed): (Hsla, Hsla),
@@ -559,6 +586,7 @@ fn paint_lines(
     for &(kind, from, to) in lines {
         let (points, color): (Vec<(f32, f32)>, Hsla) = match kind {
             EdgeKind::ChildOf => {
+                let (from, to) = (boxes[from], boxes[to]);
                 let (a, b) = (from.x + BOX_WIDTH / 2.0, to.x + BOX_WIDTH / 2.0);
                 let turn = to.y - gap / 2.0;
                 (
@@ -566,23 +594,7 @@ fn paint_lines(
                     solid,
                 )
             }
-            EdgeKind::BlockedBy => {
-                let (a, b) = (from.x + BOX_WIDTH * 0.75, to.x + BOX_WIDTH * 0.25);
-                let points = if (from.y - to.y).abs() < 1.0 {
-                    let under = (from.y + from.height).max(to.y + to.height) + gap / 4.0;
-                    vec![
-                        (a, from.y + from.height),
-                        (a, under),
-                        (b, under),
-                        (b, to.y + to.height),
-                    ]
-                } else if from.y < to.y {
-                    vec![(a, from.y + from.height), (b, to.y)]
-                } else {
-                    vec![(a, from.y), (b, to.y + to.height)]
-                };
-                (points, dashed)
-            }
+            EdgeKind::BlockedBy => (layout::blocker_path(boxes, from, to), dashed),
         };
         let mut path = PathBuilder::stroke(px(LINE_WIDTH));
         if kind == EdgeKind::BlockedBy {
@@ -628,7 +640,7 @@ impl Focusable for GraphView {
 impl Render for GraphView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.tree.update(cx, |t, cx| t.read(window, cx));
-        if std::mem::take(&mut self.take_focus) && self.focused(window).is_none() {
+        if std::mem::take(&mut self.take_focus) && self.focused(window, cx).is_none() {
             window.focus(&self.focus, cx);
         }
         let area = self.area.read(cx);
@@ -664,6 +676,17 @@ impl Render for GraphView {
             self.pan = Some(self.start());
         }
 
+        let focused = self.focused(window, cx);
+        let focused_id = focused.map(|at| self.placement.boxes[at].id.clone());
+        if focused_id != self.last_focused {
+            if window.last_input_was_keyboard()
+                && let Some(at) = focused
+            {
+                self.reveal(at);
+            }
+            self.last_focused = focused_id;
+        }
+
         let z = self.zoom;
         let (x, y) = self.pan.unwrap_or((MARGIN, MARGIN));
         let ((left, right), (top, bottom)) = self.pan_limits();
@@ -692,11 +715,23 @@ impl Render for GraphView {
                 height: placed.height,
             });
         }
-        let lines: Vec<(EdgeKind, Spot, Spot)> = self
+        let lines: Vec<(EdgeKind, usize, usize)> = self
             .placement
             .lines
             .iter()
-            .map(|l| (l.kind, spots[l.from], spots[l.to]))
+            .map(|l| (l.kind, l.from, l.to))
+            .collect();
+        let slots: Vec<Slot> = self
+            .placement
+            .boxes
+            .iter()
+            .zip(&spots)
+            .map(|(placed, spot)| Slot {
+                level: placed.level,
+                x: spot.x,
+                y: spot.y,
+                height: spot.height,
+            })
             .collect();
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -708,14 +743,13 @@ impl Render for GraphView {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let origin = bounds.origin + point(px(at.0), px(at.1));
-                paint_lines(&lines, origin, z, colors, window);
+                paint_lines(&lines, &slots, origin, z, colors, window);
             },
         )
         .absolute()
         .inset_0();
 
         let (w, h) = self.size();
-        let focused = self.focused(window);
         let placed = measured && self.pan.is_some();
         let mut order: Vec<(TicketId, Spot)> = Vec::new();
         for (i, (b, spot)) in self.placement.boxes.iter().zip(spots).enumerate() {
@@ -800,13 +834,9 @@ impl GraphView {
             .collect()
     }
 
-    pub(crate) fn focused_box(&self, window: &Window) -> Option<String> {
-        self.focused(window)
+    pub(crate) fn focused_box(&self, window: &Window, cx: &App) -> Option<String> {
+        self.focused(window, cx)
             .map(|at| self.placement.boxes[at].id.to_string())
-    }
-
-    pub(crate) fn is_grown(&self, ticket: &TicketId, cx: &App) -> bool {
-        self.tree.read(cx).is_grown(ticket)
     }
 
     /// Where a box is in the graph's units, and what it has grown by.
@@ -817,6 +847,21 @@ impl GraphView {
             b.y,
             self.grown.get(ticket).copied().unwrap_or_default(),
         ))
+    }
+
+    pub(crate) fn shows(&self, ticket: &TicketId) -> bool {
+        let (Some((x, _)), Some(b)) = (
+            self.pan,
+            self.placement.boxes.iter().find(|b| b.id == *ticket),
+        ) else {
+            return false;
+        };
+        let left = x + b.x * self.zoom;
+        left >= 0.0 && left + BOX_WIDTH * self.zoom <= self.size().0
+    }
+
+    pub(crate) fn pan(&self) -> (f32, f32) {
+        self.pan.unwrap_or_default()
     }
 
     pub(crate) fn tree(&self) -> &Entity<GraphTree> {
