@@ -11,6 +11,7 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::scroll::{down, up};
+use crate::cards_model::{CardFilter, PanelTarget};
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
@@ -279,6 +280,47 @@ fn a_focused_shell_names_no_model_and_the_card_button_opens_and_closes() {
         h.settle();
         assert_eq!(area.read_with(&h.cx, |a, _| a.cards_open()), want);
     }
+    h.finish();
+}
+
+#[test]
+fn the_card_button_opens_and_closes_from_one_place() {
+    let (mut h, ticker) = claude_with_usage("status-bar-cards", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let card = Card::new(CardKind::Decision, "Pick one", workspace_key_of(&ws));
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    h.wait_for("the card", |h| {
+        ticker.read_with(&h.cx, |t, cx| !t.items(cx).is_empty())
+    });
+    h.settle();
+    let panel = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window")
+        .read_with(&h.cx, |w, _| w.cards_panel().clone());
+    let button = ticker
+        .read_with(&h.cx, |t, _| t.painted("cards"))
+        .expect("the card button")
+        .center();
+    down(&mut h, button);
+    up(&mut h, button);
+    h.settle();
+    assert!(area.read_with(&h.cx, |a, _| a.cards_open()));
+    assert_eq!(
+        panel.read_with(&h.cx, |p, _| p.view()),
+        PanelTarget::Cards(CardFilter::Decisions)
+    );
+    panel.update(&mut h.cx, |p, pcx| {
+        p.show(PanelTarget::Retro, p.origin(), pcx)
+    });
+    h.settle();
+    down(&mut h, button);
+    up(&mut h, button);
+    h.settle();
+    assert!(!area.read_with(&h.cx, |a, _| a.cards_open()));
     h.finish();
 }
 

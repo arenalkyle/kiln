@@ -517,6 +517,11 @@ impl Ticker {
     }
 }
 
+fn fit_fresh(widths: &[(u8, f32)], compact: f32, available: f32) -> (bool, Vec<bool>) {
+    let _ = (widths, compact, available);
+    (false, Vec::new())
+}
+
 /// The text of one of the focused terminal's buttons, `None` when it is not there.
 fn place_label(place: Place, f: &Focused) -> Option<String> {
     let header = &f.header;
@@ -1355,6 +1360,23 @@ mod tests {
             1000.0 - PANEL_WIDTH - PANEL_MARGIN
         );
         assert_eq!(panel_left(250.0, 200.0, 300.0, PANEL_WIDTH), PANEL_MARGIN);
+    }
+
+    #[test]
+    fn the_fresh_button_shrinks_before_anything_hides() {
+        let widths = [(110, 100.0), (10, 100.0), (100, 120.0)];
+        assert_eq!(
+            fit_fresh(&widths, 60.0, 400.0),
+            (false, vec![true, true, true])
+        );
+        assert_eq!(
+            fit_fresh(&widths, 60.0, 300.0),
+            (true, vec![true, true, true])
+        );
+        assert_eq!(
+            fit_fresh(&widths, 60.0, 150.0),
+            (true, vec![true, false, false])
+        );
     }
 
     /// The three token counts are one segment with its two rules, so they fit or go together.

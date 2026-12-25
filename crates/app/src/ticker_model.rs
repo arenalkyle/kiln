@@ -285,6 +285,24 @@ pub fn build(input: &TickerInput<'_>) -> Vec<TickerItem> {
     items
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardButton {
+    pub text: Option<String>,
+    pub name: String,
+    pub emphasis: bool,
+    pub target: PanelTarget,
+}
+
+pub fn card_button(items: &[TickerItem]) -> CardButton {
+    let _ = items;
+    CardButton {
+        text: None,
+        name: String::new(),
+        emphasis: false,
+        target: PanelTarget::Tickets,
+    }
+}
+
 /// What each chip holds now, by chip ID.
 pub type ChipKeys = HashMap<&'static str, HashSet<String>>;
 
@@ -486,6 +504,53 @@ mod tests {
             (TickerKind::PutAside, "1 put aside", false)
         );
         assert!(tickets_awaiting(&i).is_empty());
+    }
+
+    #[test]
+    fn an_empty_card_button_is_the_icon_alone() {
+        let button = card_button(&[]);
+        assert_eq!(
+            button,
+            CardButton {
+                text: None,
+                name: "Cards".into(),
+                emphasis: false,
+                target: PanelTarget::Cards(CardFilter::All),
+            }
+        );
+    }
+
+    #[test]
+    fn the_card_button_names_the_most_urgent_and_lists_the_rest() {
+        let chips = [chip("a", "Scratch", 1), chip("b", "Scratch", 2)];
+        let attention = HashMap::from([
+            ("a".to_owned(), waiting(10, "Allow Bash?")),
+            ("b".to_owned(), waiting(20, "Allow Edit?")),
+        ]);
+        let cards = [
+            card("1", CardKind::Info, false),
+            card("2", CardKind::Decision, false),
+        ];
+        let button = card_button(&build(&input(&chips, &attention, &cards)));
+        assert_eq!(
+            button,
+            CardButton {
+                text: Some("Needs you \u{b7} 2".into()),
+                name: "Cards: Needs you \u{b7} 2, 1 decision, 1 info".into(),
+                emphasis: true,
+                target: PanelTarget::NeedsYou,
+            }
+        );
+    }
+
+    #[test]
+    fn info_alone_opens_on_info() {
+        let cards = [card("1", CardKind::Info, false)];
+        let none = HashMap::new();
+        let button = card_button(&build(&input(&[], &none, &cards)));
+        assert_eq!(button.text.as_deref(), Some("1 info"));
+        assert!(!button.emphasis);
+        assert_eq!(button.target, PanelTarget::Cards(CardFilter::Info));
     }
 
     #[test]

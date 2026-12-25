@@ -392,6 +392,11 @@ impl CardsPanel {
         self.pressed_at
     }
 
+    #[cfg(test)]
+    pub fn view(&self) -> PanelTarget {
+        self.view
+    }
+
     /// Puts the keyboard on a card (tests).
     #[cfg(test)]
     pub fn focus_card(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
