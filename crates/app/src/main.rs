@@ -7,7 +7,6 @@ mod app;
 mod assets;
 mod awake;
 mod background;
-mod brief_panel;
 mod browser_panel;
 mod cards_model;
 mod cards_panel;

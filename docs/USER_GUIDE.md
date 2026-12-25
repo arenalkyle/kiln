@@ -6,13 +6,13 @@ Terms are defined in [GLOSSARY.md](../GLOSSARY.md). The installers and requireme
 
 A Workspace is a folder of markdown files: `tickets/`, `external/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. The files are the truth; Kiln's index can be rebuilt from them.
 
-Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden (the Catch-up brief leaves Tickets out too); nothing is deleted, and the `kiln` command and hook work as usual.
+Tickets are **off** by default. Switch on **Show Tickets** in Settings to get the Ticket sidebar, Ticket chips and cards, and Working Docs. While it is off they are hidden; nothing is deleted, and the `kiln` command and hook work as usual.
 
 The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** and **Done**; click a heading to collapse it. A Todo Ticket is badged **Ready** or **Blocked**. The sidebar creates, filters, edits and closes Tickets. A Ticket has at most one Working Doc, opened with **Working Doc** (or **Create Working Doc**); HTML docs open in their own window, and **Open as file** beside the button shows the source. **Open in editor** uses your system's default application.
 
 ## Title bar
 
-**Search**, **Catch up**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+**Search**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
 
 The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 
@@ -186,10 +186,6 @@ Other ways to open a file:
 - **Quick-open**, `Ctrl+P` (macOS `Cmd+P`): type to filter the files of the focused terminal's folder, `Up`/`Down` to choose, `Enter` to open, `Esc` to close. In a repository, ignored files are left out; elsewhere `.git`, `node_modules`, `target` and the like are. Very large folders are listed in part, and the panel says so.
 
 On Windows and Linux, `Ctrl+P` stays with full-screen programs (an editor, a pager, anything that reads the mouse): use `Ctrl+Shift+P` there. At a shell prompt, press `Ctrl+P` twice to send it to the shell.
-
-## Catch up
-
-**Catch up** opens the card panel on "Since you last looked", which lists what happened since then. By default Kiln runs `claude -p` (no tools) to write short summaries, which sends those facts to Claude and counts against your usage. Set `summary_command = "off"` to turn this off.
 
 ## Scripts
 

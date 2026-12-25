@@ -50,7 +50,6 @@
 | `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
 | `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Skill and hook proposals: `save_project` and `save_all` take `--text` as a new name, and stop before asking when the name is taken, listing what is there; Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; a Ghost approval card: `yes` or `no`, and `yes` fails in a Session; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
-| `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
 
 ## Repository and agent-ready
 
@@ -151,33 +150,6 @@ The user's todo list, `todo.md` in the Workspace (`docs/FORMATS.md`, "Todo list"
 | `todo move <n> --high\|--medium\|--low [--json]` | Moves item `n` to the end of that priority. |
 
 Every change prints the list as it is afterwards.
-
-## Catch-up
-
-Without `--summarize` no agent is involved: the same data gives the same output. The window starts at the last view (else 7 days ago, `first_view: true`), and includes its first second. Open Decision cards are included whatever their age (`new: false` when older). Like other reads, it first brings Sessions up to date, which may raise cards.
-
-| `category` | `kind` |
-| --- | --- |
-| `decision` | `decision_open` |
-| `failure` | `session_failed` (non-zero exit, `stale`, or failed to start), `review_failed` |
-| `done` | `session_finished`, `ticket_closed` |
-| `info` | `decision_resolved`, `session_running`, `ticket_created`, `ticket_comments`, `info_card` (not yet dismissed) |
-
-Every fact of one Ticket goes under one theme (`themes[].kind`): `label` (the Ticket's label carried by the most Tickets in the brief), else `area` (the first two folders of the files its facts touch most), else `family` (a parent Ticket and its children, named by the parent's title), else `other`. Themes with the most urgent, then newest, fact come first; facts inside a theme are ordered the same way.
-
-`--end-of-day` is the wrap-up of the day: the last 24 hours, not tied to the last view, and it never moves the view mark (it cannot be combined with `--since` or `--mark-viewed`).
-
-`--summarize` groups the facts into at most 7 cards, one per theme; with more than 7 themes the least urgent ones share a last card, "Everything else". One call of the summary command writes a short text per card (Settings `summary_command`, see `docs/FORMATS.md`, "Catch-up summaries"). With `--json` it adds `"cards":[{"title","tickets","facts": <count>,"summary": <string or null>}]` and `"summary_error": <string or null>`; a failed summary never hides the facts and does not change the exit code. Without `--summarize` no agent is run.
-
-A Session whose terminal Kiln closed (by hand, or by quitting) is `session_finished`, not `session_failed`.
-
-`--json`:
-
-```json
-{"since":"2026-12-21T10:00:00Z","first_view":false,"counts":{"decision":1,"failure":0,"done":0,"info":0},"themes":[{"kind":"label","name":"core","tickets":["kiln-1"],"facts":[{"category":"decision","kind":"decision_open","at":"2026-12-21T11:00:00Z","new":true,"title":"...","detail":null,"ticket":"kiln-1","session":null,"card":"01a2...","files":[],"files_total":0,"added":0,"removed":0}]}]}
-```
-
-`detail` is at most 2,000 characters (a card's body, a result card's message, a close reason, the newest 5 comments); `files` lists at most 50 paths. Changed files come from a Session's start and end snapshots.
 
 ## JSON schema
 

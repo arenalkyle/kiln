@@ -81,10 +81,6 @@ A card that needs your call, one decision per card.
 **Result card**:
 A card for finished work with structured content and Kiln's facts ([ADR-0027](docs/adr/0027-result-cards.md)).
 
-**Catch-up brief**:
-A capped set of cards covering everything since you last looked, grouped by theme rather than by Ticket.
-_Avoid_: Daily newsletter, TLDR
-
 **Info card**:
 A condensed summary card that needs no action; full text one click away.
 _Avoid_: Note, wall of text

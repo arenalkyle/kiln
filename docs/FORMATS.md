@@ -850,20 +850,6 @@ A Ghost's Session log also gets `{"type":"ghost_stage","stage":"implementing"}` 
 - `agent_ready` (absent or `null` by default): what the user allowed a Ghost to work on, as `{"created": "...", "repo": "web" | null, "path": "/work/web" | null}`: the Ticket's `created` timestamp, the `repo` that counted (its own or the nearest parent's) and the folder Settings gave that name (`null` when none or unknown). The Ticket is agent-ready only while it has the label `agent-ready` and all three still hold, so a later Ticket with the same ID, another repository and another folder all start unapproved; the body and other fields may change. Any other shape, such as the timestamp alone, counts as unapproved. Every write of the file holds the Workspace lock. Set by the switch in the Ticket detail, by `kiln create`/`kiln update` outside a Session and by the card's `yes`; removed with the label, or when Kiln sees the Ticket without it.
 - `result_cards` (default `false`): raise a session result Info card when a Session on this Ticket ends. Changed in the Ticket detail ("Result cards") and by `kiln ticket prefs <ID> --result-cards on|off`. An External ticket is toggled by its ID (CLI); Scratch has no ID and uses the `scratch_result_cards` Setting.
 
-## Catch-up file
-
-Local app data: `<local app data>/catchup.json`. Records when each Workspace's Catch-up brief was last viewed; `<hash>` is the Workspace hash that also names its index file.
-
-```json
-{"v":1,"workspaces":{"<hash>":{"last_viewed":"2026-12-21T10:00:00Z"}}}
-```
-
-Written atomically, only when the brief is marked viewed (`kiln catchup --mark-viewed`). The time is UTC in whole seconds and never moves back; facts at exactly that second show again. Unknown keys and other Workspaces are kept. A missing or unreadable file, or one of another version, reads as never viewed; a file of a newer version is not overwritten. The brief itself is derived on each read and never stored.
-
-## Catch-up summaries
-
-Settings key `summary_command` (`settings.toml`, optional): the command that writes the Catch-up brief's card summaries. It gets the prompt on stdin and must print `{"cards":[{"n":1,"summary":"..."}]}` (other text around the object is ignored). Blank or absent means the agent command's program when it is Claude, else `claude`, with `-p --tools "" --strict-mcp-config --no-session-persistence --output-format=text` (no tools, no MCP servers, nothing saved). `off` turns summaries off. It runs in an empty folder under the local app data, removed afterwards, without the `KILN_SESSION` variables, and is killed after 90 seconds. Summaries are never stored on disk.
-
 ## Instance file
 
 One Kiln runs per data folder ([ADR-0016](adr/0016-closing-the-window-keeps-sessions.md)). It holds an exclusive lock on `<local app data>/instance.lock` (an empty file; the operating system releases the lock when the process ends, however it ends) and listens on `127.0.0.1`, on a port the system picks. `<local app data>/instance.json` says where:

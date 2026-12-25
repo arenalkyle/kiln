@@ -19,7 +19,6 @@ Kiln is a desktop app for running several [Claude Code](https://claude.com/claud
 - **Usage at a glance.** Context, 5-hour and 7-day limits with reset times, estimated cost, and how long the prompt cache still lasts.
 - **What changed.** A diff for every git repository your sessions work in. Codex or Copilot can review it, and each finding becomes a card you accept or dismiss.
 - **A todo list.** Ordered by priority, drag to reorder, and send an item to Claude when you are ready. It is a plain `todo.md`.
-- **Catch up.** A short brief of what happened since you last looked.
 - **Tickets, if you want them.** Off by default. Each is a markdown file with its own sessions and working document.
 - **Normal keys.** `Ctrl+C` and `Ctrl+V` copy and paste, `Shift+Enter` starts a new line, and Claude sessions have a real scrollbar.
 
@@ -60,8 +59,6 @@ xattr -dr com.apple.quarantine /Applications/Kiln.app
 ## Your data
 
 The Workspace holds the real files: `todo.md`, `tickets/`, `scripts/`, `conventions/`, `brain/` and `.kiln/`. Kiln's index is rebuilt from them. Kiln passes its hooks to each Claude session and does not edit your Claude configuration. Formats: [docs/FORMATS.md](docs/FORMATS.md).
-
-Catch up uses `claude -p` for its summaries, which counts against your usage. Set `summary_command = "off"` in `settings.toml` to turn that off.
 
 ## Build from source
 

@@ -451,15 +451,6 @@ Needs Claude Code, Node and an installed Chrome or Edge. Add `playwright_mcp_com
 3. Drag the sidebar divider, the diff divider and the Ticker past their limits: they stretch and spring back. Trackpad-scroll the Ticket detail, a document and Settings past the end: they bounce.
 4. Turn on the OS "reduce motion" setting: everything jumps to its end state.
 
-## 10.2 Catch-up brief
-
-Needs real `claude` on PATH and some Sessions. Press "Catch up" in the header: the card panel opens on "Since you last looked".
-
-1. **Facts first.** Pass: the cards appear at once (at most 7), decisions and failures first; "Summarising…" is replaced by one or two sentences per card without the UI stalling.
-2. **Hand-close.** Start a Session, close its tab, open the brief. Pass: it is listed as finished, not failed.
-3. **Mark as seen.** Press it, close and reopen. Pass: only new facts and still-open decisions remain. "End of day" still shows the last 24 hours.
-4. **Esc** closes the brief and the terminal has focus again. Summaries turned off (`summary_command = "off"`): no "Summarising…", facts unchanged.
-
 ## 11.2 Scripts
 
 The smoke run covers raising, showing and saving a Script card; these need a person and a real `claude`.
@@ -499,7 +490,7 @@ Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a C
 
 1. **Windows, Start menu and desktop shortcuts.** Install, start each way, and from the installer's "Start Kiln": no console window appears, not even a flash. Task Manager shows `kiln-desktop.exe` after the launcher has gone.
 2. **Windows, direct start.** Double-click `kiln-desktop.exe`: a console may flash, then closes; Kiln stays running.
-3. **Windows, no pop-ups.** Start a Session, open a diff, run Review, open Catch up, open an HTML Working Doc, "Open in editor", turn on the Session browser: no console window at any step.
+3. **Windows, no pop-ups.** Start a Session, open a diff, run Review, open an HTML Working Doc, "Open in editor", turn on the Session browser: no console window at any step.
 4. **macOS.** The Gatekeeper steps in README.md work on a freshly downloaded `.dmg`.
 5. **macOS and Linux, desktop launch.** Start from Finder / the app menu with `claude` installed by a shell profile (for example nvm or `~/.local/bin`): Start Session finds it.
 

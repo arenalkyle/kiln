@@ -26,7 +26,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - `review/`: reviewer runs (`run`, `exec`, `extract`) and delivery of answers into a Session (`deliver`).
 - `ghost/`: `director` (the loop), `queue`, `stage`, `run` (one step), `merge`, `pr`, `mod` (what a Ghost is given).
 - `usage`, `ticket_usage`, `savings`, `trim_rules`: tokens, cost, records.
-- `retro/`, `catchup/`: looking back at finished work, "since you last looked".
+- `retro/`: looking back at finished work.
 - `browser`, `cdp/`, `page_shots`, `pasted`, `md`, `textfile`, `pathref`, `shellcmd`, `shell_path`, `shortcuts`, `ui_state`, `recent_folders`: supporting pieces.
 
 ## app/src
@@ -35,7 +35,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - `terminal_area` + `terminal_area/`: the hub. `launch`, `poll`, `cards`, `closing`, `restoring`, `windows`, `files`, `browser`, `keymap`.
 - `terminal_view`, `terminal_window`, `terminal_header`, `session_bar`, `start_box`, `restore_bar`, `find_bar`, `waiting`, `chips`: around the terminals.
 - `ticker`, `ticker_model`, `status_bar_model`, `checks_panel`, `processes_panel`, `usage_panel`, `usage_line`: the status bar and what grows out of it.
-- `cards_panel` + `cards_panel/`, `cards_model`, `live_card`, `brief_panel`, `retro_view`, `page_shots_view`: the card panel.
+- `cards_panel` + `cards_panel/`, `cards_model`, `live_card`, `retro_view`, `page_shots_view`: the card panel.
 - `sidebar`, `tickets_model`, `timeline_view`, `todo_panel`: Tickets and todo.
 - `diff_sidebar`, `diff_poll`, `diff_view`, `doc_view`, `file_view`, `image_view`, `markdown`, `webview`, `browser_panel`, `quick_open`, `search_panel`, `activity_feed`, `warnings_model`: documents, diffs, feeds.
 - `settings_view` + `settings_view/`, `accounts_model`: Settings.
@@ -48,7 +48,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 
 ## cli/src and hook/src
 
-- `cli/src/main.rs` dispatches; one file per command group (`tickets`, `sessions`, `cards`, `decide`, `propose`, `ghost`, `todo`, `usage`, `review`, `git`, `search`, `timeline`, `activity`, `scripts`, `retro`, `catchup`).
+- `cli/src/main.rs` dispatches; one file per command group (`tickets`, `sessions`, `cards`, `decide`, `propose`, `ghost`, `todo`, `usage`, `review`, `git`, `search`, `timeline`, `activity`, `scripts`, `retro`).
 - `hook/src/main.rs` (hook events to spool files), `statusline.rs`, `trim.rs` (also compiles `core/src/trim_rules.rs`), `json.rs`.
 
 ## Where to hook in
