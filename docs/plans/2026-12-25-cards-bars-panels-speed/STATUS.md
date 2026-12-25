@@ -6,9 +6,10 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** the run branch passes the full checks on `server` at 60c05fe (with SP-03, SP-12, SP-13, SP-19 and SP-30): build, clippy, fmt, nextest 1808 passed, 0 failed, 5 skipped, smoke OK
+- **SP-20:** built on local/sp-20 at e094c3a (lane-b); full remote checks pass at 16a0ccd (1834 tests, smoke); its review is running
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); SP-05 (lane-d, local/sp-05); SP-09 (lane-e, local/sp-09); SP-04 exit fix (lane-a, local/sp-04-kill, branched from the run branch): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive; full Linux and Windows checks of the SP-04, SP-31 and SP-07 batch
+- **Running now:** builds of SP-41 (lane-c, local/sp-41), SP-05 (lane-d, local/sp-05) and SP-09 (lane-e, local/sp-09); SP-04 exit fix (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive; full Linux and Windows checks of the SP-04, SP-31 and SP-07 batch
 - **Full checks not yet run:** the batch SP-04, SP-31 and SP-07, merged locally at 2f4b49f with `cargo check --workspace --all-targets` passing
 - **Next, in order:**
   1. Review each build and land in batches
@@ -35,6 +36,7 @@ updated: 2026-12-25
   - rtk cuts `git diff` at 80 lines; use `rtk proxy git diff`
   - A new icon must be listed in app/src/assets.rs
   - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
+  - Branch new lanes from the current run branch head; an older base has a stale scrollbar.png
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
 - **Parallel work:** shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
