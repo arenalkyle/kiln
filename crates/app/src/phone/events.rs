@@ -22,7 +22,6 @@ const BEAT: Duration = Duration::from_secs(15);
 /// comment would not reach its script.
 pub(super) const BEAT_EVENT: &str = "event: beat\ndata: 1\n\n";
 
-/// The phone of each stream that is open.
 pub type Streams = Arc<Mutex<Vec<String>>>;
 
 /// One open stream's place; given back when dropped.
@@ -32,7 +31,7 @@ pub struct Place {
 }
 
 impl Place {
-    /// `None` when [`MOST`] streams are open, or [`PER_PHONE`] of `phone`.
+    /// `None` when [`MOST`] streams are open.
     pub fn take(open: &Streams, phone: &str) -> Option<Self> {
         let mut held = lock(open);
         if held.len() >= MOST || held.iter().filter(|p| *p == phone).count() >= PER_PHONE {

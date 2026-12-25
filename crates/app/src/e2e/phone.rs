@@ -576,6 +576,27 @@ fn a_phone_allows_a_ghosts_ticket_on_the_second_press() {
 
     let (status, _) = phone.post(&mut h, "/api/ghosts/allow", json!({ "ticket": "nope" }));
     assert_eq!(status, 404);
+
+    settings.tickets_enabled = false;
+    area.update(&mut h.cx, |a, _| {
+        a.set_context(ws.clone(), settings.clone())
+    });
+    let store = CardStore::new(h.dirs.cards_file());
+    let cards = || store.load().expect("cards").cards.len();
+    let before = cards();
+    let (status, said) = phone.post(&mut h, "/api/ghosts/allow", json!({ "ticket": id }));
+    assert_eq!(
+        (status, &said["error"]),
+        (409, &json!("Turn on Tickets in Settings first.")),
+        "{said}"
+    );
+    assert_eq!(cards(), before);
+    assert!(!h.dirs.data_dir().join("phone.jsonl").exists());
+    settings.tickets_enabled = true;
+    area.update(&mut h.cx, |a, _| {
+        a.set_context(ws.clone(), settings.clone())
+    });
+
     let (status, said) = phone.post(&mut h, "/api/ghosts/allow", json!({ "ticket": id }));
     assert_eq!(status, 200, "{said}");
     let card = said["card"].as_str().expect("a card").to_owned();

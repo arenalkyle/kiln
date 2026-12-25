@@ -909,7 +909,7 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 | `POST /api/cards/<id>/aside` | `{"on":true}` |
 | `POST /api/ghosts/start` | `{"ticket":"..."}` |
 | `POST /api/ghosts/stop` | `{"ticket":"..."}` |
-| `POST /api/ghosts/allow` | `{"ticket":"..."}` of a run of the open Workspace, else `404`; gives `{"card":"<id>"}`, the card that asks to let a Ghost work on the Ticket (the open one when there is one) |
+| `POST /api/ghosts/allow` | `{"ticket":"..."}` of a run of the open Workspace, else `404`; gives `{"card":"<id>"}`, the card that asks to let a Ghost work on the Ticket (the open one when there is one); `409` while Tickets is off in Settings, with nothing written or logged |
 | `POST /api/todos` | `{"text":"..."}`, added as Medium |
 | `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
 | `GET /api/push` | `{"key"}`: the public key to subscribe with |

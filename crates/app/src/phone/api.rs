@@ -337,7 +337,6 @@ fn answer(hub: &Hub, phone: &Device, id: &str, body: &Value) -> Result<Reply, Re
         Ok(done) => done,
         // Someone else may have been first.
         Err(refusal) => {
-            // The app drops a repeat while the first answer is still being written.
             let until = Instant::now() + APP_TIME;
             let dropped = refusal.body == busy().body;
             loop {
@@ -386,7 +385,6 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
     Ok(ok(&json!({})))
 }
 
-/// Refuses a Ticket with no Ghost run in the open Workspace.
 fn has_run(view: &PhoneView, ticket: &str) -> Result<(), Reply> {
     let runs = load_runs(&view.dirs).map_err(|_| unavailable())?;
     runs.iter()
@@ -405,6 +403,9 @@ fn allow_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
     let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
     if !file.is_file() {
         return Err(missing());
+    }
+    if !view.tickets {
+        return Err(refuse("409 Conflict", "Turn on Tickets in Settings first."));
     }
     let read = Ticket::read(&file).map_err(|_| unavailable())?;
     let card = request_agent_ready(&view.dirs, &view.ws, &read, None).map_err(|_| unavailable())?;
