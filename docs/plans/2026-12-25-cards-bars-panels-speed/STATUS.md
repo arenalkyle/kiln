@@ -2,15 +2,16 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** running, new General since the last handoff
-- **Running now:** builds of SP-16 (lane-g, local/sp-16), SP-22 (lane-e, local/sp-22) and SP-39 (lane-f, local/sp-39, from local/sp-38); fix round 2 of SP-34 (lane-d, local/sp-34-except)
+- **Stage:** closing out; no new sub-plans start
+- **Running now:** SP-16 (lane-g, local/sp-16), SP-22 (lane-e, local/sp-22), SP-39 (lane-f, local/sp-39, from local/sp-38), SP-34 fix round 2 (lane-d, local/sp-34-except); none of the four has landed
+- **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 722ea22 (SP-32, SP-35 and SP-38 landed, 31 of 47): Linux on `server` build, clippy, fmt, 1923 tests (5 skipped), smoke all pass; Windows on this PC workspace clippy with -D warnings passes, and 168 tests pass (all of kiln-cli, core sessions, primer, results and kit, app e2e status_bar and settings, usage_panel, settings_view); the rest of the Windows suite was not run. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
+- **Checked:** run head 722ea22 (SP-32, SP-35 and SP-38 landed, 31 of 47): Linux on `server` build, clippy, fmt, 1923 tests (5 skipped), smoke all pass; Windows on this PC workspace clippy with -D warnings passes and the full nextest suite passes (1921 tests, 5 skipped). macOS is not checked. The red Ubuntu and Windows test jobs of `ci` at 77ec26f had one cause (the two phone allow tests shared a folder), fixed by ce6f059. The run branch is pushed with this line in its head; read that head's `ci` run
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work (31 of 47); start at once, in parallel: builds of SP-16 (lane-g), SP-22 (lane-e) and SP-39 (lane-f; SP-38 must not ship without SP-39), re-check of SP-34 (lane-d); SP-25 once SP-16 has landed (they share code files). About four builders keep both server slots full. One status writer can be resumed for every update
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
