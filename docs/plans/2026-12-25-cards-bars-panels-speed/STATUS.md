@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, resumed 2026-12-25
-- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill (lane-a), local/sp-41 (lane-c) and local/fix-phone-e2e (lane-g); builds SP-33 (lane-b, local/sp-33, on top of local/sp-04-kill), SP-23 (lane-d, local/sp-23) and SP-24 (lane-f, local/sp-24)
+- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill (lane-a) and local/sp-41 (lane-c); builds SP-33 (lane-b, local/sp-33, on top of local/sp-04-kill), SP-23 (lane-d, local/sp-23), SP-24 (lane-f, local/sp-24) and SP-21 (lane-g, local/sp-21, on top of local/fix-phone-e2e)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -24,11 +24,11 @@ updated: 2026-12-25
   - a check's setsid descendants, or children left after its root exits, are not killed, as before
   - a killed step's thread could still record a result in the moment before exit
   - `end_all` is process-wide, so its tests need nextest
-- **CI fix:** done, local/fix-phone-e2e at ce6f059 (lane-g). CI failed on e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which both used the folder `phone-allow`; the newer one now uses `phone-allow-ghost` (one line). The two together failed 5 of 5 runs before and passed 5 of 5 after; full remote checks pass (1827 tests, smoke). Review not started
+- **CI fix:** done, local/fix-phone-e2e at ce6f059 (lane-g). CI failed on e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which both used the folder `phone-allow`; the newer one now uses `phone-allow-ghost` (one line). The two together failed 5 of 5 runs before and passed 5 of 5 after; full remote checks pass (1827 tests, smoke). Review clean (5 of 5 runs, no other shared e2e folder names), waiting to land
 - **Next, in order:**
-  1. At once: fix SP-09; the three reviews not started (local/sp-04-kill, SP-41, local/fix-phone-e2e). Map of the remaining sub-plans: Can start: 16, 21, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
+  1. At once: fix SP-09; the two reviews not started (local/sp-04-kill, SP-41)
   2. Land what is clean, starting with local/fix-phone-e2e; run the full checks on `server` and the full Windows suite; push the run branch (head commit without `[skip ci]`); rewrite the body of #20; watch CI, which is red until then
-  3. Map of the remaining sub-plans: Can start: 16, 21, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
+  3. Map of the remaining sub-plans: Can start: 16, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   4. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
