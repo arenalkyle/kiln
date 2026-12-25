@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 use crate::dirs::Dirs;
 use crate::error::Result;
-use crate::index::{Index, IndexedTicket};
+use crate::index::{Index, IndexedTicket, ListQuery};
 use crate::settings::Settings;
 use crate::ticket::{
     Priority, State, Ticket, is_agent_ready_label, is_agent_ready_with, resolve_repo,
@@ -129,17 +129,10 @@ pub fn read(
             queue.blocked.insert(ticket.clone());
         }
     }
-    let mut open = index.ready()?;
-    for run in known.values().filter(|r| carries(settings, r)) {
-        let Some(parent) = index.resolve(&run.ticket).ok().and_then(|t| t.parent) else {
-            continue;
-        };
-        for child in index.children(&parent)? {
-            if child.state == State::NotStarted && !open.iter().any(|t| t.id == child.id) {
-                open.push(child);
-            }
-        }
-    }
+    let open = index.list(&ListQuery {
+        state: Some(State::NotStarted),
+        ..ListQuery::default()
+    })?;
     for found in open {
         let id = found.id.to_string();
         if known.contains_key(&id) || !found.labels.iter().any(|l| is_agent_ready_label(l)) {

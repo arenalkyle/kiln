@@ -82,6 +82,10 @@ A row per Ticket: a stage icon, ID and title; then stage in words, repository, p
 
 The Ghosts section of Settings has the switch, how many at once, the 5-hour limit, and a block per repository (folder, name, merge rule, merge method, one pull request only, connectors). With merging chosen it shows the `CLAUDE.md` sentence, whether the base branch has it, and **Add it**. Growing does not move the scroll position. The bottom line gives running of allowed and the tokens Ghosts used today. With Ghosts off, one sentence says so beside a **Settings** button.
 
+An error shows in red above the list, with a close button (tooltip "Close"). It stays until it is closed, a Start or Stop succeeds, or a later step acts without an error; a closed text does not come back while it keeps happening. A Ticket a Ghost was still working on when Kiln ended is marked as lost even with Ghosts off.
+
+Quitting does not wait on the window's thread: while the running steps end, the line "Ending Ghosts..." shows where the close question does, and Kiln quits when they have ended, or after 15 s. Quitting again ends Kiln at once.
+
 **List** and **Tree** in the header change the view. The Tree (60.1) lists each parent with open work and its sub-Tickets, indented, one line each: status icon, ID, title, pull request number, the ID that blocks it, "cycle" where one was cut. Grey circle (lock if blocked) not started, yellow Claude mark working, blue hand needs you, orange pull request waiting for review, red cross failed, green check done (`tokens::graph_status`); of several, done, failed, blue, orange, yellow, grey. The status word is in the tooltip and accessible name. A chevron folds a branch with a mask; finished branches start folded. A press grows the line: repository, blockers, pull request and checks, tokens per stage, small before and after pictures, **Open Session**, **Pull request**, **Ticket**, and **Open as graph** on a parent. A fold the user chose stays when the branch finishes. The Tree reads its files every 3 s while drawn and redraws only for a change.
 
 ## Graph tabs

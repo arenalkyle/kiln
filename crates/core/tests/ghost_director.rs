@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -16,6 +16,7 @@ use kiln_core::ghost::director::{
     stop_requests, take_back_stop,
 };
 use kiln_core::ghost::prepare_work;
+use kiln_core::ghost::queue;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
 use kiln_core::ghost::take::{give_back, link, links, take_over};
@@ -268,6 +269,26 @@ fn taking_one_ticket_out_of_a_stop_of_all_leaves_the_others_stopped() {
     request_stop(&e.dirs, None, EVERY).unwrap();
     take_back_stop(&e.ws, &e.dirs, &settings, Some(&third)).unwrap();
     assert_eq!(stop_requests(&e.dirs, &e.ws), BTreeSet::from([run, queued]));
+}
+
+#[test]
+fn a_blocked_ticket_is_held_and_covered_by_a_stop_of_all() {
+    let e = Env::new();
+    let (blocker, blocked) = (e.ticket("One"), e.ticket("Two"));
+    assert_eq!((blocker.as_str(), blocked.as_str()), ("kiln-1", "kiln-2"));
+    let path = e.ws.tickets_dir().join(format!("{blocker}.md"));
+    let mut file = Ticket::read(&path).unwrap();
+    let second = e.ws.tickets_dir().join(format!("{blocked}.md"));
+    file.blocks = vec![Ticket::read(&second).unwrap().id];
+    file.save(&path).unwrap();
+    allow_agent_ready(&e.dirs, &e.ws, &file).unwrap();
+
+    let queue = queue::read(&e.ws, &e.dirs, &e.settings, &BTreeMap::new()).unwrap();
+    assert_eq!(queue.held.get("kiln-2"), Some(&blocker));
+
+    request_stop(&e.dirs, None, EVERY).unwrap();
+    take_back_stop(&e.ws, &e.dirs, &e.settings, Some(&blocker)).unwrap();
+    assert!(stop_requests(&e.dirs, &e.ws).contains("kiln-2"));
 }
 
 #[test]

@@ -358,11 +358,26 @@ impl Render for GhostsPanel {
             .children(hint)
             .children(view.error.clone().map(|e| {
                 div()
+                    .flex()
+                    .items_start()
+                    .gap(space::XS)
                     .px(space::MD)
                     .py(space::XS)
                     .text_size(text::SMALL)
                     .text_color(danger)
-                    .child(e)
+                    .child(div().flex_1().min_w_0().child(e))
+                    .child(
+                        Button::new("ghosts-error-close")
+                            .ghost()
+                            .xsmall()
+                            .h(HIT_TARGET)
+                            .w(HIT_TARGET)
+                            .icon(Icon::empty().path("icons/window-close.svg"))
+                            .tooltip("Close")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.area.update(cx, |a, cx| a.dismiss_ghost_error(cx));
+                            })),
+                    )
             }))
             .child(
                 div()

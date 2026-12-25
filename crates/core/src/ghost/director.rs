@@ -433,7 +433,7 @@ fn stop_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts-stop.json")
 }
 
-fn log_file(dirs: &Dirs) -> PathBuf {
+pub fn log_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts.log")
 }
 
