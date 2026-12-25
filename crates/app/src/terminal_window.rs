@@ -33,6 +33,7 @@ use crate::doc_view::DocView;
 use crate::file_view::FileView;
 use crate::graph_view::GraphView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
+use crate::notifications::watch_input;
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar, side_of};
@@ -1203,17 +1204,17 @@ impl Render for TerminalWindow {
         match &self.bar {
             Some(bar) => {
                 let right = side_of(&self.area, cx) == Side::Right;
-                div()
+                let root = div()
                     .size_full()
                     .flex()
                     .when(right, |d| d.flex_row_reverse())
                     .bg(cx.theme().background)
                     .text_color(cx.theme().foreground)
                     .child(bar.clone())
-                    .child(div().flex_1().min_w_0().h_full().child(col))
-                    .into_any_element()
+                    .child(div().flex_1().min_w_0().h_full().child(col));
+                watch_input(root, &self.area).into_any_element()
             }
-            None => col.into_any_element(),
+            None => watch_input(col, &self.area).into_any_element(),
         }
     }
 }

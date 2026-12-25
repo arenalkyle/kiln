@@ -230,9 +230,13 @@ The paired phone shows a web app; add it to the home screen. A bar at the bottom
 - **Todo:** add a todo, or tick one.
 - **Usage:** each account's limits.
 
-While the phone is not connected, the last state is greyed with its time and nothing can be sent; nothing is queued to send later. The phone gets no notifications yet.
+While the phone is not connected, the last state is greyed with its time and nothing can be sent; nothing is queued to send later.
 
-**Keep the computer awake while something waits** (on by default) stops the computer from sleeping by itself while a phone is paired, Phone is on and a decision, permission prompt or question waits; a card you put aside does not count. It ends 12 hours after you last did something: moved into or out of a Kiln window, or sent something from the phone. The screen may still turn off.
+**Notifications.** Press **Turn on notifications** in the phone's app (on an iPhone only in the app added to the home screen). The phone is then told once of each new decision, permission, question, failed Ghost and pull request that is ready to merge; a press opens it. The text names only the kind and the Ticket's ID, such as "TIX-4 has a decision for you". None is sent while you are on Kiln at the computer (a Kiln window has the keyboard and you used the keyboard or mouse in it within 2 minutes), while Kiln is muted, or for a kind switched off under **Settings > Phone**; what was held back is not sent later. Kiln must be running. The phone takes back the notification of something that no longer waits when the next notification arrives or you open the app. To stop them on one phone, use the phone's notification settings, or unpair it.
+
+A message goes encrypted through the push service of the phone's browser (Apple, Google or Mozilla), which Kiln reaches over `https`; this is the only thing Kiln sends outside your network for Phone.
+
+**Keep the computer awake while something waits** (on by default) stops the computer from sleeping by itself while a phone is paired, Phone is on and a decision, permission prompt or question waits; a card you put aside does not count. It ends 12 hours after you last did something: used the keyboard or mouse in a Kiln window, moved into or out of one, or sent something from the phone. The screen may still turn off.
 ## Claude accounts
 
 **Settings > Accounts** lists your own login first, then every further account, with its email, plan and whether it is signed in. Sessions of different accounts run side by side; they share skills, agents, commands, plugins, rules, settings and MCP servers, and keep login, conversations and limits apart. What you do in this section applies at once, not on Save.

@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 use crate::cards_model::is_save;
 use crate::phone::Hub;
 use crate::phone::pair::{Device, hex, random};
+use crate::phone::push::Subscription;
 use crate::phone::redact::Roots;
 use crate::terminal_area::{Done, PhoneView, TerminalArea};
 
@@ -660,6 +661,18 @@ fn picture(hub: &Hub, id: &str, slot: &str) -> Result<Reply, Reply> {
         .ok_or_else(missing)
 }
 
+/// Notifies this phone at the address its browser was given.
+fn subscribe(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
+    let Some(to) = Subscription::from_browser(body) else {
+        return Err(refuse("400 Bad Request", "Not a push address."));
+    };
+    hub.pairing()
+        .subscribe(&phone.id, to)
+        .map_err(|_| unavailable())?;
+    hub.changed();
+    Ok(ok(&json!({})))
+}
+
 fn get(hub: &Hub, parts: &[&str]) -> Result<Reply, Reply> {
     match parts {
         ["state"] => {
@@ -670,6 +683,10 @@ fn get(hub: &Hub, parts: &[&str]) -> Result<Reply, Reply> {
             Ok(ok(&Value::Object(all)))
         }
         ["cards", id, "picture", slot] => picture(hub, id, slot),
+        ["push"] => {
+            let vapid = hub.pairing().vapid().map_err(|_| unavailable())?;
+            Ok(ok(&json!({ "key": vapid.public() })))
+        }
         _ => Err(missing()),
     }
 }
@@ -682,6 +699,7 @@ fn post(hub: &Hub, phone: &Device, parts: &[&str], body: &Value) -> Result<Reply
         ["ghosts", "stop"] => stop_ghost(hub, phone, body),
         ["todos"] => add_todo(hub, phone, body),
         ["todos", "tick"] => tick_todo(hub, phone, body),
+        ["push"] => subscribe(hub, phone, body),
         _ => Err(missing()),
     }
 }

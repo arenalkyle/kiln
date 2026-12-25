@@ -12,6 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use qrcodegen::{QrCode, QrCodeEcc};
 
+use crate::phone::push::Kind;
 use crate::phone::{self, Status, tailscale::serve_command};
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
@@ -36,10 +37,12 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             store: |view, s, _, _| {
                 s.phone.on = view.phone_on;
                 s.phone.keep_awake = view.phone_keep_awake;
+                s.phone.notify_off.clone_from(&view.phone_notify_off);
             },
             reset: Some(|view, s, _, cx| {
                 view.phone_on = s.phone.on;
                 view.phone_keep_awake = s.phone.keep_awake;
+                view.phone_notify_off.clone_from(&s.phone.notify_off);
                 cx.notify();
             }),
         }),
@@ -97,6 +100,27 @@ fn draw(view: &SettingsView, row: &Setting, cx: &mut Context<SettingsView>) -> D
                     cx.notify();
                 })),
         );
+        col = col.child(div().text_size(text::SMALL).child(
+            "Notify a paired phone while you are away from the computer. Switch it on in the \
+             app on the phone. The mute button stops it.",
+        ));
+        for kind in Kind::ALL {
+            let key = kind.key();
+            col = col.child(
+                Checkbox::new(SharedString::from(format!("setting-phone-notify-{key}")))
+                    .min_h(HIT_TARGET)
+                    .py(space::XS)
+                    .label(kind.label())
+                    .checked(!view.phone_notify_off.iter().any(|k| k == key))
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                        this.phone_notify_off.retain(|k| k != key);
+                        if !*on {
+                            this.phone_notify_off.push(key.to_owned());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         if let Some(e) = phone::error(cx) {
             col = col.child(error_text(&e, cx)).child(div().flex().child(
                 button("phone-retry", "Try again").on_click(cx.listener(|_, _, _, cx| {

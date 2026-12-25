@@ -74,6 +74,8 @@ pub struct Snapshot {
     pub tokens_today: u64,
     /// Why nothing is directed.
     pub error: Option<String>,
+    /// The Tickets whose Ghost failed; `None` until the runs have been read.
+    pub failed: Option<BTreeSet<String>>,
 }
 
 /// What is known about a run besides its saved state.

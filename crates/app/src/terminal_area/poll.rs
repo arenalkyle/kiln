@@ -502,6 +502,7 @@ impl TerminalArea {
         self.check_idle(OffsetDateTime::now_utc(), cx);
         self.usage = result.usage;
         self.check_limit(cx);
+        self.phone_signals(Instant::now(), cx);
         if result.totals != self.usage_totals {
             self.usage_totals = result.totals;
             cx.emit(AreaEvent::UsageRead);

@@ -238,6 +238,14 @@ impl Worker {
             own: own.map_or(0, |(_, n, _)| *n),
             merging: merging.len(),
             allowed: settings.ghosts.max_running,
+            failed: Some(
+                state
+                    .runs
+                    .values()
+                    .filter(|r| r.failed)
+                    .map(|r| r.ticket.clone())
+                    .collect(),
+            ),
             ..Snapshot::default()
         };
         // Nothing to read for someone who never used Ghosts.

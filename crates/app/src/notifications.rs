@@ -2,9 +2,9 @@
 //! hook events of Kiln's own Sessions and new Decision cards through [`kiln_core::notify`].
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use gpui::Context;
+use gpui::{App, Context, Entity, InteractiveElement, Window};
 use kiln_core::attention::SessionAttention;
 use kiln_core::cards::{Card, CardKind};
 use kiln_core::limit_alert::{self, LimitAlert};
@@ -15,10 +15,13 @@ use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::notifier::{Desktop, Notice};
+use crate::phone::push::{self, Item, Kind, Source};
 use crate::session_bar::Launch;
 use crate::sound::{self, Sound};
 use crate::start_box::{FIRST_NAME, account_name};
 use crate::terminal_area::TerminalArea;
+use crate::ticker_model::without_decisions;
+use crate::waiting::WaitingFor;
 
 /// What [`TerminalArea`] keeps for this.
 #[derive(Default)]
@@ -30,9 +33,25 @@ pub struct Notifications {
     decisions: Option<HashSet<String>>,
     /// The 5-hour warning of each account (`None` is the first).
     limits: BTreeMap<Option<String>, LimitAlert>,
+    /// The last key or mouse input in a Kiln window, or its getting the keyboard.
+    input: Option<Instant>,
+    /// What a paired phone was already told of.
+    phone: push::Watch,
 }
 
+/// How long after the last input a Kiln window that has the keyboard still means the user is at
+/// the computer. A window can keep the keyboard of an empty room.
+const AT_COMPUTER: Duration = Duration::from_secs(2 * 60);
+
 impl Notifications {
+    /// Whether the user is on Kiln at the computer at `now`.
+    fn at_computer(&self, now: Instant) -> bool {
+        self.active.is_some()
+            && self
+                .input
+                .is_some_and(|at| now.saturating_duration_since(at) < AT_COMPUTER)
+    }
+
     /// No Kiln window is left to have the keyboard.
     pub(crate) fn no_window_active(&mut self) {
         self.active = None;
@@ -43,9 +62,22 @@ impl Notifications {
     }
 }
 
+/// Reports every key and mouse event over `element`, a window's root, as a sign of the user.
+pub(crate) fn watch_input<E: InteractiveElement>(element: E, area: &Entity<TerminalArea>) -> E {
+    fn seen<T>(area: &Entity<TerminalArea>) -> impl Fn(&T, &mut Window, &mut App) + use<T> {
+        let area = area.clone();
+        move |_, _, cx| area.update(cx, |a, _| a.user_input(Instant::now()))
+    }
+    element
+        .capture_key_down(seen(area))
+        .capture_any_mouse_down(seen(area))
+        .on_mouse_move(seen(area))
+        .on_scroll(seen(area))
+}
+
 /// When the user last typed into a terminal, on the monotonic clock.
 fn instant_of(at: OffsetDateTime) -> Option<Instant> {
-    let ago = std::time::Duration::try_from(OffsetDateTime::now_utc() - at).unwrap_or_default();
+    let ago = Duration::try_from(OffsetDateTime::now_utc() - at).unwrap_or_default();
     Instant::now().checked_sub(ago)
 }
 
@@ -54,12 +86,74 @@ impl TerminalArea {
     /// the keyboard of an empty room.
     pub fn set_window_active(&mut self, window: WindowId, active: bool) {
         if active != (self.notifications.active == Some(window)) {
-            self.awake.seen(Instant::now());
+            if active {
+                self.user_input(Instant::now());
+            } else {
+                self.awake.seen(Instant::now());
+            }
         }
         if active {
             self.notifications.active = Some(window);
         } else if self.notifications.active == Some(window) {
             self.notifications.active = None;
+        }
+    }
+
+    /// A key or the mouse was used in a Kiln window.
+    pub fn user_input(&mut self, now: Instant) {
+        self.notifications.input = Some(now);
+        self.awake.seen(now);
+    }
+
+    /// Tells a paired phone of what is new since the last poll (64.2).
+    pub(crate) fn phone_signals(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        let cards: Vec<Item> = self.cards().iter().filter_map(Item::of_card).collect();
+        let waits: Vec<Item> = without_decisions(self.needs_you())
+            .into_iter()
+            .map(|row| {
+                let (what, key) = row.wait();
+                let kind = match what {
+                    WaitingFor::Permission => Kind::Permission,
+                    WaitingFor::Answer | WaitingFor::Decision => Kind::Question,
+                };
+                Item {
+                    kind,
+                    key: format!("wait {key}"),
+                    anchor: format!("session-{}", row.session),
+                    // A Scratch Session has no Ticket to name.
+                    ticket: Some(row.label).filter(|l| l != "Scratch"),
+                    aside: false,
+                }
+            })
+            .collect();
+        let failed = self.ghosts().failed.as_ref();
+        let ghosts: Option<Vec<Item>> =
+            failed.map(|f| f.iter().map(|t| Item::of_ghost(t)).collect());
+        let open: Vec<String> = cards
+            .iter()
+            .chain(&waits)
+            .chain(ghosts.iter().flatten())
+            .filter(|i| !i.aside)
+            .map(|i| i.anchor.clone())
+            .collect();
+        let watch = &mut self.notifications.phone;
+        let workspace = &self.workspace_key;
+        let mut news = watch.news(workspace, Source::Cards, &cards);
+        news.extend(watch.news(workspace, Source::Waits, &waits));
+        if let Some(ghosts) = ghosts {
+            news.extend(watch.news(workspace, Source::Ghosts, &ghosts));
+        }
+        let due = push::due(
+            news,
+            settings.muted,
+            self.notifications.at_computer(now),
+            &settings.phone.notify_off,
+        );
+        if settings.phone.on && !due.is_empty() {
+            crate::phone::notify(due, open, cx);
         }
     }
 

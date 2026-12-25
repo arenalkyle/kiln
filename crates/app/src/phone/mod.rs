@@ -4,6 +4,7 @@
 pub mod api;
 mod events;
 pub mod pair;
+pub mod push;
 mod redact;
 pub mod server;
 pub mod tailscale;
@@ -180,6 +181,9 @@ struct Phone {
     error: Option<String>,
     tailscale: Option<Arc<dyn Tailscale>>,
     door: api::Door,
+    /// The way to the push services, in place of [`push::network`].
+    #[cfg(test)]
+    push: Option<Arc<dyn push::Transport>>,
 }
 
 impl Global for Phone {}
@@ -425,6 +429,61 @@ pub fn paired(cx: &App) -> bool {
     cx.try_global::<Phone>()
         .and_then(|p| p.hub.as_ref().filter(|_| p.running.is_some()))
         .is_some_and(|hub| !hub.pairing().phones().is_empty())
+}
+
+/// Sends `items` to the phones that asked for notifications, off the UI thread. `open` is all
+/// that still waits. Nothing is sent while the server does not run.
+pub fn notify(items: Vec<push::Item>, open: Vec<String>, cx: &App) {
+    let Some(phone) = cx.try_global::<Phone>() else {
+        return;
+    };
+    let (Some(hub), Some(_)) = (&phone.hub, &phone.running) else {
+        return;
+    };
+    let vapid = {
+        let pairing = hub.pairing();
+        if pairing.subscriptions().is_empty() {
+            return;
+        }
+        pairing.vapid()
+    };
+    let vapid = match vapid {
+        Ok(vapid) => vapid,
+        Err(e) => {
+            hub.link().note = Some(format!("No phone is notified: {e}"));
+            hub.changed();
+            return;
+        }
+    };
+    let via = push::network;
+    #[cfg(test)]
+    let via = {
+        let fake = phone.push.clone();
+        move || fake.unwrap_or_else(via)
+    };
+    let pairing = hub.pairing.clone();
+    let send = move || push::deliver(&items, &open, &pairing, &vapid, via().as_ref());
+    // Without a thread nothing is sent, which the next thing that waits tries again.
+    let _ = std::thread::Builder::new()
+        .name("phone-push".into())
+        .spawn(send);
+}
+
+/// Sends through `via` from now on.
+#[cfg(test)]
+pub(crate) fn set_push(via: Arc<dyn push::Transport>, cx: &mut App) {
+    cx.default_global::<Phone>();
+    cx.update_global(|phone: &mut Phone, _| phone.push = Some(via));
+}
+
+/// Has the phone [`test_pair`] paired ask for notifications.
+#[cfg(test)]
+pub(crate) fn test_subscribe(endpoint: &str, cx: &App) {
+    let hub = hub(cx).expect("Phone is on");
+    let to = push::Subscription::from_browser(&push::tests::browser(endpoint)).expect("address");
+    let mut pairing = hub.pairing();
+    let id = pairing.phones()[0].id.clone();
+    pairing.subscribe(&id, to).expect("saved");
 }
 
 /// Switches Phone on and pairs a phone, as a test of the app needs it.

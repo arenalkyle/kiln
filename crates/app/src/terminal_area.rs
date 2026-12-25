@@ -250,7 +250,7 @@ pub struct TerminalArea {
     /// Open Workspace and Settings, for starting Sessions.
     pub(crate) context: Option<(Workspace, Settings)>,
     /// [`workspace_key_of`] the context's Workspace: it reads the disk, which render must not.
-    workspace_key: String,
+    pub(crate) workspace_key: String,
     /// The Session number of every terminal (see [`Numbers`]).
     numbers: Numbers,
     running: Running,

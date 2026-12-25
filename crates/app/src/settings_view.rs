@@ -105,6 +105,8 @@ pub struct SettingsView {
     keep_awake: bool,
     phone_on: bool,
     phone_keep_awake: bool,
+    /// The kinds of notification switched off.
+    phone_notify_off: Vec<String>,
     idle_minutes: Entity<InputState>,
     sounds: bool,
     sound_permission: bool,
@@ -219,6 +221,7 @@ impl SettingsView {
             keep_awake: settings.keep_awake,
             phone_on: settings.phone.on,
             phone_keep_awake: settings.phone.keep_awake,
+            phone_notify_off: settings.phone.notify_off.clone(),
             panel_sides: settings.panel_sides.clone(),
             keys: sections::shortcuts::Editor::new(&settings.shortcuts, cx),
             idle_minutes: cx.new(|cx| InputState::new(window, cx).default_value(idle_value)),

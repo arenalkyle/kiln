@@ -28,6 +28,16 @@ httparse = "1.10"
 qrcodegen = "1.8"
 sha2 = "0.11"
 getrandom = "0.3"
+# Web Push to a paired phone (64.2, `phone/push.rs`): the P-256 key agreement and VAPID
+# signature (RFC 8291, 8292), AES-128-GCM and HKDF (RFC 8188), base64url.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.13"
+base64 = "0.22"
+# The one request to a push service. `~3.6` as its resolver is in the unversioned part of the
+# API; `ring` rather than the default `aws-lc-rs`, which is much the heavier build.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # The write queue (`writes`); already in the tree for gpui.
 flume = "0.12"
 # Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree

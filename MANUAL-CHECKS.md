@@ -909,3 +909,13 @@ Needs what 58.2 needs, in the app: a test repository on GitHub with CI.
 - [ ] With a paired phone and a card open, no agent working: after an hour away the screen may be off and the phone still reaches Kiln. `powercfg /requests` (or the macOS and Linux lists of 31.1) names the request.
 - [ ] Answer the card: within a minute the request is gone.
 - [ ] With "Keep the computer awake while something waits" off, or the phone unpaired, an open card does not hold the PC.
+
+## 64.2 Notifications
+
+On an iPhone (the app on the home screen) and on an Android phone, paired with this Kiln. Nothing has been sent to a real push service yet, so Apple's may refuse the signature's contact address (`mailto:kiln@example.com`).
+
+- [ ] **Turn on notifications** asks for permission, and the button goes. It stays away after closing and opening the app.
+- [ ] Phone locked, you away from the PC: a Ghost's question reaches it within 10 s. A press opens the app on that card, and the answer there lets the Ghost go on.
+- [ ] A permission prompt, a question, a failed Ghost and a ready pull request each arrive once, naming only the kind and the Ticket ID.
+- [ ] Answer one on the PC: its notification goes when the next one arrives or the app is opened.
+- [ ] Nothing arrives while you type or move the mouse in Kiln, while Kiln is muted, or for a kind switched off in Settings.
