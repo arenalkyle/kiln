@@ -344,17 +344,12 @@ pub fn hand_in(
     if !write {
         return Ok(HandIn::Valid);
     }
-    let ticket = checked
-        .ticket()
-        .or(bound)
-        .map(|t| match index.resolve(t) {
-            Ok(found)
-                if !matches!(&session.binding, Binding::External { id, .. } if id == t) =>
-            {
-                found.id.to_string()
-            }
-            _ => t.to_owned(),
-        });
+    let ticket = checked.ticket().or(bound).map(|t| match index.resolve(t) {
+        Ok(found) if !matches!(&session.binding, Binding::External { id, .. } if id == t) => {
+            found.id.to_string()
+        }
+        _ => t.to_owned(),
+    });
 
     let _lock = decide::lock(store)?;
     let log = store.load()?;

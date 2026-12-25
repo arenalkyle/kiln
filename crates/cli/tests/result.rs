@@ -138,11 +138,7 @@ fn a_partial_result_keeps_its_outcome() {
 #[test]
 fn an_invalid_result_is_refused_with_every_rule() {
     let e = env();
-    let out = hand_in(
-        &e,
-        &[],
-        &json!({"notes": ["1", "2", "3", "4", "5", "6"]}),
-    );
+    let out = hand_in(&e, &[], &json!({"notes": ["1", "2", "3", "4", "5", "6"]}));
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let text = stderr(&out);
     assert!(
