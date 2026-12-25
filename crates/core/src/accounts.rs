@@ -57,6 +57,20 @@ impl First {
         })
     }
 
+    pub fn of_user(
+        dirs: &Dirs,
+        further: &[Account],
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Option<Self> {
+        let of_further = |dir: &Path| {
+            in_app_data(dirs, dir)
+                || further
+                    .iter()
+                    .any(|a| folder(dirs, a).is_ok_and(|f| f == dir))
+        };
+        Self::from_env(|k| env(k).filter(|v| k != ENV_CLAUDE_DIR || !of_further(Path::new(v))))
+    }
+
     /// A first account whose folder is named by `CLAUDE_CONFIG_DIR`.
     pub fn named(dir: PathBuf) -> Self {
         Self {
@@ -64,6 +78,10 @@ impl First {
             dir,
         }
     }
+}
+
+pub(crate) fn in_app_data(dirs: &Dirs, dir: &Path) -> bool {
+    dir.starts_with(dirs.data_dir())
 }
 
 /// Kiln's own place for the folder of the further account `id`.

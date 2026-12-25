@@ -301,7 +301,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     let _ = store.save(&dirs.usage_file());
     let report = store.report(now);
     let further = &s.settings.accounts;
-    let first = First::from_env(|k| std::env::var_os(k));
+    let first = First::of_user(dirs, further, |k| std::env::var_os(k));
     let names = account_names(&s.settings, &|_| None, &|id| {
         claude_json(dirs, first.as_ref(), &s.settings, id)
             .map(|file| read_profile(&file))
@@ -356,8 +356,8 @@ fn account_name(names: &[AccountName], id: Option<&str>) -> String {
         .map_or_else(|| "A removed account".to_owned(), |n| n.name.clone())
 }
 
-/// The account `--account` names: `first`, a name or ID from Settings, a shown name, or the ID
-/// of a removed account that still has usage.
+/// The account `--account` names: `first`, a name or ID from Settings, or the ID of a removed
+/// account that still has usage.
 fn account_id(
     text: &str,
     further: &[Account],

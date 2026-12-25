@@ -333,3 +333,64 @@ fn kiln_usage_says_the_shown_name() {
     settings.save_to(&dirs).unwrap();
     assert_eq!(run(&["--json"])["accounts"][0]["name"], "Main account");
 }
+
+#[test]
+fn a_further_accounts_terminal_keeps_the_first_account() {
+    for own_dir in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(root.join("config"), root.join("data"));
+        let dir = own_dir.then(|| root.join("work"));
+        let work = dir
+            .clone()
+            .unwrap_or_else(|| root.join("data").join("accounts").join("work"));
+        for (folder, name, email) in [
+            (root.join("home"), "Me", "me@home"),
+            (work.clone(), "Boss", "boss@work"),
+        ] {
+            std::fs::create_dir_all(&folder).unwrap();
+            let profile = serde_json::json!({
+                "oauthAccount": {"displayName": name, "emailAddress": email}
+            });
+            std::fs::write(folder.join(".claude.json"), profile.to_string()).unwrap();
+        }
+        Settings {
+            accounts: vec![Account {
+                id: "work".into(),
+                dir,
+                ..Account::default()
+            }],
+            ..Settings::default()
+        }
+        .save_to(&dirs)
+        .unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+                .arg("usage")
+                .args(args)
+                .arg("--workspace")
+                .arg(ws.root())
+                .env("KILN_CONFIG_DIR", root.join("config"))
+                .env("KILN_DATA_DIR", root.join("data"))
+                .env("HOME", root.join("home"))
+                .env("USERPROFILE", root.join("home"))
+                .env("CLAUDE_CONFIG_DIR", &work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        let all = run(&["--json"]);
+        assert_eq!(all["accounts"][0]["name"], "Me", "own dir: {own_dir}");
+        assert_eq!(all["accounts"][1]["name"], "Boss", "own dir: {own_dir}");
+        assert_eq!(
+            run(&["--account", "Me", "--json"])["total"],
+            run(&["--account", "first", "--json"])["total"]
+        );
+    }
+}

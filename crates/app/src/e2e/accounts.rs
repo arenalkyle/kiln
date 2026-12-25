@@ -205,7 +205,6 @@ fn a_failed_sign_in_leaves_nothing_behind() {
     h.finish();
 }
 
-/// Moves the keyboard `tabs` steps after the section's row.
 fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     let of = page.clone();
     h.update(|window, cx| of.update(cx, |p, cx| p.focus_row("accounts", window, cx)));
@@ -236,7 +235,6 @@ fn a_button_that_goes_leaves_the_keyboard_on_its_row() {
     h.wait_for("the new account", |h| {
         rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
     });
-    // The first name, Sign in, the name, the colours, Sign in again, Remove.
     let remove = 1 + 1 + 1 + COLOURS.len() + 2;
     press_button(&mut h, &page, remove);
     assert!(rows(&mut h, &page)[1].confirming);
