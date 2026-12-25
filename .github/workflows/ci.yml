@@ -53,7 +53,8 @@ jobs:
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
@@ -138,7 +139,8 @@ jobs:
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
@@ -255,7 +257,8 @@ jobs:
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -352,7 +355,8 @@ jobs:
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
       # Visual Studio fails now and then under a service account. So name the compiler.

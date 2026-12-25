@@ -81,6 +81,14 @@ On the dev PC (16 threads) at most 4 builders run at once, and at most 4 cargo r
 - No test calls a model, GitHub, Tailscale or the network. Fakes stand in, on `PATH` or behind a trait. Real runs are opt-in by an environment variable, or by hand in `MANUAL-CHECKS.md`.
 - Motion, sizes and accessibility follow [UI.md](../UI.md): 28 px targets, colour never alone, reduced motion.
 
+## Agent loop
+
+- Targeted checks: `bash .github/scripts/check.sh <package> [filter]` runs fmt, clippy and nextest, times each, and fails if any fails. `KILN_CARGO` names a wrapper to run in place of cargo.
+- A command that may take over 150 s starts in the background and waits for its notice. No polling loops.
+- The builder gives the reviewer the check command and its result. The full set runs once per merge batch.
+- A brief carries the file list, the integration points and the tests already failing at the base commit.
+- While CI runs on the self-hosted runners, the same PC starts no other cargo run.
+
 ## Settled with the user
 
 - No recordings, no voice feature (Claude Code's `/voice` works), no Graphify, no AI director.

@@ -143,10 +143,13 @@ Each sub-phase records its before and after times in this file.
 - **65.1** Change the exclude in all clean steps (change 1).
   - [ ] Two consecutive runs on the same Windows runner: the second compiles fewer than 50 crates.
   - [ ] Target: Windows test under 3.0, lint under 1.0, smoke build under 1.5.
+  - First run with the new exclude (51706046333): Windows test compiled 596 crates, lint 59, smoke build 62. The last job on the test job's runner was a `spike` job with the old exclude, which had removed `target/`. Each clean step now logs the size of `target/`.
 - **65.2** Screenshot baselines refreshed and Unix-only failures fixed (change 2); targeted-check script, slot log, brief rules (changes 3 and 6).
-  - [ ] One green `ci` run on all three systems.
-  - [ ] The script runs all three checks for a named crate and exits non-zero on any failure.
+  - [x] One green `ci` run on all three systems (run 51706046333).
+  - [x] The script runs all three checks for a named crate and exits non-zero on any failure (tried with a stand-in cargo).
   - [ ] Target: no cargo call cut off at 180 s in a run of the plan.
+  - Before: the last red run had 16 screenshot mismatches each on macOS and Ubuntu (test run 275 and 108 s); baselines updated since; confirmed green by run 51706046333.
+  - Script: `.github/scripts/check.sh`, which times each check; loop rules in [the phase rules](phases/README.md#agent-loop). Slot wait is not logged: the wrapper is outside the repo.
 
 ### 66: the test tail
 

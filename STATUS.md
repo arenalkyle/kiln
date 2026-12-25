@@ -15,9 +15,9 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress (Phases 44 to 64)
 
-- Run branch `ci/phases-44-64`: all 42 sub-phases built. 64.2 phone notifications are not tried on a real phone. Also merged: selecting and copying Card text, flaky test fixes. Draft pull request to `main`.
+- Run branch `ci/phases-44-64`: all 42 sub-phases built. 64.2 phone notifications are not tried on a real phone. Also merged: selecting and copying Card text, flaky test fixes. Pull request #16 to `main`, not merged.
 - Speed work started: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed; Windows runners now keep `target/`, saving not yet measured.
-- Last CI result: run 51702320045 on 4319231 failed (macOS and Ubuntu tests, screenshot mismatches). New baselines and later commits await CI.
+- Last CI result: run 51706046333 on 5f47075 passed on all three systems.
 - 58.2: merged. Live trial in the private repo passed (PRs 1 and 2 left open). Open minors: `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
 
 ## Blocked
