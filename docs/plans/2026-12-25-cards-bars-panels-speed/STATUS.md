@@ -8,7 +8,7 @@ updated: 2026-12-25
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
 - **SP-20:** local/sp-20 at e094c3a (lane-b); full remote checks pass at 16a0ccd (1834 tests, smoke). Reviewed, two must-fix findings: `kiln usage` in a further account's terminal shows the first account under the other's name (crates/cli/src/usage.rs:304), and new code comments. The builder is fixing them; then the same review re-checks only those
 - **SP-05:** built on local/sp-05 at d2a19f5 (lane-d); full remote checks pass (1833 tests); review running
-- **SP-41:** local/sp-41 at fd67372 (lane-c), built, not done: 1813 of 1815 tests pass. cli tests/cards.rs:213 and the smoke scenarios `drift` and `results` expect an open card after the Session ended, and such a card now passes in the same sync; a study checks if that was decided. Its scrollbar.png failure is only its older base, fixed by 60c05fe: rebase it onto the run branch
+- **SP-41:** local/sp-41 (lane-c), was fd67372 with 1813 of 1815 tests passing. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Its builder is rebasing it onto the run branch (the scrollbar.png failure was only the older base, fixed by 60c05fe) and changing the tests (cli tests/cards.rs:213, smoke `drift` and `results`, a new sync-level test); then a full review
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
 - **Being built:** SP-09 (lane-e, local/sp-09); the exit fix after SP-04 (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive
@@ -19,7 +19,8 @@ updated: 2026-12-25
   - Record the macOS baselines
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; main (c73e8cc) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 is running there, `ci` run 51847254245 (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; main (c73e8cc) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 at 77ec26f (`ci` run 51847254245) is red on the Ubuntu and Windows test jobs; lint, smoke on all three systems and spike pass (macOS tests skipped on a draft)
+- **CI fix:** failing are e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which seem to use the folder target/e2e/phone-allow at the same time. Fix being made on local/fix-phone-e2e (lane-g); it lands in the next batch, then push
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (20):** SP-01, SP-02, SP-03, SP-04, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-31, SP-37
@@ -27,7 +28,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-07, SP-08, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-f, lane-g, lane-h (lane-h is used on `server` only)
+- **Free lanes:** lane-f, lane-h (lane-h is used on `server` only)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
@@ -47,6 +48,7 @@ updated: 2026-12-25
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
 - **User decisions open:** decision 037 (default is built); merging #20 at the end
+- **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
   - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
   - Not covered: the PowerShell tool; the user was told
