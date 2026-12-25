@@ -17,6 +17,7 @@ use kiln_core::events::{append_line, format_ts};
 use kiln_core::ghost::director::{load_state, request_stop};
 use kiln_core::ghost::{self, is_permission_request};
 use kiln_core::pr_card::{self, PrFacts, Seen};
+use kiln_core::ticket::{Ticket, is_agent_ready};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::todo::{self, Band, ItemRef, Op};
 use kiln_core::usage::Limit;
@@ -370,8 +371,26 @@ fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
     if ticket.contains(['/', '\\']) || !file.is_file() {
         return Err(missing());
     }
+    // Starting one that is not allowed would turn a stop of all into stops of each run.
+    let read = Ticket::read(&file).map_err(|_| unavailable())?;
+    if !is_agent_ready(&view.dirs, &view.ws, &read) {
+        return Err(refuse(
+            "409 Conflict",
+            "This Ticket is not allowed for Ghosts.",
+        ));
+    }
     let id = ticket.clone();
-    act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)))?;
+    let started = act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)))?;
+    // The director may be in the middle of a step's start, which fetches.
+    match started.recv_timeout(GITHUB_TIME) {
+        Ok(done) => done.map_err(|why| refuse("409 Conflict", why))?,
+        Err(flume::RecvTimeoutError::Disconnected) => {
+            return Err(refuse("409 Conflict", "Ghosts are not being directed"));
+        }
+        Err(flume::RecvTimeoutError::Timeout) => {
+            return Err(refuse("202 Accepted", "Kiln is still working on it."));
+        }
+    }
     record(&view, phone, "start ghost", &ticket, json!({}));
     Ok(ok(&json!({})))
 }

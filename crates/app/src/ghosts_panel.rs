@@ -105,11 +105,8 @@ impl GhostsPanel {
                 .h(HIT_TARGET)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let ticket = ticket.clone();
-                    this.area.update(cx, |a, _| {
-                        if let Err(e) = a.start_ghost(&ticket) {
-                            eprintln!("kiln: cannot start the Ghost on {ticket}: {e}");
-                        }
-                    });
+                    this.area
+                        .update(cx, |a, cx| a.start_ghost_noting(ticket, cx));
                 }))
         });
         let pr = row.pr.clone().map(|(_, url)| {
