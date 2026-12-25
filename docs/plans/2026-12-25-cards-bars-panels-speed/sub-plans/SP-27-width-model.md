@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Pure functions decide every panel's width under decisions 013 and 032, and ui.json version 6 keeps the widths and the Diff wrap choice.

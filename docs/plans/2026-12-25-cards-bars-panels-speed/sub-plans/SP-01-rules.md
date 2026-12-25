@@ -22,7 +22,7 @@ Read only these sections.
 - `GLOSSARY.md` L1-60 (the `## Work` entry pattern: bold term, one or two sentences, `_Avoid_`).
 - `docs/adr/0027-result-cards.md`, `docs/adr/0028-ghosts-like-sessions.md`, and the Consequences or Status part of ADRs 0019, 0021 and 0026.
 - `docs/ARCHITECTURE.md` L54-97 (pattern for a "Where to hook in" subsection).
-- `speed-tracking.html` in the main checkout's worktree `handoff-44-64` (the main checkout is the parent of `git rev-parse --git-common-dir`). It is one page: a JSON block `<script type="application/json" id="data">` with `updated`, `basis`, `reach`, `areas`, `improvements`, then a script that draws the tables.
+- `speed-tracking.html` in the main checkout's worktree kept for the Phases 44 to 64 handoff (the main checkout is the parent of `git rev-parse --git-common-dir`). It is one page: a JSON block `<script type="application/json" id="data">` with `updated`, `basis`, `reach`, `areas`, `improvements`, then a script that draws the tables.
 
 ## Files
 

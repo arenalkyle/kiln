@@ -7,19 +7,16 @@ updated: 2026-12-25
 - **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db; draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (9):** SP-01, SP-02, SP-06, SP-10, SP-14, SP-15, SP-17, SP-18, SP-37
+- **Landed (10):** SP-01, SP-02, SP-06, SP-10, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Building:** SP-08 from ac558db (local/sp-08, lane-e); no report yet, check that worktree first if the report is lost
-- **Reviewed clean, land next:** SP-27, local/sp-27 52cf462 (lane-d)
-  - `ui_state.rs`: the UI_STATE_VERSION history comment stops at 5; add version 6 when landing
-  - `docs/FORMATS.md`: says "SP-27 added" where other entries use phases; fix the wording
-- **Built, needs review:** SP-11, local/sp-11 9328b65 (lane-b)
+- **In review:** SP-11, local/sp-11 9328b65 (lane-b)
   - Box heads were never tab stops: gpui ignores tab_index on a tracked handle; fixed there
   - Other track_focus + tab_index places not checked
-- **Built, needs review:** SP-13, local/sp-13 5f982a1 (lane-c)
+- **In review:** SP-13, local/sp-13 5f982a1 (lane-c)
   - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
   - One test fixed with a `spaced_screen` helper, not followed by a full run
   - Reviewer runs the full suite with few other lanes
-- **Fix round 1 needed:** SP-03, local/sp-03 984f34d (lane-a)
+- **In fix round 1:** SP-03, local/sp-03 984f34d (lane-a)
   - Must fix: crates/core/src/git/worktree.rs:254-267 (called from ghost/mod.rs:183) builds data/worktrees/<repo>/<ticket> without the Workspace; with the same repo and Ticket ID, a second Workspace's Ghost gets the first one's worktree and branch
   - Must fix: ghost/merge.rs:500-507 checks sharing only in its own Workspace, so clean-up can remove a worktree still in use
   - Recommendation: add those files to SP-03's Files list; when another Workspace's run already holds the path or branch, give the new run its own path and branch with a short Workspace suffix; leave existing worktrees where they are; make the shared check look at runs of all Workspaces; test both
@@ -27,14 +24,14 @@ updated: 2026-12-25
   - Minor: FORMATS.md:895 misleads about start
   - Minor: cli ghost.rs:269,328 shows `\\?\` keys on Windows
   - Minor: ghost/pr.rs:593 ghost-ci files are keyed by Ticket ID only
-- **Free lanes:** lane-f, lane-g, lane-h
+- **Free lanes:** lane-d, lane-f, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
   - SP-07 after SP-03 and SP-08 land (shares phone/api.rs and e2e/phone.rs with SP-03, phone/mod.rs with SP-08)
   - SP-16, SP-19, SP-21, SP-30
   - SP-31 after SP-13 lands (usage.rs)
   - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
-  - SP-28 after SP-27
+  - SP-28 (SP-27 landed)
   - Any sub-plan that depended on SP-18 or SP-37: check depends_on
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
 - **SP-15 open:** Windows CI path took 438 s against the 240 s target on one run that is not like for like
@@ -46,6 +43,10 @@ updated: 2026-12-25
   - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
   - Not covered: the PowerShell tool; the user was told
   - Every agent brief must say: type `rtk` before git, cargo, gh, ls, find, grep in Bash
+- **User message:** 2026-12-25 "why are more things not in parallel?"
+  - Answered: go back to about four cargo lanes
+- **User message:** 2026-12-25 "can we run some or any of the builds off `server`? that's a PC where the linux runners are on. we should be able to run rust builds and tests on there too. i suggest we start running off there as well."
+  - Access, tools and a trial build are being checked; installing anything there needs the user's approval first
 - **Limits:** one draft pull request to main, merged only by the owner; never push main; no GUI smoke on this PC; cargo at BelowNormal with -j 4; no code comments in new code, including `///`
 - **Known load-only failures (passed alone):**
   - e2e::warnings::two_sessions_on_one_file_name_each_other

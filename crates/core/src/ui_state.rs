@@ -15,7 +15,8 @@ use crate::layout::TabSpec;
 use crate::settings::write_atomic;
 
 /// Current `ui.json` format version (2 added the diff panel, 3 the open tabs, 4 File tabs,
-/// 5 renamed `diff_panel` to `diff_sidebar` and added the window). A key that only adds to the file
+/// 5 renamed `diff_panel` to `diff_sidebar` and added the window, 6 added the panel widths and the
+/// Diff wrap choice). A key that only adds to the file
 /// needs no new version: unknown keys are kept, and an older build ignores a newer version.
 pub const UI_STATE_VERSION: u64 = 6;
 /// Oldest `ui.json` version this build still reads.

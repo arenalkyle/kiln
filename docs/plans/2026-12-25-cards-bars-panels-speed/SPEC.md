@@ -21,7 +21,7 @@
 >
 > In this work for the plan, I want the plan to always have agents outputting their issues, where CI improvements can be made, what issues it was navigating the code, and further with all of that.
 
-Pictures: [1, the owner's card sketch](images/1-session-card-sketch.png), 2 and 3, the app that inspired Kiln, are kept out of this public repository: `2-decision-card.png` and `3-decision-card-expanded.png` in the plan's private area, `~/.claude/plans-private/2026-12-25-cards-bars-panels-speed/images/`.
+Pictures: [1, the owner's card sketch](images/1-session-card-sketch.png), 2 and 3, the app that inspired Kiln, are kept out of this public repository: `2-decision-card.png` and `3-decision-card-expanded.png` in the plan's private area, outside the repository.
 
 ## Requirements
 
