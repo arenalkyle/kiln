@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::process::{Child, ExitStatus};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -9,6 +9,11 @@ type Kill = Box<dyn FnMut() + Send>;
 
 static TREES: Mutex<BTreeMap<(u32, u64), Kill>> = Mutex::new(BTreeMap::new());
 static SERIAL: AtomicU64 = AtomicU64::new(0);
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn ending() -> bool {
+    ENDING.load(Ordering::SeqCst)
+}
 
 fn trees() -> MutexGuard<'static, BTreeMap<(u32, u64), Kill>> {
     TREES.lock().unwrap_or_else(PoisonError::into_inner)
@@ -17,9 +22,15 @@ fn trees() -> MutexGuard<'static, BTreeMap<(u32, u64), Kill>> {
 pub(crate) struct Live((u32, u64));
 
 impl Live {
-    pub(crate) fn add(pid: u32, kill: impl FnMut() + Send + 'static) -> Self {
+    pub(crate) fn add(pid: u32, mut kill: impl FnMut() + Send + 'static) -> Self {
         let key = (pid, SERIAL.fetch_add(1, Ordering::Relaxed));
-        trees().insert(key, Box::new(kill));
+        let mut trees = trees();
+        if ending() {
+            drop(trees);
+            kill();
+        } else {
+            trees.insert(key, Box::new(kill));
+        }
         Live(key)
     }
 
@@ -50,9 +61,12 @@ const END_LIMIT: Duration = Duration::from_secs(5);
 pub fn end_all() {
     let (done, ended) = mpsc::channel();
     let started = std::thread::Builder::new().spawn(move || {
-        for kill in trees().values_mut() {
+        let mut trees = trees();
+        ENDING.store(true, Ordering::SeqCst);
+        for kill in trees.values_mut() {
             kill();
         }
+        drop(trees);
         let _ = done.send(());
     });
     if started.is_ok() {
@@ -67,10 +81,44 @@ pub(crate) mod tests {
     use std::path::Path;
     use std::time::Instant;
 
-    use super::Duration;
+    use super::{Duration, Live, end_all, mpsc};
 
     pub(crate) fn holds(pid: u32) -> bool {
         super::trees().keys().any(|key| key.0 == pid)
+    }
+
+    #[test]
+    fn a_tree_added_after_ending_is_ended_at_once() {
+        end_all();
+        let (killed, kills) = mpsc::channel();
+
+        let live = Live::add(1, move || {
+            let _ = killed.send(super::TREES.try_lock().is_ok());
+        });
+
+        assert_eq!(kills.try_recv(), Ok(true));
+        assert!(!holds(1));
+        drop(live);
+    }
+
+    #[test]
+    fn a_tree_added_while_ending_is_ended() {
+        let (killed, kills) = mpsc::channel();
+        let (started, adding) = mpsc::channel();
+        let first = Live::add(1, move || {
+            let killed = killed.clone();
+            let _ = started.send(std::thread::spawn(move || {
+                drop(Live::add(2, move || {
+                    let _ = killed.send(());
+                }));
+            }));
+        });
+
+        end_all();
+
+        adding.recv().unwrap().join().unwrap();
+        assert_eq!(kills.try_recv(), Ok(()));
+        drop(first);
     }
 
     pub(crate) fn beating(dir: &Path) -> (String, Vec<String>) {

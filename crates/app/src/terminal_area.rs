@@ -378,6 +378,7 @@ impl TerminalArea {
             this.save_usage();
             this.restore_quit();
             this.ghosts.shutdown();
+            kiln_core::process_trees::end_all();
             this.awake.release();
             this.service.close_all();
             std::future::ready(())
