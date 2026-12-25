@@ -14,7 +14,7 @@ mod web_tests;
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
