@@ -5,11 +5,11 @@ updated: 2026-12-25
 - **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
+- **Checked:** the run branch passes the full checks on `server` at 60c05fe (with SP-03, SP-12, SP-13, SP-19 and SP-30): build, clippy, fmt, nextest 1808 passed, 0 failed, 5 skipped, smoke OK
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** reviews of SP-04, SP-07 and SP-31; Linux scrollbar.png and the full checks of the run branch; builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41)
-- **Full checks not yet run:** SP-03, SP-12, SP-13, SP-19 and SP-30, merged locally with `cargo check` passing
+- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); re-check of SP-07 (lane-e)
+- **Full checks not yet run:** none of the landed sub-plans
 - **Built, review not started:**
   - SP-04, local/sp-04 f6b7407 (lane-a), all remote checks pass (1805 tests, smoke). Reviewer judges against the sub-plan:
     - a tick "that acted" means a successful Start/Stop or a director tick that returned actions
