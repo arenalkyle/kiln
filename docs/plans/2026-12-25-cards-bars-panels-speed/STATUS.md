@@ -2,39 +2,59 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
+- **Stage:** running, resumed 2026-12-25
+- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill, local/sp-41 and local/fix-phone-e2e; finder mapping the remaining sub-plans
+- **User message:** 2026-12-25 "So, pick up where it left off from."
+- **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
+- **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
+- **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** the run branch passes the full checks on `server` at 60c05fe (with SP-03, SP-12, SP-13, SP-19 and SP-30): build, clippy, fmt, nextest 1808 passed, 0 failed, 5 skipped, smoke OK
+- **Checked:** run head 20971c4 (SP-20 and SP-05 landed, 22 of 47): Linux on `server` build, clippy, fmt, 1843 tests (5 skipped), smoke all pass; Windows on this PC clippy and 547 covering tests pass, not the full Windows suite. Commits after 20971c4 are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
+- **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
+  - the new fake-agent mode `--smoke-stay <scenario pid> <marker>` in the smoke scenarios `drift` and `results` must always end with its scenario
+  - an unreadable Ghost runs file skips passing instead of failing the sync
+  - "closed" needs an exact Ticket ID match, not a prefix
+  - a passed line without a known reason reads "Session ended"
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); SP-04 follow-up (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive
-- **Full checks not yet run:** the batch SP-04, SP-31 and SP-07, merged locally at 2f4b49f with `cargo check --workspace --all-targets` passing
+- **SP-09:** reviewed, must fix, fix not started; local/sp-09 at fc0a6b1 (lane-e). Cause: `crates/app/src/phone/web/app.css:20` `overflow-anchor: none` plus app.js sync()/renderNeeds() compensate only within the list that holds focus, so an urgent card arriving under "Needs you" pushes a textarea under "Put aside" down (183 px; the base did not move). Fix: one measure and scroll around both lists, plus a test with focus in "Put aside". It shows only with the page scrolled. Reproduce: `node .claude/worktrees/sp09-probe.js <web dir> <profile dir>`. All other review items pass; 72 Windows phone tests pass. Fitted and actual size were tried only with a 1x1 picture, not on a real phone. The reviewer's findings are the only record (no findings file). After the fix, a reviewer re-checks only that problem and the fix's diff. Minors are in QUEUE.md
+- **Exit fix after SP-04** (after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive): built, local/sp-04-kill at 5967d53 (lane-a); full remote checks pass (1829 tests, smoke), 35 Windows core tests pass; not tried live, app not compiled on Windows; review not started. For the reviewer to judge:
+  - the registry does not refuse trees started after `end_all` (it relies on the director's stop flags)
+  - a check's setsid descendants, or children left after its root exits, are not killed, as before
+  - a killed step's thread could still record a result in the moment before exit
+  - `end_all` is process-wide, so its tests need nextest
+- **CI fix:** done, local/fix-phone-e2e at ce6f059 (lane-g). CI failed on e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which both used the folder `phone-allow`; the newer one now uses `phone-allow-ghost` (one line). The two together failed 5 of 5 runs before and passed 5 of 5 after; full remote checks pass (1827 tests, smoke). Review not started
 - **Next, in order:**
-  1. Run the full checks of the run branch on `server`; run the Windows suite on this PC
-  2. Push the run branch and rewrite the body of #20; record the macOS baselines
-  3. SP-05 and SP-09 are ready; SP-16 and SP-21 after SP-20, one after the other
+  1. At once: fix SP-09; the three reviews not started (local/sp-04-kill, SP-41, local/fix-phone-e2e); a finder that maps the `depends_on` and shared files of the remaining sub-plans
+  2. Land what is clean, starting with local/fix-phone-e2e; run the full checks on `server` and the full Windows suite; push the run branch (head commit without `[skip ci]`); rewrite the body of #20; watch CI, which is red until then
+  3. Build what the landings open: SP-23, SP-24, SP-33 if its `depends_on` are done, one of SP-16 or SP-21 (both change terminal_area.rs: one after the other)
+  4. Record the macOS baselines through CI once the screen changes have landed
+- **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 39 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 at 77ec26f (`ci` run 51847254245) is red on the Ubuntu and Windows test jobs; lint, smoke on all three systems and spike pass (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (20):** SP-01, SP-02, SP-03, SP-04, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-31, SP-37
+- **Landed (22):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-20, SP-27, SP-30, SP-31, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-04, SP-07, SP-08, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-d, lane-e, lane-f, lane-g, lane-h
+- **Free lanes:** lane-b (local/sp-20, landed), lane-d (local/sp-05, landed), lane-f (local/sp-19 at 138f9bb, landed), lane-h (local/sp-18 at 34c2613, landed; lane-h is used on `server` only)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
-- **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
 - **Working notes for agents:**
   - The Bash tool moves a command to the background after 180 s in spite of a longer timeout; wait with `rtk ssh server 'timeout 170 flock kiln-remote/locks/lane-<lane>.lock true'`
   - In remote-check.sh `-p` does not narrow the run, as it uses `--workspace`; use a filter
   - `cmd //c start /belownormal /b /wait` loses cargo's exit code; use `rtk proxy nice -n 10 cargo ...`
   - rtk cuts `git diff` at 80 lines; use `rtk proxy git diff`
+  - ssh output through `rtk` corrupts binary files; copy PNGs with `rtk proxy`
+  - The scratchpad is shared between agents: give log files names of their own
+  - Phone browser tests are skipped on `server`: run `-p kiln-app phone` on this PC for them
   - A new icon must be listed in app/src/assets.rs
   - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
+  - Branch new lanes from the current run branch head; an older base has a stale scrollbar.png
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
 - **Parallel work:** shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
@@ -43,6 +63,7 @@ updated: 2026-12-25
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
 - **User decisions open:** decision 037 (default is built); merging #20 at the end
+- **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
   - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
   - Not covered: the PowerShell tool; the user was told

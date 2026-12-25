@@ -267,6 +267,7 @@ pub struct TerminalArea {
     terminal_accounts: HashMap<TerminalId, String>,
     /// The first account's files; `None` takes them from Kiln's environment.
     first_account: Option<accounts::First>,
+    names: poll::Names,
     fresh: launch::Fresh,
     dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
@@ -414,6 +415,7 @@ impl TerminalArea {
             shell_starting: false,
             terminal_accounts: HashMap::new(),
             first_account: None,
+            names: Default::default(),
             fresh: launch::Fresh::default(),
             dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
@@ -792,6 +794,7 @@ impl TerminalArea {
     pub fn set_context(&mut self, ws: Workspace, settings: Settings) {
         self.workspace_key = workspace_key_of(&ws);
         self.context = Some((ws, settings));
+        self.name_accounts();
     }
 
     pub fn notice(&self) -> Option<&str> {

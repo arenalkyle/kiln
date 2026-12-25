@@ -751,7 +751,11 @@ impl TerminalArea {
             return None;
         }
         let id = self.terminal_accounts.get(&terminal);
-        let (name, edge) = account_label(&settings.accounts, id.map(String::as_str));
+        let (name, edge) = account_label(
+            self.account_names(),
+            &settings.accounts,
+            id.map(String::as_str),
+        );
         Some((edge.and_then(|c| colour(&c, dark)), name))
     }
 

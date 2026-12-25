@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-04]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 `kiln ghost start` hands its wish to whoever directs the Ghosts, Ghost Sessions raise no Script cards, and token booking is proven or fixed.

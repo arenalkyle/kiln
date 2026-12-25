@@ -71,6 +71,7 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
             .arg(ws.root())
             .env("KILN_CONFIG_DIR", root.join("config"))
             .env("KILN_DATA_DIR", root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
             .output()
             .unwrap();
         assert!(
@@ -161,6 +162,7 @@ fn usage_has_a_part_per_account_and_takes_account() {
             .arg(ws.root())
             .env("KILN_CONFIG_DIR", root.join("config"))
             .env("KILN_DATA_DIR", root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
             .output()
             .unwrap()
     };
@@ -169,14 +171,14 @@ fn usage_has_a_part_per_account_and_takes_account() {
     let used = |v: &serde_json::Value| v["limits"]["five_hour"]["used_percentage"].clone();
     let all = json(&["--json"]);
     assert_eq!(used(&all), 10);
-    assert_eq!(all["accounts"][0]["name"], "Your own login");
+    assert_eq!(all["accounts"][0]["name"], "Main account");
     assert_eq!(all["accounts"][1]["id"], "work");
     assert_eq!(used(&all["accounts"][1]), 70);
     assert_eq!(used(&json(&["--account", "Work", "--json"])), 70);
     assert_eq!(used(&json(&["--account", "first", "--json"])), 10);
     let text = String::from_utf8(run(&[]).stdout).unwrap();
     assert!(
-        text.contains("Your own login") && text.contains("Work"),
+        text.contains("Main account") && text.contains("Work"),
         "{text}"
     );
     assert!(!run(&["--account", "nobody"]).status.success());
@@ -272,6 +274,7 @@ fn usage_of_a_ticket_and_of_a_session() {
             .arg(ws.root())
             .env("KILN_CONFIG_DIR", root.join("config"))
             .env("KILN_DATA_DIR", root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
             .output()
             .unwrap()
     };
@@ -293,4 +296,101 @@ fn usage_of_a_ticket_and_of_a_session() {
     assert_eq!(v["total"]["output"], 2);
     let missing = run(&["usage", "--session", "0000ffff"]);
     assert_eq!(missing.status.code(), Some(2));
+}
+
+#[test]
+fn kiln_usage_says_the_shown_name() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .arg("usage")
+            .args(args)
+            .arg("--workspace")
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let mut settings = Settings {
+        first_account_name: "Home".into(),
+        ..Settings::default()
+    };
+    settings.save_to(&dirs).unwrap();
+    assert_eq!(run(&["--json"])["accounts"][0]["name"], "Home");
+    assert!(run(&["--account", "Home", "--json"])["total"].is_object());
+    settings.first_account_name = String::new();
+    settings.save_to(&dirs).unwrap();
+    assert_eq!(run(&["--json"])["accounts"][0]["name"], "Main account");
+}
+
+#[test]
+fn a_further_accounts_terminal_keeps_the_first_account() {
+    for own_dir in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(root.join("config"), root.join("data"));
+        let dir = own_dir.then(|| root.join("work"));
+        let work = dir
+            .clone()
+            .unwrap_or_else(|| root.join("data").join("accounts").join("work"));
+        for (folder, name, email) in [
+            (root.join("home"), "Me", "me@home"),
+            (work.clone(), "Boss", "boss@work"),
+        ] {
+            std::fs::create_dir_all(&folder).unwrap();
+            let profile = serde_json::json!({
+                "oauthAccount": {"displayName": name, "emailAddress": email}
+            });
+            std::fs::write(folder.join(".claude.json"), profile.to_string()).unwrap();
+        }
+        Settings {
+            accounts: vec![Account {
+                id: "work".into(),
+                dir,
+                ..Account::default()
+            }],
+            ..Settings::default()
+        }
+        .save_to(&dirs)
+        .unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+                .arg("usage")
+                .args(args)
+                .arg("--workspace")
+                .arg(ws.root())
+                .env("KILN_CONFIG_DIR", root.join("config"))
+                .env("KILN_DATA_DIR", root.join("data"))
+                .env("HOME", root.join("home"))
+                .env("USERPROFILE", root.join("home"))
+                .env("CLAUDE_CONFIG_DIR", &work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+        let all = run(&["--json"]);
+        assert_eq!(all["accounts"][0]["name"], "Me", "own dir: {own_dir}");
+        assert_eq!(all["accounts"][1]["name"], "Boss", "own dir: {own_dir}");
+        assert_eq!(
+            run(&["--account", "Me", "--json"])["total"],
+            run(&["--account", "first", "--json"])["total"]
+        );
+    }
 }

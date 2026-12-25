@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kiln_core::cards::CardStore;
+use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::ghost::director::{
-    Director, EVERY, Programs, Runner, State, load_runs, load_state_of, request_stop,
-    stop_requests, take_back_stop,
+    Director, EVERY, Programs, Runner, State, load_runs, load_state_of, request_start,
+    request_stop, stop_requests, take_back_stop, take_start_requests,
 };
 use kiln_core::ghost::prepare_work;
 use kiln_core::ghost::queue;
@@ -23,10 +24,12 @@ use kiln_core::ghost::take::{give_back, link, links, take_over};
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::index::workspace_hash;
 use kiln_core::review::schema::Findings;
-use kiln_core::session::{SessionId, workspace_key_of};
+use kiln_core::session::{Binding, SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
 use kiln_core::{Dirs, Error, Result, Workspace};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 #[derive(Default)]
 struct Fake {
@@ -220,6 +223,113 @@ fn two_ghosts_in_one_repository_go_their_way() {
     assert!(fixes[0].2, "fixing goes on in the builder's conversation");
     assert!([a, b].contains(&fixes[0].0));
     assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_start_request_is_taken_once() {
+    let e = Env::new();
+    request_start(&e.dirs, &e.ws, Some("kiln-1")).unwrap();
+    assert_eq!(
+        take_start_requests(&e.dirs, &e.ws).unwrap(),
+        [Some("kiln-1".to_owned())]
+    );
+    assert_eq!(
+        take_start_requests(&e.dirs, &e.ws).unwrap(),
+        Vec::<Option<String>>::new()
+    );
+}
+
+#[test]
+fn a_new_director_drops_old_start_requests() {
+    let e = Env::new();
+    request_start(&e.dirs, &e.ws, Some("kiln-1")).unwrap();
+    let _director = e.director(&Arc::new(Fake::default()));
+    assert_eq!(
+        take_start_requests(&e.dirs, &e.ws).unwrap(),
+        Vec::<Option<String>>::new()
+    );
+}
+
+#[test]
+fn a_step_that_ends_beside_unreadable_settings_is_recorded_as_ended() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    let file = e.dirs.settings_file();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while director.state().runs[&id].todo == Todo::Build {
+        assert!(Instant::now() < end, "{:#?}", director.state());
+        let ticked = director.tick(&e.settings);
+        assert!(ticked.is_ok(), "{ticked:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(director.state().runs[&id].todo, Todo::Check);
+    let jobs = fake.jobs.lock().unwrap().clone();
+    let built = jobs.iter().filter(|j| j.1 == Job::Build).count();
+    assert_eq!(built, 1, "{jobs:?}");
+}
+
+struct Talks {
+    fake: Fake,
+    dirs: Dirs,
+    workspace: String,
+}
+
+impl Runner for Talks {
+    fn step(&self, settings: &Settings, step: &Step, stop: &AtomicBool) -> Result<StepResult> {
+        if step.job == Job::Build {
+            let id = step.id.as_ref().unwrap();
+            let now = OffsetDateTime::now_utc();
+            let started = KilnEvent::SessionStarted {
+                binding: Binding::Scratch,
+                workspace: self.workspace.clone(),
+                cwd: step.worktree.to_string_lossy().into_owned(),
+                agent: "claude".into(),
+                branch: None,
+                pid: None,
+                resumed_from: None,
+            };
+            let transcript = self.dirs.events_dir().join(format!("{id}.transcript"));
+            let said = serde_json::json!({
+                "type": "assistant",
+                "timestamp": (now + Duration::from_secs(1)).format(&Rfc3339).unwrap(),
+                "message": {"id": "msg_01", "role": "assistant", "model": "claude-sonnet",
+                    "usage": {"input_tokens": 10, "output_tokens": 5}},
+            });
+            let hook = serde_json::json!({"v": 1, "ts": format_ts(now), "session": id.as_str(),
+                "payload": {"hook_event_name": "Stop",
+                    "transcript_path": transcript.to_string_lossy()}});
+            fs::create_dir_all(self.dirs.events_dir()).unwrap();
+            fs::write(&transcript, format!("{said}\n")).unwrap();
+            let log = self.dirs.events_dir().join(format!("{id}.jsonl"));
+            append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
+            append_line(&log, &format!("{hook}\n")).unwrap();
+        }
+        self.fake.step(settings, step, stop)
+    }
+
+    fn checks(&self, at: &Path, run: &[String], stop: &AtomicBool) -> Result<Option<String>> {
+        self.fake.checks(at, run, stop)
+    }
+}
+
+#[test]
+fn a_step_books_the_tokens_of_its_transcript() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let runner = Arc::new(Talks {
+        fake: Fake::default(),
+        dirs: e.dirs.clone(),
+        workspace: workspace_key_of(&e.ws),
+    });
+    let mut director = Director::new(e.ws.clone(), e.dirs.clone(), runner).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let booked: u64 = director.state().runs[&id].tokens.values().sum();
+    assert_eq!(booked, 15);
 }
 
 #[test]
