@@ -2,6 +2,7 @@
 //! and a drag do what a tab strip did.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use gpui::{
     Bounds, Entity, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -16,7 +17,7 @@ use super::Harness;
 use super::sessions::{
     active, area, click, fake_claude, hook_beside_this_test, screen_rows, send, wait_agent,
 };
-use crate::session_bar::{Launch, SessionBar, rows};
+use crate::session_bar::{Badge, Launch, SessionBar, rows};
 use crate::terminal_area::TerminalArea;
 
 /// Where the bar last drew the entry of `id`.
@@ -221,6 +222,84 @@ fn an_unsaved_file_tab_has_a_dot_and_says_so() {
     assert!(dot);
     assert_eq!(tip, "notes.txt \u{b7} unsaved changes");
     assert_eq!(name, "notes.txt, unsaved changes");
+    h.finish();
+}
+
+fn places(h: &mut Harness, bar: &Entity<SessionBar>, id: TerminalId) -> [(Pixels, Pixels); 3] {
+    rows::PLACES.with_borrow_mut(HashMap::clear);
+    bar.update(&mut h.cx, |_, cx| cx.notify());
+    h.settle();
+    let left = row(id).left();
+    [0, 1, 2].map(|at| {
+        let place = rows::PLACES
+            .with_borrow(|p| p.get(&(id, at)).copied())
+            .unwrap_or_default();
+        (place.left() - left, place.size.width)
+    })
+}
+
+const PLACES: [(Pixels, Pixels); 3] = [(px(3.0), px(18.0)), (px(23.0), px(18.0)), (px(43.0), px(14.0))];
+
+#[test]
+fn a_mark_has_its_own_place_for_1_10_and_99() {
+    let mut h = Harness::new("bar-mark-places");
+    h.open_workspace();
+    let area = area(&mut h);
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    let ids = [(); 3].map(|_| shell_tab(&mut h, &area));
+    let numbered = [(ids[0], 1), (ids[1], 10), (ids[2], 99)];
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.renumber(&numbered);
+            cx.notify();
+        })
+    });
+    h.settle();
+    let bar = bar(&mut h);
+    let marks = [
+        None,
+        Some(Badge::Waiting),
+        Some(Badge::Warning),
+        Some(Badge::Idle),
+        Some(Badge::Unsaved),
+    ];
+    for mark in marks {
+        bar.update(&mut h.cx, |b, _| {
+            b.forced_marks = mark
+                .into_iter()
+                .flat_map(|m| ids.map(|id| (id, m)))
+                .collect();
+        });
+        for (id, number) in numbered {
+            assert_eq!(
+                area.read_with(&h.cx, |a, _| a.numbers().get(id)),
+                Some(number)
+            );
+            let got = places(&mut h, &bar, id);
+            assert_eq!(row(id).size.width, px(60.0), "{number} {mark:?}");
+            assert_eq!(got, PLACES, "{number} {mark:?}");
+        }
+    }
+    h.finish();
+}
+
+#[test]
+fn a_tab_without_a_number_keeps_the_places() {
+    let mut h = Harness::new("bar-file-places");
+    h.open_workspace();
+    let area = area(&mut h);
+    let path = h.root.join("ws/notes.txt");
+    std::fs::write(&path, "one\n").expect("a file");
+    h.cx.update(|cx| area.update(cx, |a, cx| a.open_file(&path, cx)))
+        .expect("File tab");
+    h.settle();
+    let file = area
+        .read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW))
+        .expect("the File tab");
+    assert_eq!(area.read_with(&h.cx, |a, _| a.numbers().get(file)), None);
+    let bar = bar(&mut h);
+    assert_eq!(places(&mut h, &bar, file), PLACES);
     h.finish();
 }
 

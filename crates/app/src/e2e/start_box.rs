@@ -130,6 +130,47 @@ fn fake_claude(h: &Harness) -> PathBuf {
 }
 
 #[test]
+fn the_shortcut_opens_the_box_for_claude_and_starts_nothing() {
+    let mut h = Harness::new("start-box-shortcut");
+    h.open_workspace();
+    let fake = fake_claude(&h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    let area = area(&h);
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let cwd = h.neutral().to_path_buf();
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            a.set_context(ws, settings);
+            a.set_cwd(cwd);
+            a.new_tab(MAIN_WINDOW, cx);
+        });
+    });
+    h.settle();
+    let before = terminals(&h);
+    assert_eq!(before, 1);
+
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-shift-k"
+    } else {
+        "ctrl-shift-k"
+    });
+    let bar = bar(&h);
+    assert!(bar.read_with(&h.cx, |b, _| b.popover_open()));
+    let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
+    assert_eq!(
+        start.read_with(&h.cx, |b, _| b.launch()),
+        Launch::Claude
+    );
+    let read = start.clone();
+    assert!(h.update(|window, cx| read.read(cx).has_focus(window, cx)));
+    assert_eq!(terminals(&h), before);
+    h.finish();
+}
+
+#[test]
 fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored() {
     let mut h = Harness::new("start-box-accounts");
     h.open_workspace();

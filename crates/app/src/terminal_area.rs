@@ -939,6 +939,17 @@ impl TerminalArea {
         &self.numbers
     }
 
+    #[cfg(test)]
+    pub(crate) fn renumber(&mut self, terminals: &[(TerminalId, u32)]) {
+        for &(terminal, _) in terminals {
+            self.numbers.remove(terminal);
+        }
+        for &(terminal, number) in terminals {
+            self.numbers.assign(terminal);
+            self.numbers.restore(&[(terminal, Some(number))]);
+        }
+    }
+
     /// Whether a terminal is Claude or a shell now.
     pub fn kind(&self, id: TerminalId) -> Launch {
         let Some(t) = self.service.get(id) else {

@@ -427,6 +427,13 @@ mod tests {
     }
 
     #[test]
+    fn the_start_box_key_is_ctrl_shift_k() {
+        let row = KEYMAP.iter().find(|r| r.name == "open_start_box");
+        let row = row.expect("a row");
+        assert_eq!((row.other, row.mac), ("ctrl-shift-k", "cmd-shift-k"));
+    }
+
+    #[test]
     fn plain_ctrl_is_left_to_the_shell() {
         for row in KEYMAP {
             let k = row.other;

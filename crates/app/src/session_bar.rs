@@ -54,6 +54,8 @@ pub(crate) mod rows {
     thread_local! {
         pub(crate) static BOUNDS: RefCell<HashMap<TerminalId, Bounds<Pixels>>> =
             RefCell::default();
+        pub(crate) static PLACES: RefCell<HashMap<(TerminalId, usize), Bounds<Pixels>>> =
+            RefCell::default();
         /// The open popover or menu.
         pub(crate) static POPOVER: std::cell::Cell<Bounds<Pixels>> = Default::default();
     }
@@ -167,6 +169,10 @@ pub fn start_folder(current: Option<PathBuf>, root: &Path) -> PathBuf {
         .unwrap_or_else(|| root.to_path_buf())
 }
 
+fn button_tip(launch: Launch) -> &'static str {
+    launch.name()
+}
+
 /// A terminal's entry name for screen readers: its kind and number, e.g. "Claude 3".
 fn entry_name(kind: Launch, number: Option<u32>) -> String {
     match number {
@@ -259,7 +265,7 @@ const UNSAVED_WORDS: &str = "unsaved changes";
 
 /// The one mark on an entry's icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Badge {
+pub(crate) enum Badge {
     Waiting,
     Warning,
     Idle,
@@ -445,6 +451,8 @@ pub struct SessionBar {
     /// The press opened the box, so its release starts nothing.
     long_pressed: bool,
     pulses: Pulses,
+    #[cfg(test)]
+    pub(crate) forced_marks: HashMap<TerminalId, Badge>,
     _subs: Vec<Subscription>,
 }
 
@@ -504,6 +512,8 @@ impl SessionBar {
             press: None,
             long_pressed: false,
             pulses: Pulses::default(),
+            #[cfg(test)]
+            forced_marks: HashMap::new(),
             _subs: subs,
         }
     }
@@ -1087,7 +1097,10 @@ impl SessionBar {
             &mark_words(waiting, warnings, idle, unsaved),
         )
         .into();
-        let badge = badge(waiting.is_some(), warnings, idle, unsaved).map(|badge| {
+        let badge = badge(waiting.is_some(), warnings, idle, unsaved);
+        #[cfg(test)]
+        let badge = self.forced_marks.get(&terminal).copied().or(badge);
+        let badge = badge.map(|badge| {
             let icon = |path: &'static str, color| {
                 Icon::empty()
                     .path(path)
@@ -1436,6 +1449,18 @@ mod tests {
         assert_eq!(entry_name(Launch::Claude, Some(3)), "Claude 3");
         assert_eq!(entry_name(Launch::Shell, Some(2)), "Shell 2");
         assert_eq!(entry_name(Launch::Shell, None), "Shell");
+    }
+
+    #[test]
+    fn the_buttons_say_how_to_open_the_box() {
+        assert_eq!(
+            button_tip(Launch::Claude),
+            "Claude. Right-click or hold for folder and account"
+        );
+        assert_eq!(
+            button_tip(Launch::Shell),
+            "Shell. Right-click or hold for folder and account"
+        );
     }
 
     #[test]
