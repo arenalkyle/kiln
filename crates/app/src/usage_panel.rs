@@ -1,23 +1,29 @@
-//! The usage table (P4.3.2): tokens, efficiency and cost per model and per Session, for today,
-//! the 5-hour window and the last 7 days. It grows out of the status bar, which owns it
-//! ([`crate::ticker`]); one panel at a time, so the card panel closes for it and it for that.
+//! The usage table (P4.3.2): tokens and cost per repository and per Ticket, then tokens,
+//! efficiency and cost per model for today, the 5-hour window and the last 7 days. It grows out of
+//! the status bar, which owns it ([`crate::ticker`]); one panel at a time, so the card panel closes
+//! for it and it for that.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Task, Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point,
+    Render, SharedString, Task, Window, div, prelude::*, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
+use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Theme};
 use kiln_core::accounts::AccountName;
-use kiln_core::index::Index;
+use kiln_core::git::repo_info;
+use kiln_core::index::{Index, ListQuery};
+use kiln_core::retro::PRICES_DATE;
 use kiln_core::savings::{self, HINT, NOT_ENOUGH, Pair, Report, Spend};
 use kiln_core::settings::{Account, Settings};
 use kiln_core::usage::{
     ModelCost, Periods, Tokens, UNKNOWN_MODEL, UsageReport, format_cost, format_tokens,
 };
-use kiln_core::usage_groups::GroupUse;
+use kiln_core::usage_groups::{GroupUse, by_parent_ticket, by_repository};
 use kiln_core::windows::WindowId;
 use kiln_core::workspace::Workspace;
 use kiln_core::{Dirs, Result};
@@ -38,6 +44,13 @@ const NONE: &str = "\u{2013}";
 const CHANGES: &str = "Changes";
 /// Its columns: what was new context stands where the input does.
 const CHANGE_COLUMNS: [&str; 5] = ["stored", "out", "re-read", "", "cost (about)"];
+const GROUPS: [(&str, &str); 2] = [
+    ("Repositories", "No usage in the last 7 days."),
+    ("Tickets", "No Tickets worked on in the last 7 days."),
+];
+const GROUP_ROW: f32 = 22.0;
+const GROUP_ROWS: f32 = 5.0;
+const MODELS_HEIGHT: f32 = 160.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Group {
@@ -52,28 +65,68 @@ struct GroupRow {
     cells: [String; 4],
 }
 
-fn group_of(title: &'static str, empty: &'static str, _uses: Vec<GroupUse>) -> Group {
-    Group {
-        title,
-        empty,
-        rows: Vec::new(),
-    }
+type Groups = std::result::Result<[Group; 2], String>;
+
+fn group_of(title: &'static str, empty: &'static str, uses: Vec<GroupUse>) -> Group {
+    let tokens = |t: &Tokens| match t.total() {
+        0 => NONE.to_owned(),
+        n => format_tokens(n),
+    };
+    let cost = |c: Option<u64>| c.map_or_else(|| NONE.to_owned(), format_cost);
+    let rows = uses
+        .into_iter()
+        .map(|u| GroupRow {
+            cells: [
+                tokens(&u.today),
+                cost(u.cost_today),
+                tokens(&u.week),
+                cost(u.cost_week),
+            ],
+            label: u.label,
+        })
+        .collect();
+    Group { title, empty, rows }
 }
 
-fn load_groups(
-    _ws: &Workspace,
-    _dirs: &Dirs,
-    _report: &UsageReport,
-) -> std::result::Result<[Group; 2], String> {
-    Ok([group_of("", "", Vec::new()), group_of("", "", Vec::new())])
+fn load_groups(ws: &Workspace, dirs: &Dirs, report: &UsageReport) -> Groups {
+    let read = || -> Result<[Group; 2]> {
+        let mut index = Index::open(ws, dirs)?;
+        index.sync()?;
+        let sessions = index.sessions()?;
+        let tickets = index.list(&ListQuery::default())?;
+        let found = RefCell::new(HashMap::<String, Option<PathBuf>>::new());
+        let repo_of = |cwd: &str| {
+            found
+                .borrow_mut()
+                .entry(cwd.to_owned())
+                .or_insert_with(|| {
+                    let repo = repo_info(Path::new(cwd)).ok().flatten();
+                    repo.map(|r| r.main_checkout())
+                })
+                .clone()
+        };
+        let [repositories, worked] = GROUPS;
+        Ok([
+            group_of(
+                repositories.0,
+                repositories.1,
+                by_repository(report, &sessions, &repo_of),
+            ),
+            group_of(
+                worked.0,
+                worked.1,
+                by_parent_ticket(report, &sessions, &tickets),
+            ),
+        ])
+    };
+    read().map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub label: String,
-    /// A Session's cost, on a line under its name: beside it there is no room.
+    /// A day or a shortfall, on a line under its name.
     pub note: Option<String>,
-    /// A model of the Session above it.
     pub indent: bool,
     pub cells: [String; 5],
 }
@@ -87,12 +140,11 @@ pub struct Section {
 }
 
 /// The table with a part per account, headed by its name: the first account's, then the `further`
-/// ones of Settings, then any removed since. One account looks as it did without parts.
+/// ones of Settings. One account looks as it did without parts.
 pub fn by_account(
     report: &UsageReport,
     names: &[AccountName],
     further: &[Account],
-    name: impl Fn(&str) -> Option<u32>,
 ) -> Vec<Section> {
     let mut ids: Vec<Option<&str>> = vec![None];
     ids.extend(further.iter().map(|a| Some(a.id.as_str())));
@@ -103,7 +155,7 @@ pub fn by_account(
     }
     let parts: Vec<(Option<&str>, Vec<Section>)> = ids
         .into_iter()
-        .map(|id| (id, table(&report.of(id), &name)))
+        .map(|id| (id, table(&report.of(id))))
         .filter(|(_, sections)| !sections.is_empty())
         .collect();
     let headed = !further.is_empty() || parts.iter().any(|(id, _)| id.is_some());
@@ -121,17 +173,18 @@ pub fn by_account(
 type Pick = fn(&Periods) -> Tokens;
 type PickCost = fn(&ModelCost) -> u64;
 
-fn row(label: String, indent: bool, tokens: &Tokens, cost: Option<u64>) -> Row {
+fn row(label: String, tokens: &Tokens, cost: u64) -> Row {
     Row {
         label,
         note: None,
-        indent,
+        indent: false,
         cells: [
             format_tokens(tokens.input_all()),
             format_tokens(tokens.output),
             format_tokens(tokens.cache_read),
             percent_of(tokens).unwrap_or_else(|| NONE.to_owned()),
-            cost.filter(|c| *c > 0)
+            Some(cost)
+                .filter(|c| *c > 0)
                 .map_or_else(|| NONE.to_owned(), format_cost),
         ],
     }
@@ -140,21 +193,18 @@ fn row(label: String, indent: bool, tokens: &Tokens, cost: Option<u64>) -> Row {
 /// Models with use or cost in the period, most tokens first.
 fn model_rows(
     models: &BTreeMap<String, Periods>,
-    costs: Option<&BTreeMap<String, ModelCost>>,
+    costs: &BTreeMap<String, ModelCost>,
     pick: Pick,
     pick_cost: PickCost,
-    indent: bool,
 ) -> Vec<Row> {
-    let cost = |id: &str| costs.and_then(|c| c.get(id)).map_or(0, pick_cost);
+    let cost = |id: &str| costs.get(id).map_or(0, pick_cost);
     let mut ids: Vec<&str> = models.keys().map(String::as_str).collect();
-    if let Some(costs) = costs {
-        ids.extend(
-            costs
-                .keys()
-                .map(String::as_str)
-                .filter(|id| !models.contains_key(*id)),
-        );
-    }
+    ids.extend(
+        costs
+            .keys()
+            .map(String::as_str)
+            .filter(|id| !models.contains_key(*id)),
+    );
     let mut found: Vec<(&str, Tokens)> = ids
         .into_iter()
         .map(|id| (id, models.get(id).map(pick).unwrap_or_default()))
@@ -169,18 +219,13 @@ fn model_rows(
             } else {
                 short_model(id)
             };
-            row(name, indent, &tokens, costs.map(|_| cost(id)))
+            row(name, &tokens, cost(id))
         })
         .collect()
 }
 
-/// The table: for each period with anything in it, a row per model and then a row per Session
-/// with its models. `name` is a Session's number in the bar; without one, the end of its ID names
-/// it.
-///
-/// At `let status = report.statuses.get(&s.session);`: Claude Code reports a Session's cost as one
-/// total, not by period.
-pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Section> {
+/// The table: for each period with anything in it, a row per model.
+pub fn table(report: &UsageReport) -> Vec<Section> {
     let periods: [(&str, Pick, PickCost); 3] = [
         ("Today", |p| p.today, |c| c.today),
         ("5-hour window", |p| p.window, |c| c.window),
@@ -189,36 +234,7 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
     periods
         .into_iter()
         .filter_map(|(title, pick, pick_cost)| {
-            let mut rows = model_rows(
-                &report.models,
-                Some(&report.model_costs),
-                pick,
-                pick_cost,
-                false,
-            );
-            let mut sessions: Vec<(String, Option<String>, &_)> = report
-                .sessions
-                .iter()
-                .filter(|s| pick(&s.periods).total() > 0)
-                .map(|s| {
-                    let label = match name(&s.session) {
-                        Some(n) => format!("Session {n}"),
-                        None => format!("Session {}", kiln_core::session::short_id(&s.session)),
-                    };
-                    let status = report.statuses.get(&s.session);
-                    let cost = status.and_then(|s| s.cost_micros);
-                    let note = cost.map(|c| format!("{} in all", format_cost(c)));
-                    (label, note, s)
-                })
-                .collect();
-            sessions.sort_by(|a, b| a.0.cmp(&b.0));
-            for (label, note, s) in sessions {
-                rows.push(Row {
-                    note,
-                    ..row(label, false, &pick(&s.periods), None)
-                });
-                rows.extend(model_rows(&s.models, None, pick, pick_cost, true));
-            }
+            let rows = model_rows(&report.models, &report.model_costs, pick, pick_cost);
             (!rows.is_empty()).then_some(Section {
                 account: None,
                 title,
@@ -308,6 +324,7 @@ fn load_changes(ws: &Workspace, dirs: &Dirs) -> Result<Report> {
 pub struct UsagePanel {
     area: Entity<TerminalArea>,
     changes: Option<Section>,
+    groups: Option<Groups>,
     loading: Option<Task<()>>,
     window: WindowId,
     open: bool,
@@ -335,6 +352,7 @@ impl UsagePanel {
         Self {
             area,
             changes: None,
+            groups: None,
             loading: None,
             window,
             open: false,
@@ -366,16 +384,21 @@ impl UsagePanel {
         cx.notify();
     }
 
-    /// Reads the part "Changes" again, in the background.
+    /// Reads the groups and the part "Changes" again, in the background.
     fn load(&mut self, cx: &mut Context<Self>) {
         let area = self.area.read(cx);
         let Some(ws) = area.workspace().cloned() else {
             return;
         };
         let dirs = area.dirs().clone();
-        let report = cx.background_spawn(async move { load_changes(&ws, &dirs) });
+        let usage = area.usage().clone();
+        let read = cx.background_spawn(async move {
+            let changes = load_changes(&ws, &dirs);
+            (changes, load_groups(&ws, &dirs, &usage))
+        });
         self.loading = Some(cx.spawn(async move |this, cx| {
-            let section = match report.await {
+            let (changes, groups) = read.await;
+            let section = match changes {
                 Ok(report) => changes_section(&report),
                 Err(e) => Some(Section {
                     account: None,
@@ -385,6 +408,7 @@ impl UsagePanel {
             };
             let _ = this.update(cx, |this, cx| {
                 this.changes = section;
+                this.groups = Some(groups);
                 cx.notify();
             });
         }));
@@ -401,18 +425,19 @@ impl UsagePanel {
 
     #[cfg(test)]
     pub fn group_labels(&self) -> Vec<Vec<String>> {
-        Vec::new()
+        let Some(Ok(groups)) = &self.groups else {
+            return Vec::new();
+        };
+        let labels =
+            |g: &Group| -> Vec<String> { g.rows.iter().map(|r| r.label.clone()).collect() };
+        groups.iter().map(labels).collect()
     }
 
     /// The table as it is now.
     pub fn sections(&self, cx: &gpui::App) -> Vec<Section> {
         let area = self.area.read(cx);
-        let chips = area.chips();
         let further = area.settings().map(|s| s.accounts).unwrap_or_default();
-        let mut sections = by_account(area.usage(), area.account_names(), &further, |session| {
-            let chip = chips.iter().find(|c| c.session == session)?;
-            area.numbers().get(chip.terminal)
-        });
+        let mut sections = by_account(area.usage(), area.account_names(), &further);
         sections.extend(self.changes.clone());
         sections
     }
@@ -446,13 +471,122 @@ fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
         .into_any_element()
 }
 
+fn figure(column: usize, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .w(px(CELL))
+        .pr(space::XS)
+        .text_right()
+        .border_color(theme.border)
+        .map(|d| match column {
+            2 => d.border_l_2(),
+            _ => d.border_l_1(),
+        })
+}
+
+fn group_head(n: usize, title: &'static str, theme: &Theme) -> AnyElement {
+    let spacer = || div().flex_1().min_w_0();
+    let tip = SharedString::from(format!(
+        "About: list prices of {PRICES_DATE}. Cache writes at the 5-minute price."
+    ));
+    let days = [("Today", 0), ("7 days", 2)]
+        .map(|(day, column)| figure(column, theme).w(px(CELL * 2.0)).child(day));
+    let units = [0, 1, 2, 3].map(|column| {
+        let cell = figure(column, theme);
+        if column % 2 == 0 {
+            return cell.child("Tokens").into_any_element();
+        }
+        let tip = tip.clone();
+        cell.id(("usage-cost", n * 4 + column))
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child("Cost")
+            .into_any_element()
+    });
+    div()
+        .flex()
+        .flex_col()
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(title))
+        .child(
+            div()
+                .flex()
+                .text_color(theme.muted_foreground)
+                .child(spacer())
+                .children(days),
+        )
+        .child(
+            div()
+                .flex()
+                .text_color(theme.muted_foreground)
+                .child(spacer())
+                .children(units),
+        )
+        .into_any_element()
+}
+
+fn group_line(n: usize, i: usize, row: &GroupRow, theme: &Theme) -> AnyElement {
+    let full = SharedString::from(row.label.clone());
+    let name = div()
+        .id(SharedString::from(format!("usage-name-{n}-{i}")))
+        .flex_1()
+        .min_w_0()
+        .pr(space::XS)
+        .truncate()
+        .child(full.clone())
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx));
+    let cells = row.cells.iter().enumerate();
+    div()
+        .flex()
+        .flex_none()
+        .h(px(GROUP_ROW))
+        .line_height(px(GROUP_ROW))
+        .child(name)
+        .children(cells.map(|(column, c)| figure(column, theme).child(c.clone())))
+        .into_any_element()
+}
+
+fn group_block(n: usize, read: Option<&Groups>, theme: &Theme) -> AnyElement {
+    let group = match read {
+        Some(Ok(groups)) => Some(&groups[n]),
+        _ => None,
+    };
+    let (title, empty) = group.map_or(GROUPS[n], |g| (g.title, g.empty));
+    let rows = group.map_or(&[][..], |g| &g.rows);
+    let note = match read {
+        None => Some("Reading\u{2026}".to_owned()),
+        Some(Err(why)) => Some(format!("Not read: {why}")),
+        Some(Ok(_)) => rows.is_empty().then(|| empty.to_owned()),
+    };
+    let lines = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| group_line(n, i, row, theme));
+    div()
+        .flex()
+        .flex_col()
+        .pt(space::SM)
+        .child(group_head(n, title, theme))
+        .children(note.map(|why| div().text_color(theme.muted_foreground).child(why)))
+        .when(!rows.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .max_h(px(GROUP_ROWS * GROUP_ROW))
+                    .children(lines)
+                    .overflow_y_scrollbar()
+                    .id(("usage-group", n)),
+            )
+        })
+        .into_any_element()
+}
+
 impl Render for UsagePanel {
     /// At `if this.open && !(this.on_opener)(ev.position)`: The keyboard goes back first: what is
     /// pressed may then take it.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let sections = self.sections(cx);
-        let empty = sections.is_empty();
+        let groups = [0, 1].map(|n| group_block(n, self.groups.as_ref(), &theme));
         let body = sections.into_iter().flat_map(|s| {
             let account = s.account.map(|(name, edge)| {
                 let edge = edge.and_then(|c| colour(&c, theme.mode.is_dark()));
@@ -516,15 +650,15 @@ impl Render for UsagePanel {
             .shadow_lg()
             .text_size(text::SMALL)
             .text_color(theme.foreground)
+            .children(groups)
             .child(
                 div()
                     .id("usage-scroll")
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .max_h(px(440.0))
+                    .max_h(px(MODELS_HEIGHT))
                     .children(body)
-                    .when(empty, |d| d.child("No usage in the last 7 days."))
                     .overflow_y_scrollbar(),
             )
             .child(crate::ui::paint_probe("usage-panel"))
@@ -534,7 +668,7 @@ impl Render for UsagePanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kiln_core::usage::{SessionStatus, SessionUsage};
+    use kiln_core::usage::SessionUsage;
 
     fn periods(today: u64, week: u64) -> Periods {
         let tokens = |input| Tokens {
@@ -597,7 +731,7 @@ mod tests {
             }],
             ..UsageReport::default()
         };
-        let got = table(&report, |_| None);
+        let got = table(&report);
         let today = got.iter().find(|s| s.title == "Today").expect("Today");
         let labels: Vec<&str> = today.rows.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["Opus 5.6"]);
@@ -677,8 +811,8 @@ mod tests {
             models: [("claude-opus-5-6".to_owned(), periods(100, 100))].into(),
             ..UsageReport::default()
         };
-        let plain = by_account(&used, &[], &[], |_| None);
-        assert_eq!(plain, table(&used, |_| None));
+        let plain = by_account(&used, &[], &[]);
+        assert_eq!(plain, table(&used));
 
         let report = UsageReport {
             accounts: [
@@ -701,7 +835,7 @@ mod tests {
         };
         let names =
             kiln_core::accounts::account_names(&settings, &|_| None, &|_| Default::default());
-        let heads: Vec<String> = by_account(&report, &names, &settings.accounts, |_| None)
+        let heads: Vec<String> = by_account(&report, &names, &settings.accounts)
             .into_iter()
             .filter_map(|s| s.account.map(|(name, _)| name))
             .collect();
@@ -709,14 +843,14 @@ mod tests {
     }
 
     #[test]
-    fn rows_per_model_then_per_session_for_each_period_with_use() {
+    fn rows_per_model_for_each_period_with_use() {
         let models: BTreeMap<String, Periods> = [
             ("claude-haiku-5-5".to_owned(), periods(0, 100)),
             ("claude-opus-5-6".to_owned(), periods(1000, 1000)),
         ]
         .into();
         let report = UsageReport {
-            models: models.clone(),
+            models,
             model_costs: [(
                 "claude-opus-5-6".to_owned(),
                 ModelCost {
@@ -726,59 +860,15 @@ mod tests {
                 },
             )]
             .into(),
-            sessions: vec![
-                SessionUsage {
-                    session: "0123456789".into(),
-                    periods: periods(0, 100),
-                    models: [("unknown".to_owned(), periods(0, 100))].into(),
-                },
-                SessionUsage {
-                    session: "numbered".into(),
-                    periods: periods(1000, 1000),
-                    models,
-                },
-            ],
-            statuses: [(
-                "numbered".to_owned(),
-                SessionStatus {
-                    cost_micros: Some(1_250_000),
-                    ..SessionStatus::default()
-                },
-            )]
-            .into(),
             ..UsageReport::default()
         };
-        let got = table(&report, |s| (s == "numbered").then_some(3));
+        let got = table(&report);
         let titles: Vec<&str> = got.iter().map(|s| s.title).collect();
         assert_eq!(titles, ["Today", "7 days"]);
-        let today: Vec<(&str, bool)> = got[0]
-            .rows
-            .iter()
-            .map(|r| (r.label.as_str(), r.indent))
-            .collect();
-        assert_eq!(
-            today,
-            [
-                ("Opus 5.6", false),
-                ("Session 3", false),
-                ("Opus 5.6", true),
-            ]
-        );
+        let today: Vec<&str> = got[0].rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(today, ["Opus 5.6"]);
         assert_eq!(got[0].rows[0].cells, ["2k", "100", "1k", "50%", "~$2.00"]);
-        assert_eq!(got[0].rows[1].cells[4], NONE);
-        assert_eq!(got[0].rows[1].note.as_deref(), Some("~$1.25 in all"));
         let week: Vec<&str> = got[1].rows.iter().map(|r| r.label.as_str()).collect();
-        assert_eq!(
-            week,
-            [
-                "Opus 5.6",
-                "Haiku 5.5",
-                "Session 3",
-                "Opus 5.6",
-                "Haiku 5.5",
-                "Session 456789",
-                "Unknown model",
-            ]
-        );
+        assert_eq!(week, ["Opus 5.6", "Haiku 5.5"]);
     }
 }
