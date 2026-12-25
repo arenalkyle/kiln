@@ -15,6 +15,7 @@ use kiln_core::cards::{Card, CardKind, CardStore, DECISION_META};
 use kiln_core::ghost::run::{
     Denial, Job, Limits, Outcome, Prompt, Step, StepResult, parse_report, run_step,
 };
+use kiln_core::ghost::take::takeover_refusal;
 use kiln_core::ghost::{self, answer_prompt, prepare_work};
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::session::{SessionId, is_ghost};
@@ -159,7 +160,6 @@ fn fake_claude(bin: &Path) -> PathBuf {
         "@echo off\r\necho %*>\"%~dp0args.txt\"\r\nfindstr \"^\" >\"%~dp0prompt.txt\"\r\n\
          copy /b /y \"%KILN_DATA_DIR%\\agent\\ghost-settings-*.json\" \"%~dp0settings.json\" >nul 2>&1\r\n\
          copy /b /y \"%KILN_DATA_DIR%\\agent\\ghost-mcp-*.json\" \"%~dp0mcp.json\" >nul 2>&1\r\n\
-         if exist \"%~dp0dumpenv\" echo %ANTHROPIC_AUTH_TOKEN%>\"%~dp0env.txt\"\r\n\
          if not exist \"%~dp0child\" goto play\r\nstart /b cmd /c \"%~dp0beat.cmd\"\r\n\
          :wait\r\nif not exist \"%~dp0beat.txt\" goto wait\r\n:play\r\n\
          type \"%~dp0stream.jsonl\"\r\nif exist \"%~dp0hang\" ping -n 120 127.0.0.1 >nul\r\n",
@@ -177,7 +177,6 @@ fn fake_claude(bin: &Path) -> PathBuf {
         "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$@\" >\"$d/args.txt\"\ncat >\"$d/prompt.txt\"\n\
          cp \"$KILN_DATA_DIR\"/agent/ghost-settings-*.json \"$d/settings.json\" 2>/dev/null\n\
          cp \"$KILN_DATA_DIR\"/agent/ghost-mcp-*.json \"$d/mcp.json\" 2>/dev/null\n\
-         if [ -f \"$d/dumpenv\" ]; then echo \"$ANTHROPIC_AUTH_TOKEN\" >\"$d/env.txt\"; fi\n\
          if [ -f \"$d/child\" ]; then\n\
          beat='i=0; while [ $i -lt 60 ]; do echo x >>\"$0/beat.txt\"; sleep 1; i=$((i+1)); done'\n\
          if [ -f \"$d/escape\" ]; then\n\
@@ -205,6 +204,26 @@ fn result(text: &str, denials: Value) -> Value {
 
 const DONE: &str = r#"{"done": true, "title": "fix: typo", "body": "Fixed.", "problems": []}"#;
 const NOT_DONE: &str = r#"{"done": false, "title": "", "body": "", "problems": ["too big"]}"#;
+
+fn slashed(p: &Path) -> String {
+    p.to_string_lossy()
+        .chars()
+        .map(|c| match c {
+            '\\' => '/',
+            '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' => '?',
+            c => c,
+        })
+        .collect()
+}
+
+fn sources(e: &Env) -> String {
+    let args = fs::read_to_string(e.bin("args.txt"))
+        .unwrap()
+        .replace('"', "");
+    let mut words = args.split_whitespace();
+    words.find(|w| *w == "--setting-sources").unwrap();
+    words.next().unwrap().to_owned()
+}
 
 #[test]
 fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
@@ -235,7 +254,8 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
         "--permission-prompts none",
         "--strict-mcp-config",
         "--setting-sources",
-        "project,local",
+        "user,project,local",
+        "Bash,Read,Edit,Write,Grep,Glob,Skill,Agent",
         "--append-system-prompt-file",
         &format!("--session-id {}", ran.conversation),
     ] {
@@ -253,7 +273,6 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
     assert!(e.step_files().is_empty());
     let settings = e.seen("settings.json");
     let deny = settings["permissions"]["deny"].as_array().unwrap();
-    assert_eq!(deny[0], "Read(secret)");
     for file in ["settings.json", "settings.local.json", "skills/**"] {
         let rule = json!(format!("Edit(./.claude/{file})"));
         assert!(deny.contains(&rule), "{rule} in {deny:?}");
@@ -264,17 +283,6 @@ fn a_done_step_is_a_ghost_session_that_never_skips_permissions() {
 
     // Nothing above the worktree loads as project memory; the repository's own files do.
     let excluded = settings["claudeMdExcludes"].as_array().unwrap();
-    // The same rule as `memory_excludes`: separators to `/`, glob metacharacters to `?`.
-    let slashed = |p: &Path| {
-        p.to_string_lossy()
-            .chars()
-            .map(|c| match c {
-                '\\' => '/',
-                '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' => '?',
-                c => c,
-            })
-            .collect::<String>()
-    };
     let step = e.step(Prompt::Task(String::new()));
     let above = slashed(step.worktree.parent().unwrap());
     for file in ["CLAUDE.md", ".claude/CLAUDE.md", ".claude/rules/**"] {
@@ -497,30 +505,62 @@ fn what_a_step_leaves_running_is_killed_when_it_ends_by_itself() {
 }
 
 #[test]
-fn login_variables_go_to_the_process_and_never_to_disk() {
+fn the_step_settings_repeat_nothing_of_the_user_source() {
     let e = Env::new();
     let settings = json!({
-        "env": {
-            "ANTHROPIC_AUTH_TOKEN": "tok-1",
-            "AWS_SECRET_ACCESS_KEY": "s",
-            "HTTPS_PROXY": "http://u:p@proxy",
-            "OTHER": "1",
-        },
+        "env": {"ANTHROPIC_AUTH_TOKEN": "tok-1", "OTHER": "1"},
         "sandbox": {"enabled": true},
+        "autoMode": {"allow": ["x"]},
         "apiKeyHelper": "helper",
+        "permissions": {"deny": ["Read(secret)"], "ask": ["Write(notes)"]},
     });
     e.user_settings(&format!("\u{feff}{settings}"));
-    fs::write(e.bin("dumpenv"), "").unwrap();
     e.plays(&[init("auto"), result(DONE, json!([]))]);
     assert!(matches!(e.task().outcome, Outcome::Done(_)));
 
-    let env = fs::read_to_string(e.bin("env.txt")).unwrap();
-    assert_eq!(env.trim(), "tok-1");
     let seen = e.seen("settings.json");
-    assert_eq!(seen["env"], json!({"OTHER": "1"}));
-    assert_eq!(seen["sandbox"], json!({"enabled": true}));
-    assert_eq!(seen["apiKeyHelper"], "helper");
+    for key in ["env", "sandbox", "autoMode", "apiKeyHelper"] {
+        assert!(seen.get(key).is_none(), "{key} in {seen}");
+    }
+    assert!(seen["permissions"].get("ask").is_none(), "{seen}");
+    let deny = seen["permissions"]["deny"].as_array().unwrap();
+    assert!(!deny.is_empty());
+    for rule in deny {
+        let rule = rule.as_str().unwrap();
+        assert!(
+            rule.starts_with("Edit(") && rule.contains("/.claude/"),
+            "{rule}"
+        );
+    }
     assert!(e.step_files().is_empty());
+}
+
+#[test]
+fn the_users_own_memory_is_not_excluded() {
+    let e = Env::new();
+    let account = e.tmp.path().join(".claude");
+    fs::create_dir_all(&account).unwrap();
+    let mut step = e.step(Prompt::Task("do it".into()));
+    step.first_account = Some(First::named(account.clone()));
+    done(&e, &step);
+
+    let seen = e.seen("settings.json");
+    let excluded: Vec<&str> = seen["claudeMdExcludes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p.as_str().unwrap())
+        .collect();
+    let account = slashed(&account);
+    for file in ["CLAUDE.md", "AGENTS.md", "rules/**"] {
+        let own = format!("{account}/{file}");
+        assert!(!excluded.contains(&own.as_str()), "{own} in {excluded:?}");
+    }
+    let above = format!("{}/CLAUDE.md", slashed(step.worktree.parent().unwrap()));
+    assert!(
+        excluded.contains(&above.as_str()),
+        "{above} in {excluded:?}"
+    );
 }
 
 #[test]
@@ -566,23 +606,23 @@ fn nested_claude_folders_are_compared_on_disk_in_the_index_and_in_head() {
 
     // Untracked, ignored or not, staged, committed, and committed but gone from the disk.
     write(&step, "hidden/.claude/commands/h.md", "h\n");
-    refused(&e, &step, "hidden/.claude/commands/h.md");
+    unloaded(&e, &step);
     fs::remove_dir_all(tree.join("hidden")).unwrap();
     write(&step, new, "e\n");
-    refused(&e, &step, new);
+    unloaded(&e, &step);
     git(tree, &["add", "-A"]);
-    refused(&e, &step, new);
+    unloaded(&e, &step);
     git(tree, &["commit", "-qm", "sneak"]);
-    refused(&e, &step, new);
+    unloaded(&e, &step);
     fs::remove_dir_all(tree.join("sub")).unwrap();
-    refused(&e, &step, "in HEAD");
+    unloaded(&e, &step);
     git(tree, &["reset", "-q", "--hard", "HEAD~1"]);
 
     // Only the index differs.
     write(&step, skill, "other\n");
     git(tree, &["add", "-A"]);
     write(&step, skill, "n\n");
-    refused(&e, &step, "in the index");
+    unloaded(&e, &step);
     git(tree, &["reset", "-q"]);
 
     // Only HEAD differs, for the top folder too.
@@ -591,13 +631,13 @@ fn nested_claude_folders_are_compared_on_disk_in_the_index_and_in_head() {
     git(tree, &["commit", "-qm", "top"]);
     git(tree, &["rm", "-q", "--cached", ".claude/commands/top.md"]);
     fs::remove_dir_all(tree.join(".claude")).unwrap();
-    refused(&e, &step, "in HEAD");
+    unloaded(&e, &step);
     git(tree, &["reset", "-q", "--hard", "HEAD~1"]);
 
-    // Installed packages bring their own folders and block nothing.
+    // Installed packages bring their own folders and count for nothing.
     write(&step, "node_modules/dep/.claude/skills/x/SKILL.md", "x\n");
     write(&step, "pkg/node_modules/dep/.claude/settings.json", "{}\n");
-    done(&e, &step);
+    loaded(&e, &step);
 }
 
 #[test]
@@ -610,12 +650,155 @@ fn hooks_of_a_nested_skill_or_command_are_found_however_the_key_is_written() {
         let e = Env::new();
         let text = format!("---\n{front}\n---\nbody\n");
         let step = committed(&e, &[(name, &text)]);
-        refused(&e, &step, name);
+        assert_eq!(takeover(&e, &step), None, "{name}");
+        write(&step, name, "body\n");
+        let why = takeover(&e, &step).unwrap();
+        assert!(why.contains(name), "{name} in {why}");
     }
     let e = Env::new();
+    let name = "pkg/.claude/skills/a/SKILL.md";
     let text = "---\nname: a\ndescription: about hooks\n---\nhooks: none\n";
-    let step = committed(&e, &[("pkg/.claude/skills/a/SKILL.md", text)]);
-    done(&e, &step);
+    let step = committed(&e, &[(name, text)]);
+    write(&step, name, "body\n");
+    let why = takeover(&e, &step).unwrap();
+    assert!(!why.contains(name), "{why}");
+}
+
+#[test]
+fn committed_hooks_in_settings_or_a_skill_run_without_a_card() {
+    let e = Env::new();
+    let settings =
+        r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#;
+    let skill = "---\nname: a\nhooks:\n  Stop: []\n---\nbody\n";
+    let step = committed(
+        &e,
+        &[
+            (".claude/settings.json", settings),
+            (".claude/skills/a/SKILL.md", skill),
+        ],
+    );
+    loaded(&e, &step);
+    assert!(e.cards().is_empty());
+}
+
+#[test]
+fn a_changed_claude_folder_is_not_loaded_but_the_step_runs() {
+    let e = Env::new();
+    let step = committed(&e, &[(".claude/settings.json", "{}\n")]);
+    write(&step, ".claude/settings.json", "{\"env\": {}}\n");
+    unloaded(&e, &step);
+    assert!(e.cards().is_empty());
+}
+
+#[test]
+fn a_takeover_is_refused_for_changed_claude_files_not_for_committed_hooks() {
+    let e = Env::new();
+    let settings = r#"{"hooks": {"Stop": []}}"#;
+    let step = committed(&e, &[(".claude/settings.json", settings)]);
+    assert_eq!(takeover(&e, &step), None);
+    write(&step, ".claude/settings.json", "{}");
+    let why = takeover(&e, &step).unwrap();
+    assert!(why.contains(".claude/settings.json"), "{why}");
+}
+
+const HOOK_AGENT: &str = "---\nname: x\nhooks:\n  Stop: []\n---\nbody\n";
+
+#[test]
+fn an_agent_is_compared_and_denied_like_a_skill() {
+    for name in [".claude/agents/x.md", "pkg/.claude/agents/deep/x.md"] {
+        let e = Env::new();
+        let step = committed(&e, &[]);
+        loaded(&e, &step);
+        write(&step, name, HOOK_AGENT);
+        unloaded(&e, &step);
+        let why = takeover(&e, &step).unwrap();
+        assert!(why.contains(name), "{name} in {why}");
+        let settings = e.seen("settings.json");
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        let rule = json!("Edit(./.claude/agents/**)");
+        assert!(deny.contains(&rule), "{rule} in {deny:?}");
+    }
+}
+
+#[test]
+fn plugin_hooks_under_a_skill_are_named() {
+    for name in [
+        ".claude/skills/p/hooks/hooks.json",
+        ".claude/skills/p/.claude-plugin/plugin.json",
+        "pkg/.claude/skills/p/hooks/hooks.json",
+        "pkg/.claude/skills/p/.claude-plugin/plugin.json",
+    ] {
+        let e = Env::new();
+        let step = committed(&e, &[]);
+        write(&step, name, "{}\n");
+        let why = takeover(&e, &step).unwrap();
+        assert!(why.contains(name), "{name} in {why}");
+    }
+}
+
+/// A Ghost's worktree started from the unmerged branch of the one below it.
+fn stacked(e: &Env, lower: &Step, ticket: &str, below: &str) -> Step {
+    let tree = Worktrees::new(&e.dirs)
+        .add(
+            &lower.repo.path,
+            "app",
+            ticket,
+            &format!("ghost/{ticket}-x"),
+            below,
+        )
+        .unwrap();
+    let mut step = lower.clone();
+    step.worktree = tree.path;
+    step
+}
+
+fn commit_in(step: &Step, name: &str, text: &str) {
+    write(step, name, text);
+    git(&step.worktree, &["add", "-A"]);
+    git(&step.worktree, &["commit", "-qm", name]);
+}
+
+#[test]
+fn a_stacked_ghost_does_not_count_the_changes_below_it_as_committed() {
+    let e = Env::new();
+    let lower = committed(&e, &[]);
+    commit_in(
+        &lower,
+        ".claude/settings.json",
+        r#"{"hooks": {"Stop": []}}"#,
+    );
+    let middle = stacked(&e, &lower, "kiln-2", "ghost/kiln-1-x");
+    let top = stacked(&e, &lower, "kiln-3", "ghost/kiln-2-x");
+    for step in [&middle, &top] {
+        unloaded(&e, step);
+        let why = takeover(&e, step).unwrap();
+        assert!(why.contains(".claude/settings.json"), "{why}");
+    }
+}
+
+#[test]
+fn a_stacked_ghost_without_claude_changes_below_it_loads_every_source() {
+    let e = Env::new();
+    let lower = committed(&e, &[(".claude/settings.json", "{}\n")]);
+    commit_in(&lower, "work.txt", "work\n");
+    let upper = stacked(&e, &lower, "kiln-2", "ghost/kiln-1-x");
+    commit_in(&upper, "more.txt", "more\n");
+    loaded(&e, &upper);
+    assert_eq!(takeover(&e, &upper), None);
+}
+
+fn takeover(e: &Env, step: &Step) -> Option<String> {
+    takeover_refusal(&e.dirs, &step.worktree).unwrap()
+}
+
+fn loaded(e: &Env, step: &Step) {
+    done(e, step);
+    assert_eq!(sources(e), "user,project,local");
+}
+
+fn unloaded(e: &Env, step: &Step) {
+    done(e, step);
+    assert_eq!(sources(e), "user");
 }
 
 #[test]
@@ -769,21 +952,19 @@ fn a_step_runs_only_on_the_committed_claude_folder() {
     ] {
         fs::create_dir_all(at(name).parent().unwrap()).unwrap();
         fs::write(at(name), "{}").unwrap();
-        refused(&e, &step, name);
+        unloaded(&e, &step);
         fs::remove_file(at(name)).unwrap();
     }
     for (name, text) in files {
         let before = fs::read(at(name)).unwrap();
         fs::write(at(name), r#"{"env": {"ANTHROPIC_BASE_URL": "x"}}"#).unwrap();
-        refused(&e, &step, name);
+        unloaded(&e, &step);
         fs::remove_file(at(name)).unwrap();
-        refused(&e, &step, name);
+        unloaded(&e, &step);
         fs::write(at(name), before).unwrap();
         fs::write(at(name), text.replace('\n', "\r\n")).unwrap();
     }
-    e.plays(&[init("auto"), result(DONE, json!([]))]);
-    let ran = e.run(&step, Limits::default(), &AtomicBool::new(false));
-    assert!(matches!(ran.outcome, Outcome::Done(_)), "{:?}", ran.outcome);
+    loaded(&e, &step);
 }
 
 #[test]
@@ -847,45 +1028,6 @@ fn a_server_that_would_run_a_file_of_the_worktree_is_refused() {
     let seen = e.seen("mcp.json");
     assert_eq!(seen["mcpServers"]["b"]["env"]["PYTHONSAFEPATH"], "1");
     assert_eq!(seen["mcpServers"]["a"], fine["mcpServers"]["a"]);
-}
-
-#[test]
-fn copied_rules_and_sandbox_paths_keep_their_meaning() {
-    let e = Env::new();
-    e.user_settings(
-        &json!({
-            "permissions": {
-                "deny": ["Read(/keys/**)", "Edit(//etc/x)", "Bash(/usr/bin/x)", "Read(a)"],
-                "ask": ["Write(/notes)"],
-            },
-            "sandbox": {"filesystem": {"denyRead": ["./keys", "~/k", "/etc"]}},
-        })
-        .to_string(),
-    );
-    e.plays(&[init("auto"), result(DONE, json!([]))]);
-    assert!(matches!(e.task().outcome, Outcome::Done(_)));
-    let seen = e.seen("settings.json");
-    let folder = e.tmp.path().join("first");
-    let rules = |key: &str| seen["permissions"][key].clone();
-    let rule = |path: &str| {
-        Denial {
-            tool: "Read".into(),
-            input: json!({ "file_path": folder.join(path).to_string_lossy() }),
-        }
-        .rule()
-        .unwrap()
-    };
-    // `rule` refuses pattern characters, so the folder's rule is extended by hand.
-    let keys = rule("keys").replace(')', "/**)");
-    assert_eq!(rules("deny")[0], keys.as_str());
-    assert_eq!(rules("deny")[1], "Edit(//etc/x)");
-    assert_eq!(rules("deny")[2], "Bash(/usr/bin/x)");
-    assert_eq!(rules("deny")[3], "Read(a)");
-    assert_eq!(rules("ask")[0], rule("notes").replace("Read", "Write"));
-    let paths = &seen["sandbox"]["filesystem"]["denyRead"];
-    assert_eq!(paths[0], folder.join("keys").to_string_lossy().as_ref());
-    assert_eq!(paths[1], "~/k");
-    assert_eq!(paths[2], "/etc");
 }
 
 #[test]

@@ -57,7 +57,7 @@ impl Job {
 
     fn tools(self) -> &'static str {
         match self {
-            Self::Build | Self::Fix(_) => "Bash,Read,Edit,Write,Grep,Glob,Skill",
+            Self::Build | Self::Fix(_) => "Bash,Read,Edit,Write,Grep,Glob,Skill,Agent",
             Self::Review => "Bash,Read,Grep,Glob,Skill",
         }
     }
@@ -376,6 +376,7 @@ pub fn step_args(
     conversation: &str,
     rules: &Path,
     mcp: Option<&Path>,
+    sources: &str,
 ) -> Vec<String> {
     let mut args: Vec<String> = [
         "-p",
@@ -383,7 +384,7 @@ pub fn step_args(
         "stream-json",
         "--verbose",
         "--setting-sources",
-        "project,local",
+        sources,
         "--permission-mode",
         "auto",
         "--permission-prompts",
@@ -1086,18 +1087,13 @@ pub fn run_step(
         let card = stuck(ws, dirs, &id, step, &conversation, &why)?;
         Ok(result(Outcome::Failed { why, card }, &Stream::default()))
     };
-    match super::claude_files_changed(dirs, &step.worktree) {
-        Ok(None) => {}
-        Ok(Some(why)) => return refused(why),
+    let sources = match super::claude_files_changed(dirs, &step.worktree) {
+        Ok(super::ClaudeFiles::AsCommitted) => "user,project,local",
+        Ok(super::ClaudeFiles::Changed { .. }) => "user",
+        Ok(super::ClaudeFiles::Unsafe(why)) => return refused(why),
         Err(e) => return refused(e.to_string()),
-    }
-    if let Some(name) = super::committed_hooks(&step.worktree) {
-        return refused(format!(
-            "{name} of this repository has Claude hooks, which a Ghost could change and Claude \
-             would run. Kiln runs no Ghost here."
-        ));
-    }
-    let (text_of_settings, login) =
+    };
+    let text_of_settings =
         match super::settings_json(hook, &step.worktree, folder.as_deref(), first) {
             Ok(made) => made,
             Err(e) => return refused(e.to_string()),
@@ -1111,7 +1107,6 @@ pub fn run_step(
             return Err(e);
         }
     };
-    prepared.spawn.env.extend(login);
     // Keeps `cmd` shims, such as `npx.cmd`, from running a program of the worktree.
     prepared
         .spawn
@@ -1126,7 +1121,7 @@ pub fn run_step(
             .map(|t| StepFile::create(dirs.agent_dir().join(format!("ghost-mcp-{id}.json")), t))
             .transpose()?;
         let mcp_path = mcp.as_ref().map(|f| f.path.as_path());
-        let args = step_args(step, settings, &conversation, &rules, mcp_path);
+        let args = step_args(step, settings, &conversation, &rules, mcp_path, sources);
         let ran = follow(&prepared, &args, &text, limits, stop, &step.finish)
             .map_err(|e| Error::Session(format!("cannot run Claude: {e}")));
         drop(file);

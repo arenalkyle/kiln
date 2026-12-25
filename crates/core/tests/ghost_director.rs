@@ -19,7 +19,7 @@ use kiln_core::ghost::director::{
 use kiln_core::ghost::queue;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Run, Stage, Todo};
-use kiln_core::ghost::take::{give_back, link, links, take_over};
+use kiln_core::ghost::take::{give_back, link, links, take_over, takeover_refusal};
 use kiln_core::ghost::{answer_prompt, prepare_work};
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::index::{Index, SyncOptions, workspace_hash};
@@ -47,6 +47,8 @@ struct Fake {
     hang_review: AtomicBool,
     /// What resumed conversations were told.
     resumed: Mutex<Vec<String>>,
+    commits_hook: AtomicBool,
+    commits_agent: AtomicBool,
     asks: Mutex<Option<(Workspace, Dirs)>>,
 }
 
@@ -128,6 +130,25 @@ impl Runner for Fake {
         }
         if let Prompt::Resume { text, .. } = &step.prompt {
             self.resumed.lock().unwrap().push(text.clone());
+        }
+        let commits = if self.commits_agent.load(Ordering::SeqCst) {
+            Some((
+                ".claude/agents/x.md",
+                "---\nname: x\nhooks:\n  Stop: []\n---\n",
+            ))
+        } else if self.commits_hook.load(Ordering::SeqCst) {
+            Some((".claude/settings.json", r#"{"hooks": {"Stop": []}}"#))
+        } else {
+            None
+        };
+        if step.job == Job::Build
+            && let Some((name, text)) = commits
+            && !step.worktree.join(name).exists()
+        {
+            fs::create_dir_all(step.worktree.join(name).parent().unwrap()).unwrap();
+            fs::write(step.worktree.join(name), text).unwrap();
+            git(&step.worktree, &["add", "-A"]);
+            git(&step.worktree, &["commit", "-qm", "hook"]);
         }
         let conversation = match &step.prompt {
             Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
@@ -287,6 +308,34 @@ fn two_ghosts_in_one_repository_go_their_way() {
     assert!(fixes[0].2, "fixing goes on in the builder's conversation");
     assert!([a, b].contains(&fixes[0].0));
     assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_run_that_changes_a_hook_says_so() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.commits_hook.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let run = &director.state().runs[&id];
+    assert_eq!(run.hook_change, Some(".claude/settings.json".into()));
+    assert!(run.cards.is_empty(), "{:?}", run.cards);
+    assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_run_that_writes_an_agent_with_hooks_says_so() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.commits_agent.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let run = &director.state().runs[&id];
+    assert_eq!(run.hook_change, Some(".claude/agents/x.md".into()));
+    let why = takeover_refusal(&e.dirs, &run.worktree).unwrap().unwrap();
+    assert!(why.contains(".claude/agents/x.md"), "{why}");
 }
 
 #[test]

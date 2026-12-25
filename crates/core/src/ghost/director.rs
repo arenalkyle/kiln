@@ -35,7 +35,10 @@ use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
 use super::take;
-use super::{NO, STOPPED_META, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
+use super::{
+    ClaudeFiles, NO, STOPPED_META, STUCK_META, YES, answer_prompt, claude_files_changed, option,
+    prepare_shared, raise,
+};
 
 const STATE_VERSION: u64 = 2;
 /// In the stop requests, every Ticket.
@@ -672,6 +675,16 @@ pub fn read_ghost_log(dirs: &Dirs) -> Vec<Value> {
         .collect()
 }
 
+pub(super) fn read_hook_change(dirs: &Dirs, run: &mut Run) {
+    match claude_files_changed(dirs, &run.worktree) {
+        Ok(ClaudeFiles::AsCommitted) => run.hook_change = None,
+        Ok(ClaudeFiles::Changed { hooks }) => {
+            run.hook_change = (!hooks.is_empty()).then(|| hooks.join(", "));
+        }
+        Ok(ClaudeFiles::Unsafe(_)) | Err(_) => {}
+    }
+}
+
 fn note(dirs: &Dirs, run: &Run, text: &str) {
     let line = json!({
         "ts": format_ts(OffsetDateTime::now_utc()),
@@ -1226,6 +1239,7 @@ impl Director {
         };
         let review = run.todo == Todo::Review;
         run.launching = None;
+        read_hook_change(&self.dirs, run);
         let ended = match done {
             Done::Checks(_) if stopped || run.stopped => Ended::Stopped,
             Done::Checks(Ok(failed)) => Ended::Checked(failed),

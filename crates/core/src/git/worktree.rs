@@ -28,6 +28,8 @@ pub struct Worktree {
     pub branch: String,
     /// The commit `base` named when the worktree was made.
     pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<String>,
     pub ticket: String,
     /// `git worktree add` has not finished: the folder may be partial.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -272,6 +274,16 @@ impl Worktrees {
         self.add_at(self.path_for(name, ticket), repo, ticket, branch, base)
     }
 
+    pub(crate) fn set_start(&self, path: &Path, start: &str) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut list = self.load()?;
+        if let Some(found) = list.worktrees.iter_mut().find(|w| same(&w.path, path)) {
+            found.start = Some(start.to_owned());
+            self.save(&list)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn add_at(
         &self,
         path: PathBuf,
@@ -333,6 +345,11 @@ impl Worktrees {
                 base_id.as_ref(),
             ]);
         }
+        let start = list
+            .worktrees
+            .iter()
+            .find(|w| w.branch == base && same(&w.repo, &main))
+            .map(|w| w.start.as_ref().unwrap_or(&w.base).clone());
         // A branch that exists started where it left `base`, not at what `base` is now.
         let base_id = exists
             .then(|| text(&main, &["merge-base", &base_id, branch]).ok())
@@ -344,6 +361,7 @@ impl Worktrees {
             path: path.clone(),
             branch: branch.to_owned(),
             base: base_id.clone(),
+            start,
             ticket: ticket.to_owned(),
             unfinished: true,
             extra: serde_json::Map::new(),

@@ -196,12 +196,21 @@ pub fn ready(dirs: &Dirs, ws: &Workspace, ticket: &str) -> Result<Option<Run>> {
     Ok((run.taken && !busy).then(|| run.clone()))
 }
 
-/// Why no conversation may be opened in `worktree`: the same reasons no step would run there.
+/// Why no conversation may be opened in `worktree`: it would load `.claude` files that are not as
+/// committed.
 pub fn takeover_refusal(dirs: &Dirs, worktree: &Path) -> Result<Option<String>> {
-    if let Some(why) = super::claude_files_changed(dirs, worktree)? {
-        return Ok(Some(why));
-    }
-    Ok(super::committed_hooks(worktree).map(|name| {
-        format!("{name} of this repository has Claude hooks, which a Ghost could have changed.")
-    }))
+    Ok(match super::claude_files_changed(dirs, worktree)? {
+        super::ClaudeFiles::AsCommitted => None,
+        super::ClaudeFiles::Unsafe(why) => Some(why),
+        super::ClaudeFiles::Changed { hooks } => {
+            let what = if hooks.is_empty() {
+                "The .claude folder".to_owned()
+            } else {
+                hooks.join(", ")
+            };
+            Some(format!(
+                "{what} changed since the branch started, and a conversation there would load it."
+            ))
+        }
+    })
 }
