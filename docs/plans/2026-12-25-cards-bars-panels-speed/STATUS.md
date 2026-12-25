@@ -11,7 +11,12 @@ updated: 2026-12-25
 - **SP-41:** local/sp-41 (lane-c), was fd67372 with 1813 of 1815 tests passing. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Its builder is rebasing it onto the run branch (the scrollbar.png failure was only the older base, fixed by 60c05fe) and changing the tests (cli tests/cards.rs:213, smoke `drift` and `results`, a new sync-level test); then a full review
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Being built:** SP-09 (lane-e, local/sp-09); the exit fix after SP-04 (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive
+- **Being built:** SP-09 (lane-e, local/sp-09)
+- **Exit fix after SP-04** (after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive): built, local/sp-04-kill at 5967d53 (lane-a); full remote checks pass (1829 tests, smoke), 35 Windows core tests pass; not tried live, app not compiled on Windows; review not started. For the reviewer to judge:
+  - the registry does not refuse trees started after `end_all` (it relies on the director's stop flags)
+  - a check's setsid descendants, or children left after its root exits, are not killed, as before
+  - a killed step's thread could still record a result in the moment before exit
+  - `end_all` is process-wide, so its tests need nextest
 - **Next:**
   - Review SP-09 and local/sp-04-kill; land clean ones in a batch
   - After SP-20 lands: SP-23, SP-24, and SP-16 or SP-21, one after the other as both change terminal_area.rs
@@ -37,6 +42,7 @@ updated: 2026-12-25
   - `cmd //c start /belownormal /b /wait` loses cargo's exit code; use `rtk proxy nice -n 10 cargo ...`
   - rtk cuts `git diff` at 80 lines; use `rtk proxy git diff`
   - ssh output through `rtk` corrupts binary files; copy PNGs with `rtk proxy`
+  - The scratchpad is shared between agents: give log files names of their own
   - A new icon must be listed in app/src/assets.rs
   - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
   - Branch new lanes from the current run branch head; an older base has a stale scrollbar.png
