@@ -16,7 +16,7 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features, phone n
 
 ## In progress
 
-- CI and rebuild speed: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed. Windows runners keep `target/`; savings not yet measured. Merge-batch script on `local/ci-speed-2`.
+- CI and rebuild speed: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed. Windows runners keep `target/`. PR #17 (draft): merge-batch script, macOS tests in three shards, fix for the macOS `page_shots` screenshot failure.
 - Open minors (58.2): `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
 
 ## Blocked
