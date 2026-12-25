@@ -165,6 +165,10 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("icons/minus.svg", icon!(r#"<path d="M5 12h14"/>"#)),
     (
+        "icons/arrow-down.svg",
+        icon!(r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#),
+    ),
+    (
         "icons/chevron-right.svg",
         icon!(r#"<path d="m9 18 6-6-6-6"/>"#),
     ),
@@ -241,6 +245,7 @@ mod tests {
             IconName::Check,
             IconName::Close,
             IconName::Minus,
+            IconName::ArrowDown,
             IconName::ChevronRight,
             IconName::ChevronDown,
             IconName::ChevronUp,

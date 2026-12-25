@@ -1,9 +1,13 @@
 //! Terminal scrolling through the real app: wheel and mouse events dispatched at the window, a
 //! real shell (or a stand-in full-screen program) behind the terminal.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    Entity, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point, px,
+    AnyWindowHandle, AppContext, Entity, Focusable, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, Size, point, px, size,
 };
 use kiln_core::layout::{Axis, TabSpec};
 use kiln_core::terminal::TerminalHandle;
@@ -695,5 +699,229 @@ fn a_secondary_click_in_the_prompt_moves_the_cursor() {
             )
         },
     );
+    h.finish();
+}
+
+fn shell_with_history(name: &str) -> (Harness, Entity<TerminalView>, TerminalHandle) {
+    let mut h = Harness::new(name);
+    h.open_workspace();
+    let cwd = h.neutral().to_path_buf();
+    let area = super::sessions::area(&mut h);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_cwd(cwd)));
+    let (view, t) = open(&mut h, None);
+    let print = if cfg!(windows) {
+        "1..200 | % { \"row $_\" }; $null = Read-Host done\r"
+    } else {
+        "i=1; while [ $i -le 200 ]; do echo \"row $i\"; i=$((i+1)); done; printf done:; read x\r"
+    };
+    if cfg!(unix) {
+        h.wait_for("the prompt", |_| t.with_model(|m| m.has_line_anywhere("$")));
+    }
+    t.write(print.as_bytes());
+    h.wait_for("200 lines", |_| {
+        t.with_model(|m| m.has_line_anywhere("done:"))
+    });
+    (h, view, t)
+}
+
+fn over_text(h: &Harness, view: &Entity<TerminalView>) -> Point<Pixels> {
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    point(gutter.left() - px(100.0), gutter.center().y)
+}
+
+fn feed(h: &mut Harness, view: &Entity<TerminalView>, t: &TerminalHandle, text: &str) {
+    t.with_model(|m| m.feed(text.as_bytes()));
+    view.update(&mut h.cx, |v, cx| v.output_arrived(cx));
+    h.settle();
+}
+
+fn jump(h: &Harness, view: &Entity<TerminalView>) -> Option<bool> {
+    view.read_with(&h.cx, |v, _| v.jump())
+}
+
+#[test]
+fn scrolling_up_shows_the_jump_button_and_the_bottom_hides_it() {
+    let (mut h, view, t) = shell_with_history("jump-shows");
+    assert_eq!(jump(&h, &view), None);
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    assert_eq!(jump(&h, &view), Some(false));
+    wheel(&mut h, at, -3.0, false);
+    assert_eq!(t.with_model(|m| m.display_offset()), 0);
+    assert_eq!(jump(&h, &view), None);
+    h.finish();
+}
+
+#[test]
+fn new_output_marks_the_button_and_the_text_stays() {
+    let (mut h, view, t) = shell_with_history("jump-marks");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    let top = t.with_model(|m| m.visible_top_line());
+    feed(&mut h, &view, &t, "\r\none\r\ntwo\r\nthree\r\nfour\r\nfive");
+    assert_eq!(jump(&h, &view), Some(true));
+    assert_eq!(t.with_model(|m| m.visible_top_line()), top);
+    h.finish();
+}
+
+#[test]
+fn a_click_jumps_down_and_the_terminal_keeps_the_keyboard() {
+    let (mut h, view, t) = shell_with_history("jump-click");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 12.0, false);
+    let words = point(view.read_with(&h.cx, |v, _| v.origin_x()) + px(2.0), at.y);
+    down(&mut h, words);
+    drag_to(&mut h, point(words.x + px(60.0), words.y));
+    up(&mut h, point(words.x + px(60.0), words.y));
+    let picked = view
+        .read_with(&h.cx, |v, _| v.selection_text())
+        .expect("a selection");
+    assert_eq!(jump(&h, &view), Some(false));
+    h.update(|window, cx| window.blur(cx));
+    h.settle();
+    let button = view.read_with(&h.cx, |v, _| v.jump_bounds()).center();
+    down(&mut h, button);
+    up(&mut h, button);
+    assert_eq!(t.with_model(|m| m.display_offset()), 0);
+    assert!(h.update(|window, cx| view.read(cx).focus_handle(cx).is_focused(window)));
+    assert_eq!(jump(&h, &view), None);
+    assert_eq!(
+        view.read_with(&h.cx, |v, _| v.selection_text()),
+        Some(picked)
+    );
+    h.finish();
+}
+
+#[test]
+fn the_button_sits_above_the_pinned_prompt() {
+    let mut h = Harness::new("jump-pinned");
+    h.open_workspace();
+    let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let cols = t.with_model(|m| m.size().cols);
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, &prompt_screen(cols, ""));
+    t.with_model(|m| m.scroll_lines(12));
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, "");
+    let (top, _) = view
+        .read_with(&h.cx, |v, _| v.pinned_at())
+        .expect("the box");
+    let (y, ch) = view.read_with(&h.cx, |v, _| v.rows_at());
+    let gutter = view.read_with(&h.cx, |v, _| v.gutter());
+    let button = view.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(button.size, size(px(28.0), px(28.0)));
+    assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
+    assert_eq!(button.right(), gutter.left() - px(8.0));
+    h.finish();
+}
+
+#[test]
+fn a_wheel_passes_the_jump_button_and_a_press_does_not() {
+    let (mut h, view, t) = shell_with_history("jump-through");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    let button = view.read_with(&h.cx, |v, _| v.jump_bounds()).center();
+    let before = t.with_model(|m| m.display_offset());
+    wheel(&mut h, button, 3.0, false);
+    let after = t.with_model(|m| m.display_offset());
+    assert!(after > before, "{after} <= {before}");
+    let left = point(
+        view.read_with(&h.cx, |v, _| v.origin_x()) + px(2.0),
+        button.y,
+    );
+    down(&mut h, button);
+    drag_to(&mut h, left);
+    up(&mut h, left);
+    assert_eq!(view.read_with(&h.cx, |v, _| v.selection_text()), None);
+    assert_eq!(t.with_model(|m| m.display_offset()), after);
+    h.finish();
+}
+
+#[test]
+fn a_new_view_of_a_scrolled_up_claude_never_covers_the_prompt() {
+    let mut h = Harness::new("jump-new-view");
+    h.open_workspace();
+    let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let cols = t.with_model(|m| m.size().cols);
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, &prompt_screen(cols, ""));
+    t.with_model(|m| m.scroll_lines(12));
+    let bounds = view.read_with(&h.cx, |v, _| {
+        let gutter = v.gutter();
+        size(gutter.right() - v.origin_x(), gutter.size.height)
+    });
+    let (window, second) = second_view(&mut h, &t, bounds);
+    let first_frame = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(first_frame, Default::default());
+    assert_eq!(next_frame(&mut h, window), 1);
+    let (top, _) = second
+        .read_with(&h.cx, |v, _| v.pinned_at())
+        .expect("the box");
+    let (y, ch) = second.read_with(&h.cx, |v, _| v.rows_at());
+    let button = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
+    h.finish();
+}
+
+#[test]
+fn a_view_with_no_height_asks_for_no_more_frames() {
+    let (mut h, view, t) = shell_with_history("jump-flat");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    let width = view.read_with(&h.cx, |v, _| v.gutter().right() - v.origin_x());
+    let (window, second) = second_view(&mut h, &t, size(width, px(0.0)));
+    assert!(t.with_model(|m| m.display_offset()) > 0);
+    assert_eq!(next_frame(&mut h, window), 1);
+    assert_eq!(next_frame(&mut h, window), 0);
+    assert_eq!(
+        second.read_with(&h.cx, |v, _| v.jump_bounds()),
+        Default::default()
+    );
+    h.finish();
+}
+
+fn second_view(
+    h: &mut Harness,
+    t: &TerminalHandle,
+    bounds: Size<Pixels>,
+) -> (AnyWindowHandle, Entity<TerminalView>) {
+    let pasted = h.neutral().to_path_buf();
+    let slot = Rc::new(RefCell::new(None));
+    let (out, handle) = (slot.clone(), t.clone());
+    let window =
+        h.cx.open_window(bounds, move |_, cx| {
+            let view = cx.new(|cx| TerminalView::new(handle, pasted, cx));
+            *out.borrow_mut() = Some(view.clone());
+            view
+        })
+        .expect("a second window");
+    let view = slot.borrow_mut().take().expect("the second view");
+    (window.into(), view)
+}
+
+/// Delivers the frames the window asked for, draws, and says how many were asked for.
+fn next_frame(h: &mut Harness, window: AnyWindowHandle) -> usize {
+    let asked =
+        h.cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("window is open");
+    h.cx.run_until_parked();
+    h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        .expect("window is open");
+    asked
+}
+
+#[test]
+fn a_full_screen_program_has_no_jump_button() {
+    let (mut h, view, t) = shell_with_history("jump-alt");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    assert_eq!(jump(&h, &view), Some(false));
+    feed(&mut h, &view, &t, "\x1b[?1049h");
+    wheel(&mut h, at, 3.0, false);
+    assert_eq!(jump(&h, &view), None);
     h.finish();
 }

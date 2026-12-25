@@ -12,14 +12,16 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase,
+    AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, DispatchPhase, ElementId,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontStyle,
     FontWeight, Global, Hsla, Image, ImageFormat, KeyDownEvent, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, SharedString,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollEvent, SharedString,
     StrikethroughStyle, Task, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity,
     Window, actions, anchored, canvas, deferred, div, fill, font, point, prelude::*, px, size,
 };
-use gpui_component::ActiveTheme;
+use gpui_base::{Transition, transition};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme, Icon, IconName};
 use kiln_core::pasted;
 use kiln_core::pathref;
 use kiln_core::settings::{
@@ -45,7 +47,7 @@ use kiln_core::terminal::{
 
 use crate::find_bar::{Find, FindBar};
 use crate::motion;
-use crate::tokens::{HIT_TARGET, radius, space, term, text};
+use crate::tokens::{HIT_TARGET, motion::NORMAL, radius, space, term, text};
 
 actions!(kiln_terminal, [Paste, SendTab, SendBackTab]);
 
@@ -227,6 +229,9 @@ pub struct TerminalView {
     composing: String,
     /// The selection was started in the pinned prompt, which it then does not leave.
     select_pinned: bool,
+    seen_output: Option<u64>,
+    #[cfg(test)]
+    jump_at: Rc<Cell<Bounds<Pixels>>>,
     /// The arrow keys the last click in Claude's prompt sent.
     #[cfg(test)]
     pub moved: Vec<u8>,
@@ -319,6 +324,9 @@ impl TerminalView {
             epoch: handle_epoch,
             composing: String::new(),
             select_pinned: false,
+            seen_output: None,
+            #[cfg(test)]
+            jump_at: Rc::default(),
             #[cfg(test)]
             moved: Vec::new(),
             asked: false,
@@ -337,6 +345,7 @@ impl TerminalView {
         self.drag = None;
         self.hover = None;
         self.probed = None;
+        self.seen_output = None;
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -380,6 +389,17 @@ impl TerminalView {
     #[cfg(test)]
     pub fn pinned_at(&self) -> Option<(usize, Range<usize>)> {
         self.pinned().map(|p| (p.top, p.live))
+    }
+
+    #[cfg(test)]
+    pub fn jump(&self) -> Option<bool> {
+        let output = self.handle.with_model(|m| m.output_count());
+        self.seen_output.map(|seen| output > seen)
+    }
+
+    #[cfg(test)]
+    pub fn jump_bounds(&self) -> Bounds<Pixels> {
+        self.jump_at.get()
     }
 
     /// Find moved the view: a part of a line scrolled before no longer applies.
@@ -812,6 +832,102 @@ impl TerminalView {
             t.scroll_to_bottom();
         });
         self.router.pixel.reset();
+    }
+
+    fn render_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (offset, output, held) = self
+            .handle
+            .with_model(|m| (m.display_offset(), m.output_count(), m.held()));
+        let shown = offset > 0;
+        self.seen_output = shown.then(|| self.seen_output.unwrap_or(output));
+        let marked = self.seen_output.is_some_and(|seen| output > seen);
+        let m = self.metrics.get();
+        if shown && m.height <= 0.0 {
+            if m.cell_h <= 0.0 {
+                window.request_animation_frame();
+            }
+            return None;
+        }
+        let id = self.handle.id().0;
+        let fade = transition(
+            ElementId::from(SharedString::from(format!("jump-fade-{id}"))),
+            if shown { 1.0_f32 } else { 0.0 },
+            Transition::new(NORMAL).ease(motion::ease_out),
+            window,
+            cx,
+        );
+        if !shown && fade <= 0.0 {
+            return None;
+        }
+        let prompt = self
+            .pinned()
+            .map_or(0.0, |p| m.height - p.top as f32 * m.cell_h);
+        let chip = if held { HIT_TARGET } else { px(0.0) };
+        let theme = cx.theme();
+        let (popover, border, primary, color) = (
+            theme.popover,
+            theme.border,
+            theme.primary,
+            theme.popover_foreground,
+        );
+        let label = if marked {
+            "Jump to bottom, new output"
+        } else {
+            "Jump to bottom"
+        };
+        let button = div()
+            .id(SharedString::from(format!("jump-{id}")))
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_1()
+            .border_color(border)
+            .bg(popover)
+            .child(Icon::new(IconName::ArrowDown).text_color(color))
+            .when(shown, |d| {
+                d.role(Role::Button)
+                    .aria_label(label)
+                    .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                    .block_mouse_except_scroll()
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(|v, _, window, cx| {
+                        v.handle.with_model(|t| t.scroll_to_bottom());
+                        v.router.pixel.reset();
+                        window.focus(&v.focus, cx);
+                        cx.notify();
+                    }))
+            });
+        let wrap = div()
+            .absolute()
+            .right(px(GUTTER) + space::SM)
+            .bottom(px(prompt) + space::SM + chip)
+            .size(HIT_TARGET)
+            .opacity(fade)
+            .child(button)
+            .children(marked.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .size(space::SM)
+                    .rounded_full()
+                    .bg(primary)
+            }));
+        #[cfg(test)]
+        let wrap = {
+            let at = self.jump_at.clone();
+            wrap.child(
+                canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+        };
+        Some(wrap.into_any_element())
     }
 
     /// Types the paths of files dropped on this terminal, or pasted as files: quoted for what
@@ -1334,6 +1450,7 @@ impl Render for TerminalView {
         let composing = SharedString::from(self.composing.clone());
         let find_bar = self.render_find(window, cx);
         let find = self.find.as_ref().map(|f| (f.needle.clone(), f.mark));
+        let jump = self.render_jump(window, cx);
 
         let terminal = div()
             .id(SharedString::from(format!(
@@ -1535,6 +1652,7 @@ impl Render for TerminalView {
             .key_context("FindScope")
             .on_action(cx.listener(|v, a: &Find, w, cx| v.open_find(a, w, cx)))
             .child(terminal)
+            .children(jump)
             .children(find_bar)
     }
 }
