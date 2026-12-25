@@ -287,7 +287,6 @@ fn a_repository_without_commits_gets_no_worktree() {
 
 #[test]
 fn a_removed_worktree_is_remembered() {
-    // Row 45: a Session that ran in a Ghost worktree still belongs to its repository.
     let e = env();
     let path = e.add();
     e.trees.remove(&path).unwrap();

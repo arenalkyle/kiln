@@ -163,7 +163,6 @@ fn observe_at(dirs: &Dirs, settings: &Settings, kit: &str, now: OffsetDateTime) 
             return ((), false);
         }
         for (key, value) in &seen {
-            // A bare package version is how `kit` was stored before it named the files.
             if let Some(old) = file
                 .seen
                 .get(key)
@@ -191,13 +190,11 @@ pub fn observe(dirs: &Dirs, settings: &Settings) -> Result<()> {
     )
 }
 
-/// [`observe`] for a change of Settings, so that even the first one is marked.
 pub fn observe_change(dirs: &Dirs, before: &Settings, after: &Settings) -> Result<()> {
     observe(dirs, before)?;
     observe(dirs, after)
 }
 
-/// The project of a folder; for one that was a removed Ghost worktree, of its repository.
 fn project(dirs: &Dirs, cwd: &str) -> Option<String> {
     project_of(cwd).or_else(|| {
         let trees = Worktrees::new(dirs);
@@ -402,8 +399,6 @@ fn compare(marks: &[Mark], tickets: &[Item], sessions: &[Item]) -> Vec<Change> {
     out.into_iter().map(|(_, c)| c).collect()
 }
 
-/// What a Session used: by its retro record, which knows the cost best, plus at list price what
-/// its usage record has counted beyond that since.
 fn spend_of(record: Option<&RetroRecord>, counted: Option<&ModelTokens>) -> Option<Spend> {
     let read = record.map(|r| {
         let mut spend = Spend::default();
@@ -472,8 +467,7 @@ fn session_item(seen: &Seen<'_>) -> Option<Item> {
 }
 
 /// A Ticket is in the project that took most of its tokens. One with a running Session, or with a
-/// Session that was asked something and has no figures, is left out. `elsewhere` are the records
-/// of its Sessions on other computers.
+/// Session that was asked something and has no figures, is left out.
 fn ticket_item(sessions: &[&Seen<'_>], elsewhere: &[&RetroRecord]) -> Option<Item> {
     let mut spend = Spend::default();
     let mut projects: BTreeMap<&str, u64> = BTreeMap::new();
@@ -873,7 +867,6 @@ mod tests {
         }
     }
 
-    /// The spend of a record with `rows` when the usage record has counted `input` and `output`.
     fn counted_beyond(rows: Vec<UsageRow>, input: u64, output: u64) -> Spend {
         let mut retro: RetroRecord = serde_json::from_value(serde_json::json!({
             "v": 1, "session": "s", "read": "", "used": 100, "difficulty": 2.0,

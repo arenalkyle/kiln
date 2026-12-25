@@ -217,8 +217,6 @@ fn raise(dirs: &Dirs, workspace: &str, file: &str, own: &str, copy: &str) -> Res
     store.append_created(&card)
 }
 
-/// The Kit as this build holds it: the package version and a hash of its files, which changes
-/// when a file does.
 pub(crate) fn built_version() -> String {
     let all: String = FILES
         .iter()

@@ -46,7 +46,6 @@ struct List {
     extra: serde_json::Map<String, serde_json::Value>,
 }
 
-/// A removed worktree, kept so that what ran in it still has its repository.
 #[derive(Debug, Serialize, Deserialize)]
 struct Removed {
     path: PathBuf,
@@ -366,7 +365,6 @@ impl Worktrees {
         self.save(&list)
     }
 
-    /// The repository of the removed worktree that held `cwd`.
     pub fn removed_repo(&self, cwd: &Path) -> Result<Option<PathBuf>> {
         let holds = |r: &Removed| cwd.ancestors().any(|folder| same(folder, &r.path));
         Ok(self.load()?.removed.into_iter().find(holds).map(|r| r.repo))
