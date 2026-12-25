@@ -223,6 +223,109 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
 }
 
 #[test]
+fn the_panel_lists_repositories_and_tickets() {
+    hook_beside_this_test();
+    let mut h = Harness::sized("usage-groups", 1100.0);
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let sidebar = h
+        .view
+        .read_with(&h.cx, |v, _| v.sidebar().cloned())
+        .expect("sidebar");
+    h.wait_for("the sidebar to load", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.loaded())
+    });
+    h.cx.update(|cx| {
+        sidebar.update(cx, |s, cx| s.quick_create("Limit sign-ins", false, cx));
+    });
+    h.wait_for("the Ticket", |h| {
+        sidebar.read_with(&h.cx, |s, _| s.groups().todo.len() == 1 && !s.saving())
+    });
+    let ticket = std::fs::read_dir(ws.tickets_dir())
+        .expect("tickets")
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            (path.extension()? == "md").then(|| path.file_stem()?.to_str().map(str::to_owned))?
+        })
+        .next()
+        .expect("a Ticket file");
+
+    let area = area(&mut h);
+    let fake = fake_claude(&h);
+    let settings = Settings {
+        agent_command: format!("\"{}\"", fake.display()),
+        playwright_mcp_command: String::new(),
+        tickets_enabled: true,
+        ..Settings::load_from(&h.dirs).expect("settings")
+    };
+    let repo = h.neutral().join("shop");
+    std::fs::create_dir_all(&repo).expect("repo");
+    let done = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .output()
+        .expect("git");
+    assert!(done.status.success(), "git init: {done:?}");
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            a.set_context(ws.clone(), settings);
+            a.set_cwd(repo.clone());
+        });
+    });
+    let id = ticket.clone();
+    let session =
+        h.cx.update(|cx| {
+            area.update(cx, |a, cx| {
+                a.start_session(MAIN_WINDOW, Binding::Ticket(id), cx)
+            })
+        })
+        .expect("a Session")
+        .to_string();
+    h.wait_for("the Session", |h| {
+        area.read_with(&h.cx, |a, _| a.sessions().iter().any(|r| r.id == session))
+    });
+
+    let now = OffsetDateTime::now_utc()
+        .format(&kiln_core::time::format_description::well_known::Rfc3339)
+        .expect("a time");
+    let transcript = h.neutral().join("usage-transcript.jsonl");
+    let said = serde_json::json!({"type": "assistant", "timestamp": now, "requestId": "one",
+        "message": {"id": "one", "role": "assistant", "model": "claude-opus-5-6",
+            "usage": {"input_tokens": 2000, "output_tokens": 0}}});
+    std::fs::write(&transcript, format!("{said}\n")).expect("transcript");
+    let prompt = serde_json::json!({"v": 1, "ts": now, "session": session, "payload":
+        {"hook_event_name": "UserPromptSubmit", "prompt": "Go",
+         "cwd": repo.display().to_string().replace('\\', "/"),
+         "transcript_path": transcript}});
+    let log = h.dirs.events_dir().join(format!("{session}.jsonl"));
+    kiln_core::events::append_line(&log, &format!("{prompt}\n")).expect("event log");
+    h.wait_for("the usage", |h| {
+        area.read_with(&h.cx, |a, _| !a.usage().sessions.is_empty())
+    });
+
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
+    let panel = ticker.read_with(&h.cx, |t, _| t.usage_panel().clone());
+    h.update(|window, cx| panel.update(cx, |p, pcx| p.toggle(window, pcx)));
+    h.wait_for("the groups", |h| {
+        panel.read_with(&h.cx, |p, _| !p.group_labels().is_empty())
+    });
+    assert_eq!(
+        panel.read_with(&h.cx, |p, _| p.group_labels()),
+        [
+            vec!["shop".to_owned()],
+            vec![format!("{ticket} \u{b7} Limit sign-ins")],
+        ]
+    );
+    h.settle();
+    h.screenshot_pending("usage-panel");
+    h.finish();
+}
+
+#[test]
 fn a_cleared_conversation_shows_no_context_in_the_bar_or_on_the_card() {
     let (mut h, ticker) = claude_with_usage("status-bar-clear", 1000.0, Binding::Scratch);
     let area = area(&mut h);

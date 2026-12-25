@@ -17,6 +17,7 @@ use kiln_core::settings::{Account, Settings};
 use kiln_core::usage::{
     ModelCost, Periods, Tokens, UNKNOWN_MODEL, UsageReport, format_cost, format_tokens,
 };
+use kiln_core::usage_groups::GroupUse;
 use kiln_core::windows::WindowId;
 use kiln_core::workspace::Workspace;
 use kiln_core::{Dirs, Result};
@@ -37,6 +38,35 @@ const NONE: &str = "\u{2013}";
 const CHANGES: &str = "Changes";
 /// Its columns: what was new context stands where the input does.
 const CHANGE_COLUMNS: [&str; 5] = ["stored", "out", "re-read", "", "cost (about)"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Group {
+    title: &'static str,
+    empty: &'static str,
+    rows: Vec<GroupRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupRow {
+    label: String,
+    cells: [String; 4],
+}
+
+fn group_of(title: &'static str, empty: &'static str, _uses: Vec<GroupUse>) -> Group {
+    Group {
+        title,
+        empty,
+        rows: Vec::new(),
+    }
+}
+
+fn load_groups(
+    _ws: &Workspace,
+    _dirs: &Dirs,
+    _report: &UsageReport,
+) -> std::result::Result<[Group; 2], String> {
+    Ok([group_of("", "", Vec::new()), group_of("", "", Vec::new())])
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -369,6 +399,11 @@ impl UsagePanel {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn group_labels(&self) -> Vec<Vec<String>> {
+        Vec::new()
+    }
+
     /// The table as it is now.
     pub fn sections(&self, cx: &gpui::App) -> Vec<Section> {
         let area = self.area.read(cx);
@@ -513,6 +548,75 @@ mod tests {
             window: Tokens::default(),
             week: tokens(week),
         }
+    }
+
+    fn group_cells(
+        today: (u64, u64),
+        cost_today: Option<u64>,
+        week: (u64, u64),
+        cost_week: Option<u64>,
+    ) -> Vec<[String; 4]> {
+        let tokens = |(input, output)| Tokens {
+            input,
+            output,
+            ..Tokens::default()
+        };
+        let used = GroupUse {
+            label: "kiln".to_owned(),
+            today: tokens(today),
+            week: tokens(week),
+            cost_today,
+            cost_week,
+        };
+        let group = group_of("Repositories", "", vec![used]);
+        group.rows.into_iter().map(|r| r.cells).collect()
+    }
+
+    #[test]
+    fn a_group_row_has_four_figures() {
+        let got = group_cells((1000, 100), Some(10000), (11000, 500), Some(1_234_000));
+        assert_eq!(got, [["1.1k", "~$0.01", "12k", "~$1.23"]]);
+    }
+
+    #[test]
+    fn nothing_today_is_a_dash() {
+        let got = group_cells((0, 0), None, (500, 0), None);
+        assert_eq!(got, [[NONE, NONE, "500", NONE]]);
+    }
+
+    #[test]
+    fn the_table_has_no_session_rows() {
+        let models: BTreeMap<String, Periods> =
+            [("claude-opus-5-6".to_owned(), periods(100, 100))].into();
+        let report = UsageReport {
+            models: models.clone(),
+            sessions: vec![SessionUsage {
+                session: "0123456789".into(),
+                periods: periods(100, 100),
+                models,
+            }],
+            ..UsageReport::default()
+        };
+        let got = table(&report, |_| None);
+        let today = got.iter().find(|s| s.title == "Today").expect("Today");
+        let labels: Vec<&str> = today.rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["Opus 5.6"]);
+        assert!(
+            got.iter()
+                .flat_map(|s| &s.rows)
+                .all(|r| !r.label.starts_with("Session "))
+        );
+    }
+
+    #[test]
+    fn an_unread_index_says_why() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let ws = Workspace::init(dir.path(), "kiln").expect("init Workspace");
+        let data = dir.path().join("data");
+        std::fs::write(&data, "").expect("a file");
+        let dirs = Dirs::new(dir.path().join("config"), data);
+        let got = load_groups(&ws, &dirs, &UsageReport::default());
+        assert!(got.is_err_and(|why| !why.is_empty()));
     }
 
     #[test]
