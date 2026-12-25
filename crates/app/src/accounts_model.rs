@@ -130,24 +130,30 @@ impl Login {
         }
     }
 
+    pub fn plan_words(&self) -> Option<String> {
+        let Self::In { plan: Some(p), .. } = self else {
+            return None;
+        };
+        let mut chars = p.chars();
+        let first = chars.next().map(|c| c.to_uppercase().to_string());
+        Some(format!(
+            "{}{} plan",
+            first.unwrap_or_default(),
+            chars.as_str()
+        ))
+    }
+
     /// The line of a row: email, plan and whether it is signed in.
     pub fn line(&self) -> String {
         match self {
             Self::Checking => "Checking the login".to_owned(),
-            Self::In { email, plan } => {
-                let plan = plan.as_deref().map(|p| {
-                    let mut chars = p.chars();
-                    let first = chars.next().map(|c| c.to_uppercase().to_string());
-                    format!("{}{} plan", first.unwrap_or_default(), chars.as_str())
-                });
-                email
-                    .iter()
-                    .cloned()
-                    .chain(plan)
-                    .chain(["Signed in".to_owned()])
-                    .collect::<Vec<_>>()
-                    .join(" · ")
-            }
+            Self::In { email, .. } => email
+                .iter()
+                .cloned()
+                .chain(self.plan_words())
+                .chain(["Signed in".to_owned()])
+                .collect::<Vec<_>>()
+                .join(" · "),
             Self::Out => "Signed out".to_owned(),
             Self::Unknown(why) => format!("Could not check the login: {why}"),
         }

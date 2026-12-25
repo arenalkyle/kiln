@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, PathPromptOptions,
-    Render, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    Render, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -18,6 +18,7 @@ use kiln_core::settings::Account;
 
 use crate::accounts_model::{Login, colour, program};
 use crate::session_bar::{Launch, typed_folder};
+use crate::status_bar_model::Level;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -38,6 +39,42 @@ pub(crate) fn account_label(
         name.map_or_else(|| "A removed account".to_owned(), |n| n.name.clone()),
         colour.map(|a| a.colour.clone()),
     )
+}
+
+#[cfg(test)]
+pub(crate) mod parts {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use gpui::{Bounds, Pixels};
+
+    thread_local! {
+        pub(crate) static BOUNDS: RefCell<HashMap<&'static str, Bounds<Pixels>>> =
+            RefCell::default();
+    }
+}
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn part(name: &'static str) -> gpui::Div {
+    let wrap = div().relative();
+    #[cfg(test)]
+    let wrap = wrap.child(
+        gpui::canvas(
+            move |bounds, _, _| {
+                parts::BOUNDS.with_borrow_mut(|b| b.insert(name, bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    );
+    wrap
+}
+
+fn account_line(plan: Option<&str>, used: Option<u32>) -> (String, Level) {
+    (String::new(), Level::Normal)
 }
 
 pub enum StartBoxEvent {
@@ -72,6 +109,7 @@ pub struct StartBox {
     accounts_open: bool,
     logins: HashMap<Option<String>, Login>,
     signing: Option<(Option<String>, SignIn)>,
+    folders_scroll: ScrollHandle,
     _poll: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -115,6 +153,7 @@ impl StartBox {
             accounts_open: false,
             logins: HashMap::new(),
             signing: None,
+            folders_scroll: ScrollHandle::new(),
             _poll: None,
             _subs: subs,
         }
@@ -181,6 +220,27 @@ impl StartBox {
     #[cfg(test)]
     pub(crate) fn launch(&self) -> Launch {
         self.launch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signing(&self) -> bool {
+        self.signing.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn folders_scrolled(&self) -> bool {
+        self.folders_scroll.offset().y < px(0.0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn focused(&self, window: &Window, cx: &gpui::App) -> Option<&'static str> {
+        self.filter_focus(cx).is_focused(window).then_some("search")
+    }
+
+    pub(crate) fn pick(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.picked = Some(id);
+        self.check_login(cx);
+        cx.notify();
     }
 
     pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -562,10 +622,8 @@ impl StartBox {
                         .child(name.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             window.focus(&this.filter_focus(cx), cx);
-                            this.picked = Some(id.clone());
                             this.accounts_open = false;
-                            this.check_login(cx);
-                            cx.notify();
+                            this.pick(id.clone(), cx);
                         }))
                 });
         div()
@@ -593,7 +651,9 @@ impl Render for StartBox {
             Launch::Shell => "Start shell",
             Launch::Claude => "Start Claude",
         };
-        div()
+        #[cfg(test)]
+        parts::BOUNDS.with_borrow_mut(std::collections::HashMap::clear);
+        part("box")
             .flex()
             .flex_col()
             .gap(space::XS)
@@ -611,17 +671,20 @@ impl Render for StartBox {
                 cx.stop_propagation();
                 cx.emit(StartBoxEvent::Close);
             }))
-            .child(Input::new(&self.filter))
+            .child(part("search").child(Input::new(&self.filter)))
             .child(
-                div()
-                    .id("start-folders")
-                    .role(gpui::accesskit::Role::ListBox)
-                    .aria_label("Folders")
-                    .flex()
-                    .flex_col()
-                    .max_h(px(280.0))
-                    .overflow_y_scroll()
-                    .children(rows),
+                part("folders").child(
+                    div()
+                        .id("start-folders")
+                        .role(gpui::accesskit::Role::ListBox)
+                        .aria_label("Folders")
+                        .flex()
+                        .flex_col()
+                        .max_h(px(280.0))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.folders_scroll)
+                        .children(rows),
+                ),
             )
             .child(
                 Button::new("start-browse")
@@ -659,13 +722,45 @@ impl Render for StartBox {
                 )
             })
             .child(
-                Button::new("start-go")
-                    .primary()
-                    .small()
-                    .h(HIT_TARGET)
-                    .label(start)
-                    .disabled(!can_start)
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                part("go").child(
+                    Button::new("start-go")
+                        .primary()
+                        .small()
+                        .h(HIT_TARGET)
+                        .label(start)
+                        .disabled(!can_start)
+                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_line_says_plan_and_what_is_left() {
+        let login = Login::In {
+            email: None,
+            plan: Some("max".into()),
+        };
+        let words = login.plan_words();
+        let plan = words.as_deref();
+        let line = |used| account_line(plan, used);
+        assert_eq!(
+            line(Some(38)),
+            ("Max plan · 62% left".into(), Level::Normal)
+        );
+        assert_eq!(
+            line(Some(75)),
+            ("Max plan · 25% left".into(), Level::Warning)
+        );
+        assert_eq!(
+            line(Some(90)),
+            ("Max plan · 10% left".into(), Level::Danger)
+        );
+        assert_eq!(line(None), ("Max plan".into(), Level::Normal));
+        assert_eq!(account_line(None, None), (String::new(), Level::Normal));
     }
 }
