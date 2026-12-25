@@ -160,6 +160,81 @@ fn an_unchanged_tree_is_not_rebuilt() {
 }
 
 #[test]
+fn a_tree_shown_again_folds_what_finished_while_hidden() {
+    let mut h = Harness::new("graph-shown-again");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let write = |done: bool| {
+        let state = if done { State::Done } else { State::NotStarted };
+        let ticket = |id: &str, parent: &str, state| {
+            let parent = (!parent.is_empty()).then(|| parent.to_owned());
+            (id.to_owned(), parent, state, None)
+        };
+        write_tickets(
+            &ws,
+            &[
+                ticket("kiln-1", "", State::NotStarted),
+                ticket("kiln-1.1", "kiln-1", state),
+                ticket("kiln-1.1.1", "kiln-1.1", state),
+                ticket("kiln-1.2", "kiln-1", State::NotStarted),
+            ],
+        );
+    };
+    write(false);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
+    h.cx.run_until_parked();
+    let panel = view
+        .read_with(&h.cx, |v, _| v.ghosts_panel().cloned())
+        .expect("the Ghosts panel");
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    let tree = panel.read_with(&h.cx, |p, _| p.tree().clone());
+    let drawn = |h: &Harness| tree.read_with(&h.cx, |t, _| t.drawn_lines());
+    h.wait_for("the tree", |h| drawn(h).len() == 4);
+
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(false, cx)));
+    h.settle();
+    h.settle();
+    h.cx.advance_clock(Duration::from_secs(10));
+    h.settle();
+    write(true);
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    h.wait_for("the new read", |h| {
+        drawn(h).iter().any(|l| l == "kiln-1.1 1 Done")
+    });
+    h.settle();
+    assert_eq!(
+        drawn(&h),
+        [
+            "kiln-1 0 Not started",
+            "kiln-1.1 1 Done",
+            "kiln-1.2 1 Not started"
+        ]
+    );
+
+    let facts = PrFacts {
+        repo: "one".into(),
+        number: 7,
+        title: "Part".into(),
+        base: "main".into(),
+        head: "abc".into(),
+        ..PrFacts::default()
+    };
+    pr_card::raise(
+        &CardStore::new(h.dirs.cards_file()),
+        &workspace_key_of(&ws),
+        &facts,
+        (None, "kiln-1.2"),
+        "",
+    )
+    .expect("a pull request card");
+    h.wait_for("the card in the drawn rows", |h| {
+        drawn(h).last().map(String::as_str) == Some("kiln-1.2 1 Waiting for your review")
+    });
+    h.finish();
+}
+
+#[test]
 fn a_parent_opens_as_a_graph_tab() {
     let mut h = Harness::new("graph-tab");
     let ws = h.open_workspace();

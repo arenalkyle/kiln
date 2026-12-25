@@ -314,6 +314,7 @@ pub struct GraphTree {
     loaded: Loaded,
     error: Option<String>,
     reading: bool,
+    restarted: bool,
     /// Held by the element state of whatever draws this, so it is gone once that is not drawn.
     drawn: WeakEntity<()>,
     /// Branches the user folded (`true`) or unfolded.
@@ -343,6 +344,7 @@ impl GraphTree {
             loaded: Loaded::default(),
             error: None,
             reading: false,
+            restarted: false,
             drawn: WeakEntity::new_invalid(),
             chosen: HashMap::new(),
             first: HashMap::new(),
@@ -373,8 +375,7 @@ impl GraphTree {
         }
         if !self.reading {
             self.reading = true;
-            self.first.clear();
-            self.built = None;
+            self.restarted = true;
             self.read_on(cx);
         }
     }
@@ -404,11 +405,15 @@ impl GraphTree {
                 {
                     return;
                 }
+                let restarted = loaded.is_some() && std::mem::take(&mut this.restarted);
+                if restarted {
+                    this.first.clear();
+                }
                 let changed = loaded.as_ref().is_some_and(|l| *l != this.loaded);
-                if changed || error != this.error {
+                if restarted || changed || error != this.error {
                     this.loaded = loaded.unwrap_or_else(|| std::mem::take(&mut this.loaded));
                     this.error = error;
-                    if changed {
+                    if restarted || changed {
                         this.built = None;
                     }
                     cx.notify();
@@ -855,15 +860,27 @@ impl GraphTree {
     pub(crate) fn lines(&self, cx: &gpui::App) -> Vec<String> {
         let area = self.area.read(cx);
         let graph = self.graph(area, &card_pulls(area));
-        shown(&graph, &self.chosen, &self.first)
-            .into_iter()
-            .filter(|(_, visible, _)| *visible)
-            .map(|(row, ..)| {
-                let node = &graph.nodes[row.node];
-                format!("{} {} {}", node.id, row.depth, word(node))
-            })
-            .collect()
+        visible_lines(&graph, &shown(&graph, &self.chosen, &self.first))
     }
+
+    /// `lines`, of the rows last built for drawing.
+    pub(crate) fn drawn_lines(&self) -> Vec<String> {
+        self.built
+            .as_ref()
+            .map(|b| visible_lines(&b.graph, &b.rows))
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+fn visible_lines(graph: &Graph, rows: &[(kiln_core::graph::Row, bool, bool)]) -> Vec<String> {
+    rows.iter()
+        .filter(|(_, visible, _)| *visible)
+        .map(|(row, ..)| {
+            let node = &graph.nodes[row.node];
+            format!("{} {} {}", node.id, row.depth, word(node))
+        })
+        .collect()
 }
 
 #[cfg(test)]
