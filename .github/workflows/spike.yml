@@ -50,7 +50,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /spike/target/
+          git clean -ffdxq -e target/
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
