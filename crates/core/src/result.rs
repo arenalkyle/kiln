@@ -1,5 +1,5 @@
-//! Session result Info cards (8.1): when a Session ends and its Ticket has result cards on, one
-//! Info card carries the agent's final message and a facts line (duration, files changed, exit
+//! Session result Info cards (8.1): when a Session ends and result cards are on, one Info card
+//! carries the agent's final message and a facts line (duration, files changed, exit
 //! status). Sub-agents never get cards. Attaching the result to the Working Doc lives in
 //! [`crate::attach`]. Formats: `docs/FORMATS.md`, "Cards".
 
@@ -11,18 +11,28 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use crate::activity::{ActivityTracker, context_for};
 use crate::cards::{Card, CardKind, CardLog, CardOption, CardStore};
+use crate::checks::Outcome;
 use crate::decide;
+use crate::digest::DigestTracker;
 use crate::dirs::Dirs;
 use crate::drift::short_id;
 use crate::error::Result;
 use crate::events::{Entry, HookKind, SnapKind, format_ts, parse_line};
 use crate::git::diff;
 use crate::index::Index;
-use crate::result_record::{ResultDraft, check, copy_pictures, plain_text, prune_pictures};
+use crate::page_shots;
+use crate::result_record::{
+    CheckedResult, Content, HEADLINE_CHARS, ResultDraft, ResultFacts, ResultRecord, check,
+    copy_pairs, copy_pictures, merge_content, merge_parts, plain_text, prune_pictures,
+};
+use crate::retro::{PRICES_DATE, TokenCounts, list_cost_micros};
 use crate::session::{Binding, SessionId, SessionRecord, SessionState};
 use crate::settings::Settings;
+use crate::ticket::TicketId;
 use crate::ticket_prefs::TicketPrefs;
+use crate::ticket_usage::UsageCounter;
 use crate::workspace::Workspace;
 
 /// `meta.type` of result cards.
@@ -301,7 +311,7 @@ pub fn result_card(s: &SessionRecord, result: Option<&ResultText>, facts: &str) 
     }
     card.options.push(CardOption {
         key: "dismiss".into(),
-        label: "Dismiss".into(),
+        label: "Got it".into(),
         ..Default::default()
     });
     card.session = SessionId::parse(&s.id).ok();
@@ -344,115 +354,590 @@ pub fn hand_in(
     if !write {
         return Ok(HandIn::Valid);
     }
-    let ticket = checked.ticket().or(bound).map(|t| match index.resolve(t) {
-        Ok(found) if !matches!(&session.binding, Binding::External { id, .. } if id == t) => {
-            found.id.to_string()
-        }
-        _ => t.to_owned(),
-    });
+    let entries = entries(index, session, &checked);
 
     let _lock = decide::lock(store)?;
     let log = store.load()?;
-    let open = log.open().find(|c| {
-        c.meta["handed"] == true
-            && c.result
-                .as_ref()
-                .is_some_and(|r| r.facts.sessions.contains(&session.id))
-    });
-    let replacing = open.is_some();
-    let mut card = open
-        .cloned()
-        .unwrap_or_else(|| Card::new(CardKind::Info, "", session.workspace.clone()));
-    let mut record = copy_pictures(ws, &card.id, &checked)?;
-    record.facts.tickets = ticket.iter().cloned().collect();
-    record.facts.sessions = vec![session.id.clone()];
-    card.title = record.content.headline.clone();
-    card.body_md = plain_text(&record.content, &record.parts);
-    card.ticket = ticket;
-    card.meta = json!({
-        "type": META_TYPE,
-        "binding": session.binding.to_json(),
-        "handed": true,
-        "has_text": true,
-    });
-    if !replacing {
-        card.session = SessionId::parse(&session.id).ok();
-        let attach = (session.binding != Binding::Scratch).then(|| CardOption {
-            key: "attach".into(),
-            label: "Attach to Working Doc".into(),
-            ..Default::default()
+    let holder = log
+        .open()
+        .find(|c| carries(c, &session.id))
+        .map(|c| c.id.clone());
+    let cards: Vec<(Card, bool)> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (ticket, _))| {
+            let workspace = &session.workspace;
+            let found = target(&log, workspace, ticket.as_deref(), &session.id).or_else(|| {
+                (i == 0 && ticket.is_some())
+                    .then(|| target(&log, workspace, None, &session.id))
+                    .flatten()
+            });
+            match found {
+                Some(card) => (card.clone(), true),
+                None => (Card::new(CardKind::Info, "", workspace.clone()), false),
+            }
+        })
+        .collect();
+    let carrier = holder.unwrap_or_else(|| cards[0].0.id.clone());
+    let mut written = Vec::new();
+    for (i, ((mut card, existing), (ticket, group))) in cards.into_iter().zip(&entries).enumerate()
+    {
+        let mut record = copy_pictures(ws, &card.id, &checked)?;
+        record.parts.retain(|p| {
+            let at = p
+                .ticket
+                .as_deref()
+                .and_then(|t| entries.iter().position(|(_, group)| holds(index, group, t)));
+            at.unwrap_or(0) == i
         });
-        let dismiss = CardOption {
-            key: "dismiss".into(),
-            label: "Got it".into(),
-            ..Default::default()
-        };
-        card.options = attach.into_iter().chain([dismiss]).collect();
-    }
-    card.result = Some(record);
-    if replacing {
-        store.append_result(&card)?;
-    } else {
-        store.append_created(&card)?;
-    }
-    if let Some(record) = &card.result {
-        prune_pictures(ws, &card.id, record);
-    }
-    Ok(HandIn::Written(vec![store.load()?.find(&card.id)?.clone()]))
-}
+        if let Some(old) = card.result.take() {
+            if old.facts.sessions.iter().any(|s| *s != session.id) {
+                record.content = merge_content(old.content, record.content);
+            }
+            record.parts = merge_parts(old.parts, record.parts);
+            record.facts = old.facts;
+        }
+        for id in group {
+            push_new(&mut record.facts.tickets, id);
+        }
+        record.facts.sessions.retain(|s| *s != session.id);
+        record.facts.sessions.push(session.id.clone());
 
-/// True when the log already holds a result card for `session` (open or resolved).
-pub fn has_card(log: &CardLog, session: &str) -> bool {
-    log.cards
+        let mut meta = card.meta.as_object().cloned().unwrap_or_default();
+        meta.insert("type".into(), json!(META_TYPE));
+        meta.insert("binding".into(), session.binding.to_json());
+        meta.insert("handed".into(), json!(true));
+        meta.insert("has_text".into(), json!(true));
+        card.meta = Value::Object(meta);
+        let mut shared: Vec<String> = listed(&card, "shared_sessions")
+            .into_iter()
+            .filter(|s| *s != session.id)
+            .map(str::to_owned)
+            .collect();
+        if card.id != carrier {
+            shared.push(session.id.clone());
+        }
+        record.facts.shared = record.facts.cost_micros.is_none() && !shared.is_empty();
+        card.meta["shared_sessions"] = json!(shared);
+
+        card.title = record.content.headline.clone();
+        card.body_md = plain_text(&record.content, &record.parts);
+        card.ticket = ticket.clone();
+        let attach = session.binding != Binding::Scratch || has_option(&card, "attach");
+        card.options = options(attach);
+        if !existing {
+            card.session = SessionId::parse(&session.id).ok();
+        }
+        card.result = Some(record);
+        if existing {
+            store.append_result(&card)?;
+            store.put_aside(&card.id, false)?;
+        } else {
+            store.append_created(&card)?;
+        }
+        if let Some(record) = &card.result {
+            prune_pictures(ws, &card.id, record);
+        }
+        written.push(card.id);
+    }
+    let log = store.load()?;
+    written
         .iter()
-        .any(|c| is_result(c) && c.session.as_ref().is_some_and(|s| s.as_str() == session))
+        .map(|id| log.find(id).cloned())
+        .collect::<Result<_>>()
+        .map(HandIn::Written)
 }
 
-/// The result card of `session`, if any.
+fn entries(
+    index: &Index,
+    session: &SessionRecord,
+    checked: &CheckedResult,
+) -> Vec<(Option<String>, Vec<String>)> {
+    let mut named: Vec<&str> = checked
+        .ticket()
+        .into_iter()
+        .chain(checked.part_tickets())
+        .collect();
+    if named.is_empty() {
+        named.extend(session.binding.id());
+    }
+    let mut ids = Vec::new();
+    let mut other = Vec::new();
+    for name in named {
+        match ticket_of(index, &session.binding, name) {
+            Some(id) => ids.push(id),
+            None => push_new(&mut other, name),
+        }
+    }
+    let mut entries: Vec<(Option<String>, Vec<String>)> = home(index, &ids)
+        .into_iter()
+        .filter(|(at, _)| at.is_some())
+        .map(|(at, group)| {
+            (
+                at.map(|id| id.to_string()),
+                group.iter().map(ToString::to_string).collect(),
+            )
+        })
+        .collect();
+    entries.extend(
+        other
+            .into_iter()
+            .map(|name| (Some(name.clone()), vec![name])),
+    );
+    if entries.is_empty() {
+        entries.push((None, Vec::new()));
+    }
+    entries
+}
+
+fn is_external(binding: &Binding, name: &str) -> bool {
+    matches!(binding, Binding::External { id, .. } if id == name)
+}
+
+fn ticket_of(index: &Index, binding: &Binding, name: &str) -> Option<TicketId> {
+    if is_external(binding, name) {
+        return None;
+    }
+    index.resolve(name).ok().map(|found| found.id)
+}
+
+fn holds(index: &Index, group: &[String], name: &str) -> bool {
+    let id = index.resolve(name).map(|found| found.id.to_string());
+    group
+        .iter()
+        .any(|g| g.eq_ignore_ascii_case(name) || id.as_ref().is_ok_and(|id| g == id))
+}
+
+pub fn home(index: &Index, tickets: &[TicketId]) -> Vec<(Option<TicketId>, Vec<TicketId>)> {
+    let mut groups: Vec<(Vec<TicketId>, Vec<TicketId>)> = Vec::new();
+    for id in tickets {
+        let mut chain = vec![id.clone()];
+        while let Some(parent) = index
+            .resolve(&chain[0].to_string())
+            .ok()
+            .and_then(|t| t.parent)
+        {
+            if chain.contains(&parent) {
+                break;
+            }
+            chain.insert(0, parent);
+        }
+        match groups.iter_mut().find(|(common, _)| common[0] == chain[0]) {
+            Some((common, members)) => {
+                let same = common.iter().zip(&chain).take_while(|(a, b)| a == b);
+                let same = same.count();
+                common.truncate(same);
+                if !members.contains(id) {
+                    members.push(id.clone());
+                }
+            }
+            None => groups.push((chain, vec![id.clone()])),
+        }
+    }
+    if groups.is_empty() {
+        return vec![(None, Vec::new())];
+    }
+    groups
+        .into_iter()
+        .map(|(common, members)| (common.last().cloned(), members))
+        .collect()
+}
+
+fn listed<'a>(card: &'a Card, key: &str) -> Vec<&'a str> {
+    let list = card.meta.get(key).and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect()
+}
+
+fn push_new(list: &mut Vec<String>, item: &str) {
+    if !list.iter().any(|have| have == item) {
+        list.push(item.to_owned());
+    }
+}
+
+fn names(card: &Card, session: &str) -> bool {
+    card.session.as_ref().is_some_and(|s| s.as_str() == session)
+        || card
+            .result
+            .as_ref()
+            .is_some_and(|r| r.facts.sessions.iter().any(|s| s == session))
+}
+
+fn carries(card: &Card, session: &str) -> bool {
+    is_result(card) && names(card, session) && !listed(card, "shared_sessions").contains(&session)
+}
+
+fn target<'a>(
+    log: &'a CardLog,
+    workspace: &str,
+    ticket: Option<&str>,
+    session: &str,
+) -> Option<&'a Card> {
+    let joinable = |c: &&Card| {
+        is_result(c)
+            && c.workspace == workspace
+            && c.result.as_ref().is_some_and(|r| r.tree.is_none())
+            && c.meta.get("ghost_root").is_none()
+            && match (c.ticket.as_deref(), ticket) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                (None, None) => names(c, session),
+                _ => false,
+            }
+    };
+    log.open()
+        .filter(joinable)
+        .find(|c| names(c, session))
+        .or_else(|| log.open().find(joinable))
+}
+
+fn has_option(card: &Card, key: &str) -> bool {
+    card.options.iter().any(|o| o.key == key)
+}
+
+fn options(attach: bool) -> Vec<CardOption> {
+    let option = |key: &str, label: &str| CardOption {
+        key: key.into(),
+        label: label.into(),
+        ..Default::default()
+    };
+    attach
+        .then(|| option("attach", "Attach to Working Doc"))
+        .into_iter()
+        .chain([option("dismiss", "Got it")])
+        .collect()
+}
+
 pub fn card_of<'a>(log: &'a CardLog, session: &str) -> Option<&'a Card> {
-    log.cards
+    let mut named = log
+        .cards
         .iter()
-        .find(|c| is_result(c) && c.session.as_ref().is_some_and(|s| s.as_str() == session))
+        .filter(|c| is_result(c) && names(c, session));
+    let first = named.next()?;
+    if first.is_open() {
+        return Some(first);
+    }
+    Some(named.find(|c| c.is_open()).unwrap_or(first))
 }
 
-/// Whether result cards are on for `binding`: the Ticket's or External ticket's toggle, or the
-/// global `scratch_result_cards` Setting for Scratch.
 pub fn enabled(index: &Index, prefs: &TicketPrefs, settings: &Settings, binding: &Binding) -> bool {
-    match binding.id() {
-        Some(id) => prefs.result_cards(index.workspace(), id),
-        None => settings.scratch_result_cards,
+    settings.result_cards
+        && binding
+            .id()
+            .is_none_or(|id| prefs.result_cards(index.workspace(), id))
+}
+
+pub(crate) fn session_facts(index: &Index, dirs: &Dirs, s: &SessionRecord) -> ResultFacts {
+    let end = s.ended_at.or(s.last_event_at);
+    let secs = end.and_then(|e| u64::try_from((e - s.started_at).whole_seconds()).ok());
+    let files = match files_fact(index, &s.id) {
+        FilesFact::Unknown => None,
+        FilesFact::Changed {
+            files,
+            added,
+            removed,
+        } => Some((files, added, removed)),
+    };
+    let sessions = index.sessions().unwrap_or_default();
+    let models = UsageCounter::default()
+        .session_total(index.workspace(), dirs, &sessions, &s.id)
+        .unwrap_or_default();
+    let tokens: u64 = models
+        .values()
+        .map(|t| t.input + t.output + t.cache_creation + t.cache_read)
+        .sum();
+    let cost_micros = models
+        .iter()
+        .map(|(model, t)| {
+            let counts = TokenCounts {
+                input: t.input,
+                cache_write: t.cache_creation,
+                cache_read: t.cache_read,
+                output: t.output,
+            };
+            list_cost_micros(model, &counts)
+        })
+        .sum::<Option<u64>>()
+        .filter(|_| tokens > 0);
+    ResultFacts {
+        cost_micros,
+        prices: cost_micros.map(|_| PRICES_DATE.to_owned()),
+        tokens: (tokens > 0).then_some(tokens),
+        secs,
+        files,
+        checks: checks(index, dirs, s),
+        ..ResultFacts::default()
     }
 }
 
-/// Raises the result card of every Session of this Workspace that ended within
-/// [`RAISE_WINDOW`] of `now`, ran at least one agent event, has result cards on and has no card
-/// yet. Returns the new cards. Call after end snapshots were taken, so the facts line knows the
-/// files changed.
+fn checks(index: &Index, dirs: &Dirs, s: &SessionRecord) -> Option<(u64, u64)> {
+    let root = context_for(index, s).root;
+    let mut tracker = DigestTracker::new(&root, index.workspace().checks().0);
+    let _ = tracker.refresh(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
+    let mut seen = Vec::new();
+    let mut counts = (0, 0);
+    for run in tracker.digest().checks {
+        let passed = match run.outcome {
+            Outcome::Pass => true,
+            Outcome::Fail => false,
+            _ => continue,
+        };
+        let key = (run.kind, run.scope);
+        if !seen.contains(&key) {
+            seen.push(key);
+            if passed {
+                counts.0 += 1;
+            } else {
+                counts.1 += 1;
+            }
+        }
+    }
+    (!seen.is_empty()).then_some(counts)
+}
+
+pub(crate) fn add_facts(total: &mut ResultFacts, one: ResultFacts, first: bool) {
+    let add = |a: Option<u64>, b: Option<u64>| {
+        if first {
+            b
+        } else {
+            a.zip(b).map(|(a, b)| a + b)
+        }
+    };
+    total.secs = add(total.secs, one.secs);
+    total.tokens = add(total.tokens, one.tokens);
+    total.cost_micros = add(total.cost_micros, one.cost_micros);
+    total.files = if first {
+        one.files
+    } else {
+        total
+            .files
+            .zip(one.files)
+            .map(|(a, b)| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+    };
+    total.checks = one.checks;
+    total.prices = total.cost_micros.and(one.prices.or(total.prices.take()));
+}
+
+fn settle(index: &Index, card: &mut Card, s: &SessionRecord, one: &ResultFacts) {
+    let mut settled: Vec<String> = listed(card, "settled")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let shared = listed(card, "shared_sessions");
+    let alone = !shared.contains(&s.id.as_str());
+    let any_shared = !shared.is_empty();
+    let Some(record) = &mut card.result else {
+        return;
+    };
+    let total = &mut record.facts;
+    let kept = (total.cost_micros, total.tokens, total.prices.clone());
+    add_facts(total, one.clone(), settled.is_empty());
+    if !alone {
+        (total.cost_micros, total.tokens, total.prices) = kept;
+    }
+    total.shared = total.cost_micros.is_none() && any_shared;
+    push_new(&mut total.sessions, &s.id);
+    push_new(&mut settled, &s.id);
+    card.meta["settled"] = json!(settled);
+
+    let bound = Binding::from_json(&card.meta["binding"]).unwrap_or(Binding::Scratch);
+    let resolves = |id: &str, binding: &Binding| {
+        is_external(binding, id)
+            || index
+                .resolve(id)
+                .is_ok_and(|found| found.id.to_string().eq_ignore_ascii_case(id))
+    };
+    if card.ticket.as_deref().is_some_and(|t| !resolves(t, &bound)) {
+        let fallback = s.binding.id().filter(|id| resolves(id, &s.binding));
+        card.ticket = fallback.map(str::to_owned);
+    }
+}
+
+fn page_pictures(index: &Index, dirs: &Dirs, s: &SessionRecord, card: &mut Card) {
+    let Some(record) = &mut card.result else {
+        return;
+    };
+    let mut contents =
+        std::iter::once(&record.content).chain(record.parts.iter().map(|p| &p.content));
+    let folder = dirs.page_shots_dir(&s.id);
+    if contents.any(|c| !c.pictures.is_empty()) || !folder.is_dir() {
+        return;
+    }
+    let mut activity = ActivityTracker::new(context_for(index, s));
+    let _ = activity.refresh(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
+    let pairs = page_shots::compare(&folder, &page_shots::edit_times(activity.entries()));
+    if let Ok(pictures) = copy_pairs(index.workspace(), &card.id, &pairs) {
+        record.content.pictures = pictures;
+    }
+}
+
+fn last_prompt_at(log: &Path) -> Option<OffsetDateTime> {
+    let reader = BufReader::new(fs::File::open(log).ok()?);
+    reader
+        .split(b'\n')
+        .map_while(std::result::Result::ok)
+        .filter_map(|line| {
+            let text = String::from_utf8_lossy(&line);
+            if !text.contains("UserPromptSubmit") {
+                return None;
+            }
+            let rec = parse_line(text.trim_end()).ok()?;
+            let Entry::Hook(h) = rec.entry else {
+                return None;
+            };
+            (!h.subagent && matches!(h.kind, HookKind::UserPrompt { .. })).then_some(rec.ts)
+        })
+        .last()
+}
+
+fn covered(log: &CardLog, dirs: &Dirs, session: &str) -> bool {
+    let named: Vec<&Card> = log
+        .cards
+        .iter()
+        .filter(|c| is_result(c) && names(c, session))
+        .collect();
+    if named.is_empty() {
+        return false;
+    }
+    if named.iter().any(|c| c.resolved.is_none()) {
+        return true;
+    }
+    let prompt = last_prompt_at(&dirs.events_dir().join(format!("{session}.jsonl")));
+    named
+        .iter()
+        .filter_map(|c| c.resolved.as_ref())
+        .any(|r| prompt.is_none_or(|at| r.at >= at))
+}
+
+fn automatic_card(index: &Index, s: &SessionRecord, result: Option<&ResultText>) -> Card {
+    let mut card = result_card(s, result, &facts_for(index, s));
+    let first_line = result.and_then(|r| r.text.lines().map(str::trim).find(|l| !l.is_empty()));
+    let headline = first_line.map_or_else(
+        || "Session finished".to_owned(),
+        |line| line.chars().take(HEADLINE_CHARS).collect(),
+    );
+    card.result = Some(ResultRecord {
+        content: Content {
+            headline,
+            ..Content::default()
+        },
+        parts: Vec::new(),
+        facts: ResultFacts {
+            tickets: s.binding.id().map(str::to_owned).into_iter().collect(),
+            sessions: vec![s.id.clone()],
+            ..ResultFacts::default()
+        },
+        tree: None,
+    });
+    card.meta["handed"] = json!(false);
+    card
+}
+
+fn join(card: &mut Card, new: Card) {
+    let handed = card.meta["handed"] == true;
+    let (Some(record), Some(newer)) = (&mut card.result, new.result) else {
+        return;
+    };
+    for id in &newer.facts.tickets {
+        push_new(&mut record.facts.tickets, id);
+    }
+    if handed || new.meta["has_text"] != true {
+        return;
+    }
+    record.content.headline = newer.content.headline;
+    record.content.outcome = newer.content.outcome;
+    card.title = new.title;
+    card.body_md = new.body_md;
+    for key in [
+        "binding",
+        "facts",
+        "has_text",
+        "source",
+        "truncated",
+        "ended",
+        "exit_code",
+    ] {
+        card.meta[key] = new.meta[key].clone();
+    }
+    let attach = has_option(card, "attach") || new.options.iter().any(|o| o.key == "attach");
+    card.options = options(attach);
+}
+
 pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card>> {
-    let mut candidates: Vec<SessionRecord> = index
+    let mut ended: Vec<SessionRecord> = index
         .sessions()?
         .into_iter()
-        .filter(|s| s.state == SessionState::Ended && s.events > 0)
-        .filter(|s| now - ended_at(s) <= RAISE_WINDOW)
+        .filter(|s| s.state == SessionState::Ended)
         .collect();
-    if candidates.is_empty() {
+    if ended.is_empty() {
         return Ok(Vec::new());
     }
-    candidates.sort_by(|a, b| a.id.cmp(&b.id));
+    ended.sort_by(|a, b| a.id.cmp(&b.id));
     let store = CardStore::new(dirs.cards_file());
+    let _lock = decide::lock(&store)?;
     let mut log = store.load()?;
+    for s in &ended {
+        let open: Vec<String> = log
+            .open()
+            .filter(|c| is_result(c) && c.result.is_some() && names(c, &s.id))
+            .filter(|c| !listed(c, "settled").contains(&s.id.as_str()))
+            .map(|c| c.id.clone())
+            .collect();
+        if open.is_empty() {
+            continue;
+        }
+        let one = session_facts(index, dirs, s);
+        for id in open {
+            let mut card = log.find(&id)?.clone();
+            settle(index, &mut card, s, &one);
+            page_pictures(index, dirs, s, &mut card);
+            store.append_result(&card)?;
+            log = store.load()?;
+        }
+    }
+
     let prefs = TicketPrefs::load(dirs);
     let settings = Settings::load_from(dirs).unwrap_or_default();
     let mut created = Vec::new();
-    for s in candidates {
-        if has_card(&log, &s.id) || !enabled(index, &prefs, &settings, &s.binding) {
+    for s in &ended {
+        if s.events == 0
+            || now - ended_at(s) > RAISE_WINDOW
+            || covered(&log, dirs, &s.id)
+            || !enabled(index, &prefs, &settings, &s.binding)
+        {
+            continue;
+        }
+        if s.binding.id().is_none()
+            && !matches!(
+                files_fact(index, &s.id),
+                FilesFact::Changed { files: 1.., .. }
+            )
+        {
             continue;
         }
         let result = extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
-        let card = result_card(&s, result.as_ref(), &facts_for(index, &s));
-        store.append_created(&card)?;
-        log.cards.push(card.clone());
-        created.push(card);
+        let new = automatic_card(index, s, result.as_ref());
+        let found = target(&log, &s.workspace, new.ticket.as_deref(), &s.id).cloned();
+        let existing = found.is_some();
+        let mut card = match found {
+            Some(mut card) => {
+                join(&mut card, new);
+                card
+            }
+            None => new,
+        };
+        settle(index, &mut card, s, &session_facts(index, dirs, s));
+        page_pictures(index, dirs, s, &mut card);
+        if existing {
+            store.append_result(&card)?;
+        } else {
+            store.append_created(&card)?;
+        }
+        log = store.load()?;
+        if !existing {
+            created.push(log.find(&card.id)?.clone());
+        }
     }
     Ok(created)
 }

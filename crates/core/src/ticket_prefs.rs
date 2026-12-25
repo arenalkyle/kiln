@@ -39,8 +39,7 @@ fn key(id: &str) -> String {
 }
 
 impl TicketPrefs {
-    /// Reads the file. A missing, unreadable or other-version file gives the defaults (every
-    /// toggle off).
+    /// Reads the file. A missing, unreadable or other-version file gives the defaults.
     pub fn load(dirs: &Dirs) -> Self {
         let parsed = fs::read_to_string(dirs.ticket_prefs_file())
             .ok()
@@ -58,7 +57,7 @@ impl TicketPrefs {
             .and_then(|t| t.get(key(id)))
             .and_then(|p| p.get("result_cards"))
             .and_then(Value::as_bool)
-            .unwrap_or(false)
+            .unwrap_or(true)
     }
 
     /// What the user allowed a Ghost to work on (ADR-0020), as stored; see

@@ -582,8 +582,6 @@ pub struct Settings {
     pub editor_command: String,
     pub done_retention_days: u32,
     pub external_prefixes: Vec<ExternalPrefix>,
-    /// Raise a result Info card when a Scratch Session ends (off by default).
-    pub scratch_result_cards: bool,
     /// Desktop notifications when a Claude Session needs the user (on by default).
     pub notifications: bool,
     /// Also when a Claude Session finishes its turn; only while `notifications` is on.
@@ -670,7 +668,6 @@ impl Default for Settings {
             done_retention_days: 30,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             external_prefixes: Vec::new(),
-            scratch_result_cards: false,
             notifications: true,
             notify_when_finished: true,
             claude_scrollback: true,

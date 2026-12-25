@@ -173,7 +173,16 @@ fn result_cards_toggle_list_filters_result_and_attach() {
     hook_line(&e, r#"{"hook_event_name":"SessionEnd","reason":"other"}"#);
 
     let prefs = json(&kiln(&e, &["ticket", "prefs", "KILN-1", "--json"]));
-    assert_eq!(prefs["result_cards"], false);
+    assert_eq!(prefs["result_cards"], true);
+    let off = [
+        "ticket",
+        "prefs",
+        "kiln-1",
+        "--result-cards",
+        "off",
+        "--json",
+    ];
+    assert_eq!(json(&kiln(&e, &off))["result_cards"], false);
     assert_eq!(prefs["id"], "kiln-1");
     let all = json(&kiln(&e, &["cards", "list", "--all", "--json"]));
     assert_eq!(all["cards"].as_array().unwrap().len(), 1);

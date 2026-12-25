@@ -101,7 +101,7 @@ pub struct SettingsView {
     top_hidden: Vec<String>,
     top_reset: bool,
     browser_command: Entity<InputState>,
-    scratch_result_cards: bool,
+    result_cards: bool,
     tickets_enabled: bool,
     notifications: bool,
     notify_when_finished: bool,
@@ -214,7 +214,7 @@ impl SettingsView {
                     .default_value(browser_value)
                     .placeholder("Off")
             }),
-            scratch_result_cards: settings.scratch_result_cards,
+            result_cards: settings.result_cards,
             tickets_enabled: settings.tickets_enabled,
             notifications: settings.notifications,
             notify_when_finished: settings.notify_when_finished,

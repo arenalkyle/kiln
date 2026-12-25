@@ -518,6 +518,7 @@ impl CardStore {
             "ticket": card.ticket,
             "meta": card.meta,
             "result": card.result,
+            "options": card.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
         });
         let line = Self::line("card_result", OffsetDateTime::now_utc(), fields);
         append_line(&self.path, &line)
@@ -703,6 +704,9 @@ impl CardLog {
                     card.ticket = text("ticket").map(str::to_owned);
                     card.meta = meta.clone();
                     card.result = result;
+                    if let Some(list) = v.get("options").and_then(Value::as_array) {
+                        card.options = list.iter().filter_map(CardOption::from_json).collect();
+                    }
                 }
                 true
             }
