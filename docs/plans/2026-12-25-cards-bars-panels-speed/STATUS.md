@@ -2,8 +2,8 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** running, handed to the next General
-- **Running now:** none
+- **Stage:** running, new General since the last handoff
+- **Running now:** review of SP-21 (lane-g); merge of the run branch into local/sp-34 (lane-e); builds of SP-38 (lane-a, local/sp-38), SP-32 (lane-b, local/sp-32), SP-35 (lane-c, local/sp-35)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -19,8 +19,8 @@ updated: 2026-12-25
 - **SP-34:** built, review not started; local/sp-34 at 03916ff (lane-e), on local/sp-33 331ccc7; SP-33 has landed, so merge the run branch into local/sp-34 before its review. Full remote checks pass (1857 tests, smoke). sidebar.rs lines 109, 634, 939, 1783-1801 will meet SP-21's. For the reviewer to judge against SPEC R-G6 and decision 030: (b) a sub-Ticket added later below a moved-in covered Ticket is not covered; (c) `covers` is never pruned, so a Ticket moved out and back by an agent starts without asking; (d) an agent that writes a file with an ID below the parent by hand is covered; (e) the agent-ready card does not say its yes covers the whole tree; the sidebar text "Allowed by" and the card-yes fill have no test. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
 - **Working notes:** server slots are the bottleneck (waits of 11 to 30 min), so re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
 - **Next, in order:**
-  1. Reviews of SP-21 and SP-34
-  2. Build SP-32 (e2e/status_bar.rs is free now that SP-24 landed) in a free lane, SP-25 (open now that SP-23 and SP-24 landed), SP-35 and SP-38 (open now that SP-33 landed; branch from the run head), and SP-16 once SP-21 has landed
+  1. Review of SP-34 after its merge into local/sp-34
+  2. SP-25 and SP-16 after SP-21 has landed (shared code files)
   3. Land what is clean; run the full Windows suite; push the run branch with a head commit without `[skip ci]`; rewrite the body of #20; watch CI; keep the sub-plan map and the macOS baseline item after these
   4. Map of the remaining sub-plans: Can start: 16, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   5. Record the macOS baselines through CI once the screen changes have landed
@@ -35,7 +35,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) and, once it lands, SP-21 (27), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-a, lane-b, lane-c, lane-d, lane-f
+- **Free lanes:** lane-d, lane-f
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
