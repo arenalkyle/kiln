@@ -611,6 +611,18 @@ mod tests {
     }
 
     #[test]
+    fn every_primer_says_to_hand_in_a_result() {
+        let bound = Binding::Ticket("kiln-12".into());
+        for p in [
+            build_primer(&Binding::Scratch, None, &[]),
+            build_primer(&bound, Some(&ticket()), &[]),
+        ] {
+            assert!(p.contains("`kiln result --file -`"), "{p}");
+            assert!(p.len() <= 3072, "{}", p.len());
+        }
+    }
+
+    #[test]
     fn script_descriptions_come_from_frontmatter() {
         assert_eq!(
             frontmatter_value(
