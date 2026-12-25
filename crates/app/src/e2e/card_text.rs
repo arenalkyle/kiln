@@ -62,6 +62,10 @@ fn card_text_is_selected_and_copied_without_answering() {
         for (x, end) in [(from_x, to_x), (row_x, to_x), (row_x, left + px(260.0))] {
             clear_clipboard(&mut h);
             drag(&mut h, point(x, y), point(end, y));
+            // With nothing selected the key would copy a focused card instead.
+            if h.update(gpui_base::TextSelection::selected_text).is_empty() {
+                continue;
+            }
             h.press(copy);
             let text = clipboard(&mut h);
             if !text.is_empty() {
@@ -101,6 +105,12 @@ fn card_text_is_selected_and_copied_without_answering() {
     up(&mut h, at);
     assert_eq!(chosen(&h).as_deref(), Some("1"));
 
+    // The copy key on the focused card, with nothing selected, copies it all.
+    clear_clipboard(&mut h);
+    h.press(copy);
+    let by_key = clipboard(&mut h);
+    assert!(by_key.contains("Add the backoff now?"), "{by_key:?}");
+
     // The Copy button, on the head line above the title, copies it all and keeps the focus.
     let (title_y, _) = found
         .iter()
@@ -121,9 +131,15 @@ fn card_text_is_selected_and_copied_without_answering() {
             }
         }
     }
-    assert!(copied.starts_with("Add the backoff now?"), "{copied:?}");
-    assert!(copied.contains("retry --limit 3"), "{copied:?}");
-    assert!(copied.contains("- Add the backoff now\n"), "{copied:?}");
+    assert!(
+        copied.contains("\n\nAdd the backoff now?\n\nRead the notes first.\n\nretry --limit 3"),
+        "{copied:?}"
+    );
+    assert!(
+        copied.contains("Add the backoff now\nGives up a small change\nGets fewer retries"),
+        "{copied:?}"
+    );
+    assert!(!copied.contains("example.com"), "{copied:?}");
     assert_eq!(h.update(|window, cx| window.focused(cx)), focused);
     assert!(stored(&h, "card-text").is_open());
     h.finish();

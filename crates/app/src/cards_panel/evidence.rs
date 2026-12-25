@@ -14,7 +14,7 @@ use crate::selectable;
 use crate::tokens::{HIT_TARGET, space, text};
 
 /// The last two parts of `path`, with its line.
-fn short_file(path: &str, line: Option<u32>) -> String {
+pub(super) fn short_file(path: &str, line: Option<u32>) -> String {
     let mut parts: Vec<&str> = path.rsplit(['/', '\\']).take(2).collect();
     parts.reverse();
     let name = parts.join("/");

@@ -37,9 +37,9 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_text, card_view,
-    hold_order, is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible,
-    with_proposal, with_script, with_session,
+    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
+    is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
+    with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
@@ -51,6 +51,7 @@ use crate::ui::Pulses;
 
 mod answer;
 mod card;
+mod copy;
 mod evidence;
 mod pr;
 mod proposal;
@@ -60,7 +61,14 @@ pub use card::{CardUi, render_card};
 
 actions!(
     kiln_cards,
-    [CardPrimary, CardLater, CardEscape, CardChat, ClosePanel]
+    [
+        CardPrimary,
+        CardLater,
+        CardEscape,
+        CardChat,
+        CardCopy,
+        ClosePanel
+    ]
 );
 
 /// An arrow or page key on a proposal card: how far its draft moves, in pixels.
@@ -71,6 +79,13 @@ struct CardScroll(i32);
 /// How far an arrow and a page key move a draft.
 const LINE_STEP: i32 = 40;
 const PAGE_STEP: i32 = 240;
+
+/// The platform's copy key, for a focused card.
+const COPY_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
 
 /// The config folder "All projects" saves to, in place of the one the environment names (tests).
 pub struct UserConfig(pub PathBuf);
@@ -106,6 +121,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
         KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
         KeyBinding::new("c", CardChat, Some("KilnCardKeys")),
+        KeyBinding::new(COPY_KEY, CardCopy, Some("KilnCardKeys")),
         KeyBinding::new("up", CardScroll(-LINE_STEP), Some("KilnCardKeys")),
         KeyBinding::new("down", CardScroll(LINE_STEP), Some("KilnCardKeys")),
         KeyBinding::new("pageup", CardScroll(-PAGE_STEP), Some("KilnCardKeys")),
@@ -484,8 +500,12 @@ impl CardsPanel {
         let Some(card) = area.cards().iter().find(|c| c.id == id) else {
             return;
         };
-        let view = self.view_of(card, now, &listed, cx);
-        let text = card_text(card, &view);
+        let mut view = self.view_of(card, now, &listed, cx);
+        // What "Show full" would uncover is part of the card.
+        if view.expandable {
+            view.body = card_view(card, true, now).body;
+        }
+        let text = copy::card_text(&view);
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.pulses.fire(format!("card-{id}"));
         cx.notify();

@@ -17,7 +17,8 @@ use super::evidence::render_evidence;
 use super::pr::tag;
 use super::proposal::render_proposal;
 use super::{
-    CardChat, CardChoose, CardCmd, CardEscape, CardHandler, CardLater, CardPrimary, CardScroll,
+    CardChat, CardChoose, CardCmd, CardCopy, CardEscape, CardHandler, CardLater, CardPrimary,
+    CardScroll,
 };
 use crate::cards_model::{CardView, OptionRow, ScriptView};
 use crate::markdown::{DocRender, render_doc};
@@ -170,6 +171,17 @@ pub fn render_card<V: 'static>(
             move |this, _: &CardChat, w, cx| {
                 if pr {
                     on(this, CardCmd::Chat(id.clone()), w, cx);
+                }
+            }
+        }))
+        // The copy key on a focused card copies it all; selected text still comes first.
+        .on_action(cx.listener({
+            let id = id.clone();
+            move |this, _: &CardCopy, w, cx| {
+                if selectable::selecting(w, cx) {
+                    cx.propagate();
+                } else {
+                    on(this, CardCmd::CopyText(id.clone()), w, cx);
                 }
             }
         }))

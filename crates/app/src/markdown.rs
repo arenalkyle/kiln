@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable, Theme};
-use kiln_core::md::{Block, BlockKind, Doc, Item, Span};
+use kiln_core::md::{Block, BlockKind, Doc, Item, Span, plain};
 
 /// What the user is editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +152,64 @@ fn heading_size(level: u8) -> f32 {
         3 => 16.0,
         _ => 14.0,
     }
+}
+
+/// The mark before each item of a list: its box, its number or a bullet.
+fn markers(start: Option<u64>, items: &[Item]) -> Vec<String> {
+    let mut number = start;
+    let mut last_depth = 0;
+    items
+        .iter()
+        .map(|item| {
+            if item.depth != last_depth {
+                number = None;
+                last_depth = item.depth;
+            }
+            match (item.checked, number) {
+                (Some(true), _) => "[x]".to_owned(),
+                (Some(false), _) => "[ ]".to_owned(),
+                (None, Some(n)) => {
+                    number = Some(n + 1);
+                    format!("{n}.")
+                }
+                (None, None) => BULLET.to_owned(),
+            }
+        })
+        .collect()
+}
+
+const BULLET: &str = "\u{2022}";
+
+/// The text of `doc` as [`render_doc`] draws it: no markdown syntax and no link addresses.
+pub fn drawn_text(doc: &Doc) -> String {
+    blocks_text(&doc.blocks)
+}
+
+fn blocks_text(blocks: &[Block]) -> String {
+    let texts = blocks.iter().map(|b| match &b.kind {
+        BlockKind::Heading { spans, .. } | BlockKind::Paragraph(spans) => plain(spans),
+        BlockKind::List { start, items } => markers(*start, items)
+            .into_iter()
+            .zip(items)
+            .map(|(mark, item)| {
+                let indent = "  ".repeat(item.depth);
+                format!("{indent}{mark} {}", plain(&item.spans))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Code { text, .. } | BlockKind::Meta(text) => text.trim_end().to_owned(),
+        BlockKind::Quote(inner) => blocks_text(inner),
+        BlockKind::Table { head, rows } => std::iter::once(head)
+            .chain(rows)
+            .map(|row| row.iter().map(|c| plain(c)).collect::<Vec<_>>().join("\t"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Rule => String::new(),
+    });
+    texts
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The source of an image that is all of its paragraph.
@@ -359,16 +417,10 @@ fn render_list(
 ) -> AnyElement {
     let theme = r.theme;
     let mut col = div().flex().flex_col().gap_1();
-    let mut number = start;
-    let mut last_depth = 0;
-    for (ix, item) in items.iter().enumerate() {
-        if item.depth != last_depth {
-            number = None;
-            last_depth = item.depth;
-        }
-        let marker = match (item.checked, number) {
-            (Some(done), _) => {
-                let label = if done { "[x]" } else { "[ ]" };
+    let marks = markers(start, items);
+    for (ix, (item, label)) in items.iter().zip(marks).enumerate() {
+        let marker = match item.checked {
+            Some(_) => {
                 let m = div()
                     .id(SharedString::from(format!("{key}-c{ix}")))
                     .min_w(px(26.0))
@@ -390,18 +442,10 @@ fn render_list(
                     None => m.into_any_element(),
                 }
             }
-            (None, Some(n)) => {
-                number = Some(n + 1);
-                div()
-                    .min_w(px(22.0))
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{n}."))
-                    .into_any_element()
-            }
-            (None, None) => div()
-                .min_w(px(18.0))
+            None => div()
+                .min_w(px(if label == BULLET { 18.0 } else { 22.0 }))
                 .text_color(theme.muted_foreground)
-                .child("\u{2022}")
+                .child(label)
                 .into_any_element(),
         };
         let body: AnyElement = if top
