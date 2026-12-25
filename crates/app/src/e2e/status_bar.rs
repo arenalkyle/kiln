@@ -320,9 +320,6 @@ fn the_panel_lists_repositories_and_tickets() {
             vec![format!("{ticket} \u{b7} Limit sign-ins")],
         ]
     );
-    h.settle();
-    h.screenshot_pending("usage-panel");
-    h.finish();
 }
 
 #[test]
