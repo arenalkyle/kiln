@@ -1,14 +1,16 @@
 //! The side of the window each panel is on.
 
 use gpui::{Context, Div, SharedString, div, prelude::*, px};
-use gpui_component::Selectable;
 use gpui_component::button::Button;
+use gpui_component::checkbox::Checkbox;
+use gpui_component::{Disableable, Selectable};
 use kiln_core::settings::{PanelSides, Side};
 
 use crate::panel_sides::Panel;
 use crate::settings_view::SettingsView;
 use crate::settings_view::registry::{Control, Part, Section, Setting};
-use crate::tokens::{space, text};
+use crate::tokens::{HIT_TARGET, space, text};
+use crate::top_bar::{TOP_ITEMS, TopItem, label_of, moved, name_of, ordered, saved_order};
 
 /// Every panel with its name, in the order of the rows.
 const PANELS: [(Panel, &str); 5] = [
@@ -34,6 +36,23 @@ impl SettingsView {
     pub fn set_panel_side(&mut self, panel: Panel, side: Side, cx: &mut Context<Self>) {
         *side_mut(&mut self.panel_sides, panel) = side;
         cx.notify();
+    }
+
+    pub fn set_top_item(&mut self, item: TopItem, shown: bool, cx: &mut Context<Self>) {
+        let name = name_of(item);
+        self.top_hidden.retain(|h| h != name);
+        if !shown && item != TopItem::Settings {
+            self.top_hidden.push(name.to_string());
+        }
+        self.top_hidden = in_top_order(std::mem::take(&mut self.top_hidden));
+        cx.notify();
+    }
+
+    pub fn move_top_item(&mut self, item: TopItem, by: isize, cx: &mut Context<Self>) {
+        if let Some(at) = self.top_order.iter().position(|i| *i == item) {
+            self.top_order = moved(&self.top_order, item, at.saturating_add_signed(by));
+            cx.notify();
+        }
     }
 }
 
@@ -64,15 +83,93 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "None",
             Part::Text,
         ),
-        Setting::hidden(
-            "top_bar",
-            "Top bar",
-            "The order of the top bar's buttons and which are hidden.",
-            "All shown",
-            Part::Text,
-        ),
+        Setting {
+            key: "top_bar",
+            name: "Top bar",
+            description: "The order of the top bar's buttons and which are hidden.",
+            default: "All shown",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: draw_top_bar,
+                store: |view, s, _, _| {
+                    if view.top_reset {
+                        s.top_bar.order.clear();
+                    }
+                    if ordered(&s.top_bar.order) != view.top_order {
+                        let names = saved_order(&s.top_bar.order, &view.top_order);
+                        s.top_bar.order =
+                            if view.top_order == ordered(&[]) && names.len() == TOP_ITEMS.len() {
+                                Vec::new()
+                            } else {
+                                names
+                            };
+                    }
+                    s.top_bar.hidden = view.top_hidden.clone();
+                },
+                reset: Some(|view, s, _, cx| {
+                    view.top_reset = true;
+                    view.top_order = ordered(&s.top_bar.order);
+                    view.top_hidden = in_top_order(s.top_bar.hidden.clone());
+                    cx.notify();
+                }),
+            }),
+        },
     ],
 };
+
+pub(in crate::settings_view) fn in_top_order(mut hidden: Vec<String>) -> Vec<String> {
+    hidden.sort_by_key(|h| {
+        TOP_ITEMS
+            .iter()
+            .position(|(_, name, _)| name == h)
+            .unwrap_or(TOP_ITEMS.len())
+    });
+    hidden.dedup();
+    hidden
+}
+
+fn draw_top_bar(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
+    let last = view.top_order.len().saturating_sub(1);
+    view.top_order.iter().enumerate().fold(
+        div().flex().flex_col().gap(space::XS),
+        |list, (at, &item)| {
+            let (name, label) = (name_of(item), label_of(item));
+            let fixed = item == TopItem::Settings;
+            let shown = fixed || !view.top_hidden.iter().any(|h| h == name);
+            let step = |side: &str, text: &'static str, by: isize, off: bool| {
+                Button::new(SharedString::from(format!("top-{side}-{name}")))
+                    .label(text)
+                    .accessibility_label(format!("Move {label} {side}"))
+                    .disabled(off)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_top_item(item, by, cx)))
+            };
+            let left = step("left", "Move left", -1, at == 0);
+            let right = step("right", "Move right", 1, at == last);
+            list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div().w(px(96.0)).child(
+                            Checkbox::new(SharedString::from(format!("top-item-{name}")))
+                                .min_h(HIT_TARGET)
+                                .py(space::XS)
+                                .label(label)
+                                .checked(shown)
+                                .disabled(fixed)
+                                .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                    this.set_top_item(item, *on, cx);
+                                })),
+                        ),
+                    )
+                    .child(left)
+                    .child(right),
+            )
+        },
+    )
+}
 
 fn draw_sides(view: &SettingsView, _: &Setting, cx: &mut Context<SettingsView>) -> Div {
     let mut sides = view.panel_sides.clone();

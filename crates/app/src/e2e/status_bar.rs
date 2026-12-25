@@ -15,6 +15,7 @@ use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
 use super::settings::resize;
+use crate::cards_model::{CardFilter, PanelTarget};
 use crate::live_card::vitals_of;
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
@@ -102,7 +103,7 @@ pub(super) fn claude_with_usage(
 }
 
 /// At `let binding = Binding::External`: Bound, so that the bar has its place buttons, and with a
-/// card, so that it has a chip.
+/// card, so that the card button has text.
 ///
 /// At `h.settle();`: What fits is decided from the last paint.
 #[test]
@@ -129,23 +130,18 @@ fn a_900_px_window_has_no_overlap() {
             .read_with(&h.cx, |t, _| t.painted(key))
             .unwrap_or_else(|| panic!("{key} is not painted"))
     };
-    let chip_id = ticker.read_with(&h.cx, |t, cx| t.items(cx)[0].id.clone());
     let (strip, places) = (painted("strip"), painted("places"));
-    let (chips, usage) = (painted("chips"), painted("usage"));
-    let chip = painted(&chip_id);
+    let (cards, usage) = (painted("cards"), painted("usage"));
     assert!(strip.right() <= px(900.0), "strip {strip:?}");
     assert!(
-        places.left() >= strip.left() && places.right() <= chips.left(),
-        "places {places:?}, chips {chips:?}"
+        places.left() >= strip.left() && places.right() <= cards.left(),
+        "places {places:?}, cards {cards:?}"
     );
     assert!(
-        chips.right() <= usage.left() && usage.right() <= strip.right(),
-        "chips {chips:?}, usage {usage:?} in {strip:?}"
+        cards.right() <= usage.left() && usage.right() <= strip.right(),
+        "cards {cards:?}, usage {usage:?} in {strip:?}"
     );
-    assert!(
-        chip.left() >= chips.left() && chip.right() <= chips.right(),
-        "chip {chip:?} in {chips:?}"
-    );
+    assert!(cards.size.width > px(28.0), "cards {cards:?}");
     h.screenshot_pending("status-bar-narrow");
     h.finish();
 }
@@ -279,6 +275,47 @@ fn a_focused_shell_names_no_model_and_the_card_button_opens_and_closes() {
         h.settle();
         assert_eq!(area.read_with(&h.cx, |a, _| a.cards_open()), want);
     }
+    h.finish();
+}
+
+#[test]
+fn the_card_button_opens_and_closes_from_one_place() {
+    let (mut h, ticker) = claude_with_usage("status-bar-cards", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    let card = Card::new(CardKind::Decision, "Pick one", workspace_key_of(&ws));
+    CardStore::new(h.dirs.cards_file())
+        .append_created(&card)
+        .expect("card");
+    h.wait_for("the card", |h| {
+        ticker.read_with(&h.cx, |t, cx| !t.items(cx).is_empty())
+    });
+    h.settle();
+    let panel = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window")
+        .read_with(&h.cx, |w, _| w.cards_panel().clone());
+    let button = ticker
+        .read_with(&h.cx, |t, _| t.painted("cards"))
+        .expect("the card button")
+        .center();
+    down(&mut h, button);
+    up(&mut h, button);
+    h.settle();
+    assert!(area.read_with(&h.cx, |a, _| a.cards_open()));
+    assert_eq!(
+        panel.read_with(&h.cx, |p, _| p.view()),
+        PanelTarget::Cards(CardFilter::Decisions)
+    );
+    panel.update(&mut h.cx, |p, pcx| {
+        p.show(PanelTarget::Retro, p.origin(), pcx)
+    });
+    h.settle();
+    down(&mut h, button);
+    up(&mut h, button);
+    h.settle();
+    assert!(!area.read_with(&h.cx, |a, _| a.cards_open()));
     h.finish();
 }
 

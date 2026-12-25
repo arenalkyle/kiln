@@ -203,6 +203,26 @@ pub fn is_living_kiln(pid: u32) -> bool {
     }
 }
 
+pub fn restorable(dirs: &Dirs, now: OffsetDateTime) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for path in [dirs.restore_file(), dirs.restore_last_file()] {
+        let Some(file) = read(&path) else {
+            continue;
+        };
+        let offer = Offer::build(dirs, file, &HashSet::new(), now);
+        out.extend(
+            offer
+                .file
+                .tabs()
+                .into_iter()
+                .zip(&offer.items)
+                .filter(|(tab, item)| tab.kind == TabKind::Claude && item.blocked.is_none())
+                .filter_map(|(tab, _)| tab.session.clone()),
+        );
+    }
+    out
+}
+
 /// What [`RestoreStore::start`] found.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Start {

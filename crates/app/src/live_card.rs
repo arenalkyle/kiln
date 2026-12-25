@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Disableable as _, IconName, Sizable as _, Theme};
+use gpui_component::{ActiveTheme, Disableable as _, Icon, IconName, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
 use kiln_core::clock::{self, Clock};
@@ -43,26 +43,30 @@ pub(crate) fn fresh_suggestion(
     offer: Offer,
     area: &Entity<TerminalArea>,
     window: WindowId,
+    compact: bool,
 ) -> Div {
     let (go, of) = (area.clone(), session.to_owned());
     let (close, closing) = (area.clone(), session.to_owned());
     let why = SharedString::from(fresh::tooltip(offer.tokens));
-    div()
-        .flex_none()
+    let button = Button::new(SharedString::from(format!("fresh-{place}-{session}")))
+        .ghost()
+        .small()
+        .h(HIT_TARGET);
+    let button = if compact {
+        button
+            .w(HIT_TARGET)
+            .icon(Icon::empty().path("icons/rotate-cw.svg"))
+            .accessibility_label(FRESH_LABEL)
+    } else {
+        button.label(FRESH_LABEL)
+    };
+    let content = div()
         .flex()
         .items_center()
-        .child(
-            Button::new(SharedString::from(format!("fresh-{place}-{session}")))
-                .ghost()
-                .small()
-                .h(HIT_TARGET)
-                .label(FRESH_LABEL)
-                .tooltip(why)
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
-                }),
-        )
+        .child(button.tooltip(why).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
+        }))
         .child(
             Button::new(SharedString::from(format!("fresh-close-{place}-{session}")))
                 .ghost()
@@ -75,7 +79,11 @@ pub(crate) fn fresh_suggestion(
                     cx.stop_propagation();
                     close.update(cx, |a, acx| a.close_fresh(&closing, acx));
                 }),
-        )
+        );
+    div().flex_none().child(wipe_in(
+        SharedString::from(format!("fresh-wipe-{place}-{session}")),
+        content,
+    ))
 }
 
 pub(crate) const FRESH_LABEL: &str = "Continue fresh";
@@ -685,7 +693,7 @@ impl LivePanel {
     fn fresh_line(&self, session: &str, cx: &App) -> Option<Div> {
         let a = self.area.read(cx);
         if let Some(offer) = a.fresh_offer(session) {
-            let line = fresh_suggestion("card", session, offer, &self.area, self.window);
+            let line = fresh_suggestion("card", session, offer, &self.area, self.window, false);
             #[cfg(test)]
             let line = line.relative().child(crate::ticker::measure(
                 &self.painted,

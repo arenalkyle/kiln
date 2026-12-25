@@ -1,6 +1,7 @@
 //! Sessions in the index: derived from the spool files in `<data>/events/`, tailed by byte
 //! offset, rebuildable at any time.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -11,16 +12,19 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Index;
-use crate::cards::{Card, CardStore};
+use crate::cards::{self, Card, CardStore};
 use crate::dirs::Dirs;
 use crate::drift::{self, Drift, DriftEnv};
 use crate::error::{Error, Result};
 use crate::events::{Entry, HookKind, KilnEvent, append_line, kiln_line, read_from};
+use crate::ghost::director::load_runs;
 use crate::proc;
+use crate::restore;
 use crate::session::{
     Binding, Detector, SessionRecord, SessionState, current_branch, workspace_key_of,
 };
 use crate::settings::ExternalPrefix;
+use crate::ticket::State;
 
 /// What a Session sync did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -273,6 +277,7 @@ impl Index {
         }
         if opts.results {
             cards.extend(crate::result::raise(self, dirs, opts.now)?);
+            self.pass_old_cards(dirs, opts.now)?;
         }
         if opts.scripts {
             cards.extend(
@@ -282,6 +287,50 @@ impl Index {
         }
         self.ensure_stubs(&report.externals);
         Ok((report, cards))
+    }
+
+    fn pass_old_cards(&self, dirs: &Dirs, now: OffsetDateTime) -> Result<()> {
+        let sessions = self.sessions()?;
+        let Ok(runs) = load_runs(dirs) else {
+            return Ok(());
+        };
+        let store = CardStore::new(dirs.cards_file());
+        let stepping: HashSet<&str> = runs
+            .iter()
+            .filter(|r| r.running)
+            .filter_map(|r| r.session.as_deref())
+            .collect();
+        let mut waiting_sessions: HashSet<String> =
+            stepping.iter().map(|&s| s.to_owned()).collect();
+        let mut waiting_tickets = HashSet::new();
+        let waited: Vec<&String> = runs.iter().flat_map(|r| &r.cards).collect();
+        if !waited.is_empty() || !stepping.is_empty() {
+            let log = store.load()?;
+            let asked = log.cards.iter().filter(|c| {
+                c.session
+                    .as_ref()
+                    .is_some_and(|s| stepping.contains(s.as_str()))
+            });
+            let waited = waited.into_iter().filter_map(|id| log.find(id).ok());
+            for card in waited.chain(asked) {
+                waiting_sessions.extend(card.session.as_ref().map(|s| s.as_str().to_owned()));
+                waiting_tickets.extend(card.ticket.clone());
+            }
+        }
+        let kept = LazyCell::new(|| restore::restorable(dirs, now));
+        cards::pass_old(
+            &store,
+            &sessions,
+            &|ticket| {
+                !waiting_tickets.contains(ticket)
+                    && self
+                        .resolve(ticket)
+                        .is_ok_and(|t| t.id.to_string() == ticket && t.state == State::Done)
+            },
+            &|session| waiting_sessions.contains(session) || kept.contains(session),
+            now,
+        )?;
+        Ok(())
     }
 
     /// At `let tx = self`: The write lock is taken first, so two processes syncing at once (app and
@@ -589,5 +638,186 @@ impl Index {
                 matches: found.into_iter().map(|s| s.id).collect(),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::cards::{CardKind, DECISION_META, PASSED};
+    use crate::session::SessionId;
+    use crate::workspace::Workspace;
+
+    #[test]
+    fn a_sync_passes_an_ended_sessions_question_unless_a_ghost_waits_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+        let ws = Workspace::init(&root, "kiln").unwrap();
+        let dirs = Dirs::new(dir.path().join("cfg"), dir.path().join("app"));
+        let mut index = Index::open(&ws, &dirs).unwrap();
+        fs::create_dir_all(dirs.events_dir()).unwrap();
+        let store = CardStore::new(dirs.cards_file());
+        let now = OffsetDateTime::now_utc();
+        let ask = || {
+            let id = SessionId::generate();
+            let log = dirs.events_dir().join(format!("{id}.jsonl"));
+            let started = KilnEvent::SessionStarted {
+                binding: Binding::Scratch,
+                workspace: workspace_key_of(&ws),
+                cwd: root.to_string_lossy().into_owned(),
+                agent: "claude".into(),
+                branch: None,
+                pid: None,
+                resumed_from: None,
+            };
+            let ended = KilnEvent::SessionEnded {
+                reason: "exit".into(),
+            };
+            append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
+            append_line(&log, &kiln_line(id.as_str(), now, &ended)).unwrap();
+            let mut card = Card::new(CardKind::Decision, "Go on?", workspace_key_of(&ws));
+            card.session = Some(id);
+            card.meta = json!({"type": DECISION_META});
+            store.append_created(&card).unwrap();
+            card.id
+        };
+        let left = ask();
+        let waited = ask();
+        let mut run = crate::ghost::stage::Run::new("kiln-1");
+        run.cards = vec![waited.clone()];
+        let state = json!({"v": 2, "runs": [run]});
+        let file = dirs.usage_file().with_file_name("ghosts.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, state.to_string()).unwrap();
+
+        let mut sync = || {
+            index
+                .sync_sessions_and_cards(&dirs, &[], &SyncOptions::default())
+                .unwrap()
+        };
+        sync();
+        let log = store.load().unwrap();
+        let passed = log.find(&left).unwrap().resolved.as_ref();
+        assert_eq!(passed.map(|r| r.option_key.as_str()), Some(PASSED));
+        assert!(log.find(&waited).unwrap().is_open());
+
+        let length = fs::metadata(store.path()).unwrap().len();
+        sync();
+        assert_eq!(fs::metadata(store.path()).unwrap().len(), length);
+    }
+
+    struct Bench {
+        _dir: tempfile::TempDir,
+        ws: Workspace,
+        dirs: Dirs,
+        index: Index,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("ws");
+            fs::create_dir_all(&root).unwrap();
+            let ws = Workspace::init(&root, "kiln").unwrap();
+            let dirs = Dirs::new(dir.path().join("cfg"), dir.path().join("app"));
+            let index = Index::open(&ws, &dirs).unwrap();
+            fs::create_dir_all(dirs.events_dir()).unwrap();
+            fs::create_dir_all(dirs.usage_file().parent().unwrap()).unwrap();
+            Self {
+                _dir: dir,
+                ws,
+                dirs,
+                index,
+            }
+        }
+
+        fn ask(&self, ticket: Option<&str>, ended: bool) -> (SessionId, String) {
+            let id = SessionId::generate();
+            let log = self.dirs.events_dir().join(format!("{id}.jsonl"));
+            let now = OffsetDateTime::now_utc();
+            let started = KilnEvent::SessionStarted {
+                binding: Binding::Scratch,
+                workspace: workspace_key_of(&self.ws),
+                cwd: "/w".into(),
+                agent: "claude".into(),
+                branch: None,
+                pid: None,
+                resumed_from: None,
+            };
+            append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
+            if ended {
+                let event = KilnEvent::SessionEnded {
+                    reason: "exit".into(),
+                };
+                append_line(&log, &kiln_line(id.as_str(), now, &event)).unwrap();
+            }
+            let key = workspace_key_of(&self.ws);
+            let mut card = Card::new(CardKind::Decision, "Go on?", key);
+            card.session = Some(id.clone());
+            card.ticket = ticket.map(str::to_owned);
+            card.meta = json!({"type": DECISION_META});
+            CardStore::new(self.dirs.cards_file())
+                .append_created(&card)
+                .unwrap();
+            (id, card.id)
+        }
+
+        fn saved(&self, text: &str) {
+            let file = self.dirs.usage_file().with_file_name("ghosts.json");
+            fs::write(file, text).unwrap();
+        }
+
+        fn open_after_sync(&mut self, card: &str) -> bool {
+            self.index
+                .sync_sessions_and_cards(&self.dirs, &[], &SyncOptions::default())
+                .unwrap();
+            let log = CardStore::new(self.dirs.cards_file()).load().unwrap();
+            log.find(card).unwrap().is_open()
+        }
+    }
+
+    #[test]
+    fn a_step_not_yet_recorded_keeps_its_question_until_the_run_is_over() {
+        let mut bench = Bench::new();
+        let (session, card) = bench.ask(None, true);
+        let mut run = crate::ghost::stage::Run::new("kiln-1");
+        run.running = true;
+        run.session = Some(session.to_string());
+        bench.saved(&json!({"v": 2, "runs": [run]}).to_string());
+        assert!(bench.open_after_sync(&card));
+
+        run.running = false;
+        bench.saved(&json!({"v": 2, "runs": [run]}).to_string());
+        assert!(!bench.open_after_sync(&card));
+    }
+
+    #[test]
+    fn an_unreadable_runs_file_passes_nothing() {
+        let mut bench = Bench::new();
+        let (_, card) = bench.ask(None, true);
+        bench.saved("not json");
+        assert!(bench.open_after_sync(&card));
+        bench.saved(r#"{"v": 99, "runs": []}"#);
+        assert!(bench.open_after_sync(&card));
+    }
+
+    #[test]
+    fn a_prefix_of_a_closed_tickets_id_is_not_closed() {
+        let mut bench = Bench::new();
+        let made = crate::ticket::create_ticket(&bench.ws, "One", None).unwrap();
+        let path = bench.ws.tickets_dir().join(format!("{}.md", made.id));
+        let mut ticket = crate::ticket::Ticket::read(&path).unwrap();
+        ticket.state = State::Done;
+        ticket.save(&path).unwrap();
+        bench.index.sync().unwrap();
+        let id = made.id.to_string();
+        let (_, prefix) = bench.ask(Some(&id[..id.len() - 1]), false);
+        let (_, exact) = bench.ask(Some(&id), false);
+        assert!(bench.open_after_sync(&prefix));
+        assert!(!bench.open_after_sync(&exact));
     }
 }

@@ -1,0 +1,2 @@
+- A drift card raised by the last events of an ended, not restorable Session goes straight to Passed (Decisions 005, 035).
+- A smoke scenario that needs an open drift card uses `--smoke-agent <other> --smoke-stay <scenario pid> <marker>`: no SessionEnd, alive until that process ends it.

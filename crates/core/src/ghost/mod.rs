@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::accounts;
-use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE, OTHER};
+use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE, OTHER, PASSED};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees, ghost_branch};
@@ -248,11 +248,12 @@ pub(crate) fn settings_file(dirs: &Dirs, id: &SessionId) -> PathBuf {
 }
 
 /// What Claude Code loads from the worktree with the project and local setting sources.
-const CLAUDE_FILES: [&str; 4] = [
+const CLAUDE_FILES: [&str; 5] = [
     ".claude/settings.json",
     CLAUDE_LOCAL,
     ".claude/skills",
     ".claude/commands",
+    ".claude/agents",
 ];
 const CLAUDE_LOCAL: &str = ".claude/settings.local.json";
 
@@ -267,6 +268,7 @@ fn claude_file_rules(worktree: &Path) -> Vec<String> {
                 CLAUDE_LOCAL,
                 ".claude/skills/**",
                 ".claude/commands/**",
+                ".claude/agents/**",
             ]
             .map(|file| format!("Edit({root}/{file})"))
         })
@@ -340,7 +342,8 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Claud
     if let Err(name) = nested_claude_files(worktree, &mut found) {
         return why(&name, "is a link or cannot be read");
     }
-    let committed = tree_entries(&known.repo, &known.base)?;
+    let start = known.start.as_ref().unwrap_or(&known.base);
+    let committed = tree_entries(&known.repo, start)?;
     // What a step committed or staged counts too, whatever the disk holds now.
     let places = [
         tree_entries(worktree, "HEAD")?,
@@ -383,7 +386,14 @@ pub(crate) fn claude_files_changed(dirs: &Dirs, worktree: &Path) -> Result<Claud
                 return true;
             }
             let lower = name.to_ascii_lowercase();
-            (lower.contains(".claude/skills/") || lower.contains(".claude/commands/"))
+            let plugin = lower.ends_with("/hooks/hooks.json")
+                || lower.ends_with("/.claude-plugin/plugin.json");
+            if plugin && lower.contains(".claude/skills/") {
+                return true;
+            }
+            [".claude/skills/", ".claude/commands/", ".claude/agents/"]
+                .iter()
+                .any(|folder| lower.contains(folder))
                 && (std::fs::read(worktree.join(name)).is_ok_and(has_hooks)
                     || places
                         .iter()
@@ -932,6 +942,9 @@ fn raise(
 pub fn answer_prompt(card: &Card) -> Option<(String, Vec<String>)> {
     let answer = card.resolved.as_ref()?;
     let key = answer.option_key.as_str();
+    if key == PASSED {
+        return None;
+    }
     let note = answer
         .text
         .as_deref()

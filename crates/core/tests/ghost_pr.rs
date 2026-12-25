@@ -16,6 +16,7 @@ use kiln_core::ghost::merge::{Rule, add_rule, rule_on_base, sentence};
 use kiln_core::ghost::pr_of;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Run, Todo};
+use kiln_core::ghost::take::takeover_refusal;
 use kiln_core::github::{
     Checks, GhError, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView,
 };
@@ -44,6 +45,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn commit(dir: &Path, file: &str, text: &str) {
+    fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
     fs::write(dir.join(file), text).unwrap();
     git(dir, &["add", file]);
     git(dir, &["commit", "-qm", file]);
@@ -818,6 +820,98 @@ fn what_is_stacked_on_a_part_of_a_merged_pull_request_moves_with_it() {
     env.until(&mut director, |d| run(d, &t[2]).below.is_none());
     assert_eq!(run(&director, &t[2]).target, "main");
     assert_eq!(env.hub.prs.lock().unwrap()[2].base, "main");
+}
+
+#[test]
+fn what_is_merged_below_a_stack_is_not_counted_as_its_own() {
+    for method in [MergeMethod::Squash, MergeMethod::Merge] {
+        let mut env = Env::may_merge(MergeRule::WhenGreen);
+        env.settings.repos[0].method = match method {
+            MergeMethod::Squash => settings::MergeMethod::Squash,
+            _ => settings::MergeMethod::Merge,
+        };
+        let t = env.stack(3);
+        env.builder.writes.lock().unwrap().insert(
+            t[0].clone(),
+            (
+                ".claude/settings.json".into(),
+                r#"{"hooks": {"Stop": []}}"#.into(),
+            ),
+        );
+        let mut director = env.opened(&t);
+        for ticket in &t[1..] {
+            let run = run(&director, ticket);
+            assert_eq!(
+                run.hook_change,
+                Some(".claude/settings.json".into()),
+                "{method:?} {ticket}"
+            );
+            let why = takeover_refusal(&env.dirs, &run.worktree).unwrap().unwrap();
+            assert!(why.contains(".claude/settings.json"), "{why}");
+        }
+        let pr = PrRef {
+            repo: "acme/widget".into(),
+            number: 1,
+        };
+        let head = env.hub.view(&pr).unwrap().head;
+        env.hub.merge(&pr, method, &head).unwrap();
+        env.until(&mut director, |d| run(d, &t[1]).below.is_none());
+        for ticket in &t[1..] {
+            let run = run(&director, ticket);
+            assert_eq!(run.hook_change, None, "{method:?} {ticket}");
+            let why = takeover_refusal(&env.dirs, &run.worktree).unwrap();
+            assert_eq!(why, None, "{method:?} {ticket}");
+        }
+    }
+}
+
+#[test]
+fn a_part_merged_into_an_unmerged_one_does_not_make_that_ones_changes_committed() {
+    for method in [MergeMethod::Squash, MergeMethod::Merge] {
+        let mut env = Env::may_merge(MergeRule::WhenGreen);
+        env.settings.repos[0].method = match method {
+            MergeMethod::Squash => settings::MergeMethod::Squash,
+            _ => settings::MergeMethod::Merge,
+        };
+        let t = env.stack(3);
+        env.builder.writes.lock().unwrap().insert(
+            t[0].clone(),
+            (
+                ".claude/settings.json".into(),
+                r#"{"hooks": {"Stop": []}}"#.into(),
+            ),
+        );
+        let mut director = env.opened(&t);
+        let merge_outside = |number: u64| {
+            let pr = PrRef {
+                repo: "acme/widget".into(),
+                number,
+            };
+            let head = env.hub.view(&pr).unwrap().head;
+            env.hub.merge(&pr, method, &head).unwrap();
+        };
+        merge_outside(2);
+        env.until(&mut director, |d| {
+            run(d, &t[2]).below.as_ref() != Some(&t[1])
+        });
+        let top = run(&director, &t[2]);
+        assert_eq!(top.below.as_ref(), Some(&t[0]), "{method:?}");
+        assert_eq!(
+            top.hook_change,
+            Some(".claude/settings.json".into()),
+            "{method:?}"
+        );
+        let why = takeover_refusal(&env.dirs, &top.worktree).unwrap().unwrap();
+        assert!(why.contains(".claude/settings.json"), "{why}");
+
+        merge_outside(1);
+        env.until(&mut director, |d| run(d, &t[2]).below.is_none());
+        let top = run(&director, &t[2]);
+        assert_eq!(top.target, "main", "{method:?}");
+        assert_eq!(top.hook_change, None, "{method:?}");
+        let why = takeover_refusal(&env.dirs, &top.worktree).unwrap();
+        assert_eq!(why, None, "{method:?}");
+    }
 }
 
 #[test]

@@ -358,7 +358,7 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 }
 ```
 
-`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`.
+`resolved` is `{"option": "...", "at": "...", "text": "note or null"}`. `option` can be `passed`: the Session ended or the Ticket is done before the question was answered, and `text` is the card's `answer`.
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 

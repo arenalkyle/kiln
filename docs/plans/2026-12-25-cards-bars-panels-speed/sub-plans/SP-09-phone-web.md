@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-07]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 On the phone page an urgent card arrives at the top without moving what the user types in, answered cards do not stay above urgent ones, a busy server does not grey the page, and pictures can be enlarged.

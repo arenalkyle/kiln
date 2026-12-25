@@ -10,19 +10,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kiln_core::cards::CardStore;
+use kiln_core::cards::{Card, CardKind, CardStore, DECISION_META, PASSED, Resolution};
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::ghost::director::{
     Director, EVERY, Programs, Runner, State, load_runs, load_state_of, request_start,
     request_stop, stop_requests, take_back_stop, take_start_requests,
 };
-use kiln_core::ghost::prepare_work;
 use kiln_core::ghost::queue;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
-use kiln_core::ghost::stage::{Stage, Todo};
-use kiln_core::ghost::take::{give_back, link, links, take_over};
+use kiln_core::ghost::stage::{Run, Stage, Todo};
+use kiln_core::ghost::take::{give_back, link, links, take_over, takeover_refusal};
+use kiln_core::ghost::{answer_prompt, prepare_work};
 use kiln_core::git::worktree::Worktrees;
-use kiln_core::index::workspace_hash;
+use kiln_core::index::{Index, SyncOptions, workspace_hash};
 use kiln_core::review::schema::Findings;
 use kiln_core::session::{Binding, SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
@@ -48,6 +48,67 @@ struct Fake {
     /// What resumed conversations were told.
     resumed: Mutex<Vec<String>>,
     commits_hook: AtomicBool,
+    commits_agent: AtomicBool,
+    asks: Mutex<Option<(Workspace, Dirs)>>,
+}
+
+fn sync(ws: &Workspace, dirs: &Dirs) {
+    Index::open(ws, dirs)
+        .unwrap()
+        .sync_sessions_and_cards(dirs, &[], &SyncOptions::default())
+        .unwrap();
+}
+
+fn ghost_card(ws: &Workspace, dirs: &Dirs, id: &SessionId, ticket: &str) -> String {
+    let key = workspace_key_of(ws);
+    let now = OffsetDateTime::now_utc();
+    let log = dirs.events_dir().join(format!("{id}.jsonl"));
+    fs::create_dir_all(dirs.events_dir()).unwrap();
+    let events = [
+        KilnEvent::SessionStarted {
+            binding: Binding::Ticket(ticket.into()),
+            workspace: key.clone(),
+            cwd: "/w".into(),
+            agent: "claude".into(),
+            branch: None,
+            pid: None,
+            resumed_from: None,
+        },
+        KilnEvent::SessionEnded {
+            reason: "ghost step over".into(),
+        },
+    ];
+    for event in events {
+        append_line(&log, &kiln_line(id.as_str(), now, &event)).unwrap();
+    }
+    let mut card = Card::new(CardKind::Decision, "Which one?", key);
+    card.session = Some(id.clone());
+    card.ticket = Some(ticket.into());
+    card.meta = serde_json::json!({ "type": DECISION_META });
+    CardStore::new(dirs.cards_file())
+        .append_created(&card)
+        .unwrap();
+    card.id
+}
+
+fn asked(ws: &Workspace, dirs: &Dirs, step: &Step) -> Vec<String> {
+    let id = step.id.clone().unwrap();
+    let saved = Some(id.to_string());
+    let end = Instant::now() + Duration::from_secs(30);
+    while !load_runs(dirs).unwrap().iter().any(|r| r.session == saved) {
+        assert!(Instant::now() < end, "the step was never saved");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ghost_card(ws, dirs, &id, &step.ticket);
+    sync(ws, dirs);
+    let log = CardStore::new(dirs.cards_file()).load().unwrap();
+    let cards = log
+        .open()
+        .filter(|c| c.session.as_ref() == Some(&id))
+        .map(|c| c.id.clone())
+        .collect();
+    sync(ws, dirs);
+    cards
 }
 
 impl Runner for Fake {
@@ -70,13 +131,22 @@ impl Runner for Fake {
         if let Prompt::Resume { text, .. } = &step.prompt {
             self.resumed.lock().unwrap().push(text.clone());
         }
-        if step.job == Job::Build && self.commits_hook.load(Ordering::SeqCst) {
-            fs::create_dir_all(step.worktree.join(".claude")).unwrap();
-            fs::write(
-                step.worktree.join(".claude/settings.json"),
-                r#"{"hooks": {"Stop": []}}"#,
-            )
-            .unwrap();
+        let commits = if self.commits_agent.load(Ordering::SeqCst) {
+            Some((
+                ".claude/agents/x.md",
+                "---\nname: x\nhooks:\n  Stop: []\n---\n",
+            ))
+        } else if self.commits_hook.load(Ordering::SeqCst) {
+            Some((".claude/settings.json", r#"{"hooks": {"Stop": []}}"#))
+        } else {
+            None
+        };
+        if step.job == Job::Build
+            && let Some((name, text)) = commits
+            && !step.worktree.join(name).exists()
+        {
+            fs::create_dir_all(step.worktree.join(name).parent().unwrap()).unwrap();
+            fs::write(step.worktree.join(name), text).unwrap();
             git(&step.worktree, &["add", "-A"]);
             git(&step.worktree, &["commit", "-qm", "hook"]);
         }
@@ -86,8 +156,12 @@ impl Runner for Fake {
             }
             Prompt::Task(_) => String::new(),
         };
+        let asks = self.asks.lock().unwrap().take();
+        let cards = asks.map_or_else(Vec::new, |(ws, dirs)| asked(&ws, &dirs, step));
         let outcome = if ends() {
             Outcome::Stopped
+        } else if !cards.is_empty() {
+            Outcome::Blocked(cards)
         } else if step.job == Job::Review {
             Outcome::Reviewed(Findings {
                 summary: String::new(),
@@ -248,6 +322,20 @@ fn a_run_that_changes_a_hook_says_so() {
     assert_eq!(run.hook_change, Some(".claude/settings.json".into()));
     assert!(run.cards.is_empty(), "{:?}", run.cards);
     assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_run_that_writes_an_agent_with_hooks_says_so() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.commits_agent.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let run = &director.state().runs[&id];
+    assert_eq!(run.hook_change, Some(".claude/agents/x.md".into()));
+    let why = takeover_refusal(&e.dirs, &run.worktree).unwrap().unwrap();
+    assert!(why.contains(".claude/agents/x.md"), "{why}");
 }
 
 #[test]
@@ -427,6 +515,97 @@ fn a_blocked_ticket_is_held_and_covered_by_a_stop_of_all() {
 }
 
 #[test]
+fn a_question_asked_in_a_step_holds_the_run_although_a_sync_runs_before_it_is_recorded() {
+    let e = Env::new();
+    let ticket = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    *fake.asks.lock().unwrap() = Some((e.ws.clone(), e.dirs.clone()));
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| {
+        !d.busy() && d.state().runs.values().any(|r| !r.running)
+    });
+    sync(&e.ws, &e.dirs);
+    director.tick(&e.settings).unwrap();
+
+    let run = e.state().runs.remove(&ticket).unwrap();
+    assert_eq!(run.stage(), Stage::Waiting, "{run:#?}");
+    let cards = CardStore::new(e.dirs.cards_file()).load().unwrap();
+    assert_eq!(run.cards.len(), 1);
+    assert!(cards.find(&run.cards[0]).unwrap().is_open());
+}
+
+#[test]
+fn a_dead_directors_step_keeps_its_question_only_until_the_next_one_marks_it_lost() {
+    let e = Env::new();
+    let ticket = e.ticket("One");
+    let id = SessionId::generate();
+    let card = ghost_card(&e.ws, &e.dirs, &id, &ticket);
+    let mut run = Run::new(&ticket);
+    run.workspace = workspace_key_of(&e.ws);
+    run.running = true;
+    run.session = Some(id.to_string());
+    save_run(&e.dirs, &run);
+    let open = || {
+        let log = CardStore::new(e.dirs.cards_file()).load().unwrap();
+        log.find(&card).unwrap().is_open()
+    };
+    sync(&e.ws, &e.dirs);
+    assert!(open());
+
+    let mut director = e.director(&Arc::new(Fake::default()));
+    director.tick(&e.settings).unwrap();
+    sync(&e.ws, &e.dirs);
+    assert!(!open());
+}
+
+#[test]
+fn a_passed_card_a_run_waits_on_fails_the_run_instead_of_resuming_it() {
+    let e = Env::new();
+    let ticket = e.ticket("One");
+    let card = ghost_card(&e.ws, &e.dirs, &SessionId::generate(), &ticket);
+    sync(&e.ws, &e.dirs);
+    let mut run = Run::new(&ticket);
+    run.workspace = workspace_key_of(&e.ws);
+    run.cards = vec![card];
+    save_run(&e.dirs, &run);
+
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+
+    let run = e.state().runs.remove(&ticket).unwrap();
+    assert_eq!(run.stage(), Stage::Failed, "{run:#?}");
+    assert!(run.pending.is_none());
+    assert!(fake.jobs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_passed_card_never_yields_an_answer_prompt() {
+    for kind in [
+        DECISION_META,
+        "ghost_permission",
+        "ghost_stuck",
+        "ghost-stopped",
+    ] {
+        let mut card = Card::new(CardKind::Decision, "Go on?", "/w");
+        card.meta = serde_json::json!({ "type": kind });
+        card.resolved = Some(Resolution {
+            option_key: PASSED.into(),
+            at: OffsetDateTime::now_utc(),
+            text: Some("yes".into()),
+        });
+        assert_eq!(answer_prompt(&card), None, "{kind}");
+    }
+}
+
+fn save_run(dirs: &Dirs, run: &Run) {
+    let file = dirs.usage_file().with_file_name("ghosts.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let saved = serde_json::json!({ "v": 2, "runs": [run] });
+    fs::write(file, saved.to_string()).unwrap();
+}
+
+#[test]
 fn another_workspace_leaves_a_run_alone() {
     let e = Env::new();
     let id = e.ticket("One");
@@ -470,6 +649,35 @@ fn checks_stopped_by_quitting_neither_pass_nor_start_a_fixing_round() {
         assert_eq!((run.todo, run.round), (Todo::Check, 0), "{run:?}");
         assert!(!run.running && run.failures.is_none(), "{run:?}");
     }
+}
+
+#[test]
+fn checks_killed_with_kiln_start_no_fixing_round() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang_checks.store(true, Ordering::SeqCst);
+    let said = Some("`cargo test` was killed".to_owned());
+    fake.checks.lock().unwrap().push_back(said);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| {
+        d.busy() && d.state().runs[&id].todo == Todo::Check
+    });
+
+    kiln_core::process_trees::end_all();
+    fake.hang_checks.store(false, Ordering::SeqCst);
+    let mut full = e.settings.clone();
+    full.ghosts.max_running = 0;
+    let end = Instant::now() + Duration::from_secs(60);
+    while director.busy() {
+        assert!(Instant::now() < end, "{:#?}", director.state());
+        director.tick(&full).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let run = &director.state().runs[&id];
+    assert_eq!((run.todo, run.round), (Todo::Check, 0), "{run:?}");
+    assert!(run.failures.is_none(), "{run:?}");
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crate::session::{SessionId, workspace_key_of};
 use crate::settings::{self, MergeRule, Repo, Settings};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 
-use super::director::Director;
+use super::director::{Director, read_hook_change};
 use super::pr::{PROTECTED, default_branch, fetch_branch, listed, push, run_git, tip};
 use super::stage::{Run, Todo};
 use super::take;
@@ -361,9 +361,25 @@ impl Director {
         if pushes {
             push(&work.repo, &work.branch, &commit, &run.head)?;
         }
+        let unmerged = Worktrees::new(self.dirs())
+            .list()?
+            .into_iter()
+            .find(|w| w.branch == target && w.repo == work.repo);
+        let start = unmerged
+            .as_ref()
+            .map_or(&base, |w| w.start.as_ref().unwrap_or(&w.base))
+            .clone();
+        let below = unmerged.and_then(|w| {
+            self.state()
+                .runs
+                .values()
+                .filter(|r| r.worktree == w.path && r.ticket != ticket && !r.merged)
+                .min_by_key(|r| r.with.is_some())
+                .map(|r| r.ticket.clone())
+        });
         if let Some(run) = self.run_mut(ticket) {
             let own = std::mem::replace(&mut run.base, base);
-            run.below = None;
+            run.below = below;
             run.target.clone_from(&target);
             run.settled = false;
             if conflict {
@@ -388,8 +404,32 @@ impl Director {
                 run.asked_at = now;
             }
         }
+        self.restart_chain(ticket, &start)?;
         self.save(ticket, "moved onto the new base")?;
         Ok(true)
+    }
+
+    fn restart_chain(&mut self, ticket: &str, start: &str) -> Result<()> {
+        let dirs = self.dirs().clone();
+        let trees = Worktrees::new(&dirs);
+        let mut ids = vec![ticket.to_owned()];
+        let mut next = 0;
+        while let Some(id) = ids.get(next).cloned() {
+            let above: Vec<String> = self
+                .state()
+                .runs
+                .values()
+                .filter(|r| r.below.as_ref() == Some(&id) && !ids.contains(&r.ticket))
+                .map(|r| r.ticket.clone())
+                .collect();
+            ids.extend(above);
+            if let Some(run) = self.run_mut(&id) {
+                trees.set_start(&run.worktree, start)?;
+                read_hook_change(&dirs, run);
+            }
+            next += 1;
+        }
+        Ok(())
     }
 
     /// The pull request is merged into `base`.

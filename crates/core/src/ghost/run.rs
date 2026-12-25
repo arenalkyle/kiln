@@ -769,6 +769,9 @@ fn follow(
         tree.note();
         end(&mut child, limits.grace);
     }
+    if matches!(ended, End::Exited(_)) && crate::process_trees::ending() {
+        ended = End::Stopped;
+    }
     drop(tree);
     // Bounded: a process that left the tree may hold the pipe and go on writing.
     let drain = Instant::now();

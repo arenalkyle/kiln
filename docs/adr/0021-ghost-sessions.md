@@ -29,5 +29,5 @@ Decisions:
 
 - Kiln has to run for Ghosts to go on; without a window is enough ([ADR-0016](0016-closing-the-window-keeps-sessions.md)).
 - It depends on the `gh` command and on Claude Code's stream format, which can change. What cannot be read becomes a card, not a guess.
-- [ADR-0028](0028-ghosts-like-sessions.md): a step loads the user, project and local setting sources, committed hooks run, and a run that changes a hook or a `.claude` settings file records it. Once those files differ from where the branch started, later steps load the user source only.
+- [ADR-0028](0028-ghosts-like-sessions.md): a step loads the user, project and local setting sources, committed hooks run, and a run that changes a hook or a `.claude` settings file records it. Once those files differ from where the branch started (for a stacked branch, where its unmerged chain started), later steps load the user source only.
 - Known limit (ADR-0028): a hook runs outside auto mode's checks, so a Ghost could edit a script that a hook then runs.

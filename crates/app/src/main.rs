@@ -63,6 +63,7 @@ mod timeline_view;
 mod todo_panel;
 mod tokens;
 mod toolbar;
+mod top_bar;
 mod ui;
 mod usage_line;
 mod usage_panel;
