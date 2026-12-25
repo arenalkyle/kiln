@@ -14,7 +14,7 @@ mod web_tests;
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(test)]
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -51,7 +51,7 @@ pub struct Hub {
     door: api::Door,
     confirms: api::Confirms,
     /// Event streams that are open.
-    streams: Arc<AtomicUsize>,
+    streams: events::Streams,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

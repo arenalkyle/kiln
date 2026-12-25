@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-06]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Every action from a phone is logged, one phone cannot take every stream, a race on the same option names who answered, and a phone can allow a Ghost's Ticket with the same yes as the app.
