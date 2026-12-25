@@ -8,7 +8,11 @@ updated: 2026-12-25
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
 - **SP-20:** local/sp-20 at d60f0e9 (lane-b), re-reviewed clean; full remote checks pass (1835 tests, smoke), 115 Windows tests pass. Ready to land in the next batch, together with local/fix-phone-e2e once that is done and reviewed
 - **SP-05:** local/sp-05 at db7c9f8 (lane-d); reviewed, all sub-plan items pass, and the three must-fix findings (a wish in the CLI director's last tick lost; a settings or sync failure in `used` losing a step result and running the step again; new or detached doc comments) are fixed; full remote checks pass (1835 tests, smoke), 60 Windows tests pass; the same reviewer is re-checking only the fix
-- **SP-41:** local/sp-41 (lane-c), was fd67372 with 1813 of 1815 tests passing. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Its builder is rebasing it onto the run branch (the scrollbar.png failure was only the older base, fixed by 60c05fe) and changing the tests (cli tests/cards.rs:213, smoke `drift` and `results`, a new sync-level test); then a full review
+- **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
+  - the new fake-agent mode `--smoke-stay <scenario pid> <marker>` in the smoke scenarios `drift` and `results` must always end with its scenario
+  - an unreadable Ghost runs file skips passing instead of failing the sync
+  - "closed" needs an exact Ticket ID match, not a prefix
+  - a passed line without a known reason reads "Session ended"
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
 - **SP-09:** built, local/sp-09 at fc0a6b1 (lane-e); full remote checks pass, but `server` has no browser, so the phone browser tests run only on this PC, where 72 phone tests pass with them run; review not started. For the reviewer to judge:
@@ -21,7 +25,7 @@ updated: 2026-12-25
   - a killed step's thread could still record a result in the moment before exit
   - `end_all` is process-wide, so its tests need nextest
 - **Next:**
-  - First: review SP-09 and local/sp-04-kill; land clean ones in a batch
+  - First: review SP-09, local/sp-04-kill and SP-41, all three at once; land clean ones in a batch
   - After SP-20 lands: SP-23, SP-24, and SP-16 or SP-21, one after the other as both change terminal_area.rs
   - After SP-05 lands: SP-33 on the critical chain, if its depends_on are done
   - Record the macOS baselines
