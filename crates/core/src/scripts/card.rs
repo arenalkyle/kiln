@@ -361,14 +361,14 @@ fn asked_before<'a>(mut cards: impl Iterator<Item = &'a Card>, steps: &[Step]) -
     })
 }
 
-/// Raises Decision cards for the candidates that the Sessions `ended` took part in. A candidate
-/// is asked about once: a dismissed one does not come back.
-///
-/// At `let Some(at) = c.occurrences.last().map(|o| …`: The latest time it ran.
 fn ghost(dirs: &Dirs, session: &str) -> bool {
     SessionId::parse(session).is_ok_and(|id| crate::session::is_ghost(dirs, &id))
 }
 
+/// Raises Decision cards for the candidates that the Sessions `ended` took part in. A candidate
+/// is asked about once: a dismissed one does not come back.
+///
+/// At `let Some(at) = c.occurrences.last().map(|o| …`: The latest time it ran.
 pub fn raise(
     index: &Index,
     dirs: &Dirs,

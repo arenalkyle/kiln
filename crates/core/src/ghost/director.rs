@@ -550,7 +550,6 @@ pub fn request_stop(dirs: &Dirs, ws: Option<&Workspace>, ticket: &str) -> Result
     save_stop_requests(dirs, &all)
 }
 
-/// The key of the Workspace whose Ghosts a director directs right now.
 pub fn directed(dirs: &Dirs) -> Option<String> {
     if undirected(dirs) {
         return None;
@@ -577,7 +576,6 @@ fn save_wishes(dirs: &Dirs, all: &[Wish]) -> Result<()> {
     write_atomic(&start_file(dirs), json!(all).to_string().as_bytes())
 }
 
-/// Takes out the wishes of the Workspace `key`. The caller holds the stop lock.
 fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
     let (own, others): (Vec<Wish>, Vec<Wish>) = read_wishes(dirs)
         .into_iter()
@@ -588,7 +586,6 @@ fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
     Ok(own.into_iter().map(|w| w.ticket).collect())
 }
 
-/// Asks the director of `ws` to start the Ticket `ticket`, or every stopped run.
 pub fn request_start(dirs: &Dirs, ws: &Workspace, ticket: Option<&str>) -> Result<()> {
     let _lock = lock_stops(dirs)?;
     let mut all = read_wishes(dirs);
@@ -1273,8 +1270,9 @@ impl Director {
     fn used(&mut self, session: &str) -> Result<Option<crate::ticket_usage::ModelTokens>> {
         let mut index = Index::open(&self.ws, &self.dirs)?;
         index.sync()?;
-        let settings = Settings::load_from(&self.dirs)?;
-        index.sync_sessions(&self.dirs, &settings.external_prefixes)?;
+        if let Ok(settings) = Settings::load_from(&self.dirs) {
+            let _ = index.sync_sessions(&self.dirs, &settings.external_prefixes);
+        }
         let sessions = index.sessions()?;
         Ok(self
             .counter

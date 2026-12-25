@@ -90,10 +90,6 @@ impl Env {
 
 const BUILD: &str = "cargo nextest run --workspace --no-fail-fast";
 
-/// At `let long = format!`: Multi-line, long, and with a fence inside: nothing is cut and nothing
-/// escapes the block.
-///
-/// At `let cards = env.session(&[&long]);`: Long enough to be offered after one run.
 #[test]
 fn a_ghost_session_raises_no_script_card() {
     let mut env = Env::new();
@@ -107,6 +103,10 @@ fn a_ghost_session_raises_no_script_card() {
     assert_eq!(cards.len(), 1, "{cards:?}");
 }
 
+/// At `let long = format!`: Multi-line, long, and with a fence inside: nothing is cut and nothing
+/// escapes the block.
+///
+/// At `let cards = env.session(&[&long]);`: Long enough to be offered after one run.
 #[test]
 fn approval_saves_exactly_what_was_shown() {
     let mut env = Env::new();

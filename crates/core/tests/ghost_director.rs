@@ -250,7 +250,29 @@ fn a_new_director_drops_old_start_requests() {
     );
 }
 
-/// A step that leaves what Claude's hook leaves: a log that names a transcript.
+#[test]
+fn a_step_that_ends_beside_unreadable_settings_is_recorded_as_ended() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    let file = e.dirs.settings_file();
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while director.state().runs[&id].todo == Todo::Build {
+        assert!(Instant::now() < end, "{:#?}", director.state());
+        let ticked = director.tick(&e.settings);
+        assert!(ticked.is_ok(), "{ticked:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(director.state().runs[&id].todo, Todo::Check);
+    let jobs = fake.jobs.lock().unwrap().clone();
+    let built = jobs.iter().filter(|j| j.1 == Job::Build).count();
+    assert_eq!(built, 1, "{jobs:?}");
+}
+
 struct Talks {
     fake: Fake,
     dirs: Dirs,

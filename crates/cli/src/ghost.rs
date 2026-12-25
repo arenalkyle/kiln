@@ -289,14 +289,24 @@ fn drive(
         }
         let actions = director.tick(&settings)?;
         print_new();
-        let pr_only = actions
-            .iter()
-            .all(|a| matches!(a, Action::OpenPr(_) | Action::Watch(_)));
-        if !director.busy() && pr_only && !director.waiting(&settings) {
+        if finished(director, ws, dirs, &settings, &actions) {
             return Ok(());
         }
         std::thread::sleep(TICK);
     }
+}
+
+fn finished(
+    director: &Director,
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    actions: &[Action],
+) -> bool {
+    let pr_only = actions
+        .iter()
+        .all(|a| matches!(a, Action::OpenPr(_) | Action::Watch(_)));
+    !director.busy() && pr_only && !director.waiting(settings) && !start_pending(dirs, ws)
 }
 
 #[cfg(test)]
@@ -354,7 +364,6 @@ mod tests {
         assert_eq!(shown("/home/a/ws"), "/home/a/ws");
     }
 
-    /// A Workspace with the Ghosts on and one Ticket they may take.
     fn allowed_ticket(tmp: &Path) -> (Workspace, Dirs, String) {
         let ws = Workspace::init(tmp.join("ws"), "kiln").unwrap();
         let dirs = Dirs::new(tmp.join("config"), tmp.join("data"));
@@ -420,6 +429,19 @@ mod tests {
         assert!(error.contains("is directing the Ghosts of"), "{error}");
         assert!(error.contains(&workspace_key_of(&other)), "{error}");
         assert!(!start_pending(&dirs, &ws) && !start_pending(&dirs, &other));
+    }
+
+    #[test]
+    fn a_director_with_a_wish_left_is_not_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        let settings = Settings::default();
+        let director = idle_director(&ws, &dirs);
+        request_start(&dirs, &ws, None).unwrap();
+        assert!(!finished(&director, &ws, &dirs, &settings, &[]));
+        take_start_requests(&dirs, &ws).unwrap();
+        assert!(finished(&director, &ws, &dirs, &settings, &[]));
     }
 
     #[test]
