@@ -824,6 +824,8 @@ In local app data:
 - `ghosts-taken.json`: `{"v": 1, "taken": {"<workspace key>": {"<ticket>": {"session": "<session id>", "released": false}}}}`, the Tickets the user has taken over and the Session each is taken over in (absent until one starts). `released` is a give-back no director has gone on from yet; the next one removes the entry. Written atomically under `ghosts-taken.lock`. A file of another `v` is refused and left.
 - `output/ghost-ci/<ticket>-<workspace>-<n>.txt`: the whole log of a failing job that was shortened; `<workspace>` is the first 8 hex digits of the Workspace's hash. Files without it are from an older Kiln and are not touched.
 - `ghosts.lock`: held by the one director.
+- `ghosts-director.json`: `{"workspace": "<workspace key>"}`, the Workspace of the director that started last; it counts only while `ghosts.lock` is held.
+- `ghosts-start.json`: an array of `{"workspace": "<workspace key>", "ticket": "<id>" or null}`, the starts `kiln ghost start` handed to a director (`null`: every stopped run). Written under `ghosts-stop.lock`. The director takes its Workspace's entries once a tick; a new director drops those left over.
 - `ghosts-stop.json`: an array of the stops the user asked for. An entry is a Ticket ID or `"*"` for all, in every Workspace, or `{"workspace": "<workspace key>", "ticket": "<id or *>"}` for one Workspace. An older Kiln reads a file with such a scoped entry as no stops.
 - `ghosts.log`: JSONL of `{"ts", "ticket", "stage", "note"}`.
 

@@ -131,10 +131,11 @@ kiln stage implementing
 ```
 
 - `start` directs the Ghosts in this process until nothing is left to start or run; runs that wait for a card, or for a pull request, stay saved. It needs `[ghosts] on`. Only one director works on a data folder. With a Ticket it lets that Ticket's stopped run go on, or its failed one start over; without, every stopped run.
+- `start` beside a director of the same Workspace (the app, or another `start`) hands it the wish instead, waits up to 5 s for it to be taken and exits 0; a Ticket with no run must be allowed for Ghosts, else it fails with "<id> is not allowed for Ghosts". `--json` then prints `{"ticket","handed_over":true,"taken"}`, `ticket` being `null` for all stopped Ghosts. It fails while the director works on another Workspace, naming it.
 - `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back. With a Ticket it stops the run of the current Workspace, else that of the one other Workspace that has a run of it; it fails when several others do, naming them, and when none has a run. Without a Ticket it stops everything in every Workspace.
 - Ctrl-C on `start` ends the running steps; their runs go on at the next `start`.
 - `start` and `stop` are refused where `KILN_SESSION` is set.
-- `list` shows the runs of every Workspace, with a `workspace` column when they come from more than one. `list --json` is an array of `{"workspace", "ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`, where `pr` is the pull request that holds the Ticket's commits, also when it was opened for another Ticket of a shared branch; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
+- `list` shows the runs of every Workspace, with a `workspace` column when they come from more than one. `list --json` is an array of `{"workspace", "ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`, where `pr` is the pull request that holds the Ticket's commits, also when it was opened for another Ticket of a shared branch; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow, or the object above beside a director.
 - `stage` is the builder's: it says that the Ghost changes code now. It needs `KILN_SESSION`.
 
 ## Todo

@@ -365,6 +365,10 @@ fn asked_before<'a>(mut cards: impl Iterator<Item = &'a Card>, steps: &[Step]) -
 /// is asked about once: a dismissed one does not come back.
 ///
 /// At `let Some(at) = c.occurrences.last().map(|o| …`: The latest time it ran.
+fn ghost(dirs: &Dirs, session: &str) -> bool {
+    SessionId::parse(session).is_ok_and(|id| crate::session::is_ghost(dirs, &id))
+}
+
 pub fn raise(
     index: &Index,
     dirs: &Dirs,
@@ -380,6 +384,7 @@ pub fn raise(
         .iter()
         .filter(|s| s.state == SessionState::Ended && ended.contains(&s.id))
         .filter(|s| now - crate::result::ended_at(s) <= RAISE_WINDOW)
+        .filter(|s| !ghost(dirs, &s.id))
         .map(|s| s.id.as_str())
         .collect();
     if fresh.is_empty() {
@@ -401,6 +406,7 @@ pub fn raise(
     }
     let steps: Vec<SessionSteps> = records
         .iter()
+        .filter(|s| !ghost(dirs, &s.id))
         .take(LOOK_BACK)
         .filter_map(|s| {
             let path = dirs.events_dir().join(format!("{}.jsonl", s.id));

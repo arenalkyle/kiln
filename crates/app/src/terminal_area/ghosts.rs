@@ -14,7 +14,7 @@ use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
     Director, Programs, Windowless, load_state_of, log_file, read_ghost_log, request_stop,
-    stop_requests, take_back_stop,
+    stop_requests, take_back_stop, take_start_requests,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -223,11 +223,7 @@ impl Worker {
         match command {
             Some(Command::Start(ticket, reply)) => {
                 let started = match director.as_mut() {
-                    Some(d) => self.allowed(&ticket).and_then(|()| {
-                        take_back_stop(&self.ws, &self.dirs, settings, Some(&ticket))
-                            .and_then(|()| d.restart(Some(&ticket)))
-                            .map_err(|e| e.to_string())
-                    }),
+                    Some(d) => self.start(d, settings, Some(&ticket)),
                     None if !settings.ghosts.on => Err("Ghosts are off".to_owned()),
                     None => Err(error
                         .clone()
@@ -250,6 +246,17 @@ impl Worker {
             _ => {}
         }
         if let Some(d) = director.as_mut() {
+            match take_start_requests(&self.dirs, &self.ws) {
+                Ok(wishes) => {
+                    for wish in wishes {
+                        match self.start(d, settings, wish.as_deref()) {
+                            Ok(()) => acted = true,
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                }
+                Err(e) => error = Some(e.to_string()),
+            }
             match d.tick(settings) {
                 Ok(actions) => acted |= !actions.is_empty(),
                 Err(e) => error = Some(e.to_string()),
@@ -280,6 +287,20 @@ impl Worker {
             None if acted => self.error = None,
             _ => {}
         }
+    }
+
+    fn start(
+        &self,
+        director: &mut Director,
+        settings: &Settings,
+        ticket: Option<&str>,
+    ) -> Result<(), String> {
+        if let Some(ticket) = ticket {
+            self.allowed(ticket)?;
+        }
+        take_back_stop(&self.ws, &self.dirs, settings, ticket)
+            .and_then(|()| director.restart(ticket))
+            .map_err(|e| e.to_string())
     }
 
     fn allowed(&self, ticket: &str) -> Result<(), String> {

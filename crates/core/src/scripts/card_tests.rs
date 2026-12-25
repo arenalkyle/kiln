@@ -35,6 +35,10 @@ impl Env {
 
     /// Logs an ended Session that ran `commands`, syncs, and returns the Script cards raised.
     fn session(&mut self, commands: &[&str]) -> Vec<Card> {
+        self.logged(commands, false)
+    }
+
+    fn logged(&mut self, commands: &[&str], ghost: bool) -> Vec<Card> {
         let id = SessionId::generate();
         let log = self.dirs.events_dir().join(format!("{id}.jsonl"));
         fs::create_dir_all(self.dirs.events_dir()).unwrap();
@@ -49,6 +53,10 @@ impl Env {
             resumed_from: None,
         };
         append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
+        if ghost {
+            let mark = kiln_line(id.as_str(), now, &KilnEvent::SessionGhost);
+            append_line(&log, &mark).unwrap();
+        }
         for c in commands {
             let line = json!({"v": 1, "ts": format_ts(now), "session": id.as_str(), "payload": {
                 "hook_event_name": "PostToolUse", "tool_name": "Bash",
@@ -86,6 +94,19 @@ const BUILD: &str = "cargo nextest run --workspace --no-fail-fast";
 /// escapes the block.
 ///
 /// At `let cards = env.session(&[&long]);`: Long enough to be offered after one run.
+#[test]
+fn a_ghost_session_raises_no_script_card() {
+    let mut env = Env::new();
+    let long = format!(
+        "cargo build --workspace &&\r\n  printf '```\\n{}'\n```\n# last line",
+        "x".repeat(1500)
+    );
+    let cards = env.logged(&[&long], true);
+    assert_eq!(cards.len(), 0, "{cards:?}");
+    let cards = env.session(&[&long]);
+    assert_eq!(cards.len(), 1, "{cards:?}");
+}
+
 #[test]
 fn approval_saves_exactly_what_was_shown() {
     let mut env = Env::new();
