@@ -64,6 +64,13 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "None",
             Part::Text,
         ),
+        Setting::hidden(
+            "top_bar",
+            "Top bar",
+            "The order of the top bar's buttons and which are hidden.",
+            "All shown",
+            Part::Text,
+        ),
     ],
 };
 

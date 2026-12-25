@@ -52,6 +52,13 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 reset: None,
             }),
         },
+        Setting::hidden(
+            "tree_pages",
+            "A page for each Ghost tree",
+            "Saves a page when a Ghost tree is done.",
+            "Off",
+            Part::Text,
+        ),
     ],
 };
 

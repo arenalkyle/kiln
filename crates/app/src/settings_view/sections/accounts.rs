@@ -54,6 +54,13 @@ pub(in crate::settings_view) const SECTION: Section = Section {
             "None",
             Part::Text,
         ),
+        Setting::hidden(
+            "first_account_name",
+            "First account name",
+            "The name shown for your own login.",
+            "None",
+            Part::Text,
+        ),
     ],
 };
 
