@@ -4,8 +4,10 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 
+use kiln_core::cards::CardStore;
 use kiln_core::events::{KilnEvent, append_line, kiln_line};
-use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::session::{Binding, SessionId, workspace_key_of};
 use kiln_core::{Dirs, Workspace};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -363,4 +365,138 @@ fn the_primer_example_is_a_valid_card() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn a_label_is_kept_and_only_the_agents_labels_are_taken() {
+    let e = env();
+    let v = value(&kiln(&e, &flags("Which parser?", &["--label", "skill"])));
+    assert_eq!(v["label"], "skill");
+    let plain = value(&kiln(&e, &flags("Which lexer?", &[])));
+    assert_eq!(plain["label"], "decision");
+    for wrong in ["pr", "result", "finding", "nonsense"] {
+        let out = kiln(&e, &flags("Which other?", &["--label", wrong]));
+        assert_eq!(out.status.code(), Some(2), "{wrong}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("is not decision, skill"));
+    }
+    assert_eq!(cards(&e).len(), 2);
+}
+
+/// No `gh` is on `PATH`, so nothing can reach GitHub.
+#[test]
+fn a_pull_request_card_is_shown_and_keeps_the_error_of_gh() {
+    let e = env();
+    let facts = PrFacts {
+        repo: "acme/widget".into(),
+        number: 7,
+        title: "feat: widgets".into(),
+        base: "main".into(),
+        head: "aaa".into(),
+        ..PrFacts::default()
+    };
+    let mut card = pr_card::new_card(workspace_key_of(&e.ws), &facts);
+    card.session = Some(SessionId::parse(S).unwrap());
+    CardStore::new(e.dirs.cards_file())
+        .append_created(&card)
+        .unwrap();
+
+    let shown = value(&kiln(&e, &["cards", "show", &card.id, "--json"]));
+    assert_eq!(shown["label"], "pr");
+    assert_eq!(shown["meta"]["number"], 7);
+    let text = kiln(&e, &["cards", "show", &card.id]);
+    assert!(String::from_utf8_lossy(&text.stdout).contains("acme/widget#7 into main"));
+
+    let mut loose = pr_card::new_card(workspace_key_of(&e.ws), &facts);
+    loose.session = None;
+    CardStore::new(e.dirs.cards_file())
+        .append_created(&loose)
+        .unwrap();
+    for (session, id) in [(S, &card.id), ("0000bbbbbbbb", &card.id), (S, &loose.id)] {
+        for option in ["merge", "discard"] {
+            let out = resolve_without_gh(&e, Some(session), &[id, option]);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{err}");
+            assert!(err.contains("only the user merges or discards"), "{err}");
+        }
+        let chat = resolve_without_gh(&e, Some(session), &[id, "chat", "--json"]);
+        assert_eq!(value(&chat)["resolved"], Value::Null);
+    }
+
+    for extra in [&[][..], &["--json"]] {
+        let args = [&[card.id.as_str(), "merge"], extra].concat();
+        let out = resolve_without_gh(&e, None, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{err}");
+        assert!(err.contains("stays open: gh is not installed"), "{err}");
+    }
+    // Chat does not fail on the note the failed merge left.
+    for extra in [&[][..], &["--json"]] {
+        let args = [&[card.id.as_str(), "chat"], extra].concat();
+        let out = resolve_without_gh(&e, None, &args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{err}");
+    }
+    assert_eq!(cards(&e)[0]["resolved"], Value::Null);
+}
+
+/// `cards resolve` with no `gh` on `PATH`.
+fn resolve_without_gh(e: &Env, session: Option<&str>, args: &[&str]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_kiln"));
+    cmd.args(["cards", "resolve"])
+        .args(args)
+        .arg("--workspace")
+        .arg(e.ws.root())
+        .env("KILN_CONFIG_DIR", e.root.join("config"))
+        .env("KILN_DATA_DIR", e.root.join("data"))
+        .env("PATH", &e.repo)
+        .env_remove("KILN_SESSION")
+        .stdin(Stdio::null());
+    if let Some(s) = session {
+        cmd.env("KILN_SESSION", s);
+    }
+    cmd.output().unwrap()
+}
+
+#[test]
+fn a_proposal_is_raised_once_and_only_the_user_saves_it() {
+    let e = env();
+    std::fs::write(
+        e.repo.join("SKILL.md"),
+        "---\nname: run-tests\ndescription: How to run them.\n---\n",
+    )
+    .unwrap();
+    let args = [
+        "propose",
+        "skill",
+        "--file",
+        "SKILL.md",
+        "--why",
+        "It saves finding the steps again.",
+        "--json",
+    ];
+    let card = value(&kiln(&e, &args));
+    assert_eq!(card["label"], "skill");
+    assert_eq!(value(&kiln(&e, &args))["existing"], true);
+    let id = card["id"].as_str().unwrap();
+    let user = e.root.join("user");
+    for session in [Some(S), None] {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["cards", "resolve", id, "save_all", "--workspace"])
+            .arg(e.ws.root())
+            .env("KILN_CONFIG_DIR", e.root.join("config"))
+            .env("KILN_DATA_DIR", e.root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", &user)
+            .env_remove("KILN_SESSION")
+            .envs(session.map(|s| ("KILN_SESSION", s)))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+    }
+    assert!(!user.exists());
+    let long = ["propose", "skill", "--file", "SKILL.md", "--why", "a. b"];
+    std::fs::write(e.repo.join("SKILL.md"), "x".repeat(9000)).unwrap();
+    let out = kiln(&e, &long);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("9000 bytes"));
 }

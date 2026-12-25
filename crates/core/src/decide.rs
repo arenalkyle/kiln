@@ -9,7 +9,9 @@ use serde::Deserialize;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, Evidence, FileRef};
+use crate::cards::{
+    Card, CardKind, CardOption, CardStore, DECISION_META, Evidence, FileRef, Label, Mock,
+};
 use crate::error::{Error, Result};
 use crate::git::repo_info;
 use crate::review::deliver::clean;
@@ -24,6 +26,8 @@ pub const EFFECT_WORDS: usize = 25;
 pub const MAX_FILES: usize = 5;
 pub const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_OPEN_PER_SESSION: usize = 3;
+pub const MAX_MOCK_BYTES: u64 = 2 * 1024 * 1024;
+const MOCK_TITLE_CHARS: usize = 80;
 /// The resolution of a card that another one replaced.
 pub const REPLACED: &str = "replaced";
 
@@ -38,6 +42,8 @@ pub struct Draft {
     pub evidence: DraftEvidence,
     /// ID (or unique prefix) of the open card this one takes the place of.
     pub replaces: Option<String>,
+    /// `decision` (also when left out), `skill`, `hook` or `script`.
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -57,6 +63,8 @@ pub struct DraftEvidence {
     pub files: Vec<String>,
     pub diff: bool,
     pub image: Option<String>,
+    /// An HTML mock-up.
+    pub mock: Option<String>,
 }
 
 /// The text of a draft after the rules: safe to show, with resolved paths.
@@ -67,6 +75,7 @@ pub struct Checked {
     pub options: Vec<CardOption>,
     pub urgent: bool,
     pub evidence: Evidence,
+    pub label: Option<Label>,
 }
 
 /// One line of safe text; records a broken rule when it is empty or spans lines.
@@ -176,6 +185,37 @@ fn check_image(path: &Path) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The mock-up's title: its `<title>`, else its file name.
+fn mock_title(path: &Path) -> std::result::Result<String, String> {
+    let extension = path.extension().map(|e| e.to_ascii_lowercase());
+    if !extension.is_some_and(|e| e == "html" || e == "htm") {
+        return Err("is not an .html file".to_owned());
+    }
+    let unreadable = |e: std::io::Error| format!("cannot be read: {e}");
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(MAX_MOCK_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_MOCK_BYTES {
+        return Err(format!("is over {MAX_MOCK_BYTES} bytes (2 MB)"));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lower = text.to_ascii_lowercase();
+    let title = lower.find("<title>").and_then(|at| {
+        let from = at + "<title>".len();
+        let to = from + lower[from..].find("</title>")?;
+        Some(clean(&text[from..to].replace(['\r', '\n', '\t'], " "), 400))
+    });
+    let name = || {
+        path.file_name()
+            .map(|n| clean(&n.to_string_lossy(), 400))
+            .unwrap_or_default()
+    };
+    let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+    let title = title.unwrap_or_else(name);
+    Ok(title.chars().take(MOCK_TITLE_CHARS).collect())
+}
+
 /// Applies every rule to `draft`. Relative paths start at `base`; files must lie under one of
 /// `roots` (canonical folders). `Err` lists every broken rule.
 pub fn validate(
@@ -256,6 +296,29 @@ pub fn validate(
         }
     });
 
+    let mock = e.mock.as_ref().and_then(|text| {
+        let found =
+            inside(text, base, roots).and_then(|p| mock_title(&p).map(|title| (plain(&p), title)));
+        match found {
+            Ok((path, title)) => Some(Mock { path, title }),
+            Err(why) => {
+                broken.push(format!("mock-up {:?} {why}", clean(text, 200)));
+                None
+            }
+        }
+    });
+
+    let label = draft.label.as_deref().and_then(|text| {
+        let label = Label::parse(text).filter(|l| l.for_agents());
+        if label.is_none() {
+            broken.push(format!(
+                "label {:?} is not decision, skill, hook or script",
+                clean(text, 40)
+            ));
+        }
+        label
+    });
+
     if !broken.is_empty() {
         return Err(broken);
     }
@@ -264,10 +327,12 @@ pub fn validate(
         answer,
         options,
         urgent: draft.urgent,
+        label,
         evidence: Evidence {
             files,
             diff: e.diff,
             image,
+            mock,
         },
     })
 }
@@ -298,7 +363,7 @@ fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
 }
 
 /// Held while reading and writing, so agents deciding at once keep to the limits.
-fn lock(store: &CardStore) -> Result<fs::File> {
+pub(crate) fn lock(store: &CardStore) -> Result<fs::File> {
     let path = store.path().with_extension("lock");
     let open = || -> std::io::Result<fs::File> {
         if let Some(parent) = path.parent() {
@@ -412,6 +477,7 @@ fn decide(
         checked.question,
         session.workspace.clone(),
     );
+    card.label = checked.label;
     card.answer = Some(checked.answer);
     card.options = checked.options;
     card.urgent = checked.urgent;
@@ -456,6 +522,26 @@ mod tests {
             answer: "Take the first.".into(),
             options: vec![option("A", true), option("B", false)],
             ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn only_the_agents_labels_are_taken() {
+        for (text, label) in [
+            (None, None),
+            (Some("decision"), Some(Label::Decision)),
+            (Some("skill"), Some(Label::Skill)),
+            (Some("hook"), Some(Label::Hook)),
+            (Some("script"), Some(Label::Script)),
+        ] {
+            let mut d = draft();
+            d.label = text.map(str::to_owned);
+            assert_eq!(validate(&d, Path::new("."), &[]).unwrap().label, label);
+        }
+        for wrong in ["pr", "finding", "result", "Skill", ""] {
+            let mut d = draft();
+            d.label = Some(wrong.into());
+            assert_eq!(broken(&d).len(), 1, "{wrong}");
         }
     }
 
@@ -586,6 +672,37 @@ mod tests {
         assert_eq!(check(&["a.rs"; 6], None).unwrap_err().len(), 1);
         for image in ["no.png", "big.png", "../secret"] {
             assert_eq!(check(&[], Some(image)).unwrap_err().len(), 1, "{image}");
+        }
+    }
+
+    #[test]
+    fn a_mock_up_is_an_html_file_inside_the_roots_named_by_its_title() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(
+            repo.join("a.html"),
+            "<head><TITLE>\n New\tpanel </title></head>",
+        )
+        .unwrap();
+        fs::write(repo.join("b.htm"), "<p>no title</p>").unwrap();
+        fs::write(repo.join("c.txt"), "x").unwrap();
+        fs::write(tmp.path().join("out.html"), "x").unwrap();
+        let roots = [fs::canonicalize(&repo).unwrap()];
+        let check = |mock: &str| {
+            let mut d = draft();
+            d.evidence.mock = Some(mock.to_owned());
+            validate(&d, &repo, &roots)
+        };
+
+        let titled = check("a.html").unwrap().evidence.mock.unwrap();
+        assert_eq!(titled.title, "New panel");
+        assert_eq!(
+            check("b.htm").unwrap().evidence.mock.unwrap().title,
+            "b.htm"
+        );
+        for bad in ["c.txt", "../out.html", "gone.html"] {
+            assert_eq!(check(bad).unwrap_err().len(), 1, "{bad}");
         }
     }
 }

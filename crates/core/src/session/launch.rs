@@ -12,10 +12,11 @@ use time::OffsetDateTime;
 
 use super::typed::{AgentWatch, Seen, command_line};
 use super::{Binding, SessionId, statusline};
+use crate::accounts::{self, ENV_CLAUDE_DIR};
 use crate::browser::{self, Browser};
 use crate::dirs::{Dirs, ENV_CONFIG_DIR, ENV_DATA_DIR};
 use crate::error::{Error, Result};
-use crate::events::{KilnEvent, SnapKind, append_line, kiln_line};
+use crate::events::{Entry, KilnEvent, SnapKind, append_line, kiln_line, parse_line};
 use crate::folders::ProcessTable;
 use crate::settings::{Settings, write_atomic};
 use crate::terminal::{
@@ -198,8 +199,12 @@ pub struct PreparedSession {
     pub browser: Option<Arc<Browser>>,
     /// Why there is no browser although Settings asks for one. The Session starts anyway.
     pub browser_error: Option<String>,
+    /// What went wrong with the Kit ([`crate::kit`]). The Session starts anyway.
+    pub kit_problem: Option<String>,
     /// The agent command line to type into [`Self::spawn`]'s shell ([`StartOptions::shell`]).
     pub typed: Option<String>,
+    /// What bringing the account's folder up to date should tell the user.
+    pub notices: Vec<String>,
     /// The agent is Claude Code (by its program name).
     claude: bool,
     log: PathBuf,
@@ -207,6 +212,52 @@ pub struct PreparedSession {
 
 fn log_path(dirs: &Dirs, id: &SessionId) -> PathBuf {
     dirs.events_dir().join(format!("{id}.jsonl"))
+}
+
+/// The hook's trimming limit; absent means that trimming is off.
+const ENV_TRIM_OUTPUT: &str = "KILN_TRIM_OUTPUT_CHARS";
+/// How long and how much of the hook's saved outputs is kept.
+const OUTPUT_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const OUTPUT_MAX_BYTES: u64 = 500 * 1024 * 1024;
+
+/// Removes saved outputs (`<data>/output/<session>/<n>.txt`) older than `max_age`, then the
+/// oldest until at most `max_bytes` are left, and the folders this empties.
+fn sweep_outputs(dirs: &Dirs, max_age: Duration, max_bytes: u64) {
+    let Ok(sessions) = std::fs::read_dir(dirs.data_dir().join("output")) else {
+        return;
+    };
+    let mut kept = Vec::new();
+    let mut folders = Vec::new();
+    for session in sessions.flatten() {
+        folders.push(session.path());
+        let Ok(files) = std::fs::read_dir(session.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let Ok(meta) = file.metadata() else { continue };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if modified.elapsed().is_ok_and(|age| age > max_age) {
+                let _ = std::fs::remove_file(file.path());
+            } else {
+                kept.push((modified, meta.len(), file.path()));
+            }
+        }
+    }
+    kept.sort();
+    let mut total: u64 = kept.iter().map(|(_, len, _)| len).sum();
+    for (_, len, path) in kept {
+        if total <= max_bytes {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total -= len;
+        }
+    }
+    for folder in folders {
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 fn workspace_key(ws: &Workspace) -> String {
@@ -246,6 +297,61 @@ pub struct StartOptions {
     pub shell: Option<ShellSpec>,
     /// Resume this Claude conversation (`--resume <id>`); it is logged as `resumed_from`.
     pub resume: Option<String>,
+    /// The id of the further Claude account to run in; `None` (or blank) means the first.
+    pub account: Option<String>,
+    /// The model to start Claude with (`--model`); `None` leaves the agent command's.
+    pub model: Option<String>,
+    /// The first account, whose files the other shares; `None` takes it from Kiln's environment.
+    pub first_account: Option<accounts::First>,
+    /// A Ghost's Session (ADR-0021): no browser, no Primer and no status line, and of the agent
+    /// command only the program counts.
+    pub ghost: bool,
+}
+
+/// Whether the Session is a Ghost's, from its log.
+pub fn is_ghost(dirs: &Dirs, id: &SessionId) -> bool {
+    std::fs::read_to_string(log_path(dirs, id)).is_ok_and(|text| {
+        text.lines()
+            .filter(|l| l.contains("\"session_ghost\""))
+            .any(|l| {
+                parse_line(l).is_ok_and(|r| matches!(r.entry, Entry::Kiln(KilnEvent::SessionGhost)))
+            })
+    })
+}
+
+/// The account of a Session, from its log; `None` for the first account.
+pub fn account_of(dirs: &Dirs, id: &SessionId) -> Option<String> {
+    let text = std::fs::read_to_string(log_path(dirs, id)).ok()?;
+    text.lines()
+        .filter(|l| l.contains("\"session_account\""))
+        .find_map(|l| match parse_line(l) {
+            Ok(record) => match record.entry {
+                Entry::Kiln(KilnEvent::SessionAccount { account }) => Some(account),
+                _ => None,
+            },
+            Err(_) => None,
+        })
+}
+
+/// The config folder of the account `id`, brought up to date, and the notices of doing that.
+fn use_account(
+    dirs: &Dirs,
+    settings: &Settings,
+    id: &str,
+    first: Option<&accounts::First>,
+) -> Result<(PathBuf, Vec<String>)> {
+    let account = settings
+        .accounts
+        .iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| Error::Session(format!("no Claude account {id:?} in Settings")))?;
+    let folder = accounts::folder(dirs, account)?;
+    let first = first
+        .cloned()
+        .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)))
+        .ok_or(Error::NoHomeDir)?;
+    let notices = accounts::share::share(&first, &folder)?;
+    Ok((folder, notices))
 }
 
 impl Default for StartOptions {
@@ -255,6 +361,10 @@ impl Default for StartOptions {
             snapshot: true,
             shell: None,
             resume: None,
+            account: None,
+            model: None,
+            first_account: None,
+            ghost: false,
         }
     }
 }
@@ -315,6 +425,18 @@ pub fn prepare_session_opts(
     }
     let program = words.remove(0);
     let claude = is_claude(&program);
+    if opts.ghost {
+        if !claude {
+            return Err(Error::Session(
+                "a Ghost needs Claude Code as the agent command in Settings".into(),
+            ));
+        }
+        words.clear();
+    }
+    if claude && let Some(model) = &opts.model {
+        words.push("--model".into());
+        words.push(model.clone());
+    }
     if let Some(conversation) = &opts.resume
         && !(claude && crate::restore::is_conversation_id(conversation))
     {
@@ -323,8 +445,47 @@ pub fn prepare_session_opts(
         )));
     }
     let id = opts.id.clone().unwrap_or_else(SessionId::generate);
+    let account = opts.account.as_deref().filter(|a| !a.is_empty());
+    let (folder, notices) = match account {
+        Some(account) => {
+            let (folder, notices) =
+                use_account(dirs, settings, account, opts.first_account.as_ref())?;
+            (Some(folder), notices)
+        }
+        None => (None, Vec::new()),
+    };
     let (mut browser, mut browser_error) = (None, None);
-    if claude {
+    let (mut kit_agents, mut kit_problem) = (Vec::new(), None);
+    if opts.ghost {
+        // The step writes the file and removes it again.
+        let file = crate::ghost::settings_file(dirs, &id);
+        words.push("--settings".into());
+        words.push(file.to_string_lossy().into_owned());
+    } else if claude {
+        let first = opts
+            .first_account
+            .clone()
+            .or_else(|| accounts::First::from_env(|k| std::env::var_os(k)));
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let of = crate::kit::KitFor {
+            root: ws.root(),
+            workspace: &workspace_key(ws),
+            claude_dir: folder
+                .as_deref()
+                .or(first.as_ref().map(|f| f.dir.as_path())),
+            cwd,
+            home: home.as_deref().map(Path::new),
+        };
+        let _ = crate::savings::observe(dirs, settings);
+        match crate::kit::write(dirs, settings, &of) {
+            Ok(kit) => {
+                words.push("--plugin-dir".into());
+                words.push(kit.dir.to_string_lossy().into_owned());
+                kit_problem = (!kit.problems.is_empty()).then(|| kit.problems.join("; "));
+                kit_agents = kit.agents;
+            }
+            Err(e) => kit_problem = Some(format!("the Kit: {e}")),
+        }
         let mcp = split_command(&settings.playwright_mcp_command);
         if !mcp.is_empty() {
             match start_browser(dirs, &id, &mcp) {
@@ -336,7 +497,10 @@ pub fn prepare_session_opts(
                 Err(e) => browser_error = Some(e.to_string()),
             }
         }
-        let keys = statusline::user_keys(cwd, |k| std::env::var_os(k));
+        let keys = statusline::user_keys(cwd, |k| match &folder {
+            Some(folder) if k == ENV_CLAUDE_DIR => Some(folder.clone().into_os_string()),
+            _ => std::env::var_os(k),
+        });
         let name = if keys.is_empty() {
             "claude-settings.json".to_owned()
         } else {
@@ -373,12 +537,38 @@ pub fn prepare_session_opts(
         pid: Some(std::process::id()),
         resumed_from: opts.resume.clone(),
     };
-    crate::primer::write_primer_for(ws, dirs, &id, &binding, settings.tickets_enabled);
+    if !opts.ghost {
+        crate::primer::write_primer_with_agents(
+            ws,
+            dirs,
+            &id,
+            &binding,
+            settings.tickets_enabled,
+            &kit_agents,
+        );
+    }
     crate::primer::sweep_primers(dirs, Duration::from_secs(7 * 24 * 3600));
+    sweep_outputs(dirs, OUTPUT_MAX_AGE, OUTPUT_MAX_BYTES);
     append_line(
         &log,
         &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &started),
     )?;
+    if let Some(account) = account {
+        let event = KilnEvent::SessionAccount {
+            account: account.to_owned(),
+        };
+        append_line(
+            &log,
+            &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
+        )?;
+    }
+    if opts.ghost {
+        let event = KilnEvent::SessionGhost;
+        append_line(
+            &log,
+            &kiln_line(id.as_str(), OffsetDateTime::now_utc(), &event),
+        )?;
+    }
     if opts.snapshot {
         crate::git::snapshot::record(&log, id.as_str(), SnapKind::Start, cwd);
     }
@@ -400,8 +590,24 @@ pub fn prepare_session_opts(
     if let Binding::Ticket(ticket) = &binding {
         env.push(("KILN_TICKET".to_owned(), ticket.clone()));
     }
+    let mut env_remove = Vec::new();
+    if let Some(folder) = folder {
+        env_remove = accounts::LOGIN_ENV.map(str::to_owned).to_vec();
+        env.push((
+            ENV_CLAUDE_DIR.to_owned(),
+            folder.to_string_lossy().into_owned(),
+        ));
+    }
     if let Some(path) = path_with_cli(hook, std::env::var_os("PATH")) {
         env.push(("PATH".to_owned(), path));
+    }
+    if settings.trim_output {
+        env.push((
+            ENV_TRIM_OUTPUT.to_owned(),
+            settings.trim_output_chars.to_string(),
+        ));
+    } else {
+        env_remove.push(ENV_TRIM_OUTPUT.to_owned());
     }
     Ok(PreparedSession {
         title: binding.label(),
@@ -409,13 +615,16 @@ pub fn prepare_session_opts(
         binding,
         browser,
         browser_error,
+        kit_problem,
         typed,
         claude,
+        notices,
         spawn: SpawnSpec {
             program: Some(program),
             args: words,
             cwd: Some(cwd.to_path_buf()),
             env,
+            env_remove,
             size: GridSize::DEFAULT,
         },
         log,
@@ -425,7 +634,7 @@ pub fn prepare_session_opts(
 impl PreparedSession {
     /// At `let _ = append_line`: Best effort: a Session still works when its log cannot be appended
     /// to.
-    fn record(&self, event: &KilnEvent) {
+    pub(crate) fn record(&self, event: &KilnEvent) {
         let _ = append_line(
             &self.log,
             &kiln_line(self.id.as_str(), OffsetDateTime::now_utc(), event),
@@ -587,6 +796,26 @@ pub fn start_session(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_outputs_are_swept_by_age_and_size() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = super::Dirs::new(tmp.path().join("c"), tmp.path().join("d"));
+        let folder = dirs.data_dir().join("output").join("s");
+        std::fs::create_dir_all(&folder).expect("dir");
+        let day = std::time::Duration::from_secs(24 * 3600);
+        for (name, days) in [("1.txt", 8), ("2.txt", 2), ("3.txt", 1)] {
+            let file = std::fs::File::create(folder.join(name)).expect("file");
+            file.set_len(10).expect("len");
+            file.set_modified(std::time::SystemTime::now() - day * days)
+                .expect("time");
+        }
+        super::sweep_outputs(&dirs, day * 7, 15);
+        assert!(!folder.join("1.txt").exists() && !folder.join("2.txt").exists());
+        assert!(folder.join("3.txt").exists());
+        super::sweep_outputs(&dirs, day * 7, 0);
+        assert!(!folder.exists());
+    }
+
     /// At `assert!(!typed(std::time::Duration::from_secs(3)), …`: No view has sized it: a prompt
     /// that has long gone quiet is not enough.
     #[test]

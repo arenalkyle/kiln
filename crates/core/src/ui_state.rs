@@ -272,19 +272,19 @@ impl WindowState {
 }
 
 /// Splits the remembered tabs into those to reopen now and those kept for later: with Tickets
-/// off, Working Doc tabs are held back (and stay remembered). Tabs whose file is gone are
-/// dropped.
+/// off, Working Doc and graph tabs are held back (and stay remembered). Tabs whose file is gone
+/// are dropped.
 pub fn restorable_tabs(tabs: Vec<TabSpec>, tickets: bool) -> (Vec<TabSpec>, Vec<TabSpec>) {
     let there = |p: Option<&Path>| p.is_none_or(Path::is_file);
     tabs.into_iter()
         .filter(|t| there(t.doc.as_deref()) && there(t.file.as_deref()))
-        .partition(|t| tickets || t.doc.is_none())
+        .partition(|t| tickets || (t.doc.is_none() && t.graph.is_none()))
 }
 
-/// Only a document, diff or File tab is remembered here: terminals are kept in `restore.json` and
+/// Only a document, diff, File or graph tab is remembered here: terminals are kept in `restore.json` and
 /// come back on request only (ADR-0017).
 fn is_remembered(spec: &TabSpec) -> bool {
-    spec.doc.is_some() || spec.diff.is_some() || spec.file.is_some()
+    spec.is_viewer()
 }
 
 /// The document, diff and File tabs that were open, in order. Unreadable entries are skipped.
@@ -317,6 +317,25 @@ pub fn load_split_diff(dirs: &Dirs) -> bool {
 
 pub fn save_split_diff(dirs: &Dirs, split: bool) -> Result<()> {
     write_key(dirs, "split_diff", json!(split))
+}
+
+/// The names of the main window's panels, the one opened longest ago first; empty when unknown.
+pub fn load_panel_order(dirs: &Dirs) -> Vec<String> {
+    read_doc(dirs)
+        .and_then(|v| {
+            let names = v.get("panel_order")?.as_array()?;
+            Some(
+                names
+                    .iter()
+                    .filter_map(|n| n.as_str().map(str::to_owned))
+                    .collect(),
+            )
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_panel_order(dirs: &Dirs, names: &[&str]) -> Result<()> {
+    write_key(dirs, "panel_order", json!(names))
 }
 
 impl SidebarState {
@@ -357,6 +376,16 @@ mod tests {
     #[test]
     fn missing_file_gives_defaults() {
         let (_t, d) = dirs();
+        assert_eq!(SidebarState::load(&d), SidebarState::default());
+    }
+
+    #[test]
+    fn the_panel_order_round_trips_beside_the_widths() {
+        let (_t, d) = dirs();
+        assert!(load_panel_order(&d).is_empty());
+        SidebarState::default().save(&d).unwrap();
+        save_panel_order(&d, &["diff", "tickets"]).unwrap();
+        assert_eq!(load_panel_order(&d), ["diff", "tickets"]);
         assert_eq!(SidebarState::load(&d), SidebarState::default());
     }
 

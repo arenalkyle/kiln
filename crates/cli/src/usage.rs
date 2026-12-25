@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
-use clap::Args;
+use anyhow::{Result, bail};
+use clap::{Args, Subcommand};
 use kiln_core::Dirs;
 use kiln_core::attention::AttentionCache;
 use kiln_core::error::Error;
 use kiln_core::restore::is_conversation_id;
+use kiln_core::savings;
 use kiln_core::session::SessionRecord;
+use kiln_core::settings::Account;
 use kiln_core::ticket_usage::{ModelTokens, UsageCounter};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::{
@@ -19,14 +21,31 @@ use serde_json::{Value, json};
 
 use crate::tickets::{Session, pref_id, print_json, stamp};
 
+#[derive(Subcommand)]
+enum UsageCommand {
+    /// Note a change that should save tokens, to compare what was used before and after it.
+    Mark { name: String },
+    /// Whether the marked changes saved anything, by project and difficulty.
+    Savings {
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct UsageArgs {
+    #[command(subcommand)]
+    command: Option<UsageCommand>,
     /// What the Sessions of a Ticket (or External ticket) used, all time.
     #[arg(long, conflicts_with = "session")]
     ticket: Option<String>,
     /// What one Session used, all time (ID or unique prefix).
     #[arg(long)]
     session: Option<String>,
+    /// One account's part: `first`, or a name or ID from Settings.
+    #[arg(long, conflicts_with_all = ["ticket", "session"])]
+    account: Option<String>,
     #[arg(long)]
     json: bool,
 }
@@ -201,9 +220,68 @@ fn one_session(
     Ok(())
 }
 
+fn savings_lines(report: &savings::Report) -> Vec<String> {
+    let mut out = Vec::new();
+    for change in &report.changes {
+        out.push(format!("{}  {}", change.at, change.name));
+        if change.groups.is_empty() {
+            out.push(format!(
+                "  Tickets 0 before, 0 after: {}",
+                savings::NOT_ENOUGH
+            ));
+        }
+        for g in &change.groups {
+            out.push(format!("  {}, difficulty {}", g.project, g.difficulty));
+            for (what, pair) in [("Tickets", &g.tickets), ("Sessions", &g.sessions)] {
+                let counts = format!(
+                    "    {what} {} before, {} after",
+                    pair.before.count, pair.after.count
+                );
+                match (pair.before.mean, pair.after.mean) {
+                    (Some(before), Some(after)) => {
+                        out.push(counts);
+                        out.push(format!("      before  {}", before.text()));
+                        out.push(format!("      after   {}", after.text()));
+                    }
+                    _ => out.push(format!("{counts}: {}", savings::NOT_ENOUGH)),
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("No changes marked yet.".into());
+    } else {
+        out.push(format!(
+            "{} Prices of {}.",
+            savings::HINT,
+            report.prices_date
+        ));
+    }
+    out
+}
+
+fn saved(s: &mut Session, dirs: &Dirs, json: bool) -> Result<()> {
+    let prefixes = &s.settings.external_prefixes;
+    let report = savings::report(&s.ws, dirs, &mut s.index, prefixes)?;
+    if json {
+        return print_json(&serde_json::to_value(&report)?);
+    }
+    savings_lines(&report).iter().for_each(|l| println!("{l}"));
+    Ok(())
+}
+
 /// At `let _ = store.save(&dirs.usage_file());`: The cache is a convenience: a read-only data
 /// folder must not fail the command.
 pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
+    match &args.command {
+        Some(UsageCommand::Mark { name }) => {
+            let mark = savings::mark(dirs, name)?;
+            println!("{}  {}", mark.at, mark.name);
+            return Ok(());
+        }
+        Some(UsageCommand::Savings { json }) => return saved(s, dirs, *json),
+        None => {}
+    }
     s.index.sync_sessions(dirs, &s.settings.external_prefixes)?;
     let now = OffsetDateTime::now_utc();
     let sessions = s.index.sessions()?;
@@ -215,45 +293,119 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     }
     let mut attention = AttentionCache::default();
     attention.refresh(dirs, &sessions, now);
-    let mut store = UsageStore::load(&dirs.usage_file());
+    let mut store = UsageStore::open(dirs);
     store.refresh_all(&attention.states());
     store.refresh_reported(&dirs.statusline_dir(), now);
     store.prune(now);
     let _ = store.save(&dirs.usage_file());
     let report = store.report(now);
-    if args.json {
-        let window = match report.window {
-            Some((a, b)) => json!({"start": stamp(a)?, "end": stamp(b)?}),
-            None => Value::Null,
+    let further = &s.settings.accounts;
+    if let Some(text) = &args.account {
+        let part = report.of(account_id(text, further, &report)?.as_deref());
+        return if args.json {
+            print_json(&report_json(&part)?)
+        } else {
+            print_report(&part)
         };
-        let sessions = report
-            .sessions
-            .iter()
-            .map(|u| {
-                let mut v = periods_json(&u.periods);
-                v["session"] = json!(u.session);
-                v["models"] = models_json(&u.models);
-                v
-            })
-            .collect::<Vec<_>>();
-        return print_json(&json!({
-            "now": stamp(report.now)?,
-            "window": window,
-            "total": periods_json(&report.total),
-            "models": total_models_json(&report),
-            "sessions": sessions,
-            "summary": report.has_content().then(|| report.compact()),
-            "limits": {
-                "five_hour": limit_json(report.limits.five_hour)?,
-                "seven_day": limit_json(report.limits.seven_day)?,
-                "spend_limit": limit_json(report.limits.spend)?,
-            },
-            "estimated_cost_usd": {
-                "today": dollars(report.cost.today),
-                "week": dollars(report.cost.week),
-            },
-        }));
     }
+    let mut ids: Vec<Option<&str>> = vec![None];
+    ids.extend(further.iter().map(|a| Some(a.id.as_str())));
+    for id in report.accounts.keys().map(Option::as_deref) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if args.json {
+        let mut all = report_json(&report)?;
+        let parts = ids
+            .into_iter()
+            .map(|id| {
+                let mut part = report_json(&report.of(id))?;
+                part["id"] = json!(id);
+                part["name"] = json!(account_name(further, id));
+                Ok(part)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        all["accounts"] = parts.into();
+        return print_json(&all);
+    }
+    if ids.len() == 1 {
+        return print_report(&report);
+    }
+    for (at, id) in ids.into_iter().enumerate() {
+        if at > 0 {
+            println!();
+        }
+        println!("{}", account_name(further, id));
+        print_report(&report.of(id))?;
+    }
+    Ok(())
+}
+
+/// What an account is called, as the app calls it; `None` is the first.
+fn account_name(further: &[Account], id: Option<&str>) -> String {
+    let Some(id) = id else {
+        return "Your own login".to_owned();
+    };
+    match further.iter().find(|a| a.id == id) {
+        None => "A removed account".to_owned(),
+        Some(a) if a.name.is_empty() => "New account".to_owned(),
+        Some(a) => a.name.clone(),
+    }
+}
+
+/// The account `--account` names: `first`, a name or ID from Settings, or the ID of a removed
+/// account that still has usage.
+fn account_id(text: &str, further: &[Account], report: &UsageReport) -> Result<Option<String>> {
+    if text == "first" {
+        return Ok(None);
+    }
+    let by_id = further.iter().find(|a| a.id == text);
+    if let Some(a) = by_id.or_else(|| further.iter().find(|a| a.name == text)) {
+        return Ok(Some(a.id.clone()));
+    }
+    let id = Some(text.to_owned());
+    if report.accounts.contains_key(&id) {
+        return Ok(id);
+    }
+    bail!("no account `{text}`: give `first`, or a name or ID from Settings")
+}
+
+fn report_json(report: &UsageReport) -> Result<Value> {
+    let window = match report.window {
+        Some((a, b)) => json!({"start": stamp(a)?, "end": stamp(b)?}),
+        None => Value::Null,
+    };
+    let sessions = report
+        .sessions
+        .iter()
+        .map(|u| {
+            let mut v = periods_json(&u.periods);
+            v["session"] = json!(u.session);
+            v["models"] = models_json(&u.models);
+            v
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "now": stamp(report.now)?,
+        "window": window,
+        "total": periods_json(&report.total),
+        "models": total_models_json(report),
+        "sessions": sessions,
+        "summary": report.has_content().then(|| report.compact()),
+        "limits": {
+            "five_hour": limit_json(report.limits.five_hour)?,
+            "seven_day": limit_json(report.limits.seven_day)?,
+            "spend_limit": limit_json(report.limits.spend)?,
+        },
+        "estimated_cost_usd": {
+            "today": dollars(report.cost.today),
+            "week": dollars(report.cost.week),
+        },
+    }))
+}
+
+fn print_report(report: &UsageReport) -> Result<()> {
     let line = |label: &str, p: &Periods| {
         format!(
             "{label:<10} today {:>7}  5h {:>7}  7d {:>7}",

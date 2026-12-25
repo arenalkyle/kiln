@@ -1,16 +1,221 @@
 //! Answering a Decision card with the keyboard (ADR-0014), through the real panel: what is sent,
-//! what is queued for the agent, and what a card put aside does to the count.
+//! what is queued for the agent, and what a card put aside does to the count. A pull request
+//! card against a fake GitHub, and a card replaced while its text is typed.
 
+use std::sync::{Arc, Mutex};
+
+use gpui::{KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput};
+use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::{Card, CardKind, CardOption, CardStore, DECISION_META};
+use kiln_core::decide::REPLACED;
+use kiln_core::github::{Checks, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView};
+use kiln_core::pr_card::{self, PrFacts};
+use kiln_core::proposals::{self, Kind, Outcome};
 use kiln_core::review::deliver::DeliveryStore;
-use kiln_core::session::{SessionId, workspace_key_of};
+use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
 use kiln_core::time::OffsetDateTime;
 use serde_json::json;
 
 use super::Harness;
 use super::sessions::area;
 use crate::cards_model::open_counts;
+use crate::cards_panel::{CardCmd, UserConfig};
+use crate::terminal_area::PrLinks;
+
+/// A GitHub with one pull request, which merging ends.
+#[derive(Default)]
+pub(super) struct FakeGitHub {
+    pub(super) merged: Mutex<Vec<String>>,
+    pub(super) closed: std::sync::atomic::AtomicBool,
+}
+
+impl GitHub for FakeGitHub {
+    fn view(&self, _: &PrRef) -> GhResult<PrView> {
+        let merged = !self.merged.lock().expect("lock").is_empty();
+        Ok(PrView {
+            title: "Add a backoff to the retry loop".to_owned(),
+            state: if merged {
+                PrState::Merged
+            } else {
+                PrState::Open
+            },
+            base: "main".to_owned(),
+            head: "abc123".to_owned(),
+            added: 42,
+            removed: 7,
+            files: 3,
+            unmergeable: false,
+        })
+    }
+
+    fn checks(&self, _: &PrRef) -> GhResult<Checks> {
+        Ok(Checks {
+            passed: 3,
+            failed: 0,
+            pending: 0,
+        })
+    }
+
+    fn create(&self, _: &NewPr) -> GhResult<PrRef> {
+        unreachable!("a card opens no pull request")
+    }
+
+    fn edit_base(&self, _: &PrRef, _: &str) -> GhResult<()> {
+        unreachable!("a card moves no base")
+    }
+
+    fn merge_method(&self, _: &str) -> GhResult<MergeMethod> {
+        Ok(MergeMethod::Squash)
+    }
+
+    fn merge(&self, _: &PrRef, _: MergeMethod, head: &str) -> GhResult<()> {
+        self.merged.lock().expect("lock").push(head.to_owned());
+        Ok(())
+    }
+
+    fn close(&self, _: &PrRef) -> GhResult<()> {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Lets go of `key`; a harness press is only the key going down.
+fn release(h: &mut Harness, key: &'static str) {
+    let up = PlatformInput::KeyUp(KeyUpEvent {
+        keystroke: Keystroke::parse(key).expect("key"),
+    });
+    h.update(|window, cx| window.dispatch_event(up, cx));
+    h.settle();
+}
+
+/// `M` once waits; `M` again merges. The screenshots are of the open card, in both themes.
+#[test]
+fn a_pull_request_card_is_merged_with_m_twice() {
+    let mut h = Harness::new("card-pr");
+    let ws = h.open_workspace();
+    let github = Arc::new(FakeGitHub::default());
+    h.cx.update(|cx| {
+        cx.default_global::<PrLinks>().github = Some(github.clone());
+    });
+    let facts = PrFacts {
+        repo: "owner/sample".to_owned(),
+        number: 7,
+        title: "Add a backoff to the retry loop".to_owned(),
+        base: "main".to_owned(),
+        head: "abc123".to_owned(),
+        added: 42,
+        removed: 7,
+        files: 3,
+        checks: Checks {
+            passed: 3,
+            failed: 0,
+            pending: 0,
+        },
+        ..PrFacts::default()
+    };
+    let mut card = pr_card::new_card(workspace_key_of(&ws), &facts);
+    card.id = "sample-card-pr".to_owned();
+    card.created = OffsetDateTime::now_utc() - kiln_core::time::Duration::seconds(5 * 60 + 30);
+    card.answer = Some("Failed requests now wait longer before each retry.".to_owned());
+    raise(&mut h, &[card]);
+
+    h.screenshot_pending("card-pr");
+    h.update(|window, cx| Theme::change(ThemeMode::Light, Some(window), cx));
+    h.settle();
+    h.screenshot_pending("card-pr-light");
+
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("sample-card-pr", window, pcx));
+    });
+    h.settle();
+    h.press("enter");
+    release(&mut h, "enter");
+    // The Session of this card is not known, so Chat fails and marks nothing.
+    h.press("c");
+    assert!(panel.read_with(&h.cx, |p, cx| !p.views(cx)[0].chatting));
+    h.press("m");
+    release(&mut h, "m");
+    // Keys that are held down are no second press.
+    for key in ["m", "enter"] {
+        let held = PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse(key).expect("key"),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        h.update(|window, cx| window.dispatch_event(held, cx));
+        h.settle();
+    }
+    assert!(github.merged.lock().expect("lock").is_empty());
+
+    // Closing the panel forgets the first press.
+    let area = area(&mut h);
+    for open in [false, true] {
+        h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(open, cx)));
+        h.settle();
+    }
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("sample-card-pr", window, pcx));
+    });
+    h.settle();
+    h.press("enter");
+    assert!(github.merged.lock().expect("lock").is_empty());
+
+    // A held key as X11 sends it: more presses, none marked as held, and no release.
+    for key in ["m", "m", "m", "enter"] {
+        h.press(key);
+    }
+    assert!(github.merged.lock().expect("lock").is_empty());
+    release(&mut h, "m");
+    h.press("m");
+    h.wait_for("the merge", |h| !stored(h, "sample-card-pr").is_open());
+    assert_eq!(*github.merged.lock().expect("lock"), ["abc123"]);
+    let done = stored(&h, "sample-card-pr").resolved.expect("resolved");
+    assert_eq!(done.option_key, pr_card::MERGE);
+    h.finish();
+}
+
+#[test]
+fn a_card_replaced_while_text_is_typed_keeps_the_text() {
+    let mut h = Harness::new("card-replaced");
+    let ws = h.open_workspace();
+    let old = agent_card(&ws, "card-old", "Add the backoff now?", 9);
+    let mut new = old.clone();
+    new.id = "card-new".to_owned();
+    new.title = "Add the backoff and a limit now?".to_owned();
+    raise(&mut h, &[old]);
+    let area = area(&mut h);
+    for _ in 0..3 {
+        h.press("tab");
+    }
+    h.type_text("keep it small");
+
+    let store = CardStore::new(h.dirs.cards_file());
+    store.append_created(&new).expect("card");
+    store
+        .append_resolved("card-old", REPLACED, OffsetDateTime::now_utc())
+        .expect("replaced");
+    h.wait_for("the new card", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.cards().iter().any(|c| c.id == "card-new" && c.is_open())
+        })
+    });
+    h.settle();
+    h.press(if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    });
+    h.wait_for("the answer", |h| !stored(h, "card-new").is_open());
+    let answer = stored(&h, "card-new").resolved.expect("resolved");
+    assert_eq!(answer.text.as_deref(), Some("keep it small"));
+    h.finish();
+}
 
 /// An agent's question with two options, raised `minutes` ago.
 ///
@@ -50,7 +255,7 @@ pub(super) fn agent_card(ws: &Workspace, id: &str, question: &str, minutes: i64)
     card
 }
 
-fn raise(h: &mut Harness, cards: &[Card]) {
+pub(super) fn raise(h: &mut Harness, cards: &[Card]) {
     let store = CardStore::new(h.dirs.cards_file());
     for card in cards {
         store.append_created(card).expect("card");
@@ -64,7 +269,7 @@ fn raise(h: &mut Harness, cards: &[Card]) {
     h.settle();
 }
 
-fn stored(h: &Harness, id: &str) -> Card {
+pub(super) fn stored(h: &Harness, id: &str) -> Card {
     let log = CardStore::new(h.dirs.cards_file()).load().expect("cards");
     log.find(id).expect("card").clone()
 }
@@ -152,5 +357,109 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     let answer = stored(&h, "card-third").resolved.expect("resolved");
     assert_eq!(answer.option_key, "other");
     assert_eq!(answer.text.as_deref(), Some("after a minute"));
+    h.finish();
+}
+
+#[test]
+fn a_proposed_skill_is_saved_only_once_its_end_was_shown() {
+    let mut h = Harness::new("card-proposal");
+    let ws = h.open_workspace();
+    let tmp = tempfile::tempdir().expect("temp folder");
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).expect("repository");
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .expect("git");
+    assert!(git.success());
+    let steps: String = (1..=80).map(|n| format!("Step {n}.\n\n")).collect();
+    let draft = format!("---\nname: many-steps\ndescription: The steps.\n---\n\n{steps}");
+    std::fs::write(tmp.path().join("SKILL.md"), &draft).expect("draft");
+    let user = UserConfig(tmp.path().join("user"));
+    h.cx.update(|cx| cx.set_global(user));
+    let session = SessionRecord {
+        id: "0000aaaaaaaa00000001".into(),
+        state: SessionState::Running,
+        binding: Binding::Scratch,
+        workspace: workspace_key_of(&ws),
+        cwd: repo.to_string_lossy().into_owned(),
+        agent: "claude".into(),
+        branch: None,
+        terminal: None,
+        pid: None,
+        started_at: OffsetDateTime::now_utc(),
+        last_event_at: None,
+        ended_at: None,
+        end_reason: None,
+        exit_code: None,
+        agent_session: None,
+        events: 0,
+        subagent_events: 0,
+        prompts: 0,
+        tools: 0,
+        skipped_lines: 0,
+        account: None,
+    };
+    let store = CardStore::new(h.dirs.cards_file());
+    let why = "It saves working the steps out again.";
+    let (kind, base) = (Kind::Skill, tmp.path());
+    let raised = proposals::propose(&store, &session, base, kind, "SKILL.md", why, true);
+    let Ok(Outcome::Raised(card)) = raised else {
+        panic!("{raised:?}");
+    };
+    let id = card.id.clone();
+    let area = area(&mut h);
+    h.wait_for("the card", |h| {
+        area.read_with(&h.cx, |a, _| a.cards().len() == 1)
+    });
+    h.cx.update(|cx| area.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
+    h.wait_for("the draft", |h| {
+        panel.read_with(&h.cx, |p, _| p.draft_state(&id).is_some())
+    });
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card(&id, window, pcx));
+    });
+    h.settle();
+
+    let state = |h: &Harness| {
+        panel
+            .read_with(&h.cx, |p, _| p.draft_state(&id))
+            .expect("draft")
+    };
+    let (fingerprint, seen) = state(&h);
+    assert!(!seen, "the end is not on screen yet");
+    let save = |h: &mut Harness| {
+        let cmd = CardCmd::Save {
+            id: id.clone(),
+            key: proposals::SAVE_PROJECT.to_owned(),
+            fingerprint,
+        };
+        h.cx.update(|cx| panel.update(cx, |p, cx| p.handle(cmd, cx)));
+    };
+    let file = repo.join(".claude/skills/many-steps/SKILL.md");
+    save(&mut h);
+    h.settle();
+    assert!(stored(&h, &id).is_open() && !file.exists());
+
+    for _ in 0..60 {
+        h.press("pagedown");
+    }
+    h.wait_for("the end", |h| state(h).1);
+    save(&mut h);
+    save(&mut h);
+    h.wait_for("the save", |h| !stored(h, &id).is_open());
+    assert_eq!(std::fs::read_to_string(&file).expect("saved"), draft);
+    assert!(panel.read_with(&h.cx, |p, _| p.kept(&id)), "no Undo");
+
+    let undo = CardCmd::Undo(id.clone());
+    h.cx.update(|cx| panel.update(cx, |p, cx| p.handle(undo, cx)));
+    h.wait_for("the undo", |h| stored(h, &id).meta["undone"] == true);
+    assert!(!file.exists());
     h.finish();
 }

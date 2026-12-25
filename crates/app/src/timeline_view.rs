@@ -250,7 +250,7 @@ impl TimelineView {
         self.data.is_some() && self.lines().is_empty()
     }
 
-    /// At `match this.update(cx, |this, cx| …`: Nothing is read for a sidebar that is collapsed.
+    /// At `match this.update(cx, |this, cx| …`: Nothing is read for a sidebar that is off screen.
     fn reading_loop(&self, cx: &mut Context<Self>) -> Task<()> {
         let (ws, dirs, ticket) = (self.ws.clone(), self.dirs.clone(), self.ticket.clone());
         cx.spawn(async move |this, cx| {

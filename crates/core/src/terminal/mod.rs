@@ -11,6 +11,7 @@ pub mod keys;
 pub mod linktext;
 mod model;
 pub mod mouse;
+pub mod prompt_box;
 mod run_screen;
 pub mod scroll;
 #[cfg(test)]
@@ -74,7 +75,41 @@ pub struct SpawnSpec {
     /// Working directory; the user's home when `None`.
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// Inherited variables the program does not get; [`Self::env`] is set after.
+    pub env_remove: Vec<String>,
     pub size: GridSize,
+}
+
+fn set_env(cmd: &mut CommandBuilder, spec: &SpawnSpec) {
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    for k in &spec.env_remove {
+        cmd.env_remove(k);
+    }
+    for (k, v) in &spec.env {
+        cmd.env(k, v);
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn inherited_variables_can_be_removed() {
+        let mut cmd = CommandBuilder::new("x");
+        cmd.env("KILN_GONE", "inherited");
+        cmd.env("KILN_KEPT", "inherited");
+        let spec = SpawnSpec {
+            env: vec![("KILN_SET".into(), "new".into())],
+            env_remove: vec!["KILN_GONE".into()],
+            ..SpawnSpec::default()
+        };
+        set_env(&mut cmd, &spec);
+        assert!(cmd.get_env("KILN_GONE").is_none());
+        assert!(cmd.get_env("KILN_KEPT").is_some());
+        assert!(cmd.get_env("KILN_SET").is_some());
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -408,11 +443,7 @@ impl TerminalHandle {
         let args = powershell_args(&program, &args).unwrap_or(args);
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
+        set_env(&mut cmd, &spec);
         let cwd = spec
             .cwd
             .clone()

@@ -25,11 +25,15 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
+use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
+use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
+use crate::live_card::{FRESH_LABEL, fresh_suggestion};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
+use crate::start_box::account_label;
 use crate::status_bar_model::{
     self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
@@ -131,7 +135,12 @@ pub struct Ticker {
     /// The activity log of this window, which the Activity button opens.
     feed: Entity<ActivityFeed>,
     run_ends: RunEnds,
+    /// The account of the Session focused last, whose figures a shell or file leaves standing.
+    account: RefCell<Option<String>>,
 }
+
+/// The width of the edge in an account's colour.
+const EDGE_WIDTH: f32 = 3.0;
 
 /// The parts of the bar that open the usage table.
 const TOKENS: &str = "usage-tokens";
@@ -145,11 +154,14 @@ const CHECKS: &str = "checks";
 /// The Activity button.
 const ACTIVITY: &str = "activity";
 
+/// The card button, which the panel grows out of.
+const CARDS: &str = "cards";
+
 /// The key of the strip itself in `bounds`.
 const STRIP: &str = "strip";
 
 /// Records where the parent, which must be `relative()`, was painted.
-fn measure(
+pub(crate) fn measure(
     bounds: &Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     key: SharedString,
 ) -> impl IntoElement {
@@ -226,6 +238,7 @@ impl Ticker {
             feed,
             checks,
             run_ends: RunEnds::default(),
+            account: RefCell::default(),
             usage,
             opener: TOKENS,
             area,
@@ -333,13 +346,21 @@ impl Ticker {
     /// is the old one's.
     pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
         let focused = self.focused(cx);
-        let report = self.area.read(cx).usage();
+        let area = self.area.read(cx);
+        if let Some(f) = &focused
+            && let Some((session, ..)) = &f.session
+        {
+            *self.account.borrow_mut() = area.session_account(f.id, session);
+        }
+        let account = self.account.borrow().clone();
+        let total = area.usage();
+        let report = total.of(account.as_deref());
         let session = focused
             .as_ref()
             .filter(|f| f.claude)
             .and_then(|f| f.session.as_ref())
             .map(|(session, ..)| session);
-        let mut status = session.and_then(|s| report.statuses.get(s)).cloned();
+        let mut status = session.and_then(|s| total.statuses.get(s)).cloned();
         let attention = self.area.read(cx).attention();
         if session
             .and_then(|s| attention.get(s))
@@ -348,11 +369,29 @@ impl Ticker {
         {
             status.context_percentage = None;
         }
-        status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc())
+        let segments =
+            status_bar_model::segments(&report, status.as_ref(), OffsetDateTime::now_utc());
+        let mut segments = status_bar_model::visible(segments, area.status_bar_hidden());
+        let further = area.settings().map(|s| s.accounts.clone());
+        if let Some(further) = further.filter(|a| !a.is_empty())
+            && !segments.is_empty()
+        {
+            let (name, colour) = account_label(&further, account.as_deref());
+            segments.insert(0, Segment::account(name, colour));
+        }
+        segments
+    }
+
+    /// Whether the status bar item `name` is switched on.
+    fn shows(&self, name: &str, cx: &gpui::App) -> bool {
+        status_bar_model::is_shown(self.area.read(cx).status_bar_hidden(), name)
     }
 
     /// The check button's parts now, for the focused Claude Session of this window.
     pub fn check_label(&self, cx: &gpui::App) -> Option<checks_panel::Label> {
+        if !self.shows("checks", cx) {
+            return None;
+        }
         let focused = self.focused(cx).filter(|f| f.claude)?;
         let (session, ..) = focused.session?;
         checks_panel::label(self.area.read(cx).digests().get(&session)?)
@@ -618,6 +657,8 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
 fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
     let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
+    let dark = theme.mode.is_dark();
+    let edge = segment.colour.as_deref().and_then(|c| colour(c, dark));
     let mut parts: Vec<AnyElement> = segment
         .parts
         .iter()
@@ -628,7 +669,6 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .when_some(part.model, |d, tone| {
                     d.text_color(tokens::status_bar(tone, theme))
                 })
-                .when(part.marked, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                 .when_some(part.tooltip.clone(), |d, tip| {
                     d.tooltip(move |window, cx| {
                         gpui_component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
@@ -638,9 +678,28 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .into_any_element()
         })
         .collect();
+    if let Some(edge) = edge {
+        let edge = div()
+            .flex_none()
+            .w(px(EDGE_WIDTH))
+            .h(px(METER_HEIGHT * 2.0))
+            .bg(edge);
+        parts.insert(0, edge.into_any_element());
+    }
     if let Some(p) = segment.meter {
         let at = if boxed { 1 } else { parts.len() };
         parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
+    }
+    for at in (1..=rules_within(segment)).rev() {
+        parts.insert(
+            at,
+            div()
+                .flex_none()
+                .w(px(1.0))
+                .h(px(METER_HEIGHT * 2.0))
+                .bg(theme.border)
+                .into_any_element(),
+        );
     }
     div()
         .flex_none()
@@ -668,6 +727,14 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
         .into_any_element()
 }
 
+/// The thin rules between a segment's parts: the token counts have them.
+fn rules_within(s: &Segment) -> usize {
+    match s.key {
+        SegmentKey::TokensToday => s.parts.len().saturating_sub(1),
+        _ => 0,
+    }
+}
+
 /// The width a segment takes without its reset time, its gap included.
 ///
 /// At `SegmentKey::TokensToday | SegmentKey::Models => …`: The button round the group.
@@ -680,7 +747,11 @@ fn segment_width(s: &Segment) -> f32 {
         SegmentKey::TokensToday | SegmentKey::Models => 2.0 * inner + 2.0,
         _ => 0.0,
     };
-    parts + meter + frame + space::SM.as_f32() - inner
+    // At most two rules.
+    #[allow(clippy::cast_precision_loss)]
+    let rules = rules_within(s) as f32 * (1.0 + inner);
+    let edge = s.colour.as_ref().map_or(0.0, |_| EDGE_WIDTH + inner);
+    parts + rules + meter + edge + frame + space::SM.as_f32() - inner
 }
 
 impl Ticker {
@@ -688,6 +759,7 @@ impl Ticker {
     fn render_usage(
         &self,
         shown: &[(&Segment, bool)],
+        mut fresh: Option<AnyElement>,
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -709,9 +781,14 @@ impl Ticker {
                 .map(|(s, reset)| render_segment(s, *reset, theme));
             let (key, name): (&'static str, _) = match group[0].0.key.group() {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
-                Group::Models => (MODELS, "Models used today: show the usage table"),
+                Group::Models => (MODELS, "The focused Session's model: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
-                    out.extend(items);
+                    for (item, (s, _)) in items.zip(group) {
+                        out.push(item);
+                        if s.key == SegmentKey::Context {
+                            out.extend(fresh.take());
+                        }
+                    }
                     continue;
                 }
             };
@@ -837,6 +914,37 @@ impl Ticker {
 }
 
 impl Ticker {
+    /// The card button, always there: it opens the card panel on every card, and closes it.
+    fn render_cards_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let panel = self.cards_panel.read(cx);
+        let open = panel.is_open(cx) && panel.origin() == Some(CARDS);
+        let button = Button::new(CARDS)
+            .ghost()
+            .small()
+            .w(HIT_TARGET)
+            .h(HIT_TARGET)
+            .icon(Icon::empty().path("icons/inbox.svg"))
+            .selected(open)
+            .tooltip("Cards")
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.cards_panel.update(cx, |p, pcx| {
+                    p.toggle(
+                        PanelTarget::Cards(CardFilter::All),
+                        Some(CARDS),
+                        window,
+                        pcx,
+                    );
+                });
+            }));
+        div()
+            .relative()
+            .flex_none()
+            .pl(space::SM)
+            .child(button)
+            .child(measure(&self.bounds, CARDS.into()))
+            .into_any_element()
+    }
+
     /// Opens the activity log, and closes it again.
     fn render_activity(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new(ACTIVITY)
@@ -958,28 +1066,19 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
-        let activity =
-            focused.as_ref().is_some_and(|f| f.claude) && self.feed.read(cx).has_steps(cx);
-        let has_terminal = {
-            let area = self.area.read(cx);
-            area.windows()
-                .layout(self.window)
-                .is_some_and(|l| l.terminal_ids().into_iter().any(|t| area.view(t).is_some()))
-        };
+        let fresh = focused
+            .as_ref()
+            .and_then(|f| Some(f.session.as_ref()?.0.clone()))
+            .and_then(|s| Some((self.area.read(cx).fresh_offer(&s)?, s)))
+            .filter(|_| segments.iter().any(|s| s.key == SegmentKey::Context));
+        let activity = self.shows("activity", cx)
+            && focused.as_ref().is_some_and(|f| f.claude)
+            && self.feed.read(cx).has_steps(cx);
         let open = self.usage.read(cx).is_open();
         let log_open = self.checks.read(cx).is_open();
-        let running = button_label(self.area.read(cx).left_running().count());
+        let running = button_label(self.area.read(cx).left_running().count())
+            .filter(|_| self.shows("running", cx));
         let list_open = self.processes.read(cx).is_open();
-        if !has_terminal
-            && items.is_empty()
-            && segments.is_empty()
-            && running.is_none()
-            && !open
-            && !log_open
-            && !list_open
-        {
-            return div().into_any_element();
-        }
         let theme = cx.theme().clone();
         let over = settle("ticker-stretch", self.over, window, cx);
         let mut row = div()
@@ -1070,6 +1169,10 @@ impl Render for Ticker {
                     (CHANGED_PRIORITY, (part(&label.changed) - stale).max(0.0)),
                 ]
             }))
+            .chain(fresh.iter().map(|_| {
+                let width = text_width(FRESH_LABEL) + HIT_TARGET.as_f32() + 4.0 * gap;
+                (SegmentKey::Context.priority(), width)
+            }))
             .collect();
         let mut groups: Vec<Group> = segments.iter().map(|s| s.key.group()).collect();
         groups.dedup();
@@ -1081,11 +1184,21 @@ impl Render for Ticker {
             .borrow()
             .get(STRIP)
             .map_or(f32::MAX, |b| b.size.width.as_f32());
-        let shown = fit(&widths, width - chips.min(CHIPS_KEEP) - 3.0 * gap - rules);
+        let card_button = HIT_TARGET.as_f32() + gap;
+        let shown = fit(
+            &widths,
+            width - chips.min(CHIPS_KEEP) - card_button - 3.0 * gap - rules,
+        );
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
         let (reset_shown, shown) = shown.split_at(segments.len());
-        let (activity_shown, check_shown) = shown.split_at(usize::from(activity));
+        let (activity_shown, shown) = shown.split_at(usize::from(activity));
+        let (check_shown, fresh_shown) = shown.split_at(if check.is_some() { 3 } else { 0 });
+        let fresh = fresh
+            .filter(|_| fresh_shown == [true])
+            .map(|(offer, session)| {
+                fresh_suggestion("bar", &session, offer, &self.area, self.window).into_any_element()
+            });
 
         let cluster = || {
             div()
@@ -1129,7 +1242,7 @@ impl Render for Ticker {
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
         }
-        let right = self.render_usage(&right, &theme, cx);
+        let right = self.render_usage(&right, fresh, &theme, cx);
         let table = grow("usage-grow", open, true, self.usage.clone(), window, cx).map(|wipe| {
             let place = div().absolute().bottom_full();
             let place = match left_of {
@@ -1207,6 +1320,7 @@ impl Render for Ticker {
                 let places = places.child(measure(&self.bounds, "places".into()));
                 places
             }))
+            .child(self.render_cards_button(cx))
             .child(row)
             .children((!right.is_empty()).then(|| {
                 cluster()
@@ -1228,6 +1342,7 @@ impl Render for Ticker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_core::usage::UsageReport;
 
     /// At `assert_eq!(panel_left(250.0, 200.0, 300.0, …`: A strip narrower than the panel keeps the
     /// margin.
@@ -1240,5 +1355,34 @@ mod tests {
             1000.0 - PANEL_WIDTH - PANEL_MARGIN
         );
         assert_eq!(panel_left(250.0, 200.0, 300.0, PANEL_WIDTH), PANEL_MARGIN);
+    }
+
+    /// The three token counts are one segment with its two rules, so they fit or go together.
+    #[test]
+    fn the_token_counts_take_their_rules_and_go_together() {
+        let report = UsageReport {
+            total: kiln_core::usage::Periods {
+                today: kiln_core::usage::Tokens {
+                    input: 100,
+                    output: 1200,
+                    cache_read: 900,
+                    cache_creation: 0,
+                },
+                ..Default::default()
+            },
+            ..UsageReport::default()
+        };
+        let segments = status_bar_model::segments(&report, None, OffsetDateTime::UNIX_EPOCH);
+        let [tokens] = &segments[..] else {
+            panic!("{segments:?}");
+        };
+        assert_eq!(rules_within(tokens), 2);
+        let mut bare = tokens.clone();
+        bare.key = SegmentKey::Models;
+        let rules = 2.0 * (1.0 + space::XS.as_f32());
+        assert_eq!(segment_width(tokens), segment_width(&bare) + rules);
+        let item = [(tokens.key.priority(), segment_width(tokens))];
+        assert_eq!(fit(&item, segment_width(tokens)), [true]);
+        assert_eq!(fit(&item, segment_width(tokens) - 1.0), [false]);
     }
 }

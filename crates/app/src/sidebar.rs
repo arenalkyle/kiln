@@ -22,12 +22,16 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
+use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable};
 use kiln_core::index::{Index, IndexService, ListQuery};
 use kiln_core::md::Doc;
 use kiln_core::session::{Binding, SessionRecord, SessionState, workspace_key_of};
+use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{
-    Priority, State, Ticket, TicketId, create_ticket_with, edit_ticket, now_utc,
+    AGENT_READY_LABEL, Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with,
+    edit_ticket, forget_unlabelled, ghost_state, is_agent_ready_label, now_utc, resolve_repo,
+    revoke_agent_ready,
 };
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -38,7 +42,7 @@ use crate::motion::{IconSwap, busy_after, expand, pulse, wipe_in};
 use crate::terminal_area::{AreaEvent, DocTarget, TerminalArea};
 use crate::tickets_model::{
     Badge, BuildOptions, Group, Groups, Item, Snapshot, build, chips, flatten, format_unix,
-    move_selection, parse_quick_create, relations, sessions_for,
+    move_selection, parse_quick_create, relations, repo_choices, sessions_for,
 };
 use crate::timeline_view::TimelineView;
 use crate::tokens::{HIT_TARGET, QUIET_OPACITY, radius, space, text};
@@ -100,6 +104,14 @@ struct Detail {
     body: Doc,
     /// The "Result cards" toggle (a viewing preference kept in local app data).
     result_cards: bool,
+    /// The user let a Ghost work on the Ticket (the label alone does not); `None` until read.
+    agent_ready: Option<bool>,
+    /// The `repo` that counts, and the Ticket that names it.
+    repo: Option<(String, TicketId)>,
+    /// `[[repos]]` and the pinned folders of Settings, once read.
+    places: Option<(Vec<Repo>, Vec<PathBuf>)>,
+    /// The repository picker is open.
+    picking_repo: bool,
     /// The usage line is grown into its counts.
     usage_open: bool,
     timeline: Entity<TimelineView>,
@@ -137,6 +149,8 @@ pub struct TicketsSidebar {
     notice: Option<String>,
     pulses: Pulses,
     writes: Writes,
+    /// Reads of the open Ticket's repository and approval started so far.
+    ghost_reads: u64,
     loading: bool,
     reload: bool,
     loaded_once: bool,
@@ -186,7 +200,11 @@ impl TicketsSidebar {
         subs.push(cx.subscribe(
             &area,
             |this: &mut Self, area, ev: &AreaEvent, cx| match ev {
-                AreaEvent::TicketsChanged => this.refresh(cx),
+                AreaEvent::TicketsChanged => {
+                    // An approval of agent-ready changes no Ticket, so the snapshot misses it.
+                    this.refresh_ghost(cx);
+                    this.refresh(cx);
+                }
                 AreaEvent::SessionsChanged => {
                     let all = area.read(cx).sessions().to_vec();
                     this.set_sessions(&all, cx);
@@ -196,7 +214,9 @@ impl TicketsSidebar {
                 AreaEvent::ShowDiff
                 | AreaEvent::AskingToQuit
                 | AreaEvent::ShowCard(_)
-                | AreaEvent::ShowSessionCard(_) => {}
+                | AreaEvent::ShowSessionCard(_)
+                | AreaEvent::FocusSessionBar(_)
+                | AreaEvent::Folders(_) => {}
             },
         ));
         subs.push(cx.on_app_quit(|this: &mut Self, _| {
@@ -228,6 +248,7 @@ impl TicketsSidebar {
             notice: None,
             pulses: Pulses::default(),
             writes: Writes::default(),
+            ghost_reads: 0,
             loading: false,
             reload: false,
             loaded_once: false,
@@ -502,15 +523,20 @@ impl TicketsSidebar {
         };
         let op = format!("{parent:?} {}", text.trim());
         let (ws, typed) = (self.ws.clone(), text.trim().to_owned());
+        let dirs = self.dirs.clone();
         self.write(
             "create",
             &op,
             cx,
             move || {
-                create_ticket_with(&ws, parsed.title, parent.as_ref(), |t| {
+                let ticket = create_ticket_with(&ws, parsed.title, parent.as_ref(), |t| {
                     t.labels = parsed.labels;
                     t.priority = parsed.priority;
-                })
+                })?;
+                if ticket.labels.iter().any(|l| is_agent_ready_label(l)) {
+                    allow_agent_ready(&dirs, &ws, &ticket)?;
+                }
+                Ok::<_, kiln_core::Error>(ticket)
             },
             move |this, created, cx| match created {
                 Ok(t) => {
@@ -603,6 +629,10 @@ impl TicketsSidebar {
                     body: Doc::parse(&body_text(ticket.body())),
                     result_cards: kiln_core::ticket_prefs::TicketPrefs::load(&self.dirs)
                         .result_cards(&self.ws, &tid_text),
+                    agent_ready: None,
+                    repo: None,
+                    places: None,
+                    picking_repo: false,
                     usage_open: false,
                     ticket,
                     disk_note: false,
@@ -622,6 +652,8 @@ impl TicketsSidebar {
                 let t = self.title.clone();
                 self.set_input(&t, &title);
                 self.focus_request = Some(FocusTarget::List);
+                self.refresh_ghost(cx);
+                self.read_places(cx);
             }
             Err(e) => self.notice = Some(format!("Could not open {id}: {e}")),
         }
@@ -641,6 +673,7 @@ impl TicketsSidebar {
     /// Re-reads the open Ticket after the index changed. Unsaved title text is kept; when the
     /// file's title also changed, the detail shows a "changed on disk" note.
     fn reload_detail(&mut self, cx: &mut Context<Self>) {
+        self.refresh_ghost(cx);
         let typed = self.title.read(cx).value().to_string();
         let Some(d) = &mut self.detail else { return };
         let fresh = match Ticket::read(&d.path) {
@@ -661,6 +694,8 @@ impl TicketsSidebar {
         let new_title = fresh.title.clone();
         d.ticket = fresh;
         d.error = None;
+        self.refresh_ghost(cx);
+        let Some(d) = &mut self.detail else { return };
         if title_changed {
             d.disk_note = !untouched;
             if untouched {
@@ -683,14 +718,32 @@ impl TicketsSidebar {
         change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()> + Send + 'static,
         after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
+        self.edit_then(done, op, cx, change, |_, _, _| Ok(()), after);
+    }
+
+    /// [`Self::edit`], with `record` run on the written Ticket in the same background job.
+    fn edit_then(
+        &mut self,
+        done: &'static str,
+        op: &str,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Ticket) -> kiln_core::Result<()> + Send + 'static,
+        record: impl FnOnce(&Dirs, &Workspace, &Ticket) -> kiln_core::Result<()> + Send + 'static,
+        after: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
         let Some(d) = &self.detail else { return };
         let (ws, path, id) = (self.ws.clone(), d.path.clone(), d.id.to_string());
         let written = path.clone();
+        let dirs = self.dirs.clone();
         self.write(
             &id.clone(),
             &format!("{done} {op}"),
             cx,
-            move || edit_ticket(&ws, &path, change),
+            move || {
+                let ticket = edit_ticket(&ws, &path, change)?;
+                record(&dirs, &ws, &ticket)?;
+                Ok::<_, kiln_core::Error>(ticket)
+            },
             move |this, result, cx| {
                 let open = this.detail.as_mut().filter(|d| d.path == written);
                 match (result, open) {
@@ -699,6 +752,7 @@ impl TicketsSidebar {
                             d.loaded_title = t.title.clone();
                             d.ticket = t;
                             d.error = None;
+                            this.refresh_ghost(cx);
                             this.pulses.fire(done);
                             after(this, cx);
                         }
@@ -767,6 +821,12 @@ impl TicketsSidebar {
         if label.is_empty() {
             return;
         }
+        if is_agent_ready_label(label) {
+            self.set_agent_ready(true, cx);
+            let l = self.label.clone();
+            self.set_input(&l, "");
+            return;
+        }
         let label = label.to_owned();
         self.edit(
             "labels",
@@ -785,6 +845,10 @@ impl TicketsSidebar {
     }
 
     pub fn remove_label(&mut self, label: &str, cx: &mut Context<Self>) {
+        if is_agent_ready_label(label) {
+            self.set_agent_ready(false, cx);
+            return;
+        }
         let label = label.to_owned();
         self.edit(
             "labels",
@@ -796,6 +860,186 @@ impl TicketsSidebar {
             },
             |_, _| {},
         );
+    }
+
+    /// The "agent-ready" switch: the label and the user's yes, set or taken back together.
+    pub fn set_agent_ready(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.edit_then(
+            "agent-ready",
+            &on.to_string(),
+            cx,
+            move |t| {
+                if !on {
+                    t.labels.retain(|l| !is_agent_ready_label(l));
+                } else if !t.labels.iter().any(|l| is_agent_ready_label(l)) {
+                    t.labels.push(AGENT_READY_LABEL.to_owned());
+                }
+                Ok(())
+            },
+            move |dirs, ws, t| {
+                if on {
+                    allow_agent_ready(dirs, ws, t)
+                } else {
+                    revoke_agent_ready(dirs, ws, &t.id.to_string())
+                }
+            },
+            |_, _| {},
+        );
+    }
+
+    /// Whether the open Ticket may be worked on by a Ghost.
+    #[cfg(test)]
+    pub fn agent_ready(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|d| d.agent_ready == Some(true))
+    }
+
+    /// Sets the open Ticket's own `repo`; `None` leaves it to the parents.
+    pub fn set_repo(&mut self, repo: Option<String>, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.detail {
+            d.picking_repo = false;
+        }
+        self.edit(
+            "repo",
+            &format!("{repo:?}"),
+            cx,
+            move |t| {
+                t.repo = repo;
+                Ok(())
+            },
+            |_, _| {},
+        );
+    }
+
+    /// The `repo` that counts for the open Ticket, and the Ticket that names it.
+    #[cfg(test)]
+    pub fn repo(&self) -> Option<(String, TicketId)> {
+        self.detail.as_ref().and_then(|d| d.repo.clone())
+    }
+
+    /// Reads again what the open Ticket's switch and repository picker show, off the UI thread.
+    /// Only the latest read is shown.
+    pub(crate) fn refresh_ghost(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let (dirs, ws, ticket) = (self.dirs.clone(), self.ws.clone(), d.ticket.clone());
+        self.ghost_reads += 1;
+        let read = self.ghost_reads;
+        let job = cx.background_spawn(async move { ghost_state(&dirs, &ws, &ticket) });
+        cx.spawn(async move |this, cx| {
+            let state = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if read != this.ghost_reads {
+                    return;
+                }
+                if let Some(d) = &mut this.detail {
+                    d.agent_ready = Some(state.allowed);
+                    d.repo = state.repo;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the repositories and pinned folders of Settings, off the UI thread.
+    fn read_places(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.detail.as_ref().map(|d| d.id.clone()) else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(async move {
+            Settings::load_from(&dirs).map(|s| (s.repos, s.pinned_folders))
+        });
+        cx.spawn(async move |this, cx| {
+            let places = job.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(d) = this.detail.as_mut().filter(|d| d.id == id) {
+                    d.places = places.ok();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The repository line of the detail view, with its picker grown below it.
+    fn render_repo(&self, d: &Detail, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let shown = match &d.repo {
+            Some((repo, from)) if *from != d.id => format!("{repo} (from {from})"),
+            Some((repo, _)) => repo.clone(),
+            None => "none".to_owned(),
+        };
+        let unknown = match (&d.repo, &d.places) {
+            (Some((repo, _)), Some((repos, _))) => resolve_repo(repos, repo).err(),
+            _ => None,
+        };
+        let choices = d.places.as_ref().map_or_else(Vec::new, |(repos, pinned)| {
+            let sessions = &self.snapshot.sessions;
+            repo_choices(repos, pinned, sessions, self.dirs.data_dir())
+        });
+        let mut list = div().flex().flex_col().items_start().gap(space::XS);
+        if d.ticket.repo.is_some() {
+            list = list.child(
+                Button::new("repo-clear")
+                    .small()
+                    .h(HIT_TARGET)
+                    .ghost()
+                    .label("Use the parent's (clear)")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_repo(None, cx))),
+            );
+        }
+        if choices.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(theme.muted_foreground)
+                    .child("No repositories, pinned or recent folders yet."),
+            );
+        }
+        for (i, (label, value)) in choices.into_iter().enumerate() {
+            let selected = d.ticket.repo.as_ref() == Some(&value);
+            list = list.child(
+                Button::new(("repo-choice", i))
+                    .small()
+                    .h(HIT_TARGET)
+                    .ghost()
+                    .label(label)
+                    .selected(selected)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_repo(Some(value.clone()), cx);
+                    })),
+            );
+        }
+        pulsing(&self.pulses, "repo", &theme, div())
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(space::XS)
+            .child(
+                Button::new("repo")
+                    .small()
+                    .h(HIT_TARGET)
+                    .ghost()
+                    .label(format!("Repository: {shown}"))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        let Some(d) = &mut this.detail else { return };
+                        d.picking_repo = !d.picking_repo;
+                        if d.picking_repo {
+                            this.read_places(cx);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .children(unknown.map(|why| {
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(theme.warning)
+                    .child(format!("Warning: {why}"))
+            }))
+            .child(expand("repo-picker", d.picking_repo, list, window, cx))
+            .into_any_element()
     }
 
     pub fn set_priority(&mut self, p: Option<Priority>, cx: &mut Context<Self>) {
@@ -947,8 +1191,10 @@ impl TicketsSidebar {
 fn load_snapshot(ws: &Workspace, dirs: &Dirs, ws_key: &str) -> kiln_core::Result<Snapshot> {
     let mut index = Index::open(ws, dirs)?;
     index.sync()?;
+    let tickets = index.list(&ListQuery::default())?;
+    forget_unlabelled(dirs, ws, &tickets)?;
     Ok(Snapshot {
-        tickets: index.list(&ListQuery::default())?,
+        tickets,
         edges: index.blocking_edges()?,
         sessions: index
             .sessions()?
@@ -1525,6 +1771,33 @@ impl TicketsSidebar {
         }
         col = col.child(prio);
 
+        let labelled = t.labels.iter().any(|l| is_agent_ready_label(l));
+        col = col.child(
+            pulsing(&self.pulses, "agent-ready", &theme, div())
+                .flex()
+                .flex_col()
+                .child(
+                    div().min_h(HIT_TARGET).flex().items_center().child(
+                        Switch::new("agent-ready")
+                            .label("agent-ready: a Ghost may work on this")
+                            .checked(d.agent_ready == Some(true))
+                            .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                this.set_agent_ready(*on, cx);
+                            })),
+                    ),
+                )
+                .children((labelled && d.agent_ready == Some(false)).then(|| {
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(theme.muted_foreground)
+                        .child(
+                            "Labelled, but not allowed for this repository and folder. Switch \
+                             it on to allow it.",
+                        )
+                })),
+        );
+        col = col.child(self.render_repo(d, window, cx));
+
         col = col.child(
             pulsing(&self.pulses, "result-cards", &theme, div()).child(
                 Checkbox::new("result-cards")
@@ -1731,6 +2004,7 @@ impl TicketsSidebar {
                 on_diagram: None,
                 editing: None,
                 dir: d.path.parent(),
+                selectable: false,
             };
             col = col.child(
                 div()

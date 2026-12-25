@@ -30,8 +30,10 @@ use kiln_core::{Dirs, Settings, Workspace};
 
 use crate::app::{AppView, ScreenKind};
 
+mod accounts;
 mod background;
 mod bar;
+mod card_text;
 mod cards;
 mod checks;
 mod clipboard;
@@ -39,19 +41,31 @@ mod closing;
 mod drop;
 mod files;
 mod find;
+mod fresh;
+mod ghosts;
+mod graph;
+mod keys;
 mod live_card;
 mod maximise;
 mod no_comments;
 mod notify;
 mod page_shots;
+mod panels;
+mod phone;
 mod processes;
 mod restore;
+mod retro;
 mod scroll;
 mod search;
 mod sessions;
+mod settings;
+mod settings_new;
+mod shortcuts;
 mod shots;
 mod split_diff;
+mod start_box;
 mod status_bar;
+mod ticket_repo;
 mod ticket_usage;
 mod timeline;
 mod todo;
@@ -160,10 +174,34 @@ impl Harness {
     /// At `cx.update(|cx| cx.set_reduce_motion(true));`: Screenshots show end states, never an
     /// animation in flight.
     fn sized(name: &str, width: f32) -> Self {
+        Self::sized_with(name, width, None)
+    }
+
+    /// `sized`, with `edit` applied to the temp Settings before the app starts.
+    fn sized_with(name: &str, width: f32, edit: Option<fn(&mut Settings)>) -> Self {
+        Self::build(name, width, edit, false)
+    }
+
+    /// With absolute Dirs: for a test that runs git in another folder, which would read a
+    /// relative worktree path from there.
+    fn absolute(name: &str) -> Self {
+        Self::build(name, 1000.0, None, true)
+    }
+
+    fn build(name: &str, width: f32, edit: Option<fn(&mut Settings)>, absolute: bool) -> Self {
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
-        let dirs = Dirs::new(root.join("config"), root.join("data"));
+        let base = match absolute {
+            true => std::path::absolute(&root).expect("absolute root"),
+            false => root.clone(),
+        };
+        let dirs = Dirs::new(base.join("config"), base.join("data"));
+        if let Some(edit) = edit {
+            let mut settings = Settings::load_from(&dirs).expect("settings");
+            edit(&mut settings);
+            settings.save_to(&dirs).expect("settings");
+        }
 
         let mut cx = HeadlessAppContext::with_platform(
             text_system(),
@@ -235,6 +273,7 @@ impl Harness {
     ) {
         let start = Instant::now();
         let end = start + TIMEOUT;
+        let mut last = start;
         loop {
             self.settle();
             if ok(self) {
@@ -246,7 +285,11 @@ impl Harness {
                 "timed out waiting for {what}{}",
                 detail()
             );
-            self.cx.advance_clock(Duration::from_millis(50));
+            // Never slower than real time, which a loaded machine's loop would otherwise be.
+            let now = Instant::now();
+            self.cx
+                .advance_clock(now.duration_since(last).max(Duration::from_millis(50)));
+            last = now;
             std::thread::sleep(Duration::from_millis(5));
         }
     }

@@ -1,7 +1,10 @@
-//! Keeps the computer awake, the screen free to turn off, while a Claude works.
+//! Keeps the computer awake, the screen free to turn off, while a Claude works, and with a paired
+//! phone while something waits for an answer.
 
 use std::time::{Duration, Instant};
 
+use gpui::App;
+use kiln_core::cards::CardKind;
 use kiln_core::session::SessionState;
 use kiln_core::terminal::TerminalId;
 use kiln_core::work::Work;
@@ -15,6 +18,9 @@ const LINGER: Duration = Duration::from_secs(30);
 
 /// Hook state older than this, because polls fail, no longer counts.
 const STALE: Duration = Duration::from_secs(30);
+
+/// How long after the last sign of the user a wait for an answer still keeps the computer awake.
+const UNSEEN: Duration = Duration::from_secs(12 * 60 * 60);
 
 /// Asks the system to stay awake.
 pub trait Holder {
@@ -31,6 +37,8 @@ pub struct Awake {
     holder: Box<dyn Holder>,
     held: bool,
     stopped: Option<Instant>,
+    /// The last sign of the user; the first check counts as one.
+    seen: Option<Instant>,
 }
 
 impl Default for Awake {
@@ -45,10 +53,28 @@ impl Awake {
             holder,
             held: false,
             stopped: None,
+            seen: None,
         }
     }
 
-    /// `working` is whether any Session works at `now`, `enabled` the setting.
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// The user did something at `now`, on the computer or on a phone.
+    pub fn seen(&mut self, now: Instant) {
+        self.seen = Some(now);
+    }
+
+    /// Whether something that is `waiting` for an answer still counts at `now`.
+    pub fn counts(&mut self, waiting: bool, now: Instant) -> bool {
+        let seen = *self.seen.get_or_insert(now);
+        waiting && now.saturating_duration_since(seen) < UNSEEN
+    }
+
+    /// `working` is whether anything keeps the computer awake at `now`, `enabled` whether any
+    /// setting asks for that.
     pub fn update(&mut self, working: bool, enabled: bool, now: Instant) {
         if self.held && !self.holder.holding() {
             self.held = false;
@@ -104,17 +130,36 @@ impl TerminalArea {
         Work::of(claude, reported, hooks, child)
     }
 
-    /// Holds or releases the computer's sleep as of `now`.
-    pub(crate) fn check_awake(&mut self, now: Instant) {
+    /// Whether a decision or a Session waits for the user; a card put aside does not.
+    fn awaits_answer(&self) -> bool {
+        self.cards()
+            .iter()
+            .any(|c| c.is_open() && c.kind == CardKind::Decision && !c.put_aside)
+            || !crate::ticker_model::without_decisions(self.needs_you()).is_empty()
+    }
+
+    /// Holds or releases the computer's sleep as of `now`. A stale poll says nothing about
+    /// what still waits.
+    pub(crate) fn check_awake(&mut self, now: Instant, cx: &App) {
         let fresh = now.duration_since(self.polled_at) <= STALE;
-        let enabled = self.settings().is_some_and(|s| s.keep_awake);
-        let working = enabled
-            && self
-                .service()
-                .ids()
-                .into_iter()
-                .any(|id| self.work(id, fresh) == Work::Working);
-        self.awake.update(working, enabled, now);
+        let settings = self.settings();
+        let for_work = settings.as_ref().is_some_and(|s| s.keep_awake);
+        let for_phone = settings
+            .as_ref()
+            .is_some_and(|s| s.phone.on && s.phone.keep_awake)
+            && crate::phone::paired(cx);
+        let working = for_work
+            && (self.ghost_work() > 0
+                || self
+                    .service()
+                    .ids()
+                    .into_iter()
+                    .any(|id| self.work(id, fresh) == Work::Working));
+        let waiting = self
+            .awake
+            .counts(for_phone && fresh && self.awaits_answer(), now);
+        self.awake
+            .update(working || waiting, for_work || for_phone, now);
     }
 }
 
@@ -352,6 +397,18 @@ mod tests {
         awake.update(true, true, at(1));
         awake.update(true, false, at(2));
         assert_eq!(fake.calls(), ["hold", "release"]);
+    }
+
+    #[test]
+    fn a_wait_counts_for_12_hours_after_the_last_sign_of_the_user() {
+        let (mut awake, _, at) = awake();
+        let hours = |n: u64| n * 60 * 60;
+        assert!(!awake.counts(false, at(0)));
+        assert!(awake.counts(true, at(hours(12) - 1)));
+        assert!(!awake.counts(true, at(hours(12))));
+        awake.seen(at(hours(13)));
+        assert!(awake.counts(true, at(hours(25) - 1)));
+        assert!(!awake.counts(true, at(hours(25))));
     }
 
     #[test]

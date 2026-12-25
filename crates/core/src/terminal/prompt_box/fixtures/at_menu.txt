@@ -1,0 +1,24 @@
+100 30 12 3 shown
+00| Files here can run code without asking. Learn more: https://code.claude.com/docs/en/permissions
+02|   No, exit
+03| ▐▛███▛█I tClaude Code v2.1.358
+04|▝▜██████▀  Haiku 5.5 with medium effort · plan
+05| ▝▝   ▝▝   ~\project
+08|❯ /model
+09|  ⎿  Kept model as Haiku 5.5
+11|────────────────────────────────────────────────────────────────────────────────────────────────────
+12|❯ @
+13|────────────────────────────────────────────────────────────────────────────────────────────────────
+14|    + file
+15|    + file
+16|    + file
+17|    + file
+18|    + file
+19|    + file
+20|    + file
+21|    + file
+22|    + file
+23|    + file
+24|    + file
+25|    + file
+26|    + file

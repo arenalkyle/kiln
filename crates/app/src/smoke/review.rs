@@ -602,7 +602,11 @@ pub(super) async fn accept_step(
     println!("smoke: the finding reached the agent's terminal once, after the prompt");
 
     wait_for(cx, "the agent to be idle again", |cx| {
-        area.read_with(cx, |a, _| a.needs_you().is_empty())
+        area.read_with(cx, |a, _| {
+            !a.needs_you()
+                .iter()
+                .any(|r| r.message.contains("needs your permission"))
+        })
     })
     .await;
     let terminal = area

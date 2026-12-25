@@ -3,7 +3,7 @@ name: ci
 # A change to documents only builds nothing: no test reads them.
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main]
     paths-ignore: ["docs/**", "*.md", LICENSE]
   pull_request:
     paths-ignore: ["docs/**", "*.md", LICENSE]
@@ -26,8 +26,6 @@ env:
 jobs:
   lint:
     name: lint (${{ matrix.os }})
-    # A pull request from a ci/ branch of this repository already ran on the push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -51,11 +49,12 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
@@ -113,8 +112,6 @@ jobs:
 
   test:
     name: test (${{ matrix.os }})
-    # A pull request from a ci/ branch of this repository already ran on the push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -138,11 +135,12 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Skip Defender scans of build output (Windows)
         if: runner.os == 'Windows' && runner.environment == 'github-hosted'
@@ -232,8 +230,6 @@ jobs:
 
   smoke:
     name: smoke (${{ matrix.os }})
-    # A pull request from a ci/ branch of this repository already ran on the push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -257,11 +253,12 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'
@@ -335,8 +332,6 @@ jobs:
   # owner's machine compiles; a hosted runner, which has a desktop, only runs the binaries.
   smoke-windows-build:
     name: smoke build (windows)
-    # A pull request from a ci/ branch of this repository already ran on the push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -356,11 +351,12 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
-          if [ "${size:-0}" -gt 31457280 ]; then rm -rf target; fi
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
 
       # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
       # Visual Studio fails now and then under a service account. So name the compiler.

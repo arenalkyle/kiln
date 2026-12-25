@@ -4,7 +4,10 @@ mod activity;
 mod cards;
 mod catchup;
 mod decide;
+mod ghost;
 mod git;
+mod propose;
+mod retro;
 mod review;
 mod scripts;
 mod search;
@@ -73,6 +76,13 @@ enum Command {
     },
     /// Your todo list (todo.md in the Workspace); with no subcommand, lists it.
     Todo(todo::TodoArgs),
+    /// Ghosts: Sessions without a terminal that work on Tickets.
+    Ghost {
+        #[command(subcommand)]
+        command: ghost::GhostCmd,
+    },
+    /// Say which stage a Ghost is in (only inside a Session).
+    Stage { stage: ghost::StageArg },
     /// Agent Sessions and their event logs.
     Session {
         #[command(subcommand)]
@@ -87,6 +97,8 @@ enum Command {
     },
     /// Ask the user to decide something: raises a Decision card and returns without waiting.
     Decide(Box<decide::DecideArgs>),
+    /// Propose a Skill, a hook or a Script on a card; only the user saves it.
+    Propose(propose::ProposeArgs),
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
     Diff(git::DiffArgs),
     /// What a Session read, edited, created, searched and ran.
@@ -99,6 +111,11 @@ enum Command {
     Catchup(catchup::CatchupArgs),
     /// Review a Session's or a Ticket's diff with the Reviewer CLI; findings become Decision cards.
     Review(review::ReviewArgs),
+    /// What finished Sessions cost and what would make the next ones cheaper.
+    Retro {
+        #[command(subcommand)]
+        command: retro::RetroCmd,
+    },
     /// Command paths worth saving as Scripts.
     Scripts {
         #[command(subcommand)]
@@ -231,6 +248,12 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return decide::run(&mut session, &dirs, *args);
         }
+        Command::Ghost { command } => ghost::run(cli.workspace, &dirs, command)?,
+        Command::Stage { stage } => ghost::stage(&dirs, stage)?,
+        Command::Propose(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            return propose::run(&mut session, &dirs, args);
+        }
         Command::Diff(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             git::diff(&mut session, &dirs, args)?;
@@ -255,6 +278,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Review(args) => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             review::run(&mut session, &dirs, args)?;
+        }
+        Command::Retro { command } => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            retro::run(&mut session, &dirs, command)?;
         }
         Command::Scripts { command } => {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;

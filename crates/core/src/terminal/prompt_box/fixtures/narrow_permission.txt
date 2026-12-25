@@ -1,0 +1,21 @@
+46 30 21 1 hidden
+02|∷ Unknown command: /Count
+04|∷ Args from unknown skill: from 1 to
+05|  60, one number per line.
+07|❯ draft while workingCreate a file a.txt
+08|  containing x
+10|● Write(a.txt)
+12|──────────────────────────────────────────────
+13| Create file
+14| a.txt
+16|╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+17|  1 x
+18|╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+20| Do you want to create a.txt?
+21| ❯ 1. Yes
+22|   2. Yes, and switch to accept edits
+23|      (auto-approve file edits and common
+24|      file commands) for this session
+25|      (shift+tab)
+26|   3. No
+28| tab to amend · esc to cancel

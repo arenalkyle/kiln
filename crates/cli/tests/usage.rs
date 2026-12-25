@@ -4,6 +4,7 @@ use std::process::Command;
 
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::settings::{Account, Settings};
 use kiln_core::{Dirs, Workspace};
 use time::{Duration, OffsetDateTime, Time};
 
@@ -103,6 +104,82 @@ fn usage_sums_a_sessions_transcript_once_and_caches_it() {
     assert_eq!(v["summary"], "7d 41%");
     assert_eq!(v["limits"]["seven_day"]["used_percentage"], 41);
     assert!(v["limits"]["five_hour"].is_null());
+    assert_eq!(v["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(v["accounts"][0]["total"], v["total"]);
+}
+
+#[test]
+fn usage_has_a_part_per_account_and_takes_account() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    let now = OffsetDateTime::now_utc();
+    let settings = Settings {
+        accounts: vec![Account {
+            id: "work".into(),
+            name: "Work".into(),
+            colour: String::new(),
+            dir: None,
+            extra: Default::default(),
+        }],
+        ..Settings::default()
+    };
+    settings.save_to(&dirs).unwrap();
+
+    std::fs::create_dir_all(dirs.statusline_dir()).unwrap();
+    for (id, account, used) in [("0000a", None, 10), ("0000b", Some("work"), 70)] {
+        let log = dirs.events_dir().join(format!("{id}.jsonl"));
+        let started = KilnEvent::SessionStarted {
+            binding: Binding::Scratch,
+            workspace: workspace_key_of(&ws),
+            cwd: "/w".into(),
+            agent: "claude".into(),
+            branch: None,
+            pid: None,
+            resumed_from: None,
+        };
+        append_line(&log, &kiln_line(id, now, &started)).unwrap();
+        if let Some(account) = account {
+            let event = KilnEvent::SessionAccount {
+                account: account.into(),
+            };
+            append_line(&log, &kiln_line(id, now, &event)).unwrap();
+        }
+        let snapshot = format!(
+            r#"{{"v":1,"ts":"{}","session":"{id}","payload":{{"rate_limits":{{"five_hour":{{"used_percentage":{used}}}}}}}}}"#,
+            format_ts(now)
+        );
+        std::fs::write(dirs.statusline_dir().join(format!("{id}.json")), snapshot).unwrap();
+    }
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .arg("usage")
+            .args(args)
+            .arg("--workspace")
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .output()
+            .unwrap()
+    };
+    let json =
+        |args: &[&str]| serde_json::from_slice::<serde_json::Value>(&run(args).stdout).unwrap();
+    let used = |v: &serde_json::Value| v["limits"]["five_hour"]["used_percentage"].clone();
+    let all = json(&["--json"]);
+    assert_eq!(used(&all), 10);
+    assert_eq!(all["accounts"][0]["name"], "Your own login");
+    assert_eq!(all["accounts"][1]["id"], "work");
+    assert_eq!(used(&all["accounts"][1]), 70);
+    assert_eq!(used(&json(&["--account", "Work", "--json"])), 70);
+    assert_eq!(used(&json(&["--account", "first", "--json"])), 10);
+    let text = String::from_utf8(run(&[]).stdout).unwrap();
+    assert!(
+        text.contains("Your own login") && text.contains("Work"),
+        "{text}"
+    );
+    assert!(!run(&["--account", "nobody"]).status.success());
 }
 
 #[test]

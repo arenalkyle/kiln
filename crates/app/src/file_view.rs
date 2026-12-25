@@ -1032,6 +1032,7 @@ impl Render for FileView {
                     on_diagram: Some(self.diagram_handler(cx)),
                     editing: None,
                     dir: self.path.parent(),
+                    selectable: false,
                 };
                 let body = div()
                     .id("file-preview-body")

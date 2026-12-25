@@ -4,10 +4,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kiln_core::cards::{Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, OTHER};
+use kiln_core::cards::{
+    ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
+};
+use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
+use kiln_core::github::Checks;
+use kiln_core::pr_card::{self, PrFacts, Seen};
+use kiln_core::proposals;
 use kiln_core::review::deliver::{Delivery, DeliveryStatus, Verdict};
 use kiln_core::scripts::card::{self as script, Step};
+use kiln_core::session::short_id as id_end;
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 
@@ -120,6 +127,8 @@ pub enum PanelTarget {
     /// "Since you last looked".
     #[default]
     CatchUp,
+    /// What the retro read and what repeats.
+    Retro,
 }
 
 impl PanelTarget {
@@ -146,6 +155,13 @@ pub struct PanelState {
     pub answered: BTreeSet<String>,
     /// The put-aside cards are folded out.
     pub show_put_aside: bool,
+    /// Pull request cards whose Chat was pressed.
+    pub chatting: BTreeSet<String>,
+    /// The pull request card waiting for the second press of Merge, and what it showed at the
+    /// first.
+    pub armed: Option<(String, Seen)>,
+    /// Merge's keys pressed on a card and not released since.
+    pub held: BTreeSet<&'static str>,
 }
 
 impl PanelState {
@@ -237,12 +253,12 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else its short
-/// ID, then the Ticket or External ID. Either part is left out when the card has none.
+/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else the end
+/// of its ID, then the Ticket or External ID. Either part is left out when the card has none.
 pub fn who_line(card: &Card, number: Option<u32>) -> String {
     let session = number.map(|n| n.to_string()).or_else(|| {
         let s = card.session.as_ref()?;
-        Some(short_id(s.as_str()).to_owned())
+        Some(id_end(s.as_str()).to_owned())
     });
     let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
     parts
@@ -252,14 +268,16 @@ pub fn who_line(card: &Card, number: Option<u32>) -> String {
         .join(" \u{b7} ")
 }
 
-/// Gives the view the number of the Session's terminal, when it is still open: the header then
-/// names it, and so does a title that named the Session by its ID.
+/// Names the Session in the header and in a title that named it by its ID the same way: the
+/// number of its terminal while that is open, else the end of its ID.
 pub fn with_session(mut view: CardView, card: &Card, open: Option<(u32, TerminalId)>) -> CardView {
-    if let (Some((number, _)), Some(s)) = (open, &card.session) {
-        view.who = who_line(card, Some(number));
+    if let Some(s) = &card.session {
+        let number = open.map(|(n, _)| n);
+        view.who = who_line(card, number);
+        let name = number.map_or_else(|| id_end(s.as_str()).to_owned(), |n| n.to_string());
         view.title = view.title.replace(
             &format!("Session {}", short_id(s.as_str())),
-            &format!("Session {number}"),
+            &format!("Session {name}"),
         );
     }
     view.terminal = open;
@@ -300,10 +318,25 @@ pub fn outgoing(
     }
 }
 
-/// The answer a resolved card shows: the option's label and the note.
+/// The answer a resolved card shows: the option's label and the note, and the phone it came from.
 fn answer_given(card: &Card) -> Option<String> {
+    let said = answer_said(card)?;
+    Some(match card.meta[ANSWERED_FROM].as_str() {
+        Some(phone) => format!("{said}. Answered from {phone}"),
+        None => said,
+    })
+}
+
+fn answer_said(card: &Card) -> Option<String> {
     let r = card.resolved.as_ref()?;
     let note = r.text.as_deref();
+    if pr_card::is_pr(card) {
+        return Some(match note {
+            Some(pr_card::MERGED) => "Merged".to_owned(),
+            Some(pr_card::CLOSED) => "Closed".to_owned(),
+            _ => r.option_key.clone(),
+        });
+    }
     let label = match r.option_key.as_str() {
         OTHER => return Some(format!("Something else: {}", note.unwrap_or_default())),
         DECLINE => "Declined".to_owned(),
@@ -320,11 +353,127 @@ fn answer_given(card: &Card) -> Option<String> {
     })
 }
 
+/// The least width of one of the two pictures of a pull request card.
+pub const PICTURE_MIN: f32 = 160.0;
+
+/// The width of each of Before and After in `available`: half while both fit side by side, else
+/// all of it, which puts Before above After. A grown picture has all of it too.
+pub fn picture_width(available: f32, gap: f32, grown: bool) -> f32 {
+    let half = (available - gap) / 2.0;
+    if grown || half < PICTURE_MIN {
+        available
+    } else {
+        half
+    }
+}
+
+/// What an open pull request card shows besides its title and sentence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrLines {
+    /// Checks, repository, number, base branch and lines.
+    pub facts: String,
+    /// The head commit and base branch on screen.
+    pub seen: Seen,
+    /// Why Merge is off.
+    pub blocked: Option<String>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// Why the last button did not finish.
+    pub note: Option<String>,
+    /// Why GitHub could not be asked for the checks.
+    pub trouble: Option<String>,
+    /// A button's call to GitHub is running.
+    pub busy: bool,
+    /// Merge was pressed once by key.
+    pub armed: bool,
+}
+
+/// The checks of a pull request, in words.
+pub fn checks_line(c: Checks) -> String {
+    let total = c.passed + c.failed + c.pending;
+    let noun = if total == 1 { "check" } else { "checks" };
+    if total == 0 {
+        return "No checks".to_owned();
+    }
+    if c.passed == total {
+        return format!("{total} {noun} passed");
+    }
+    [
+        (c.failed, "failed"),
+        (c.pending, "running"),
+        (c.passed, "passed"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect::<Vec<_>>()
+    .join(", ")
+}
+
+fn pr_lines(f: &PrFacts) -> PrLines {
+    let files = if f.files == 1 { "file" } else { "files" };
+    PrLines {
+        facts: format!(
+            "{} \u{b7} {} #{} \u{b7} into {} \u{b7} +{} \u{2212}{} in {} {files}",
+            checks_line(f.checks),
+            f.repo,
+            f.number,
+            f.base,
+            f.added,
+            f.removed,
+            f.files,
+        ),
+        seen: f.seen(),
+        blocked: f.merge_blocked(),
+        before: f.before.clone(),
+        after: f.after.clone(),
+        note: f.note.clone(),
+        ..PrLines::default()
+    }
+}
+
+/// The line saying what the chosen button does: the one pointed at, else Merge.
+pub fn pr_says(pr: &PrLines, options: &[CardOption], pointed: Option<&str>) -> Option<String> {
+    if pr.busy {
+        return Some("Waiting for GitHub\u{2026}".to_owned());
+    }
+    if pr.armed {
+        return Some("Press M or Enter again to merge.".to_owned());
+    }
+    let key = pointed.unwrap_or(pr_card::MERGE);
+    if key == pr_card::MERGE && pr.blocked.is_some() {
+        return None;
+    }
+    options
+        .iter()
+        .find(|o| o.key == key)
+        .and_then(|o| o.effect.clone())
+}
+
+/// The open card that replaced `old` (`kiln decide --replaces`): of the same Session, keeping
+/// its creation time.
+pub fn successor<'a>(old: &Card, cards: &'a [Card]) -> Option<&'a Card> {
+    let replaced = old
+        .resolved
+        .as_ref()
+        .is_some_and(|r| r.option_key == REPLACED);
+    let millis = |c: &Card| c.created.unix_timestamp_nanos() / 1_000_000;
+    cards.iter().filter(|_| replaced).find(|c| {
+        c.is_open() && c.id != old.id && c.session == old.session && millis(c) == millis(old)
+    })
+}
+
 /// Everything a card component draws.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardView {
     pub id: String,
     pub kind: CardKind,
+    /// The tag before the title.
+    pub label: Label,
+    /// Chat was pressed: the card is marked "In conversation".
+    pub chatting: bool,
+    /// An open pull request card.
+    pub pr: Option<PrLines>,
     pub title: String,
     /// Session and Ticket, at the top left (see [`who_line`]).
     pub who: String,
@@ -370,6 +519,120 @@ pub struct CardView {
     pub script: Option<ScriptView>,
     /// The number and terminal of the card's Session, while its terminal is open.
     pub terminal: Option<(u32, TerminalId)>,
+    /// The draft of a Skill, hook or proposed Script, and what a saved one can take back.
+    pub proposal: Option<ProposalView>,
+}
+
+/// One block of a draft as its box shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// Kiln's words: what follows and where it goes.
+    Note(String),
+    /// The text as it is written.
+    Text(String),
+    /// A hook's command: it runs by itself, so it stands apart.
+    Command(String),
+}
+
+/// What saving a proposal would write.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// The user's new name, when one was typed.
+    pub name: Option<String>,
+    pub parts: Vec<Part>,
+    /// The option keys that can save exactly this.
+    pub save: Vec<String>,
+    /// A name is taken: the card asks for another.
+    pub rename: bool,
+    pub fingerprint: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProposalView {
+    pub open: bool,
+    /// How often it was seen, then a line per Session.
+    pub sightings: Vec<String>,
+    pub preview: Option<Preview>,
+    /// The end of this preview was on screen.
+    pub seen: bool,
+    /// A save or an undo is running.
+    pub busy: bool,
+    /// The files a saved card wrote.
+    pub saved: Vec<String>,
+    pub undo: bool,
+    pub undone: bool,
+}
+
+impl ProposalView {
+    /// Whether option `key` can save now.
+    pub fn allows(&self, key: &str) -> bool {
+        let shown = self.preview.as_ref();
+        self.seen && !self.busy && shown.is_some_and(|p| p.save.iter().any(|k| k == key))
+    }
+}
+
+/// Whether option `key` writes what the card proposes.
+pub fn is_save(key: &str) -> bool {
+    key == script::SAVE || proposals::Destination::from_option(key).is_some()
+}
+
+/// "Seen N times" and why, a line per Session. `number` is that of a Session's open terminal.
+pub fn sightings(card: &Card, number: impl Fn(&str) -> Option<u32>) -> Vec<String> {
+    let seen = card.meta["evidence"].as_array();
+    let Some(seen) = seen.filter(|s| !s.is_empty()) else {
+        return Vec::new();
+    };
+    let count = match seen.len() {
+        1 => "Seen once".to_owned(),
+        n => format!("Seen {n} times"),
+    };
+    let lines = seen.iter().map(|one| {
+        let session = one["session"].as_str().unwrap_or_default();
+        let name = number(session).map_or_else(|| short_id(session).to_owned(), |n| n.to_string());
+        let why = one["why"].as_str().unwrap_or_default();
+        format!("Session {name}: {why}")
+    });
+    std::iter::once(count).chain(lines).collect()
+}
+
+/// Puts what was read of the draft on a proposal card, and on an open one the save buttons,
+/// which stay off until [`ProposalView::allows`] them. [`card_view`] leaves them out.
+pub fn with_proposal(mut view: CardView, card: &Card, read: ProposalView) -> CardView {
+    let Some(of_card) = view.proposal.take() else {
+        return view;
+    };
+    if card.is_open() {
+        view.options = card.options.clone();
+    }
+    view.proposal = Some(ProposalView {
+        sightings: read.sightings,
+        preview: read.preview,
+        seen: read.seen,
+        busy: read.busy,
+        ..of_card
+    });
+    view
+}
+
+/// What [`card_view`] knows of a proposal from the card alone.
+fn proposal_of(card: &Card) -> Option<ProposalView> {
+    let saved = card.meta["saved"].is_object();
+    if !(card.is_open() && proposals::is_proposed(card)) && !saved {
+        return None;
+    }
+    let undone = card.meta["undone"] == true;
+    let files = (saved && !undone).then(|| proposals::saved_files(card));
+    Some(ProposalView {
+        open: card.is_open(),
+        saved: files
+            .unwrap_or_default()
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
+        undo: saved && !undone && !card.is_open(),
+        undone,
+        ..ProposalView::default()
+    })
 }
 
 /// One option of a Decision card: its mark, label and what it gives up, gets and does. A card
@@ -405,6 +668,7 @@ pub struct EvidenceView {
     pub files: Vec<FileRef>,
     pub diff: bool,
     pub image: Option<String>,
+    pub mock: Option<Mock>,
 }
 
 impl EvidenceView {
@@ -424,6 +688,9 @@ impl EvidenceView {
         }
         if self.image.is_some() {
             parts.push("image".to_owned());
+        }
+        if self.mock.is_some() {
+            parts.push("mock-up".to_owned());
         }
         format!("Evidence: {}", parts.join(", "))
     }
@@ -516,6 +783,12 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         CardKind::Info => (INFO_LINES, INFO_CHARS),
         CardKind::Decision => (DECISION_LINES, DECISION_CHARS),
     };
+    let proposed = card.is_open() && proposals::is_proposed(card);
+    let (lines, chars) = if proposed {
+        (usize::MAX, usize::MAX)
+    } else {
+        (lines, chars)
+    };
     let leads = card.kind == CardKind::Decision && card.answer.is_some();
     let shown_body = if leads { "" } else { card.body_md.as_str() };
     let short = condense(shown_body, lines, chars);
@@ -530,8 +803,27 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         short
     };
     let is_script = card.is_open() && script::is_script(card);
-    let rows = if card.kind == CardKind::Decision && card.is_open() && !script::is_script(card) {
-        card.options.iter().map(OptionRow::from).collect()
+    // Saving waits for a view that shows the draft: for a Script its steps, for a Skill or a hook
+    // none yet.
+    let unseen_save = |o: &&CardOption| {
+        (is_script && o.key == script::SAVE)
+            || (proposals::is_proposal(card)
+                && proposals::Destination::from_option(&o.key).is_some())
+    };
+    let pr = PrFacts::of(card)
+        .filter(|_| card.is_open())
+        .map(|f| pr_lines(&f));
+    let rows = if card.kind == CardKind::Decision
+        && card.is_open()
+        && !script::is_script(card)
+        && !proposed
+        && pr.is_none()
+    {
+        card.options
+            .iter()
+            .filter(|o| !unseen_save(o))
+            .map(OptionRow::from)
+            .collect()
     } else {
         Vec::new()
     };
@@ -551,11 +843,14 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         files: card.evidence.files.clone(),
         diff: card.evidence.diff,
         image: card.evidence.image.clone(),
+        mock: card.evidence.mock.clone(),
     });
     CardView {
         terminal: None,
         id: card.id.clone(),
         kind: card.kind,
+        label: card.label(),
+        chatting: false,
         title: card.title.clone(),
         who: who_line(card, None),
         age: relative_time(card.created, now),
@@ -580,21 +875,23 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
         options: if card.is_open() {
             card.options
                 .iter()
-                .filter(|o| !(is_script && o.key == script::SAVE))
+                .filter(|o| !unseen_save(o))
                 .cloned()
                 .collect()
         } else {
             Vec::new()
         },
         primary: primary_option(card)
-            .filter(|_| card.is_open() && !is_script)
+            .filter(|_| card.is_open() && !is_script && !proposed && pr.is_none())
             .map(|o| o.key.clone()),
         resolved: answer_given(card),
         can_open: card.session.is_some() || card.ticket.is_some(),
         show_session: false,
         session: card.session.as_ref().map(|s| s.as_str().to_owned()),
         delivery: None,
-        script: is_script.then_some(ScriptView::Loading),
+        script: (is_script && !proposed).then_some(ScriptView::Loading),
+        proposal: proposal_of(card),
+        pr,
     }
 }
 
@@ -616,6 +913,66 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn a_card_answered_from_a_phone_says_so() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.resolved = Some(Resolution {
+            option_key: DECLINE.into(),
+            text: None,
+            at: at(1),
+        });
+        assert_eq!(answer_given(&c).as_deref(), Some("Declined"));
+        kiln_core::cards::set_answered_from(&mut c, "Pixel");
+        assert_eq!(
+            answer_given(&c).as_deref(),
+            Some("Declined. Answered from Pixel")
+        );
+    }
+
+    #[test]
+    fn the_save_buttons_are_on_only_once_the_end_was_shown() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"type": proposals::META_TYPE, "evidence": [
+            {"session": "0000aaaaaaaa00000001", "why": "Saves a search."},
+        ]});
+        c.options = [proposals::SAVE_PROJECT, proposals::DISMISS]
+            .map(|k| CardOption {
+                key: k.into(),
+                label: k.into(),
+                ..Default::default()
+            })
+            .to_vec();
+        assert_eq!(
+            sightings(&c, |_| Some(3)),
+            ["Seen once", "Session 3: Saves a search."]
+        );
+        let preview = Preview {
+            save: vec![proposals::SAVE_PROJECT.into()],
+            fingerprint: 7,
+            ..Preview::default()
+        };
+        let shown = |seen, busy| {
+            let read = ProposalView {
+                preview: Some(preview.clone()),
+                seen,
+                busy,
+                ..ProposalView::default()
+            };
+            with_proposal(card_view(&c, false, at(0)), &c, read)
+        };
+        let allows = |v: &CardView| {
+            let p = v.proposal.as_ref().unwrap();
+            p.allows(proposals::SAVE_PROJECT)
+        };
+        assert!(!allows(&shown(false, false)));
+        assert!(allows(&shown(true, false)));
+        assert!(!allows(&shown(true, true)));
+        let v = shown(true, false);
+        assert!(v.rows.is_empty() && v.primary.is_none());
+        assert_eq!(v.options.len(), 2);
+        assert!(!v.proposal.unwrap().allows(proposals::SAVE_ALL));
     }
 
     #[test]
@@ -642,6 +999,28 @@ mod tests {
         let ready = with_script(bare, &c, Some(&Ok(steps.clone())));
         assert_eq!(keys(&ready), ["save", "dismiss"]);
         assert_eq!(ready.script, Some(ScriptView::Ready(steps)));
+    }
+
+    #[test]
+    fn a_proposal_offers_no_save_while_its_draft_is_not_shown() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"type": proposals::META_TYPE});
+        c.options = [
+            proposals::SAVE_PROJECT,
+            proposals::SAVE_ALL,
+            proposals::DISMISS,
+        ]
+        .map(|k| CardOption {
+            key: k.into(),
+            label: k.into(),
+            ..Default::default()
+        })
+        .to_vec();
+        let view = card_view(&c, false, at(0));
+        assert_eq!(view.options.len(), 1);
+        assert_eq!(view.options[0].key, proposals::DISMISS);
+        assert!(view.rows.is_empty());
+        assert_eq!(view.primary, None);
     }
 
     #[test]
@@ -773,8 +1152,11 @@ mod tests {
         c.session = Some(SessionId::parse("0000aaaaaaaa00000001").unwrap());
         c.title = "Is Session 0000aaaaaaaa now working on kiln-2?".into();
         let v = card_view(&c, false, at(5 * 60 + 3));
-        assert_eq!(v.who, "Session 0000aaaaaaaa \u{b7} kiln-3");
+        assert_eq!(v.who, "Session 000001 \u{b7} kiln-3");
         assert_eq!(v.age, "5m ago");
+        let ended = with_session(v.clone(), &c, None);
+        assert_eq!(ended.who, "Session 000001 \u{b7} kiln-3");
+        assert_eq!(ended.title, "Is Session 000001 now working on kiln-2?");
         let v = with_session(v, &c, Some((3, TerminalId(7))));
         assert_eq!(v.who, "Session 3 \u{b7} kiln-3");
         assert_eq!(v.title, "Is Session 3 now working on kiln-2?");
@@ -1005,5 +1387,107 @@ mod tests {
         assert_eq!((v.answer, v.evidence), (None, None));
         assert!(v.body.text.is_empty() && v.rows.is_empty());
         assert!(card_view(&cards[0], false, at(30)).put_aside);
+    }
+
+    fn facts(checks: (u64, u64, u64), unmergeable: bool) -> PrFacts {
+        PrFacts {
+            repo: "owner/sample".into(),
+            number: 7,
+            title: "Sample change".into(),
+            base: "main".into(),
+            head: "abc".into(),
+            added: 12,
+            removed: 3,
+            files: 2,
+            checks: Checks {
+                passed: checks.0,
+                failed: checks.1,
+                pending: checks.2,
+            },
+            unmergeable,
+            ..PrFacts::default()
+        }
+    }
+
+    #[test]
+    fn merge_is_off_with_its_reason_in_words() {
+        let states = [
+            ((2, 0, 0), false, "2 checks passed", None),
+            ((0, 0, 0), false, "No checks", None),
+            (
+                (1, 1, 0),
+                false,
+                "1 failed, 1 passed",
+                Some("1 check failed."),
+            ),
+            (
+                (0, 0, 2),
+                false,
+                "2 running",
+                Some("2 checks still running."),
+            ),
+            (
+                (1, 0, 0),
+                true,
+                "1 check passed",
+                Some("GitHub says it cannot be merged."),
+            ),
+        ];
+        for (checks, unmergeable, words, why) in states {
+            let card = pr_card::new_card("/w", &facts(checks, unmergeable));
+            let view = card_view(&card, false, at(0));
+            let lines = view.pr.expect("a pull request");
+            assert!(lines.facts.starts_with(words), "{}", lines.facts);
+            assert_eq!(lines.blocked.as_deref(), why);
+            assert_eq!(
+                pr_says(&lines, &view.options, None).is_none(),
+                why.is_some()
+            );
+            assert!(view.primary.is_none() && view.rows.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pull_request_card_says_what_the_pointed_button_does() {
+        let card = pr_card::new_card("/w", &facts((1, 0, 0), false));
+        let view = card_view(&card, false, at(0));
+        let mut lines = view.pr.expect("a pull request");
+        assert_eq!(
+            lines.facts,
+            "1 check passed \u{b7} owner/sample #7 \u{b7} into main \u{b7} +12 \u{2212}3 in 2 files"
+        );
+        assert_eq!(view.label, Label::Pr);
+        assert!(lines.before.is_none() && lines.after.is_none());
+        let says = |l: &PrLines, key| pr_says(l, &view.options, key).unwrap_or_default();
+        assert!(says(&lines, None).starts_with("Merges"));
+        assert!(says(&lines, Some(pr_card::DISCARD)).starts_with("Closes"));
+        lines.armed = true;
+        assert!(says(&lines, None).starts_with("Press M"));
+    }
+
+    #[test]
+    fn a_narrow_panel_puts_before_above_after() {
+        assert_eq!(picture_width(400.0, 8.0, false), 196.0);
+        assert_eq!(picture_width(300.0, 8.0, false), 300.0);
+        assert_eq!(picture_width(400.0, 8.0, true), 400.0);
+    }
+
+    #[test]
+    fn a_replaced_card_is_followed_to_the_one_that_took_its_place() {
+        let mut old = card(CardKind::Decision, "old", 5, None);
+        old.session = Some(SessionId::parse("sample-session-1").unwrap());
+        let mut new = old.clone();
+        new.id = "new".into();
+        old.resolved = Some(Resolution {
+            option_key: REPLACED.into(),
+            at: at(9),
+            text: None,
+        });
+        let mut other = new.clone();
+        other.id = "other".into();
+        other.created = at(6);
+        let cards = [old.clone(), other, new];
+        assert_eq!(successor(&old, &cards).map(|c| c.id.as_str()), Some("new"));
+        assert!(successor(&cards[1], &cards).is_none());
     }
 }

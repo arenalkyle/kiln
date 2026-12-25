@@ -1,0 +1,1017 @@
+//! The Ghosts' director in the app (59.1). It runs on its own thread, since a step's start
+//! fetches and a pull request asks GitHub, and it goes on without a window, as the terminals do.
+//! The thread publishes a [`Snapshot`] that the area takes in on a timer.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use gpui::Context;
+use kiln_core::Workspace;
+use kiln_core::digest::DigestCache;
+use kiln_core::dirs::Dirs;
+use kiln_core::ghost::director::{
+    Director, Programs, Windowless, load_state, load_state_of, read_ghost_log, request_stop,
+    stop_requests, take_back_stop,
+};
+use kiln_core::ghost::queue;
+use kiln_core::ghost::stage::{Run, Todo};
+use kiln_core::ghost::take;
+use kiln_core::git::worktree::Worktrees;
+use kiln_core::github::GhCli;
+use kiln_core::index::Index;
+use kiln_core::session::{Binding, SessionId, StartOptions, default_hook_path, is_ghost};
+use kiln_core::settings::{MergeRule, Settings};
+use kiln_core::terminal::TerminalId;
+use kiln_core::ticket::{State, resolve_repo};
+use kiln_core::ticket_usage::UsageCounter;
+use kiln_core::time::OffsetDateTime;
+use kiln_core::usage::{Tokens, UsageStore};
+use kiln_core::windows::WindowId;
+
+use super::TerminalArea;
+use crate::ghosts_model::{self, Facts, QueuedFacts, RunFacts, Snapshot};
+
+const TICK: Duration = Duration::from_secs(1);
+const BETWEEN_STEPS: Duration = Duration::from_secs(10);
+/// How often the area looks for a new snapshot.
+const TAKE_EVERY: Duration = Duration::from_millis(500);
+/// How long quitting waits for the running steps to end.
+const QUIT_WAIT: Duration = Duration::from_secs(15);
+
+/// How a start went, sent back by the thread.
+pub(crate) type Started = flume::Receiver<Result<(), String>>;
+
+enum Command {
+    Start(String, flume::Sender<Result<(), String>>),
+    Stop(String),
+    Quit,
+}
+
+/// The snapshot the thread published last, until the area takes it.
+type Published = Arc<Mutex<Option<Snapshot>>>;
+
+fn lock(published: &Published) -> MutexGuard<'_, Option<Snapshot>> {
+    published.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The thread that directs. Dropping it asks it to end.
+struct Host {
+    /// The root of the Workspace it directs.
+    root: PathBuf,
+    send: mpsc::Sender<Command>,
+    published: Published,
+    ended: mpsc::Receiver<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Host {
+    fn spawn(
+        ws: Workspace,
+        dirs: Dirs,
+        make: impl Fn() -> Result<Director, String> + Send + 'static,
+    ) -> Option<Self> {
+        let (send, receive) = mpsc::channel();
+        let (done, ended) = mpsc::channel();
+        let published = Published::default();
+        let out = Arc::clone(&published);
+        let root = ws.root().to_path_buf();
+        let thread = std::thread::Builder::new()
+            .name("kiln-ghosts".into())
+            .spawn(move || {
+                Worker::new(ws, dirs).work(&receive, &out, make);
+                let _ = done.send(());
+            })
+            .map_err(|e| eprintln!("kiln: cannot direct Ghosts: {e}"))
+            .ok()?;
+        Some(Self {
+            root,
+            send,
+            published,
+            ended,
+            thread: Some(thread),
+        })
+    }
+
+    /// Ends the running steps and waits for that, as far as [`QUIT_WAIT`].
+    fn shutdown(&mut self) {
+        let _ = self.send.send(Command::Quit);
+        if self.ended.recv_timeout(QUIT_WAIT).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        let _ = self.send.send(Command::Quit);
+    }
+}
+
+/// What the thread keeps between ticks.
+struct Worker {
+    ws: Workspace,
+    dirs: Dirs,
+    digests: DigestCache,
+    counter: UsageCounter,
+    /// When the director last had a step running, how many, and on which Tickets.
+    busy: Option<(Instant, usize, BTreeSet<String>)>,
+}
+
+impl Worker {
+    fn new(ws: Workspace, dirs: Dirs) -> Self {
+        Self {
+            ws,
+            dirs,
+            digests: DigestCache::default(),
+            counter: UsageCounter::default(),
+            busy: None,
+        }
+    }
+
+    fn work(
+        mut self,
+        commands: &mpsc::Receiver<Command>,
+        out: &Published,
+        make: impl Fn() -> Result<Director, String>,
+    ) {
+        let mut director: Option<Director> = None;
+        let mut settings = Settings::default();
+        let mut last = Snapshot::default();
+        loop {
+            let command = match commands.recv_timeout(TICK) {
+                Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Ok(command) => Some(command),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            };
+            let mut error = None;
+            match Settings::load_from(&self.dirs) {
+                Ok(read) => settings = read,
+                Err(e) => error = Some(e.to_string()),
+            }
+            if director.is_none() && settings.ghosts.on {
+                match make() {
+                    Ok(made) => director = Some(made),
+                    Err(e) => error = Some(e),
+                }
+            }
+            match command {
+                Some(Command::Start(ticket, reply)) => {
+                    let started = match &mut director {
+                        Some(d) => take_back_stop(&self.ws, &self.dirs, &settings, Some(&ticket))
+                            .and_then(|()| d.restart(Some(&ticket)))
+                            .map_err(|e| e.to_string()),
+                        None if !settings.ghosts.on => Err("Ghosts are off".to_owned()),
+                        None => Err(error
+                            .clone()
+                            .unwrap_or_else(|| "Ghosts are not being directed".to_owned())),
+                    };
+                    if let Err(e) = &started {
+                        error = Some(e.clone());
+                    }
+                    // Nobody waits any more once the caller has given up.
+                    let _ = reply.send(started);
+                }
+                Some(Command::Stop(ticket)) => {
+                    if let Err(e) = request_stop(&self.dirs, &ticket) {
+                        error = Some(e.to_string());
+                    }
+                }
+                _ => {}
+            }
+            if let Some(d) = &mut director
+                && let Err(e) = d.tick(&settings)
+            {
+                error = Some(e.to_string());
+            }
+            // Off with nothing running: let `kiln ghost` have the lock.
+            if !settings.ghosts.on && director.as_ref().is_some_and(|d| !d.busy()) {
+                director = None;
+            }
+            let mut snapshot = self.read(&settings, director.as_ref()).unwrap_or_else(|e| {
+                error = Some(e.to_string());
+                last.clone()
+            });
+            snapshot.error = error;
+            if snapshot != last {
+                last = snapshot.clone();
+                *lock(out) = Some(snapshot);
+            }
+        }
+        if let Some(mut d) = director
+            && let Err(e) = d.shutdown()
+        {
+            eprintln!("kiln: the Ghosts did not end cleanly: {e}");
+        }
+    }
+
+    /// The snapshot as of now.
+    fn read(
+        &mut self,
+        settings: &Settings,
+        director: Option<&Director>,
+    ) -> kiln_core::Result<Snapshot> {
+        let (own, elsewhere) = load_state_of(&self.dirs, &self.ws)?;
+        let state = director.map_or(own, |d| d.state().clone());
+        let running = state.runs.values().filter(|r| r.running).count();
+        if director.is_some_and(Director::busy) {
+            let on = state.runs.values().filter(|r| r.running);
+            let on = on.map(|r| r.ticket.clone()).collect();
+            self.busy = Some((Instant::now(), running.max(1), on));
+        }
+        // Between a step and the next, the Ghost still counts: Kiln must not quit in the gap.
+        let own = self.busy.as_ref();
+        let own = own.filter(|(at, ..)| at.elapsed() < BETWEEN_STEPS);
+        let mut merging = BTreeSet::new();
+        if director.is_some() && settings.ghosts.on {
+            merging = to_be_merged(settings, &state.runs, &stop_requests(&self.dirs));
+        }
+        if let Some((.., on)) = own {
+            merging.retain(|t| !on.contains(t));
+        }
+        let mut snapshot = Snapshot {
+            running,
+            own: own.map_or(0, |(_, n, _)| *n),
+            merging: merging.len(),
+            allowed: settings.ghosts.max_running,
+            failed: Some(
+                state
+                    .runs
+                    .values()
+                    .filter(|r| r.failed)
+                    .map(|r| r.ticket.clone())
+                    .collect(),
+            ),
+            ..Snapshot::default()
+        };
+        // Nothing to read for someone who never used Ghosts.
+        if !settings.ghosts.on && state.runs.is_empty() {
+            return Ok(snapshot);
+        }
+        let now = OffsetDateTime::now_utc();
+        let mut index = Index::open(&self.ws, &self.dirs)?;
+        index.sync()?;
+        let sessions = index.sessions()?;
+        let repo_name = |path: &std::path::Path| {
+            let value = path.to_string_lossy();
+            resolve_repo(&settings.repos, &value).map_or_else(
+                |_| {
+                    let name = path.file_name().unwrap_or_default();
+                    name.to_string_lossy().into_owned()
+                },
+                |r| r.name,
+            )
+        };
+        let mut used = |id: &str| -> u64 {
+            let models = self
+                .counter
+                .session_total(&self.ws, &self.dirs, &sessions, id);
+            models.map_or(0, |m| m.values().map(Tokens::total).sum())
+        };
+        let worktrees = Worktrees::new(&self.dirs).list()?;
+        let mut runs = Vec::new();
+        for run in state.runs.values() {
+            let found = index.resolve(&run.ticket).ok();
+            let blocked_by = match &found {
+                Some(t) if !run.running => index
+                    .blockers(&t.id)?
+                    .into_iter()
+                    .find(|b| b.state != State::Done && !below(&state.runs, run, &b.id.to_string()))
+                    .map(|b| b.id.to_string()),
+                _ => None,
+            };
+            let session = run.session.as_deref().filter(|_| run.running);
+            runs.push(RunFacts {
+                title: found.map(|t| t.title).unwrap_or_default(),
+                repo: repo_name(&run.repo),
+                branch: worktrees
+                    .iter()
+                    .find(|w| w.path == run.worktree)
+                    .map(|w| w.branch.clone()),
+                doing: session.and_then(|id| doing(&mut self.digests, &self.dirs, id, run)),
+                unbooked: session.map_or(0, &mut used),
+                blocked_by,
+                run: run.clone(),
+            });
+        }
+        let mut queued = Vec::new();
+        if settings.ghosts.on {
+            let found = queue::read(&self.ws, &self.dirs, settings, &state.runs)?;
+            let ready = found.ready.iter().map(|c| (c.ticket.clone(), None));
+            let held = found.held.iter().map(|(t, b)| (t.clone(), Some(b.clone())));
+            let ours = ready
+                .chain(held)
+                .filter(|(t, _)| !elsewhere.contains_key(t));
+            for (ticket, blocked_by) in ours {
+                let account = found
+                    .ready
+                    .iter()
+                    .find(|c| c.ticket == ticket)
+                    .and_then(|c| c.account.clone());
+                let of = index.resolve(&ticket)?;
+                let repo = match index.repo_of(&of.id)? {
+                    Some((value, _)) => {
+                        resolve_repo(&settings.repos, &value).map_or(value, |r| r.name)
+                    }
+                    None => String::new(),
+                };
+                queued.push(QueuedFacts {
+                    title: of.title,
+                    ticket,
+                    repo,
+                    account,
+                    blocked_by,
+                });
+            }
+        }
+        let today = now.date();
+        for s in sessions.iter().filter(|s| s.started_at.date() == today) {
+            if SessionId::parse(&s.id).is_ok_and(|id| is_ghost(&self.dirs, &id)) {
+                snapshot.tokens_today += used(&s.id);
+            }
+        }
+        let five = UsageStore::load(&self.dirs.usage_file())
+            .report(now)
+            .limits
+            .five_hour;
+        let facts = Facts {
+            on: settings.ghosts.on,
+            allowed: settings.ghosts.max_running,
+            stop_at_percent: settings.ghosts.stop_at_percent,
+            used: five
+                .map(|l| BTreeMap::from([(None, l.used_percentage)]))
+                .unwrap_or_default(),
+            runs,
+            queued,
+            stop: stop_requests(&self.dirs),
+            taken: take::taken(&self.dirs, &self.ws)?,
+            log: read_ghost_log(&self.dirs),
+            // In steps of 10 s, so that a waiting Ghost does not repaint the window each second.
+            now: now.unix_timestamp() / 10 * 10,
+        };
+        snapshot.rows = ghosts_model::rows(&facts);
+        Ok(snapshot)
+    }
+}
+
+/// The Tickets whose pull request Kiln will merge once the checks pass, with nothing asked of
+/// the user first.
+fn to_be_merged(
+    settings: &Settings,
+    runs: &BTreeMap<String, Run>,
+    stop: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let when_green = |run: &Run| {
+        let mut repos = settings.repos.iter();
+        repos.any(|r| r.path == run.repo && r.merge == MergeRule::WhenGreen)
+    };
+    runs.values()
+        .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped && !r.taken)
+        .filter(|r| r.cards.is_empty() && r.pr_card.is_none() && when_green(r))
+        .filter(|r| !stop.contains("*") && !stop.contains(&r.ticket))
+        .filter(|r| {
+            let mut followers = runs.values().filter(|f| f.with.as_ref() == Some(&r.ticket));
+            !followers.any(|f| f.stopped || stop.contains(&f.ticket))
+        })
+        .map(|r| r.ticket.clone())
+        .collect()
+}
+
+/// The latest open call of the step's Session, from its hook events.
+fn doing(digests: &mut DigestCache, dirs: &Dirs, session: &str, run: &Run) -> Option<String> {
+    let log = dirs.events_dir().join(format!("{session}.jsonl"));
+    let root = run.worktree.to_string_lossy();
+    let tracker = digests.refreshed(session, &log, &root, &[]).ok()?;
+    tracker.digest().live.doing?.text
+}
+
+/// Whether `blocker` is one the run's branch already starts from.
+fn below(runs: &BTreeMap<String, Run>, run: &Run, blocker: &str) -> bool {
+    run.below.as_deref() == Some(blocker) || runs.get(blocker).is_some_and(|b| b.merged)
+}
+
+/// The director for real: Claude, the check commands and GitHub.
+fn director(ws: Workspace, dirs: Dirs) -> Result<Director, String> {
+    let programs = Programs {
+        ws: ws.clone(),
+        dirs: dirs.clone(),
+        hook: default_hook_path().map_err(|e| e.to_string())?,
+    };
+    let made = Director::new(ws, dirs, Arc::new(Windowless(programs)));
+    let made = made.map_err(|e| e.to_string())?;
+    Ok(made.with_github(Arc::new(GhCli::default())))
+}
+
+/// The Ghosts as the area knows them.
+#[derive(Default)]
+pub(crate) struct Ghosts {
+    host: Option<Host>,
+    /// Asked to end after a Workspace switch, and perhaps still ending their steps.
+    retiring: Vec<Host>,
+    view: Snapshot,
+    /// Tickets being taken over, waiting for their step to end.
+    opening: BTreeSet<String>,
+    links: Links,
+}
+
+/// The Sessions that hold a Ticket taken over, as this process knows them.
+#[derive(Default)]
+struct Links {
+    /// The Workspace whose saved links are loaded.
+    root: Option<PathBuf>,
+    /// Ticket by Session: the saved link, and a pane it moved on from that is still open.
+    open: BTreeMap<String, String>,
+    /// The Sessions this process has had a pane, or a starting one, for.
+    live: BTreeSet<String>,
+    /// What `open` held for the Workspaces switched away from, by root.
+    kept: BTreeMap<PathBuf, BTreeMap<String, String>>,
+}
+
+impl Links {
+    /// Takes in the saved links of the Workspace at `root`, Session by Ticket.
+    fn load(&mut self, root: &Path, stored: BTreeMap<String, String>) {
+        if let Some(old) = self.root.replace(root.to_owned()) {
+            self.kept.insert(old, std::mem::take(&mut self.open));
+        }
+        self.open = self.kept.remove(root).unwrap_or_default();
+        self.open.extend(stored.into_iter().map(|(t, s)| (s, t)));
+    }
+
+    fn start(&mut self, session: &str, ticket: &str) {
+        self.open.retain(|_, t| t != ticket);
+        self.open.insert(session.to_owned(), ticket.to_owned());
+        self.live.insert(session.to_owned());
+    }
+
+    /// Moves the link of `old` to `new`; the Ticket, if `old` held one. A pane of `old` that is
+    /// there goes on holding it too.
+    fn relink(&mut self, old: &str, new: &str) -> Option<String> {
+        let ticket = self.open.get(old)?.clone();
+        if !self.live.contains(old) {
+            self.open.remove(old);
+        }
+        self.open.insert(new.to_owned(), ticket.clone());
+        self.live.insert(new.to_owned());
+        Some(ticket)
+    }
+
+    /// Drops the Sessions whose pane is gone; the Tickets no Session holds any more. A link
+    /// this process never had a pane for stays.
+    fn gone(&mut self, present: &BTreeSet<&str>) -> Vec<String> {
+        let here = self.open.keys().filter(|s| present.contains(s.as_str()));
+        self.live.extend(here.cloned());
+        let closed: Vec<String> = self
+            .open
+            .keys()
+            .filter(|s| self.live.contains(*s) && !present.contains(s.as_str()))
+            .cloned()
+            .collect();
+        let mut tickets: Vec<String> = closed.iter().filter_map(|s| self.open.remove(s)).collect();
+        tickets.retain(|t| !self.open.values().any(|held| held == t));
+        tickets.dedup();
+        tickets
+    }
+
+    /// Why a Ticket with no pane can be neither opened nor given back yet.
+    fn waits(
+        &self,
+        ticket: &str,
+        starting: bool,
+        restorable: impl Fn(&str) -> bool,
+    ) -> Option<&'static str> {
+        let mut sessions = self.open.iter().filter(|(_, t)| *t == ticket);
+        sessions.find_map(|(s, _)| match self.live.contains(s) {
+            true => starting.then_some("its Session is still starting"),
+            false => restorable(s)
+                .then_some("its Session waits to be restored: restore or dismiss that first"),
+        })
+    }
+}
+
+impl Ghosts {
+    pub(super) fn shutdown(&mut self) {
+        let hosts = self.host.take().into_iter();
+        for mut host in hosts.chain(std::mem::take(&mut self.retiring)) {
+            host.shutdown();
+        }
+    }
+}
+
+impl TerminalArea {
+    /// Watches for Ghosts to direct: now if Ghosts have run before, else once they are on.
+    pub(super) fn start_ghosts(&mut self, cx: &mut Context<Self>) {
+        if load_state(&self.dirs).is_ok_and(|s| !s.runs.is_empty()) {
+            self.direct_ghosts();
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TAKE_EVERY).await;
+                if this.update(cx, |a, cx| a.take_ghosts(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn direct_ghosts(&mut self) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        let make = {
+            let (ws, dirs) = (ws.clone(), dirs.clone());
+            move || director(ws.clone(), dirs.clone())
+        };
+        self.ghosts.host = Host::spawn(ws, dirs, make);
+    }
+
+    /// Ends the director of a Workspace that is no longer open and starts one for the new one,
+    /// without waiting: the new one gets the lock once the old one let go.
+    fn follow_workspace(&mut self, cx: &mut Context<Self>) {
+        let root = self.workspace().map(Workspace::root);
+        let host = self.ghosts.host.as_ref();
+        if !host.is_some_and(|h| root.is_some_and(|r| r != h.root)) {
+            return;
+        }
+        if let Some(host) = self.ghosts.host.take() {
+            let _ = host.send.send(Command::Quit);
+            let running = |h: &Host| h.thread.as_ref().is_some_and(|t| !t.is_finished());
+            self.ghosts.retiring.retain(running);
+            self.ghosts.retiring.push(host);
+        }
+        self.ghosts.view = Snapshot::default();
+        // Their holds stay, in the other Workspace.
+        self.ghosts.opening.clear();
+        self.direct_ghosts();
+        cx.notify();
+    }
+
+    fn take_ghosts(&mut self, cx: &mut Context<Self>) {
+        self.follow_workspace(cx);
+        self.link_ghosts(cx);
+        self.give_back_closed(cx);
+        if self.ghosts.host.is_none() && self.settings().is_some_and(|s| s.ghosts.on) {
+            self.direct_ghosts();
+        }
+        let new = self
+            .ghosts
+            .host
+            .as_ref()
+            .and_then(|h| lock(&h.published).take());
+        if let Some(view) = new {
+            self.ghosts.view = view;
+            cx.notify();
+        }
+    }
+
+    /// Ghosts this Kiln directs that are at work: what quitting would end.
+    pub(crate) fn ghost_work(&self) -> usize {
+        self.ghosts.view.own
+    }
+
+    /// What quitting would leave undone: those at work and those waiting to be merged.
+    pub(crate) fn ghost_quit_work(&self) -> usize {
+        self.ghosts.view.own + self.ghosts.view.merging
+    }
+
+    /// Tests only: the Workspace the director thread was started for.
+    #[cfg(test)]
+    pub(crate) fn directed_root(&self) -> Option<&std::path::Path> {
+        self.ghosts.host.as_ref().map(|h| h.root.as_path())
+    }
+
+    /// Tests only: directs with `runner`, so that no built hook or agent is needed.
+    #[cfg(test)]
+    pub(crate) fn direct_ghosts_with(
+        &mut self,
+        runner: Arc<dyn kiln_core::ghost::director::Runner>,
+    ) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        let make = {
+            let (ws, dirs) = (ws.clone(), dirs.clone());
+            move || {
+                Director::new(ws.clone(), dirs.clone(), Arc::clone(&runner))
+                    .map_err(|e| e.to_string())
+            }
+        };
+        self.ghosts.shutdown();
+        self.ghosts.host = Host::spawn(ws, dirs, make);
+    }
+
+    /// Tests only: ends the director and its steps.
+    #[cfg(test)]
+    pub(crate) fn end_ghosts(&mut self) {
+        self.ghosts.shutdown();
+    }
+
+    /// What the Ghosts panel and its button show.
+    pub fn ghosts(&self) -> &Snapshot {
+        &self.ghosts.view
+    }
+
+    /// Lets the director work on `ticket` again or anew: takes back a stop and starts a failed
+    /// run over. It then starts by the queue's rules, so the Ticket must be allowed. The phone
+    /// (63.2) calls this too. The director says on the returned channel how it went.
+    pub(crate) fn start_ghost(&mut self, ticket: &str) -> Result<Started, String> {
+        if !self.settings().is_some_and(|s| s.ghosts.on) {
+            return Err("Ghosts are off".to_owned());
+        }
+        let (reply, started) = flume::bounded(1);
+        self.tell_ghosts(Command::Start(ticket.to_owned(), reply))?;
+        Ok(started)
+    }
+
+    /// [`Self::start_ghost`] for the panel: why it did not start becomes a notice.
+    pub(crate) fn start_ghost_noting(&mut self, ticket: String, cx: &mut Context<Self>) {
+        let started = self.start_ghost(&ticket);
+        cx.spawn(async move |this, cx| {
+            let done = match started {
+                Ok(started) => started
+                    .recv_async()
+                    .await
+                    .unwrap_or_else(|_| Err("Ghosts are not being directed".to_owned())),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = done {
+                let why = format!("Cannot start the Ghost on {ticket}: {e}");
+                let _ = this.update(cx, |a, cx| a.set_notice(why, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Ends the Ghost on `ticket`; its worktree stays.
+    pub fn stop_ghost(&mut self, ticket: &str) -> Result<(), String> {
+        if self.ghosts.host.is_some() {
+            return self.tell_ghosts(Command::Stop(ticket.to_owned()));
+        }
+        request_stop(&self.dirs, ticket).map_err(|e| e.to_string())
+    }
+
+    /// Takes `ticket` over (59.2): its step ends after the tool call it is in, and its
+    /// conversation is resumed in a new tab of `window`, in the Ghost's worktree.
+    pub fn open_ghost(&mut self, window: WindowId, ticket: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        if let Some(terminal) = self.ghost_terminal(ticket) {
+            self.show_numbered(window, terminal, cx);
+            return;
+        }
+        if self.ghost_waits(ticket, cx) {
+            return;
+        }
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let ticket = ticket.to_owned();
+        if !self.ghosts.opening.insert(ticket.clone()) {
+            return;
+        }
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let held = {
+                let (ws, dirs, ticket) = (ws.clone(), dirs.clone(), ticket.clone());
+                cx.background_executor()
+                    .spawn(async move { take::take_over(&dirs, &ws, &ticket) })
+                    .await
+            };
+            let ready = match held {
+                Err(e) => Err(e.to_string()),
+                Ok(()) => loop {
+                    cx.background_executor().timer(TAKE_EVERY).await;
+                    // Given back meanwhile, or another Workspace.
+                    let wanted = this.update(cx, |a, _| a.ghosts.opening.contains(&ticket));
+                    if !wanted.unwrap_or(false) {
+                        return;
+                    }
+                    let (ws, dirs, ticket) = (ws.clone(), dirs.clone(), ticket.clone());
+                    let found = cx.background_executor().spawn(async move {
+                        let Some(run) = take::ready(&dirs, &ws, &ticket)? else {
+                            return Ok(None);
+                        };
+                        match take::takeover_refusal(&dirs, &run.worktree)? {
+                            Some(why) => Err(kiln_core::Error::Session(why)),
+                            None => Ok(Some(run)),
+                        }
+                    });
+                    match found.await {
+                        Ok(None) => {}
+                        Ok(Some(run)) => break Ok(run),
+                        Err(e) => break Err(e.to_string()),
+                    }
+                },
+            };
+            let _ = this.update(cx, |a, cx| {
+                if a.ghosts.opening.remove(&ticket) {
+                    a.resume_ghost(window, ticket, ready, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn resume_ghost(
+        &mut self,
+        window: WindowId,
+        ticket: String,
+        ready: Result<Run, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let started = ready.and_then(|run| {
+            let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
+            let resume = match run.todo {
+                Todo::Review => run.review.or(run.conversation),
+                _ => run.conversation,
+            };
+            let opts = StartOptions {
+                shell: Some(self.new_shell()),
+                resume,
+                account: run.account,
+                ..StartOptions::default()
+            };
+            let binding = Binding::Ticket(ticket.clone());
+            self.launch_session(window, &settings, binding, run.worktree, opts, cx)
+        });
+        match started {
+            Ok(session) => {
+                let session = session.to_string();
+                self.ghosts.links.start(&session, &ticket);
+                self.save_link(ticket, session, cx);
+            }
+            Err(why) => {
+                self.set_notice(format!("Could not open the Ghost on {ticket}: {why}"), cx);
+                self.release_ghost(ticket, cx);
+            }
+        }
+    }
+
+    /// Gives `ticket` back: closes its Session, asking first if Claude is at work, and lets the
+    /// director go on from what is in the worktree.
+    pub fn give_back_ghost(&mut self, ticket: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        self.ghosts.opening.remove(ticket);
+        match self.ghost_terminal(ticket) {
+            // Given back once it is gone.
+            Some(terminal) => self.close_tab(terminal, cx),
+            None if self.ghost_waits(ticket, cx) => {}
+            None => {
+                self.ghosts.links.open.retain(|_, t| t != ticket);
+                self.release_ghost(ticket.to_owned(), cx);
+            }
+        }
+    }
+
+    /// Whether a pane of `ticket` is still to come, saying so if one is.
+    fn ghost_waits(&mut self, ticket: &str, cx: &mut Context<Self>) -> bool {
+        let restorable = |session: &str| {
+            self.restore_progress().is_some()
+                || self.restore_offer().is_some_and(|o| {
+                    let mut tabs = o.file.tabs().into_iter();
+                    tabs.any(|t| t.session.as_deref() == Some(session))
+                })
+        };
+        let why = self
+            .ghosts
+            .links
+            .waits(ticket, self.starting > 0, restorable);
+        if let Some(why) = why {
+            self.set_notice(format!("The Ghost on {ticket}: {why}"), cx);
+        }
+        why.is_some()
+    }
+
+    /// Loads the saved links of the open Workspace, once: after a start and a Workspace switch.
+    fn link_ghosts(&mut self, cx: &mut Context<Self>) {
+        let Some((ws, _)) = &self.context else {
+            return;
+        };
+        if self.ghosts.links.root.as_deref() == Some(ws.root()) {
+            return;
+        }
+        match take::links(&self.dirs, ws) {
+            Ok(stored) => {
+                let root = ws.root().to_owned();
+                self.ghosts.links.load(&root, stored);
+            }
+            Err(e) => self.set_notice(format!("Could not read what is taken over: {e}"), cx),
+        }
+    }
+
+    /// Moves a hold on to the Session that goes on for `old`.
+    pub(super) fn relink_ghost(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        if let Some(ticket) = self.ghosts.links.relink(old, new) {
+            self.save_link(ticket, new.to_owned(), cx);
+        }
+    }
+
+    fn save_link(&mut self, ticket: String, session: String, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { take::link(&dirs, &ws, &ticket, &session) })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |a, cx| {
+                    a.set_notice(format!("Could not save what is taken over: {e}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The Ticket the Session in `terminal` took over.
+    pub(crate) fn ghost_of(&self, terminal: TerminalId) -> Option<&str> {
+        let (session, _) = self.restore.agents.get(&terminal)?;
+        self.ghosts.links.open.get(session).map(String::as_str)
+    }
+
+    fn ghost_terminal(&self, ticket: &str) -> Option<TerminalId> {
+        let mut terminals = self.restore.agents.keys().copied();
+        terminals.find(|id| self.ghost_of(*id) == Some(ticket))
+    }
+
+    /// A Session that is gone gives its Ticket back.
+    fn give_back_closed(&mut self, cx: &mut Context<Self>) {
+        // One that is still starting has no terminal yet.
+        if self.starting > 0 {
+            return;
+        }
+        let present = self.restore.agents.values();
+        let present: BTreeSet<&str> = present.map(|(s, _)| s.as_str()).collect();
+        for ticket in self.ghosts.links.gone(&present) {
+            self.release_ghost(ticket, cx);
+        }
+    }
+
+    fn release_ghost(&mut self, ticket: String, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { take::give_back(&dirs, &ws, &ticket) })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |a, cx| {
+                    a.set_notice(format!("Could not give the Ticket back: {e}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn tell_ghosts(&mut self, command: Command) -> Result<(), String> {
+        let host = self.ghosts.host.as_ref();
+        host.and_then(|h| h.send.send(command).ok())
+            .ok_or_else(|| "Ghosts are not being directed".to_owned())
+    }
+
+    /// Tests only: what the director would have published.
+    #[cfg(test)]
+    pub(crate) fn set_ghosts(&mut self, view: Snapshot, cx: &mut Context<Self>) {
+        self.ghosts.view = view;
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use kiln_core::settings::Repo;
+
+    use super::*;
+
+    fn loaded(session: &str, ticket: &str) -> Links {
+        let mut links = Links::default();
+        let stored = BTreeMap::from([(ticket.to_owned(), session.to_owned())]);
+        links.load(Path::new("ws"), stored);
+        links
+    }
+
+    #[test]
+    fn a_link_loaded_after_a_restart_holds_until_its_restored_pane_closes() {
+        let mut links = loaded("old", "k-1");
+        assert!(links.gone(&BTreeSet::new()).is_empty());
+        assert!(links.waits("k-1", false, |s| s == "old").is_some());
+        assert_eq!(links.relink("old", "new").as_deref(), Some("k-1"));
+        assert!(links.gone(&BTreeSet::from(["new"])).is_empty());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
+
+    #[test]
+    fn a_pane_still_starting_is_neither_opened_again_nor_given_back() {
+        let mut links = Links::default();
+        links.start("s", "k-1");
+        assert!(links.waits("k-1", true, |_| false).is_some());
+        assert!(links.waits("k-2", true, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_superseded_pane_still_holds_after_switching_away_and_back() {
+        let mut links = Links::default();
+        links.load(Path::new("ws"), BTreeMap::new());
+        links.start("old", "k-1");
+        links.relink("old", "new");
+        links.load(Path::new("other"), BTreeMap::new());
+        assert!(links.open.is_empty());
+        let stored = BTreeMap::from([("k-1".to_owned(), "new".to_owned())]);
+        links.load(Path::new("ws"), stored);
+        assert!(links.gone(&BTreeSet::from(["old"])).is_empty());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
+
+    #[test]
+    fn continuing_fresh_moves_the_link_and_keeps_the_hold_while_either_pane_is_open() {
+        let mut links = Links::default();
+        links.start("old", "k-1");
+        assert_eq!(links.relink("old", "new").as_deref(), Some("k-1"));
+        assert!(links.gone(&BTreeSet::from(["new"])).is_empty());
+        assert!(links.relink("old", "other").is_none());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
+
+    #[test]
+    fn the_thread_directs_while_on_and_lets_go_when_quitting() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("ws");
+        std::fs::create_dir_all(&folder).unwrap();
+        let ws = Workspace::init(&folder, "kiln").unwrap();
+        let dirs = Dirs::new(temp.path().join("config"), temp.path().join("data"));
+        std::fs::create_dir_all(temp.path().join("config")).unwrap();
+        std::fs::write(dirs.settings_file(), "[ghosts]\non = true\n").unwrap();
+        // No Ticket is allowed, so no step ever starts and the hook is never run.
+        let hook = temp.path().join("no-hook");
+        let make = {
+            let (ws, dirs) = (ws.clone(), dirs.clone());
+            move || {
+                let programs = Programs {
+                    ws: ws.clone(),
+                    dirs: dirs.clone(),
+                    hook: hook.clone(),
+                };
+                Director::new(ws.clone(), dirs.clone(), Arc::new(programs))
+                    .map_err(|e| e.to_string())
+            }
+        };
+        let again = make.clone();
+        let (made, seen) = mpsc::channel();
+        let mut host = Host::spawn(ws.clone(), dirs.clone(), move || {
+            let result = make();
+            let _ = made.send(result.as_ref().map(|_| ()).map_err(Clone::clone));
+            result
+        })
+        .unwrap();
+        seen.recv_timeout(QUIT_WAIT).unwrap().unwrap();
+        // Held by the thread: nobody else directs.
+        assert!(again().is_err());
+        host.shutdown();
+        assert!(host.thread.is_none());
+        assert!(again().is_ok());
+    }
+
+    #[test]
+    fn a_pull_request_counts_while_kiln_will_merge_it_itself() {
+        let settings = Settings {
+            repos: vec![Repo {
+                path: "merged".into(),
+                merge: MergeRule::WhenGreen,
+                ..Repo::default()
+            }],
+            ..Settings::default()
+        };
+        let run = |ticket: &str, change: fn(&mut Run)| {
+            let mut run = Run::new(ticket);
+            run.todo = Todo::Watch;
+            run.repo = "merged".into();
+            change(&mut run);
+            (ticket.to_owned(), run)
+        };
+        let runs = BTreeMap::from([
+            run("T-1", |_| {}),
+            run("T-2", |r| r.repo = "by-hand".into()),
+            run("T-3", |r| r.stopped = true),
+            run("T-4", |r| r.merged = true),
+            run("T-5", |r| r.todo = Todo::Check),
+            run("T-6", |_| {}),
+        ]);
+        let stop = BTreeSet::from(["T-6".to_owned()]);
+        assert_eq!(
+            to_be_merged(&settings, &runs, &stop),
+            BTreeSet::from(["T-1".to_owned()])
+        );
+    }
+}

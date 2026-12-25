@@ -143,6 +143,14 @@ pub enum KilnEvent {
         /// The agent conversation this Session resumed.
         resumed_from: Option<String>,
     },
+    /// The Session runs in a further Claude account (ADR-0019); without this line, the first.
+    SessionAccount {
+        account: String,
+    },
+    /// The Session is a Ghost's (ADR-0021): an agent without a terminal and without a number.
+    SessionGhost,
+    /// A Ghost said that it changes code now (`kiln stage implementing`).
+    GhostStage,
     /// The Session's binding changed (drift decision, or a Scratch Session found a ticket).
     SessionRebound {
         binding: Binding,
@@ -186,6 +194,9 @@ impl KilnEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::SessionStarted { .. } => "session_started",
+            Self::SessionAccount { .. } => "session_account",
+            Self::SessionGhost => "session_ghost",
+            Self::GhostStage => "ghost_stage",
             Self::SessionRebound { .. } => "session_rebound",
             Self::SessionEnded { .. } => "session_ended",
             Self::TerminalAttached { .. } => "terminal_attached",
@@ -207,6 +218,9 @@ impl KilnEvent {
                 ..
             } => format!("started {} in {cwd}: {agent}", binding.label()),
             Self::SessionRebound { binding } => format!("rebound to {}", binding.label()),
+            Self::SessionAccount { account } => format!("account {account}"),
+            Self::SessionGhost => "ghost".into(),
+            Self::GhostStage => "implementing".into(),
             Self::SessionEnded { reason } => format!("ended: {reason}"),
             Self::TerminalAttached { terminal } => format!("terminal {terminal}"),
             Self::TerminalExited { code } => match code {
@@ -349,6 +363,11 @@ fn parse_kiln(v: &Value) -> std::result::Result<KilnEvent, String> {
                 .and_then(|p| u32::try_from(p).ok()),
             resumed_from: str_of(v, "resumed_from"),
         }),
+        "session_account" => Ok(KilnEvent::SessionAccount {
+            account: text("account")?,
+        }),
+        "session_ghost" => Ok(KilnEvent::SessionGhost),
+        "ghost_stage" => Ok(KilnEvent::GhostStage),
         "session_rebound" => Ok(KilnEvent::SessionRebound {
             binding: Binding::from_json(v.get("binding").unwrap_or(&Value::Null))
                 .ok_or("bad binding")?,
@@ -474,6 +493,11 @@ pub fn kiln_line(session: &str, ts: OffsetDateTime, event: &KilnEvent) -> String
             "type": "snapshot_taken", "kind": kind.as_str(), "repo": repo, "common": common,
             "head": head, "tree": tree, "commit": commit,
         }),
+        KilnEvent::SessionGhost => json!({"type": "session_ghost"}),
+        KilnEvent::GhostStage => json!({"type": "ghost_stage", "stage": "implementing"}),
+        KilnEvent::SessionAccount { account } => {
+            json!({"type": "session_account", "account": account})
+        }
         KilnEvent::SnapshotFailed { kind, error } => {
             json!({"type": "snapshot_failed", "kind": kind.as_str(), "error": error})
         }

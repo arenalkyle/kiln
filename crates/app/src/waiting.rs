@@ -1,10 +1,11 @@
 //! Who is waiting on the user: the mark on a Session's entry in the Session bar and over its
-//! terminal. A finished turn is not waiting; the idle alert covers it.
+//! terminal, and the status bar's "Needs you". A finished turn is not waiting; the idle alert
+//! covers it.
 
 use gpui::{Div, div, prelude::*, px, relative};
 use kiln_core::attention::{SessionAttention, WaitKind};
 use kiln_core::cards::{Card, CardKind};
-use kiln_core::terminal::{Signal, TerminalId};
+use kiln_core::terminal::{AgentPhase, Signal, TerminalId};
 
 use crate::session_bar::Launch;
 use crate::terminal_area::TerminalArea;
@@ -28,9 +29,19 @@ impl WaitingFor {
     }
 }
 
+/// What [`resolve`] takes a terminal for. A live one with a Session and no typed agent runs that
+/// agent itself (started directly, or a wrapper not named `claude`), whatever `shown` says.
+fn waiting_kind(shown: Launch, session: bool, alive: bool, phase: AgentPhase) -> Launch {
+    if session && alive && phase == AgentPhase::None {
+        Launch::Claude
+    } else {
+        shown
+    }
+}
+
 /// The status report wins over the hook events; an open Decision card counts when neither says
 /// the agent waits. `reported` is the last signal of a terminal that reports its status.
-fn resolve(
+pub(crate) fn resolve(
     kind: Launch,
     reported: Option<Signal>,
     hooks: Option<&SessionAttention>,
@@ -76,10 +87,19 @@ fn from_hooks(a: &SessionAttention) -> Option<WaitingFor> {
 impl TerminalArea {
     /// What the Session in terminal `id` waits on the user for.
     pub fn waiting_for(&self, id: TerminalId) -> Option<WaitingFor> {
-        let reports = self.service().get(id).is_some_and(|t| t.reports_status());
+        let terminal = self.service().get(id);
+        let reports = terminal.as_ref().is_some_and(|t| t.reports_status());
         let session = self.session_in(id).map(|s| s.id.as_str());
+        let kind = terminal.map_or(Launch::Shell, |t| {
+            waiting_kind(
+                self.kind(id),
+                session.is_some(),
+                t.is_alive(),
+                t.agent_phase(),
+            )
+        });
         resolve(
-            self.kind(id),
+            kind,
             self.idle.last_signal(id).filter(|_| reports),
             session.and_then(|s| self.attention().get(s)),
             self.cards(),
@@ -197,5 +217,21 @@ mod tests {
         );
         card.put_aside = true;
         none(None, None, &[card]);
+    }
+
+    #[test]
+    fn a_session_with_no_typed_agent_waits_and_an_exited_one_does_not() {
+        let asks = hooks(WaitKind::Permission, false);
+        let of = |session, alive, phase| {
+            let kind = waiting_kind(Launch::Shell, session, alive, phase);
+            resolve(kind, None, Some(&asks), &[], None)
+        };
+        assert_eq!(
+            of(true, true, AgentPhase::None),
+            Some(WaitingFor::Permission)
+        );
+        assert_eq!(of(true, true, AgentPhase::Exited), None);
+        assert_eq!(of(true, false, AgentPhase::None), None);
+        assert_eq!(of(false, true, AgentPhase::None), None);
     }
 }

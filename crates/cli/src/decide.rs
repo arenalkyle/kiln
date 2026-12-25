@@ -14,7 +14,7 @@ use crate::cards::card_json;
 use crate::tickets::{Session, print_json};
 
 /// The flags that describe the card; `--json-input` replaces all of them.
-const FLAGS: [&str; 9] = [
+const FLAGS: [&str; 11] = [
     "question",
     "answer",
     "option",
@@ -23,7 +23,9 @@ const FLAGS: [&str; 9] = [
     "file",
     "diff",
     "image",
+    "mock",
     "replaces",
+    "label",
 ];
 
 #[derive(Args)]
@@ -55,9 +57,15 @@ pub struct DecideArgs {
     /// A PNG or JPEG of at most 5 MB.
     #[arg(long, value_name = "PATH")]
     image: Option<String>,
+    /// An HTML mock-up of at most 2 MB, opened in its own window from the card.
+    #[arg(long, value_name = "FILE")]
+    mock: Option<String>,
     /// The open card of this Session that this one takes the place of.
     #[arg(long, value_name = "CARD")]
     replaces: Option<String>,
+    /// What the card is: `decision` (also when left out), `skill`, `hook` or `script`.
+    #[arg(long, value_name = "LABEL")]
+    label: Option<String>,
     /// Check the card and write nothing.
     #[arg(long)]
     check: bool,
@@ -133,8 +141,10 @@ fn from_flags(a: &DecideArgs) -> (Draft, Vec<String>) {
             files: a.file.clone(),
             diff: a.diff,
             image: a.image.clone(),
+            mock: a.mock.clone(),
         },
         replaces: a.replaces.clone(),
+        label: a.label.clone(),
     };
     (draft, broken)
 }

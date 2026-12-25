@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 
 use super::Index;
 use crate::error::{Error, Result};
-use crate::ticket::{Priority, State, TicketId};
+use crate::ticket::{Priority, State, TicketId, nearest_repo};
 
 /// One indexed Ticket (frontmatter summary; the body and comments stay in the file).
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +175,16 @@ impl Index {
                 matches: found.iter().map(|t| t.id.to_string()).collect(),
             }),
         }
+    }
+
+    /// The `repo` of the Ticket `id`, or else of its nearest parent that has one, and the Ticket
+    /// that names it (ADR-0020).
+    pub fn repo_of(&self, id: &TicketId) -> Result<Option<(String, TicketId)>> {
+        nearest_repo(id, |id| match self.resolve(&id.to_string()) {
+            Ok(t) if t.id == *id => Ok(Some(t)),
+            Ok(_) | Err(Error::TicketNotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 
     /// Direct children (Tickets whose `parent` is `id`).

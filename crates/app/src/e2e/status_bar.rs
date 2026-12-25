@@ -14,6 +14,7 @@ use super::scroll::{down, up};
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
+use super::settings::resize;
 use crate::live_card::vitals_of;
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
@@ -26,7 +27,11 @@ use crate::tokens::space;
 /// Scratch.
 ///
 /// At `let now = …`: Times that round to the same words for the next minute.
-fn claude_with_usage(name: &str, width: f32, binding: Binding) -> (Harness, Entity<Ticker>) {
+pub(super) fn claude_with_usage(
+    name: &str,
+    width: f32,
+    binding: Binding,
+) -> (Harness, Entity<Ticker>) {
     hook_beside_this_test();
     let mut h = Harness::sized(name, width);
     h.open_workspace();
@@ -155,7 +160,7 @@ fn a_900_px_window_has_no_overlap() {
 /// At `if !is_open(&h)`: What another stop opened is closed again, so the walk goes on past it.
 #[test]
 fn usage_of_the_focused_claude_session_is_in_the_bar() {
-    let (mut h, ticker) = claude_with_usage("status-bar", 1000.0, Binding::Scratch);
+    let (mut h, ticker) = claude_with_usage("status-bar", 1100.0, Binding::Scratch);
     let texts = |h: &Harness| -> Vec<String> {
         ticker.read_with(&h.cx, |t, cx| {
             t.segments(cx).iter().map(|s| s.text()).collect()
@@ -190,6 +195,7 @@ fn usage_of_the_focused_claude_session_is_in_the_bar() {
     click(&mut h, point(px(500.0), px(200.0)));
     assert!(!is_open(&h), "a press outside closes it");
 
+    resize(&mut h, 1600.0, 700.0);
     h.focus_app();
     let mut tabs = 0;
     while !is_open(&h) {
@@ -245,6 +251,70 @@ fn a_cleared_conversation_shows_no_context_in_the_bar_or_on_the_card() {
     assert!(!shown.iter().any(|t| t.starts_with("context")), "{shown:?}");
     let vitals = area.read_with(&h.cx, |a, _| vitals_of(a, &a.sessions()[0]));
     assert_eq!(vitals, (None, None));
+    h.finish();
+}
+
+#[test]
+fn a_focused_shell_names_no_model_and_the_card_button_opens_and_closes() {
+    let (mut h, ticker) = claude_with_usage("status-bar-shell", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let claude = area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW));
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.wait_for("the shell in front", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != claude)
+    });
+    h.settle();
+    let shown: Vec<String> = ticker.read_with(&h.cx, |t, cx| {
+        t.segments(cx).iter().map(|s| s.text()).collect()
+    });
+    assert!(!shown.iter().any(|t| t.starts_with("Opus")), "{shown:?}");
+
+    let button = ticker
+        .read_with(&h.cx, |t, _| t.painted("cards"))
+        .expect("the card button with no card open")
+        .center();
+    for want in [true, false] {
+        down(&mut h, button);
+        up(&mut h, button);
+        h.settle();
+        assert_eq!(area.read_with(&h.cx, |a, _| a.cards_open()), want);
+    }
+    h.finish();
+}
+
+#[test]
+fn with_more_accounts_the_bar_names_whose_figures_it_shows() {
+    let (mut h, ticker) = claude_with_usage("status-bar-account", 1000.0, Binding::Scratch);
+    let area = area(&mut h);
+    let first = |h: &Harness| -> String {
+        ticker.read_with(&h.cx, |t, cx| {
+            t.segments(cx)
+                .first()
+                .map(crate::status_bar_model::Segment::text)
+                .unwrap_or_default()
+        })
+    };
+    assert!(first(&h).starts_with("5h"), "{}", first(&h));
+
+    let mut settings = Settings::load_from(&h.dirs).expect("settings");
+    settings.accounts = vec![kiln_core::settings::Account {
+        id: "work".into(),
+        name: "Work".into(),
+        colour: "teal".into(),
+        dir: None,
+        extra: Default::default(),
+    }];
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_context(ws, settings)));
+    assert_eq!(first(&h), "Your own login");
+
+    let claude = area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW));
+    h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
+    h.wait_for("the shell in front", |h| {
+        area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != claude)
+    });
+    h.settle();
+    assert_eq!(first(&h), "Your own login");
     h.finish();
 }
 

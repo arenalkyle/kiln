@@ -1,12 +1,14 @@
 //! Closing what still works (31.2): real shells and the stand-in `claude`.
 
+use std::cell::RefCell;
+
 use gpui::Entity;
 use kiln_core::terminal::{Signal, TerminalHandle, TerminalId};
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::work::Work;
 
 use super::Harness;
-use super::sessions::{active, area, fake_claude, wait_greeting};
+use super::sessions::{active, area, fake_claude, screen_rows, wait_greeting};
 use crate::terminal_area::TerminalArea;
 
 const CLOSE_TAB: &str = if cfg!(target_os = "macos") {
@@ -29,7 +31,38 @@ fn work(h: &Harness, area: &Entity<TerminalArea>, id: TerminalId) -> Work {
 }
 
 fn wait_work(h: &mut Harness, area: &Entity<TerminalArea>, id: TerminalId, wanted: Work) {
-    h.wait_for(&format!("{wanted:?}"), |h| work(h, area, id) == wanted);
+    let seen = RefCell::new(String::new());
+    h.wait_for_or(
+        &format!("{wanted:?}"),
+        |h| {
+            let now = work(h, area, id);
+            if now != wanted {
+                *seen.borrow_mut() = state(h, area, id, now);
+            }
+            now == wanted
+        },
+        || seen.borrow().clone(),
+    );
+}
+
+/// What [`work`] is made of, and the screen, for a wait that timed out.
+fn state(h: &Harness, area: &Entity<TerminalArea>, id: TerminalId, now: Work) -> String {
+    area.read_with(&h.cx, |a, _| {
+        let terminal = a.terminal(id);
+        let header = a.header(id);
+        format!(
+            "\nwork {now:?}, kind {:?}, last signal {:?}, reports status {:?}, \
+             header (claude, child, command) {:?}\n{}",
+            a.kind(id),
+            a.idle.last_signal(id),
+            terminal.as_ref().map(|t| t.reports_status()),
+            header.map(|h| (h.claude, h.child, &h.command)),
+            terminal.map_or_else(String::new, |t| screen_rows(&t)
+                .join("\n")
+                .trim_end()
+                .into()),
+        )
+    })
 }
 
 /// The question above terminal `id`'s pane.

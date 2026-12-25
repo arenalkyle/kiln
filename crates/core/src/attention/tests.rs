@@ -533,6 +533,7 @@ fn a_killed_session_is_done_once_its_record_ends() {
         prompts: 1,
         tools: 1,
         skipped_lines: 0,
+        account: None,
     };
     let clock = |r: &SessionRecord| clock::of_record(r, t.state()).map(|c| (c.phase, c.since));
     assert_eq!(clock(&record), Some((Phase::Working, at(0))));

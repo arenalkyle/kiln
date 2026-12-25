@@ -6,16 +6,23 @@ use std::collections::BTreeMap;
 
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point, Render,
-    SharedString, Window, div, prelude::*, px,
+    SharedString, Task, Window, div, prelude::*, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Theme};
+use kiln_core::index::Index;
+use kiln_core::savings::{self, HINT, NOT_ENOUGH, Pair, Report, Spend};
+use kiln_core::settings::{Account, Settings};
 use kiln_core::usage::{
     ModelCost, Periods, Tokens, UNKNOWN_MODEL, UsageReport, format_cost, format_tokens,
 };
 use kiln_core::windows::WindowId;
+use kiln_core::workspace::Workspace;
+use kiln_core::{Dirs, Result};
 
+use crate::accounts_model::colour;
 use crate::cards_panel::ClosePanel;
+use crate::start_box::account_label;
 use crate::status_bar_model::{percent_of, short_model};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{radius, space, text};
@@ -25,6 +32,10 @@ pub const USAGE_WIDTH: f32 = 520.0;
 const CELL: f32 = 72.0;
 pub const COLUMNS: [&str; 5] = ["in", "out", "cache read", "efficiency", "cost (about)"];
 const NONE: &str = "\u{2013}";
+/// The part that compares what was used before and after each marked change (56.2).
+const CHANGES: &str = "Changes";
+/// Its columns: what was new context stands where the input does.
+const CHANGE_COLUMNS: [&str; 5] = ["stored", "out", "re-read", "", "cost (about)"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -38,8 +49,41 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Section {
+    /// The account's name and colour name, on the first section of its part.
+    pub account: Option<(String, Option<String>)>,
     pub title: &'static str,
     pub rows: Vec<Row>,
+}
+
+/// The table with a part per account, headed by its name: the first account's, then the `further`
+/// ones of Settings, then any removed since. One account looks as it did without parts.
+pub fn by_account(
+    report: &UsageReport,
+    further: &[Account],
+    name: impl Fn(&str) -> Option<u32>,
+) -> Vec<Section> {
+    let mut ids: Vec<Option<&str>> = vec![None];
+    ids.extend(further.iter().map(|a| Some(a.id.as_str())));
+    for id in report.accounts.keys().map(Option::as_deref) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let parts: Vec<(Option<&str>, Vec<Section>)> = ids
+        .into_iter()
+        .map(|id| (id, table(&report.of(id), &name)))
+        .filter(|(_, sections)| !sections.is_empty())
+        .collect();
+    let headed = !further.is_empty() || parts.iter().any(|(id, _)| id.is_some());
+    parts
+        .into_iter()
+        .flat_map(|(id, mut sections)| {
+            if headed && let Some(first) = sections.first_mut() {
+                first.account = Some(account_label(further, id));
+            }
+            sections
+        })
+        .collect()
 }
 
 type Pick = fn(&Periods) -> Tokens;
@@ -99,7 +143,8 @@ fn model_rows(
 }
 
 /// The table: for each period with anything in it, a row per model and then a row per Session
-/// with its models. `name` is a Session's number in the bar, else its short ID.
+/// with its models. `name` is a Session's number in the bar; without one, the end of its ID names
+/// it.
 ///
 /// At `let status = report.statuses.get(&s.session);`: Claude Code reports a Session's cost as one
 /// total, not by period.
@@ -126,9 +171,7 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                 .map(|s| {
                     let label = match name(&s.session) {
                         Some(n) => format!("Session {n}"),
-                        None => {
-                            format!("Session {}", s.session.chars().take(8).collect::<String>())
-                        }
+                        None => format!("Session {}", kiln_core::session::short_id(&s.session)),
                     };
                     let status = report.statuses.get(&s.session);
                     let cost = status.and_then(|s| s.cost_micros);
@@ -144,13 +187,96 @@ pub fn table(report: &UsageReport, name: impl Fn(&str) -> Option<u32>) -> Vec<Se
                 });
                 rows.extend(model_rows(&s.models, None, pick, pick_cost, true));
             }
-            (!rows.is_empty()).then_some(Section { title, rows })
+            (!rows.is_empty()).then_some(Section {
+                account: None,
+                title,
+                rows,
+            })
         })
         .collect()
 }
 
+/// A row without figures, over the whole width.
+fn text_row(label: String, note: Option<String>, indent: bool) -> Row {
+    Row {
+        label,
+        note,
+        indent,
+        cells: Default::default(),
+    }
+}
+
+fn mean_row(label: String, spend: Spend) -> Row {
+    let cost = spend.cost_micros;
+    Row {
+        label,
+        note: None,
+        indent: true,
+        cells: [
+            format_tokens(spend.stored),
+            format_tokens(spend.output),
+            format_tokens(spend.reread),
+            String::new(),
+            cost.map_or_else(|| NONE.to_owned(), format_cost),
+        ],
+    }
+}
+
+fn pair_rows(what: &str, pair: &Pair) -> Vec<Row> {
+    let (before, after) = (pair.before, pair.after);
+    match (before.mean, after.mean) {
+        (Some(b), Some(a)) => vec![
+            mean_row(format!("{} {what} before", before.count), b),
+            mean_row(format!("{} {what} after", after.count), a),
+        ],
+        _ => vec![text_row(
+            format!("{what}: {} before, {} after", before.count, after.count),
+            Some(NOT_ENOUGH.to_owned()),
+            true,
+        )],
+    }
+}
+
+/// The part "Changes"; `None` while nothing is marked.
+pub fn changes_section(report: &Report) -> Option<Section> {
+    let mut rows = Vec::new();
+    for change in &report.changes {
+        let day = change.at.split('T').next().unwrap_or_default();
+        rows.push(text_row(change.name.clone(), Some(day.to_owned()), false));
+        if change.groups.is_empty() {
+            let label = "Tickets: 0 before, 0 after".to_owned();
+            rows.push(text_row(label, Some(NOT_ENOUGH.to_owned()), true));
+        }
+        for group in &change.groups {
+            let path = std::path::Path::new(&group.project);
+            let project = path.file_name().map_or_else(
+                || group.project.clone(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let label = format!("{project}, difficulty {}", group.difficulty);
+            rows.push(text_row(label, None, false));
+            rows.extend(pair_rows("Tickets", &group.tickets));
+            rows.extend(pair_rows("Sessions", &group.sessions));
+        }
+    }
+    (!rows.is_empty()).then_some(Section {
+        account: None,
+        title: CHANGES,
+        rows,
+    })
+}
+
+/// Reads files: not for the UI thread.
+fn load_changes(ws: &Workspace, dirs: &Dirs) -> Result<Report> {
+    let settings = Settings::load_from(dirs)?;
+    let mut index = Index::open(ws, dirs)?;
+    savings::report(ws, dirs, &mut index, &settings.external_prefixes)
+}
+
 pub struct UsagePanel {
     area: Entity<TerminalArea>,
+    changes: Option<Section>,
+    loading: Option<Task<()>>,
     window: WindowId,
     open: bool,
     focus: FocusHandle,
@@ -176,6 +302,8 @@ impl UsagePanel {
         .detach();
         Self {
             area,
+            changes: None,
+            loading: None,
             window,
             open: false,
             focus: cx.focus_handle(),
@@ -202,7 +330,32 @@ impl UsagePanel {
         self.open = true;
         self.prior = window.focused(cx);
         window.focus(&self.focus, cx);
+        self.load(cx);
         cx.notify();
+    }
+
+    /// Reads the part "Changes" again, in the background.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        let area = self.area.read(cx);
+        let Some(ws) = area.workspace().cloned() else {
+            return;
+        };
+        let dirs = area.dirs().clone();
+        let report = cx.background_spawn(async move { load_changes(&ws, &dirs) });
+        self.loading = Some(cx.spawn(async move |this, cx| {
+            let section = match report.await {
+                Ok(report) => changes_section(&report),
+                Err(e) => Some(Section {
+                    account: None,
+                    title: CHANGES,
+                    rows: vec![text_row(format!("Not read: {e}"), None, false)],
+                }),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.changes = section;
+                cx.notify();
+            });
+        }));
     }
 
     /// Closes on Esc or a second click: the keyboard goes back where it was.
@@ -218,15 +371,19 @@ impl UsagePanel {
     pub fn sections(&self, cx: &gpui::App) -> Vec<Section> {
         let area = self.area.read(cx);
         let chips = area.chips();
-        table(area.usage(), |session| {
+        let further = area.settings().map(|s| s.accounts).unwrap_or_default();
+        let mut sections = by_account(area.usage(), &further, |session| {
             let chip = chips.iter().find(|c| c.session == session)?;
             area.numbers().get(chip.terminal)
-        })
+        });
+        sections.extend(self.changes.clone());
+        sections
     }
 }
 
 fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
     let muted = theme.muted_foreground;
+    let figures = row.cells.iter().any(|c| !c.is_empty());
     div()
         .flex()
         .items_center()
@@ -245,6 +402,7 @@ fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
         .children(
             row.cells
                 .into_iter()
+                .filter(|_| figures)
                 .map(|c| div().flex_none().w(px(CELL)).text_right().child(c)),
         )
         .when(head || row.indent, |d| d.text_color(muted))
@@ -259,20 +417,45 @@ impl Render for UsagePanel {
         let sections = self.sections(cx);
         let empty = sections.is_empty();
         let body = sections.into_iter().flat_map(|s| {
+            let account = s.account.map(|(name, edge)| {
+                let edge = edge.and_then(|c| colour(&c, theme.mode.is_dark()));
+                div()
+                    .pt(space::SM)
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .children(edge.map(|c| div().flex_none().w(px(3.0)).h(px(12.0)).bg(c)))
+                    .child(div().truncate().child(name))
+                    .into_any_element()
+            });
             let title = div()
                 .pt(space::SM)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(SharedString::from(s.title))
                 .into_any_element();
+            let changes = s.title == CHANGES;
+            let columns = if changes { CHANGE_COLUMNS } else { COLUMNS };
             let head = Row {
                 label: String::new(),
                 note: None,
                 indent: false,
-                cells: COLUMNS.map(str::to_owned),
+                cells: columns.map(str::to_owned),
             };
             let head = line(head, &theme, true);
             let rows = s.rows.into_iter().map(|r| line(r, &theme, false));
-            [title, head].into_iter().chain(rows).collect::<Vec<_>>()
+            let hint = changes.then(|| {
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(HINT)
+                    .into_any_element()
+            });
+            account
+                .into_iter()
+                .chain([title, head])
+                .chain(rows)
+                .chain(hint)
+                .collect::<Vec<_>>()
         });
         let body: Vec<AnyElement> = body.collect();
 
@@ -330,7 +513,89 @@ mod tests {
         }
     }
 
+    #[test]
+    fn changes_show_the_counts_and_figures_only_with_enough() {
+        use kiln_core::savings::{Change, Group, Side};
+        let side = |count, mean| Side { count, mean };
+        let spend = Spend {
+            output: 100,
+            stored: 2000,
+            reread: 3000,
+            cost_micros: None,
+        };
+        let report = Report {
+            prices_date: "2026-01-01",
+            changes: vec![Change {
+                at: "2026-01-02T03:04:05Z".into(),
+                name: "by hand".into(),
+                groups: vec![Group {
+                    project: "repos/app".into(),
+                    difficulty: 2,
+                    tickets: Pair {
+                        before: side(5, Some(spend)),
+                        after: side(6, Some(spend)),
+                    },
+                    sessions: Pair {
+                        before: side(2, None),
+                        after: side(9, None),
+                    },
+                }],
+            }],
+        };
+        let rows = changes_section(&report).unwrap().rows;
+        let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "by hand",
+                "app, difficulty 2",
+                "5 Tickets before",
+                "6 Tickets after",
+                "Sessions: 2 before, 9 after",
+            ]
+        );
+        assert_eq!(rows[0].note.as_deref(), Some("2026-01-02"));
+        assert_eq!(rows[2].cells, ["2k", "100", "3k", "", NONE]);
+        assert_eq!(rows[4].note.as_deref(), Some(NOT_ENOUGH));
+        let none = Report {
+            changes: Vec::new(),
+            ..report
+        };
+        assert_eq!(changes_section(&none), None);
+    }
+
     /// At `assert_eq!(titles, ["Today", "7 days"]);`: Nothing in the 5-hour window.
+    #[test]
+    fn a_part_per_account_and_one_account_looks_as_before() {
+        let used = UsageReport {
+            models: [("claude-opus-5-6".to_owned(), periods(100, 100))].into(),
+            ..UsageReport::default()
+        };
+        let plain = by_account(&used, &[], |_| None);
+        assert_eq!(plain, table(&used, |_| None));
+
+        let report = UsageReport {
+            accounts: [
+                (None, used.clone()),
+                (Some("gone".to_owned()), used.clone()),
+            ]
+            .into(),
+            ..used.clone()
+        };
+        let work = Account {
+            id: "work".into(),
+            name: "Work".into(),
+            colour: "teal".into(),
+            dir: None,
+            extra: Default::default(),
+        };
+        let heads: Vec<String> = by_account(&report, &[work], |_| None)
+            .into_iter()
+            .filter_map(|s| s.account.map(|(name, _)| name))
+            .collect();
+        assert_eq!(heads, ["Your own login", "A removed account"]);
+    }
+
     #[test]
     fn rows_per_model_then_per_session_for_each_period_with_use() {
         let models: BTreeMap<String, Periods> = [
@@ -396,11 +661,11 @@ mod tests {
             [
                 "Opus 5.6",
                 "Haiku 5.5",
-                "Session 01234567",
-                "Unknown model",
                 "Session 3",
                 "Opus 5.6",
                 "Haiku 5.5",
+                "Session 456789",
+                "Unknown model",
             ]
         );
     }

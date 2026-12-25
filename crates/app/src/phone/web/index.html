@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#fbf9f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#151312" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Kiln">
+<title>Kiln</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-256.png">
+<link rel="icon" href="/icon-256.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/app.js" defer></script>
+</head>
+<body class="stale">
+<header>
+  <h1 id="title" tabindex="-1">Needs you</h1>
+  <p id="status" role="status">Connecting.</p>
+  <button id="notify" type="button" hidden>Turn on notifications</button>
+</header>
+<p id="said" role="alert"></p>
+<main>
+  <section id="view-needs" aria-label="Needs you">
+    <div id="needs" class="list"></div>
+    <details id="aside" hidden>
+      <summary id="aside-count">Put aside</summary>
+      <div id="aside-list" class="list"></div>
+    </details>
+  </section>
+  <section id="view-ghosts" aria-label="Ghosts" hidden>
+    <div id="ghosts" class="list"></div>
+  </section>
+  <section id="view-todo" aria-label="Todo" hidden>
+    <form id="add">
+      <label for="todo" class="hidden">New todo</label>
+      <input id="todo" maxlength="2000" autocomplete="off" placeholder="New todo">
+      <button data-act class="primary">Add</button>
+    </form>
+    <div id="todos" class="list"></div>
+  </section>
+  <section id="view-usage" aria-label="Usage" hidden>
+    <div id="usage" class="list"></div>
+  </section>
+</main>
+<nav aria-label="Views">
+  <button type="button" data-view="needs" aria-current="page">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-7a2 2 0 0 0-1.8-1H7.3a2 2 0 0 0-1.8 1z"/></svg>
+    <span>Needs you</span><b id="count" hidden></b>
+  </button>
+  <button type="button" data-view="ghosts">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V10a7 7 0 0 1 14 0v11l-2.3-2-2.3 2-2.4-2-2.4 2-2.3-2z"/><path d="M9 10h.01"/><path d="M15 10h.01"/></svg>
+    <span>Ghosts</span>
+  </button>
+  <button type="button" data-view="todo">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 2 2 4-4"/><path d="m3 17 2 2 4-4"/><path d="M13 7h8"/><path d="M13 17h8"/></svg>
+    <span>Todo</span>
+  </button>
+  <button type="button" data-view="usage">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10"/><path d="M12 20V4"/><path d="M20 20v-7"/></svg>
+    <span>Usage</span>
+  </button>
+</nav>
+</body>
+</html>

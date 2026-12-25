@@ -40,14 +40,23 @@
 | `diff --ticket <ID> [--json]` | The whole-Ticket diff: from the earliest start snapshot to the latest end snapshot among the Ticket's Sessions, one entry per repository. |
 | `timeline <ticket> [--session <id>] [--json]` | What happened on a Ticket over all Sessions bound to it now, oldest first: Sessions started and ended, prompts, edits, check runs, commits and decisions (see Timeline in `docs/FORMATS.md`). `<ticket>` is a Ticket ID, a unique prefix or an External ticket ID. `--session` keeps one Session, and works without a Ticket. |
 | `activity <session> [--by-file] [--json]` | What a Session read, edited, created, searched and ran, from its event log (see File activity in `docs/FORMATS.md`). Chronological by default; `--by-file` groups by file with read and edit counts, most recently touched first. A file the diff shows as added is `created`. |
-| `usage [--ticket <id> \| --session <id>] [--json]` | The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
+| `usage [--ticket <id> \| --session <id> \| --account <account>] [--json]` | With more than one account there is a part per account, headed by its name; `--account` takes `first` (your own login), or a name or ID from Settings, and prints that part alone. The limits and cost estimate Claude Code reports, and token usage of this Workspace's Sessions from their transcripts: totals and per Session for today (UTC), the current 5-hour window and the last 7 days. The first line is the Ticker's usage text. Reads new transcript lines and statusline snapshots first and keeps `usage.json` (docs/FORMATS.md, "Usage file"). Kiln computes no prices of its own. |
+| `retro run [<session>] [--facts] [--json]` | The retro (ADR-0024). Without a Session: reads the waiting ones one at a time, oldest first, with one `claude -p` call each on the `retro` model, until the 5-hour limit is over 80% or a call fails. With one (ID or unique prefix): reads that ended Session now, whatever it used and however full the limit is. Both need `[retro] on`. `--facts` prints the facts (of the Session, or `[{session, facts}]` for the waiting ones) as JSON, calls nothing and works with the retro off. `--json`: a record, or `{read: [record], waiting, stopped}`. |
+| `retro show <session\|ticket> [--json]` | A Session's record (docs/FORMATS.md, "Retro record"), or the records of a Ticket and its sub-Tickets added up: `{ticket, sessions, tokens, cost_micros, difficulty, findings, Retro}`, where `difficulty` is the mean weighted by tokens used. No model is asked. |
+| `retro list [--json]` | Every record and what the retro itself used. `--json`: `{sessions: [record], Retro: {calls, tokens, cost_micros}}`. |
 | `scripts candidates [--session <id>] [--last <n>] [--json]` | Command paths worth saving as Scripts in the newest `n` Sessions (default 20; see Script candidates in `docs/FORMATS.md`). `--session` looks at that Session and the ones before it and keeps what it took part in. JSON: `{"candidates": [{"key", "kind": "repeated \| long \| lookup", "steps": [{"tool", "preview"}], "occurrences": [{"ts", "session", "records"}], "maybe_secret"}]}`; `preview` is `null` for text that looks secret. |
 | `git prune [--older-than <days>] [--json]` | Deletes the snapshot refs of Sessions that ended more than that many days ago (default: twice `done_retention_days`, at least 7). |
 | `decide ...` | Raises a Decision card for this Session (see Decide). |
 | `cards put-aside <card> [--undo] [--json]` | Marks an open card for later (`--undo` takes it back). It stays open. |
-| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
+| `cards resolve <card> <option> [--text "..."] [--json]` | Agent Decision cards also take `other` (needs `--text`) and `decline`, `--text` (at most 1,000 characters) adds a note, the answer is queued for the Session, and the Session that raised the card cannot resolve it (`KILN_SESSION`). Picks one of an open card's option keys and carries it out (Skill and hook proposals: `save_project` and `save_all` take `--text` as a new name, and stop before asking when the name is taken, listing what is there; Script cards: `save` prints the whole command to stderr and asks `[y/N]` on an interactive terminal, failing without one, `dismiss` keeps it from coming back; drift: `rebind`, `keep`, `discovered`; review findings: `accept` queues it for the Session's agent, `dismiss` only records the call and keeps the finding from coming back; a Ghost approval card: `yes` or `no`, and `yes` fails in a Session; see `docs/FORMATS.md`, "Cards" and "Reviews"). Fails (exit 1) when the card is resolved already or has no such option; exit 2 when no card matches. |
 
 | `catchup [--since <RFC 3339> \| --end-of-day] [--mark-viewed] [--summarize] [--json]` | Facts of everything since the brief was last viewed, grouped by theme, decisions and failures first (see Catch-up). `--mark-viewed` records the view afterwards; it cannot be combined with `--since`. |
+
+## Repository and agent-ready
+
+`show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
+
+`agent-ready` is the user's to set. Outside a Session, `create --label agent-ready` and `update --add-label agent-ready` allow a Ghost to work on the Ticket. In a Session (`KILN_SESSION` set) the label is not added; a card asks "Let a Ghost work on <ID>?" instead and stderr says so. The rest of the command still happens. The approval covers the repository and folder the Ticket meant when it was given: a change of its `repo`, of a parent's, or of the folder in Settings ends it, a change of the body does not. The card names both, and its `yes` is refused once they differ. Removing the label takes the approval back. A label written into the file allows nothing (`show` prints `ghost: not allowed by you`).
 
 ## Decide
 
@@ -57,7 +66,7 @@ An agent asks the user to decide something ([ADR-0014](adr/0014-agents-raise-dec
 kiln decide --question "Keep the old parser?" --answer "Keep it until the tests pass." \
   --option "Keep|A smaller diff|No new bugs|I leave the parser as it is" \
   --option "Replace|More review time|Clearer errors|I rewrite the parser now" \
-  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--replaces <card>]
+  --recommend 1 [--urgent] [--file src/a.rs:7]... [--diff] [--image shot.png] [--mock page.html] [--replaces <card>] [--label <label>]
 kiln decide --json-input <file|->
 ```
 
@@ -68,7 +77,8 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
  "options": [
    {"label": "Keep", "gives": "A smaller diff", "gets": "No new bugs", "effect": "I leave it", "recommended": true},
    {"label": "Replace", "gives": "More review time", "gets": "Clearer errors", "effect": "I rewrite it"}],
- "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null}, "replaces": null}
+ "urgent": false, "evidence": {"files": ["src/a.rs:7"], "diff": true, "image": null, "mock": null}, "replaces": null,
+ "label": "decision"}
 ```
 
 | Field | Rule |
@@ -76,14 +86,57 @@ Both forms take `--check` (validate only, write nothing; prints `ok`) and `--jso
 | question | at most 80 characters, ends in `?` |
 | answer | one sentence, at most 25 words |
 | options | 2 or 3, exactly one recommended |
-| label / gives, gets / effect | at most 40 characters / 12 words each / 25 words |
-| files, image | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB |
+| label (of the card) | `decision` (also when left out), `skill`, `hook` or `script`; the other labels are Kiln's own |
+| label / gives, gets / effect (of an option) | at most 40 characters / 12 words each / 25 words |
+| files, image, mock | must exist inside the Session's repository (its folder outside git) or the Workspace; relative to the current folder; at most 5 files; the image is a PNG or JPEG of at most 5 MB; the mock-up is an `.html` or `.htm` file of at most 2 MB |
+
+A mock-up opens from the card in its own window. It has no network and reads only its own folder, following no link or junction, so keep its scripts, styles and images beside it. On macOS its scripts do not run, and a `preconnect` or `dns-prefetch` tag can probably still reach a server there (it cannot send file contents; untested on a Mac).
 
 - All text is one line per field, with escape sequences, control and invisible characters removed. `--option` cannot contain `|` inside a part; use JSON.
 - The Session comes from `KILN_SESSION`, which Kiln sets in its agent terminals; without it the command fails (exit 1).
 - The same question already open in the same Session returns that card (with `--replaces`, the replaced card is still resolved; retrying a `--replaces` that went through returns its card). A Session has at most 3 open cards raised this way; `--replaces <card>` swaps one of them, keeping its place.
 - Exit 2: a rule is broken (all of them are listed on stderr, nothing is written) or the Session is unknown.
 - `--json` prints the `<card>` (see Cards) plus `"existing": true|false`; with `--check`, `{"ok": true}`.
+
+## Propose
+
+An agent proposes a Skill, a hook or a Script ([ADR-0022](adr/0022-saving-skills-and-hooks.md)). It raises a card, or adds to the open one, prints its ID and returns.
+
+```
+kiln propose skill|hook|script --file <draft> --why "..." [--check] [--json]
+```
+
+| Kind | Draft |
+| --- | --- |
+| skill | a `SKILL.md`: frontmatter with `name` (`a-z 0-9 -`, at most 64) and `description`, then the text |
+| hook | JSON: `{"event": "PostToolUse", "matcher": "Edit\|Write", "command": "sh {script}", "script": {"name": "format.sh", "content": "..."}}`; `matcher` and `script` are optional, `{script}` stands for the quoted path the script is saved at |
+| script | the commands; a `.ps1` file is PowerShell, anything else Bash |
+
+- The draft is a plain file (no link) of at most 8 KiB (8192 bytes), UTF-8. A BOM is dropped and CRLF read as LF. Control and invisible characters and what looks like a secret (the words Script candidates use, such as `token` or `password`) are refused. `--why` is one line of at most 25 words.
+- Exit 2: every broken rule is listed, nothing is written. It needs `KILN_SESSION`, as `decide` does.
+- The same proposal (a Skill's name, a hook's event, matcher, command and script, a Script's text) adds its sighting to the open card. After "No" it is refused. A Session has at most 3 open proposals. A `SKILL.md` with `hooks:` or `allowed-tools:` is refused, and `{script}` in a hook's command must not be quoted.
+- The card holds the draft's path and SHA-256: the file must stay as it is until the card is answered. A changed or missing draft cannot be saved; proposing again replaces the card.
+- Only the user answers: with `KILN_SESSION` set `resolve` is refused. Skill and hook cards take `save_project`, `save_all` and `dismiss`; `resolve` prints everything it would write and asks `y/N` on an interactive terminal. `--text <name>` saves under a new name when the name is taken.
+- `--json` prints the `<card>` plus `"existing": true|false`; with `--check`, `{"ok": true}`.
+
+## Ghosts
+
+[ADR-0021](adr/0021-ghost-sessions.md).
+
+```
+kiln ghost list [--json]
+kiln ghost start [<ticket>] [--json]
+kiln ghost stop [<ticket>] [--json]
+kiln ghost log [<ticket>] [--json]
+kiln stage implementing
+```
+
+- `start` directs the Ghosts in this process until nothing is left to start or run; runs that wait for a card, or for a pull request, stay saved. It needs `[ghosts] on`. Only one director works on a data folder. With a Ticket it lets that Ticket's stopped run go on, or its failed one start over; without, every stopped run.
+- `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back. With a Ticket that has no Ghost run it fails.
+- Ctrl-C on `start` ends the running steps; their runs go on at the next `start`.
+- `start` and `stop` are refused where `KILN_SESSION` is set.
+- `list --json` is an array of `{"ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
+- `stage` is the builder's: it says that the Ghost changes code now. It needs `KILN_SESSION`.
 
 ## Todo
 
@@ -318,6 +371,7 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 ```json
 {
   "id": "01a297f1437c943970f2", "kind": "decision | info",
+  "label": "decision | pr | finding | script | skill | hook | result",
   "title": "Is Session 01a297f1437c now working on kiln-2?",
   "body_md": "markdown", "options": [{"key": "rebind", "label": "Switch to kiln-2"}],
   "session": "01a297f1437c943970f2 | null", "ticket": "kiln-1 | null",
@@ -333,12 +387,18 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 
 Cards raised by `kiln decide` fill `answer`, `urgent` and `evidence`, and their options add `gives`, `gets`, `effect` and `recommended` (see `docs/FORMATS.md`, "Cards").
 
+A pull request card (docs/FORMATS.md, "Cards") takes `merge`, `discard` and `chat`, and `cards show` also prints its repository, branch, head commit, changes and checks. `merge` uses the merge method of the repository's settings and only the head commit the card shows. When the card stays open (GitHub's error, a commit pushed since, checks that run or fail) `resolve` prints why and exits 1, with `--json` too; `chat` changes nothing and does not fail. With `KILN_SESSION` set, `merge` and `discard` are refused on every pull request card: only the user presses them. These need `gh`, signed in; Kiln stores no token.
+
 For an open Script card, `cards show` prints every step in full (each line prefixed `  | `), and `cards show --json` adds `"script": {"steps": [{"tool": "Bash", "text": "..."}]}` (or `{"error": "..."}`; `null` for other cards).
 
 `resolved` is `null` while the card is open, else `{"option": "rebind", "at": "2026-12-21T10:05:00Z"}`. `cards list`, `show` and `resolve` also print `"delivery"`: `null`, or for an accepted review finding `{"card": "<id>", "status": "pending | delivered | cancelled", "queued": "<time>", "at": "<time> | null", "terminal": 3 | null, "session": "<id> | null", "ticket": "kiln-3 | null", "title": "...", "text": "what is sent"}`. `cards deliveries --json` prints `{"deliveries": [<delivery>, ...]}` and `cards cancel-delivery --json` one `<delivery>`.
 
 ## Usage
 
+`usage mark "<name>"` notes a change that should save tokens, dated now, in local app data (docs/FORMATS.md, "Savings marks"). Kiln sets the others itself: when trimming, a model of a job or the Kit version changes, and when a proposal is saved.
+
+`usage savings --json` compares, for each mark, what finished work used before and after it: `{"prices_date": "...", "changes": [{"at": "...", "name": "...", "groups": [{"project": "<folder>", "difficulty": 2, "tickets": <pair>, "sessions": <pair>}]}]}`, newest mark first. `<pair>` is `{"before": <side>, "after": <side>}` and `<side>` is `{"count": 7, "mean": {"output": 0, "stored": 0, "reread": 0, "cost_micros": 0} | null}`: the mean of one Ticket or Session. `stored` is new context (input and cache writes), `reread` what was read again from the cache, `cost_micros` millionths of a dollar at list prices of `prices_date`, `null` when a model has no price. `mean` is `null` on both sides while either has fewer than 5 ("not enough yet" in text). Only the same project (the repository of the Session's folder) and difficulty (the retro's, as a whole number) are compared. A Ticket counts when it is Done, in the project that took most of its tokens. Work running at the mark, work without a difficulty and work whose folder is gone are left out. The work differs, so this is a hint, not a measurement.
+
 `usage --ticket <id> --json` prints `{"ticket": "kiln-12", "total": <tokens> | null, "models": {"<model>": <tokens>}, "sessions": 3, "unrecorded": 1}`: everything the Claude Sessions bound to the Ticket (or External ticket) ever used (docs/FORMATS.md, "Usage record"), with transcripts read now for what no record has yet. `sessions` counts them all, `unrecorded` those nothing is known about; `total` is `null` when there is no known Session. `usage --session <id> --json` prints `{"session": "<id>", "ticket": "kiln-12" | null, "total": <tokens> | null, "models": {...} | null}`. Neither writes anything, and neither has cost or limits. `<tokens>` is as below.
 
-`usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0, "efficiency": null}` (`total` adds all four; `efficiency` is `cache_read` as a share, 0 to 1, of `input` + `cache_creation` + `cache_read`, `null` when that is 0). `"models"` maps each model ID (`unknown` when none was named) to `<periods>` plus `"estimated_cost_usd": {"today": 0.0, "window": 0.0, "week": 0.0}`; each entry of `sessions` has its own `"models"`, without cost. Model tokens add up to `total`; sub-agents are included. Cost per model is approximate: Claude Code reports cost per session, so each increase counts for the model in use at that reading. `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. The object also has `"summary"` (the Ticker's text, or `null`), `"limits": {"five_hour", "seven_day", "spend_limit"}` (each `{"used_percentage": 41, "resets_at": "..." | null}` or `null`) and `"estimated_cost_usd": {"today": 0.0, "week": 0.0}`. Without `--json` it prints the summary, reset times and cost, then one line per row with compact counts (`1.5k`, `1.2M`).
+`usage --json` prints `{"now": "...", "window": {"start": "...", "end": "..."} | null, "total": <periods>, "sessions": [{"session": "<id>", ...<periods>}]}`, where `<periods>` is `{"today": <tokens>, "window": <tokens>, "week": <tokens>}` and `<tokens>` is `{"input": 0, "output": 0, "cache_creation": 0, "cache_read": 0, "total": 0, "efficiency": null}` (`total` adds all four; `efficiency` is `cache_read` as a share, 0 to 1, of `input` + `cache_creation` + `cache_read`, `null` when that is 0). `"models"` maps each model ID (`unknown` when none was named) to `<periods>` plus `"estimated_cost_usd": {"today": 0.0, "window": 0.0, "week": 0.0}`; each entry of `sessions` has its own `"models"`, without cost. Model tokens add up to `total`; sub-agents are included. Cost per model is approximate: Claude Code reports cost per session, so each increase counts for the model in use at that reading. `window` is `null` when no message arrived in the last five hours. `sessions` lists Sessions with usage in the last 7 days, by ID; their `window` counts use the same window as `total`. The object also has `"summary"` (the Ticker's text, or `null`), `"limits": {"five_hour", "seven_day", "spend_limit"}` (each `{"used_percentage": 41, "resets_at": "..." | null}` or `null`) and `"estimated_cost_usd": {"today": 0.0, "week": 0.0}`. These are the total over all accounts, except `limits` (and `summary`'s limits), which cannot be added and are the first account's. `"accounts"` has an object per account with these same fields plus `"id"` (`null` for the first) and `"name"`; `--account` prints those fields for one account alone, without `id`, `name` or `accounts`. Without `--json` it prints the summary, reset times and cost, then one line per row with compact counts (`1.5k`, `1.2M`).

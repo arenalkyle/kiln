@@ -116,6 +116,10 @@ pub struct TabSpec {
     /// A File tab: the text file it edits. Such a tab has no terminal either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PathBuf>,
+    /// A graph tab: the ID of the Ticket whose graph it draws. Such a tab has no terminal
+    /// either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<String>,
 }
 
 /// What a diff tab shows: a file in one Session's diff or in a Ticket's whole diff.
@@ -193,9 +197,19 @@ impl DiffTarget {
 }
 
 impl TabSpec {
-    /// A File, diff or document tab: it has no terminal.
+    /// A File, diff, document or graph tab: it has no terminal.
     pub fn is_viewer(&self) -> bool {
-        self.file.is_some() || self.diff.is_some() || self.doc.is_some()
+        self.file.is_some() || self.diff.is_some() || self.doc.is_some() || self.graph.is_some()
+    }
+
+    /// A graph tab of the Ticket `ticket`.
+    pub fn graph_tab(ticket: impl Into<String>) -> Self {
+        let ticket = ticket.into();
+        Self {
+            title: format!("Graph of {ticket}"),
+            graph: Some(ticket),
+            ..Self::default()
+        }
     }
 
     /// A diff tab for `target`.

@@ -478,7 +478,7 @@ fn call_key(h: &HookEvent, tool: &str, input: &Value) -> String {
 }
 
 /// A prompt Claude Code sends itself: the whole text is one `<name>...</name>` block.
-fn is_own_prompt(text: &str) -> bool {
+pub(crate) fn is_own_prompt(text: &str) -> bool {
     let Some(rest) = text.strip_prefix('<') else {
         return false;
     };
@@ -692,7 +692,8 @@ impl ChangedCache {
             self.sessions.insert(
                 record.id.clone(),
                 Seen {
-                    at: now,
+                    // After the read: a slow one must not make the next due at once.
+                    at: now.max(Instant::now()),
                     ended,
                     files,
                 },

@@ -1,0 +1,21 @@
+100 30 22 2 hidden
+01|   No, exit
+02| ▐▛███▛█I tClaude Code v2.1.358
+03|▝▜██████▀  Haiku 5.5 with medium effort · plan
+04| ▝▝   ▝▝   ~\project
+07|❯ /model
+08|  ⎿  Kept model as Haiku 5.5
+10|❯ Create a file a.txt containing x
+12|● Write(a.txt)
+13|  ⎿  Rejected write to a.txt
+14|      1 x
+16|❯ Use the AskUserQuestion tool to ask me: red or blue?
+18|────────────────────────────────────────────────────────────────────────────────────────────────────
+19|  Ask · Colour
+21|  Red or blue?
+22|  ❯ 1. Red
+23|       Pick red
+24|    2. Blue
+25|       Pick blue
+26|    3. Type something else
+28|  ↑/↓ to navigate · enter to select · esc to cancel

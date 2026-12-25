@@ -15,6 +15,7 @@ fn shell(cwd: &Path) -> SavedTab {
         cwd: cwd.to_path_buf(),
         session: None,
         binding: None,
+        number: None,
     }
 }
 
@@ -24,6 +25,7 @@ fn claude(cwd: &Path, session: &str) -> SavedTab {
         cwd: cwd.to_path_buf(),
         session: Some(session.into()),
         binding: Some(Binding::Ticket("kiln-3".into())),
+        number: None,
     }
 }
 
@@ -504,6 +506,7 @@ fn what_is_kept_of_an_offer_keeps_its_place_in_the_tree() {
         cwd: PathBuf::from(dir),
         session: None,
         binding: None,
+        number: None,
     };
     let pane = |tabs, active| Node::Pane { tabs, active };
     let file = RestoreFile {

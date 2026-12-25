@@ -27,7 +27,7 @@ use crate::ticket::{Renumbered, Ticket, renumber_duplicates};
 use crate::workspace::Workspace;
 
 /// Bump when the schema changes; an index with another version is emptied and rebuilt.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Files modified this recently are always re-read: a same-size rewrite within the file system's
 /// timestamp granularity would otherwise go unnoticed.
@@ -85,7 +85,8 @@ CREATE TABLE sessions (
     prompts INTEGER NOT NULL,
     tools INTEGER NOT NULL,
     skipped_lines INTEGER NOT NULL,
-    pid INTEGER
+    pid INTEGER,
+    account TEXT
 );
 CREATE INDEX sessions_workspace ON sessions (workspace);
 CREATE TABLE externals (
@@ -276,7 +277,7 @@ fn reset(conn: &Connection) -> Result<()> {
 ///
 /// At `let from = version.as_deref().unwrap_or("4");`: Older indexes are upgraded in place, keeping
 /// the stored session offsets so old logs are not re-read: 5.2 added `sessions.pid` (3), 6.2 added
-/// `externals` (4), 7.1 added `snapshots` (5).
+/// `externals` (4), 7.1 added `snapshots` (5), 51.1 added `sessions.account` (6).
 fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -302,8 +303,9 @@ fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
             |r| r.get(0),
         )
         .optional()?;
-    if matches!(version.as_deref(), Some("2" | "3" | "4")) {
-        let from = version.as_deref().unwrap_or("4");
+    if matches!(version.as_deref(), Some("2" | "3" | "4" | "5")) {
+        let from = version.as_deref().unwrap_or("5");
+        tx.execute_batch("ALTER TABLE sessions ADD COLUMN account TEXT;")?;
         if from == "2" {
             tx.execute_batch("ALTER TABLE sessions ADD COLUMN pid INTEGER;")?;
         }
@@ -321,20 +323,22 @@ fn prepare(conn: &Connection) -> rusqlite::Result<bool> {
                 CREATE INDEX externals_id ON externals (id);",
             )?;
         }
-        tx.execute_batch(
-            "CREATE TABLE snapshots (
-                session TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                repo TEXT NOT NULL,
-                common TEXT NOT NULL,
-                head TEXT,
-                tree TEXT NOT NULL,
-                commit_id TEXT NOT NULL,
-                error TEXT,
-                ts TEXT NOT NULL,
-                PRIMARY KEY (session, kind)
-            );",
-        )?;
+        if from != "5" {
+            tx.execute_batch(
+                "CREATE TABLE snapshots (
+                    session TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    repo TEXT NOT NULL,
+                    common TEXT NOT NULL,
+                    head TEXT,
+                    tree TEXT NOT NULL,
+                    commit_id TEXT NOT NULL,
+                    error TEXT,
+                    ts TEXT NOT NULL,
+                    PRIMARY KEY (session, kind)
+                );",
+            )?;
+        }
         tx.execute(
             "UPDATE meta SET value = ?1 WHERE key = 'schema_version'",
             [SCHEMA_VERSION.to_string()],

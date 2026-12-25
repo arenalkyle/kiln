@@ -1,0 +1,273 @@
+//! The command of Claude Sessions and what applies to them.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
+use gpui_component::Disableable;
+use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::input::Input;
+use kiln_core::git::repo_info;
+use kiln_core::primer::comment_repos_left_out;
+use kiln_core::validate::MAX_NO_COMMENT_REPOS;
+
+use crate::settings_view::registry::{Control, Part, Section, Setting};
+use crate::settings_view::{SettingsView, switch};
+use crate::tokens::space;
+use crate::ui::{error_text, value_box};
+
+/// The settings key of the no-code-comments list, and of its error.
+pub(in crate::settings_view) const REPOS: &str = "no_comment_repos";
+
+/// The main checkout of the repository holding `folder`, or why there is none.
+fn main_checkout_of(folder: &Path) -> Result<PathBuf, String> {
+    match repo_info(folder) {
+        Ok(Some(info)) => Ok(info.main_checkout()),
+        Ok(None) => Err(format!(
+            "{} is not inside a git repository",
+            folder.display()
+        )),
+        Err(e) => Err(format!("Could not ask git: {e}")),
+    }
+}
+
+impl SettingsView {
+    pub fn set_claude_scrollback(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.claude_scrollback = on;
+        cx.notify();
+    }
+
+    pub fn set_agent_command(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let value = value.to_string();
+        self.agent
+            .update(cx, |s, cx| s.set_value(value, window, cx));
+    }
+
+    fn pick_repo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add repository".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| match rx.await {
+            Ok(Ok(Some(paths))) => {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update(cx, |this, cx| this.add_repo(path, cx));
+                }
+            }
+            Ok(Err(e)) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.repo_error(format!(
+                        "No folder picker; install xdg-desktop-portal-gtk. ({e:#})"
+                    ));
+                    cx.notify();
+                });
+            }
+            _ => {}
+        })
+        .detach();
+    }
+
+    /// Lists the main checkout of the repository holding `folder`, asking git off the UI thread.
+    pub fn add_repo(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        self.errors.remove(REPOS);
+        self.checking_repos += 1;
+        let lookup = cx.background_spawn(async move { main_checkout_of(&folder) });
+        cx.spawn(async move |this, cx| {
+            let found = lookup.await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking_repos -= 1;
+                match found {
+                    Ok(repo) => this.list_repo(repo),
+                    Err(reason) => this.repo_error(reason),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn list_repo(&mut self, repo: PathBuf) {
+        if self.no_comment_repos.contains(&repo) {
+            self.repo_error(format!("{} is already listed", repo.display()));
+        } else if self.no_comment_repos.len() >= MAX_NO_COMMENT_REPOS {
+            self.repo_error(format!("At most {MAX_NO_COMMENT_REPOS} repositories"));
+        } else {
+            self.no_comment_repos.push(repo);
+        }
+    }
+
+    fn repo_error(&mut self, message: String) {
+        self.errors.insert(REPOS.into(), message);
+    }
+
+    pub fn remove_repo(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.no_comment_repos.len() {
+            self.no_comment_repos.remove(i);
+        }
+        self.errors.remove(REPOS);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn repos(&self) -> (&[PathBuf], Option<&str>, bool) {
+        (
+            &self.no_comment_repos,
+            self.err(REPOS),
+            self.checking_repos == 0,
+        )
+    }
+
+    fn repos_list(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = div().flex().flex_col().gap_2();
+        for (i, repo) in self.no_comment_repos.iter().enumerate() {
+            list = list.child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(value_box(repo.display().to_string(), cx)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("remove-repo-{i}")))
+                            .ghost()
+                            .ml(space::DESTRUCTIVE)
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.keep_row_focus(REPOS, window, cx);
+                                this.remove_repo(i, cx);
+                            })),
+                    ),
+            );
+        }
+        let left_out = comment_repos_left_out(&self.no_comment_repos);
+        if left_out > 0 {
+            list = list.child(error_text(
+                &format!(
+                    "These paths are too long to tell agents all of them: the last {left_out} \
+                     would only be counted. List fewer repositories."
+                ),
+                cx,
+            ));
+        }
+        list = list.child(
+            div().child(
+                Button::new("add-repo")
+                    .label("Add repository\u{2026}")
+                    .disabled(self.checking_repos > 0)
+                    .on_click(cx.listener(|this, _, window, cx| this.pick_repo(window, cx))),
+            ),
+        );
+        list
+    }
+}
+
+pub(in crate::settings_view) const SECTION: Section = Section {
+    title: "Claude",
+    rows: &[
+        Setting {
+            key: "agent_command",
+            name: "Agent command",
+            description: "Command Kiln runs in a terminal for each Session.",
+            default: "claude",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.agent)),
+                store: |view, s, _, cx| {
+                    s.agent_command = view.agent.read(cx).value().trim().to_string();
+                },
+                reset: Some(|view, s, window, cx| {
+                    view.set_agent_command(&s.agent_command, window, cx);
+                }),
+            }),
+        },
+        Setting {
+            key: "claude_scrollback",
+            name: "Keep Claude's conversation in the terminal's scrollback",
+            description: "Starts Claude Code with its classic renderer, so the scrollbar works. \
+                          Applies to terminals opened from now on.",
+            default: "On",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: true,
+                draw: |view, row, cx| {
+                    switch(
+                        row,
+                        view.claude_scrollback,
+                        true,
+                        cx,
+                        SettingsView::set_claude_scrollback,
+                    )
+                },
+                store: |view, s, _, _| s.claude_scrollback = view.claude_scrollback,
+                reset: Some(|view, s, _, cx| view.set_claude_scrollback(s.claude_scrollback, cx)),
+            }),
+        },
+        Setting {
+            key: REPOS,
+            name: "No code comments",
+            description: "Agents are told not to write code comments there. Nothing is removed \
+                          from existing code. Applies to Sessions started from now on.",
+            default: "No repositories",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, cx| view.repos_list(cx),
+                store: |view, s, _, _| s.no_comment_repos = view.no_comment_repos.clone(),
+                reset: Some(|view, s, _, cx| {
+                    view.no_comment_repos = s.no_comment_repos.clone();
+                    view.errors.remove(REPOS);
+                    cx.notify();
+                }),
+            }),
+        },
+        Setting {
+            key: "playwright_mcp_command",
+            name: "Browser tool command",
+            description: "Command that starts the Playwright MCP server, so a Claude Session gets \
+                          a browser, e.g. npx @playwright/mcp@latest. Blank is off.",
+            default: "Off",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.browser_command)),
+                store: |view, s, _, cx| {
+                    s.playwright_mcp_command =
+                        view.browser_command.read(cx).value().trim().to_string();
+                },
+                reset: Some(|view, s, window, cx| {
+                    let value = s.playwright_mcp_command.clone();
+                    view.browser_command
+                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                }),
+            }),
+        },
+        Setting {
+            key: "summary_command",
+            name: "Summary command",
+            description: "Command that writes the summaries of the Catch-up brief. Blank runs \
+                          claude -p without tools; off turns summaries off.",
+            default: "claude -p",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, _| div().child(Input::new(&view.summary_command)),
+                store: |view, s, _, cx| {
+                    let command = view.summary_command.read(cx).value().trim().to_string();
+                    s.summary_command = (!command.is_empty()).then_some(command);
+                },
+                reset: Some(|view, s, window, cx| {
+                    let value = s.summary_command.clone().unwrap_or_default();
+                    view.summary_command
+                        .update(cx, |i, cx| i.set_value(value, window, cx));
+                }),
+            }),
+        },
+    ],
+};

@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths, FocusHandle,
-    Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas, deferred, div,
-    img, point, prelude::*, px, relative,
+    Anchor, AnyElement, App, Bounds, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, Render, SharedString, Subscription, Window, anchored, canvas,
+    deferred, div, img, point, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -19,6 +19,7 @@ use gpui_component::{ActiveTheme, IconName, Sizable, TITLE_BAR_HEIGHT};
 use kiln_core::layout::{
     Axis, Direction, DropZone, Layout, MAX_RATIO, MIN_RATIO, Node, Pane, PaneId, clamp_ratio,
 };
+use kiln_core::settings::Side;
 use kiln_core::terminal::{TermMode, TerminalHandle, TerminalId};
 use kiln_core::windows::{MAIN_WINDOW, WindowId};
 
@@ -30,14 +31,16 @@ use crate::cards_panel::CardsPanel;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
+use crate::graph_view::GraphView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
+use crate::notifications::watch_input;
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
-use crate::session_bar::{Launch, SessionBar};
+use crate::session_bar::{Launch, SessionBar, side_of};
 use crate::terminal_area::{
-    ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight, FocusUp,
-    MaximisePane, NewTab, NextTab, PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight,
-    TerminalArea, drag_source,
+    AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
+    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, PaneBounds, PrevTab,
+    RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
@@ -116,6 +119,7 @@ struct Snap {
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    graphs: HashMap<TerminalId, Entity<GraphView>>,
     files: HashMap<TerminalId, Entity<FileView>>,
     /// The Session browser panels that are open.
     panels: HashMap<TerminalId, Entity<BrowserPanel>>,
@@ -434,6 +438,7 @@ impl TerminalWindow {
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
         let mut diffs = HashMap::new();
+        let mut graphs = HashMap::new();
         let mut files = HashMap::new();
         let mut panels = HashMap::new();
         for t in layout.terminal_ids() {
@@ -448,6 +453,9 @@ impl TerminalWindow {
             }
             if let Some(d) = a.diff_view(t) {
                 diffs.insert(t, d.clone());
+            }
+            if let Some(g) = a.graph_view(t) {
+                graphs.insert(t, g.clone());
             }
             if let Some(f) = a.file_view(t) {
                 files.insert(t, f.clone());
@@ -464,6 +472,7 @@ impl TerminalWindow {
             views,
             docs,
             diffs,
+            graphs,
             files,
             panels,
         }
@@ -564,7 +573,15 @@ impl TerminalWindow {
         match (wipe, origin) {
             (Some(wipe), Some(crate::session_bar::SESSION_CARD)) if pressed_at.is_some() => {
                 let at = pressed_at.unwrap_or_default();
-                let place = anchored().position(at).snap_to_window().child(wipe);
+                let corner = match side_of(&self.area, cx) {
+                    Side::Left => Anchor::TopLeft,
+                    Side::Right => Anchor::TopRight,
+                };
+                let place = anchored()
+                    .anchor(corner)
+                    .position(at)
+                    .snap_to_window()
+                    .child(wipe);
                 under_button = Some(deferred(place).into_any_element());
             }
             (Some(wipe), Some(chip)) => {
@@ -704,10 +721,12 @@ impl TerminalWindow {
         let focused = snap.focused_window && snap.layout.focus() == pane_id;
         let theme = cx.theme().clone();
         let active = pane.active_tab().map(|t| t.terminal);
-        let empty = if snap.layout.terminal_ids().is_empty() {
-            "No terminals yet. Start Claude or a Shell from the bar on the left."
-        } else {
+        let empty = if !snap.layout.terminal_ids().is_empty() {
             "No terminals in this pane"
+        } else if side_of(&self.area, cx) == Side::Right {
+            "No terminals yet. Start Claude or a Shell from the bar on the right."
+        } else {
+            "No terminals yet. Start Claude or a Shell from the bar on the left."
         };
         let body = match active {
             Some(t) if snap.docs.contains_key(&t) => div().size_full().child(snap.docs[&t].clone()),
@@ -716,6 +735,9 @@ impl TerminalWindow {
             }
             Some(t) if snap.diffs.contains_key(&t) => {
                 div().size_full().child(snap.diffs[&t].clone())
+            }
+            Some(t) if snap.graphs.contains_key(&t) => {
+                div().size_full().child(snap.graphs[&t].clone())
             }
             Some(t) if snap.views.contains_key(&t) => match snap.panels.get(&t) {
                 Some(panel) => div()
@@ -1040,6 +1062,11 @@ impl Render for TerminalWindow {
         let snap = self.snapshot(cx);
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
+        } else if self.area.read(cx).focus_moved_away(self.id, window, cx) {
+            window.focus(&self.focus, cx);
+            let area = self.area.clone();
+            let id = self.id;
+            area.update(cx, |a, cx| a.focus_front(id, cx));
         }
         let tree = match snap.layout.maximised().and_then(|m| snap.layout.pane(m)) {
             Some(pane) => self.render_pane(&snap, pane, cx),
@@ -1100,6 +1127,12 @@ impl Render for TerminalWindow {
             }))
             .on_action(cx.listener(|this, _: &RedockTab, _, cx| {
                 this.with_area(cx, |a, w, acx| a.redock_active(w, acx));
+            }))
+            .on_action(cx.listener(|this, go: &GoToSession, _, cx| {
+                this.with_area(cx, |a, _, acx| a.go_to_session(go.0, acx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusSessionBar, _, cx| {
+                this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::FocusSessionBar(w)));
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
             .on_mouse_up(
@@ -1169,15 +1202,19 @@ impl Render for TerminalWindow {
             ));
         }
         match &self.bar {
-            Some(bar) => div()
-                .size_full()
-                .flex()
-                .bg(cx.theme().background)
-                .text_color(cx.theme().foreground)
-                .child(bar.clone())
-                .child(div().flex_1().min_w_0().h_full().child(col))
-                .into_any_element(),
-            None => col.into_any_element(),
+            Some(bar) => {
+                let right = side_of(&self.area, cx) == Side::Right;
+                let root = div()
+                    .size_full()
+                    .flex()
+                    .when(right, |d| d.flex_row_reverse())
+                    .bg(cx.theme().background)
+                    .text_color(cx.theme().foreground)
+                    .child(bar.clone())
+                    .child(div().flex_1().min_w_0().h_full().child(col));
+                watch_input(root, &self.area).into_any_element()
+            }
+            None => watch_input(col, &self.area).into_any_element(),
         }
     }
 }

@@ -319,7 +319,7 @@ fn living(wanted: &[Key], agent: Option<&str>) -> Vec<Key> {
 }
 
 /// Ends each of `keys` whose start time still matches: with `signal`, or hard.
-fn signal(keys: &[Key], signal: Option<sysinfo::Signal>) {
+pub(crate) fn signal(keys: &[Key], signal: Option<sysinfo::Signal>) {
     let pids: Vec<Pid> = keys.iter().map(|(pid, _)| Pid::from_u32(*pid)).collect();
     let mut system = System::new();
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), ProcessRefreshKind::new());

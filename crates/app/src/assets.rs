@@ -19,6 +19,10 @@ macro_rules! icon {
 
 const ICONS: &[(&str, &str)] = &[
     (
+        "icons/pin.svg",
+        icon!(r#"<path d="M12 17v5"/><path d="M9 3h6l-1 7 3 3v2H7v-2l3-3z"/>"#),
+    ),
+    (
         "icons/asterisk.svg",
         icon!(r#"<path d="M12 6v12"/><path d="M17.2 9 6.8 15"/><path d="m6.8 9 10.4 6"/>"#),
     ),
@@ -42,6 +46,12 @@ const ICONS: &[(&str, &str)] = &[
         "icons/triangle-alert.svg",
         icon!(
             r#"<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>"#
+        ),
+    ),
+    (
+        "icons/inbox.svg",
+        icon!(
+            r#"<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-7a2 2 0 0 0-1.8-1H7.3a2 2 0 0 0-1.8 1z"/>"#
         ),
     ),
     (
@@ -126,6 +136,22 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
     (
+        "icons/circle.svg",
+        icon!(r#"<circle cx="12" cy="12" r="9"/>"#),
+    ),
+    (
+        "icons/lock.svg",
+        icon!(
+            r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+        ),
+    ),
+    (
+        "icons/git-pull-request.svg",
+        icon!(
+            r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>"#
+        ),
+    ),
+    (
         "icons/chevron-up.svg",
         icon!(r#"<path d="m18 15-6-6-6 6"/>"#),
     ),
@@ -150,6 +176,12 @@ const ICONS: &[(&str, &str)] = &[
         "icons/external-link.svg",
         icon!(
             r#"<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>"#
+        ),
+    ),
+    (
+        "icons/network.svg",
+        icon!(
+            r#"<rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M5 16v-4h14v4"/><path d="M12 12V8"/>"#
         ),
     ),
     (

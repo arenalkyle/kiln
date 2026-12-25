@@ -33,6 +33,14 @@ _Avoid_: Linear ticket, synced ticket
 One numbered terminal, running an agent or a plain shell, optionally linked to one Ticket. An agent's result may be a diff, an answer, or research for another Session.
 _Avoid_: Run, chat
 
+**Ghost**:
+An agent Session without a terminal or a number that works on one allowed Ticket in a worktree of its own, one step at a time. It asks only through Cards.
+_Avoid_: Background agent, bot, headless session
+
+**Account**:
+One Claude login with its own config folder, conversations and limits; skills, settings and the rest are shared from the first account, the user's own.
+_Avoid_: Profile, user
+
 **Usage record**:
 The tokens one Claude Session used, per model, kept in the Workspace. A Ticket's total is the sum over its Sessions; a Session without a record is "not recorded", never zero.
 _Avoid_: Cost, spend
@@ -43,6 +51,10 @@ _Avoid_: Status card, live card
 
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
+
+**Kit**:
+The small Claude Code plugin Kiln passes to the Sessions it starts: its lean agents. Nothing is installed in the user's Claude setup.
+_Avoid_: Extension, add-on
 
 **Scratch session**:
 An agent Session with no Ticket, for ad-hoc questions.

@@ -1,0 +1,548 @@
+//! The background poll: Sessions, usage, headers and processes.
+
+use super::*;
+
+/// Every open card of the Workspace `key` and its latest [`RESOLVED_KEPT`] resolved ones, oldest
+/// first.
+fn recent_cards(store: &CardStore, key: &str) -> kiln_core::Result<Vec<Card>> {
+    let mut mine: Vec<Card> = store
+        .load()?
+        .cards
+        .into_iter()
+        .filter(|c| c.workspace == key)
+        .collect();
+    let resolved = mine.iter().filter(|c| !c.is_open()).count();
+    let mut drop = resolved.saturating_sub(RESOLVED_KEPT);
+    mine.retain(|c| {
+        if c.is_open() || drop == 0 {
+            return true;
+        }
+        drop -= 1;
+        false
+    });
+    Ok(mine)
+}
+
+/// Session logs and transcripts as read so far (see [`kiln_core::attention`], [`kiln_core::usage`]).
+#[derive(Default)]
+pub(super) struct TickerState {
+    attention: AttentionCache,
+    digests: DigestCache,
+    /// Loaded from `usage.json` by the first poll.
+    usage: Option<UsageStore>,
+    unsaved: bool,
+    /// The Workspace's lasting usage records (ADR-0018).
+    records: UsageCounter,
+    saved_at: Option<Instant>,
+}
+
+/// `usage.json` is written at most this often (and when Kiln quits).
+const USAGE_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn lock(state: &Mutex<TickerState>) -> MutexGuard<'_, TickerState> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl TickerState {
+    /// Reads the new log lines and transcript lines of the recent Sessions and returns what the
+    /// Ticker needs: each Session's state and the usage totals.
+    ///
+    /// At `let _ = store.save(&dirs.usage_file());`: A cache: failing to write it only costs a
+    /// re-read at the next start.
+    fn update(
+        &mut self,
+        ws: &Workspace,
+        dirs: &Dirs,
+        sessions: &[SessionRecord],
+        now: OffsetDateTime,
+    ) -> (HashMap<String, SessionAttention>, UsageReport) {
+        self.attention.refresh(dirs, sessions, now);
+        let states = self.attention.states();
+        let store = self.usage.get_or_insert_with(|| UsageStore::open(dirs));
+        self.unsaved |= store.refresh_all(&states);
+        self.unsaved |= store.refresh_reported(&dirs.statusline_dir(), now);
+        store.prune(now);
+        self.records
+            .record_due(ws, dirs, sessions, std::process::id(), now);
+        let due = self
+            .saved_at
+            .is_none_or(|at| at.elapsed() >= USAGE_SAVE_EVERY);
+        if self.unsaved && due {
+            let _ = store.save(&dirs.usage_file());
+            self.unsaved = false;
+            self.saved_at = Some(Instant::now());
+        }
+        (states, store.report(now))
+    }
+
+    /// The digest of each of `sessions` (ID and repository root) from its event log.
+    ///
+    /// At `for (id, root) in sessions`: A collision shows only against cached Sessions, so all are
+    /// read before any digest.
+    fn digests(
+        &mut self,
+        dirs: &Dirs,
+        sessions: &[(String, String)],
+        entries: &[CheckEntry],
+    ) -> HashMap<String, Digest> {
+        self.digests
+            .retain(|id| sessions.iter().any(|(s, _)| s == id));
+        let log = |id: &str| dirs.events_dir().join(format!("{id}.jsonl"));
+        for (id, root) in sessions {
+            let _ = self.digests.refreshed(id, &log(id), root, entries);
+        }
+        sessions
+            .iter()
+            .filter_map(|(id, root)| {
+                let tracker = self.digests.refreshed(id, &log(id), root, entries).ok()?;
+                Some((id.clone(), tracker.digest()))
+            })
+            .collect()
+    }
+
+    /// What the usage lines on screen show (ADR-0018).
+    fn totals(
+        &mut self,
+        ws: &Workspace,
+        dirs: &Dirs,
+        sessions: &[SessionRecord],
+        wanted: Vec<Subject>,
+    ) -> Usage {
+        wanted
+            .into_iter()
+            .map(|subject| {
+                let total = match &subject {
+                    Subject::Ticket(id) => self.records.ticket_total(ws, dirs, sessions, id),
+                    Subject::Session(id) => {
+                        let known = self.records.session_total(ws, dirs, sessions, id);
+                        TicketTotal {
+                            sessions: 1,
+                            unrecorded: usize::from(known.is_none()),
+                            models: known.unwrap_or_default(),
+                        }
+                    }
+                };
+                (subject, total)
+            })
+            .collect()
+    }
+
+    fn save(&mut self, dirs: &Dirs) {
+        if let (true, Some(store)) = (self.unsaved, &self.usage) {
+            let _ = store.save(&dirs.usage_file());
+            self.unsaved = false;
+        }
+    }
+}
+
+/// How often Session events are read.
+const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What one poll needs, copied out of the hub so it can run on a background thread.
+pub(super) struct PollJob {
+    ws: Workspace,
+    dirs: Dirs,
+    settings: Settings,
+    live: HashSet<u64>,
+    /// Prune snapshots of Sessions older than this many days first (once per start).
+    prune_days: Option<u32>,
+    ticker: Arc<Mutex<TickerState>>,
+    /// The usage lines on screen.
+    wanted: Vec<Subject>,
+    processes: ProcessJob,
+}
+
+/// What one reading of the processes needs.
+struct ProcessJob {
+    watch: Arc<Mutex<processes_panel::Watch>>,
+    agent_command: String,
+    ports: bool,
+    service: TerminalService,
+}
+
+impl ProcessJob {
+    fn run(self) -> processes_panel::Scan {
+        processes_panel::scan(&self.watch, &self.agent_command, self.ports, &self.service)
+    }
+}
+
+pub(super) struct PollResult {
+    cards: Vec<Card>,
+    sessions: Vec<SessionRecord>,
+    tickets_changed: bool,
+    /// Tab titles by terminal number, for the Sessions of this process.
+    labels: HashMap<u64, String>,
+    titles: HashMap<String, String>,
+    attention: HashMap<String, SessionAttention>,
+    usage: UsageReport,
+    totals: Usage,
+    digests: HashMap<String, Digest>,
+    deliveries: Vec<Delivery>,
+    processes: processes_panel::Scan,
+}
+
+impl PollJob {
+    /// At `let now = OffsetDateTime::now_utc();`: Not those that can have a card.
+    pub(super) fn run(self) -> Option<PollResult> {
+        let mut index = Index::open(&self.ws, &self.dirs).ok()?;
+        let tickets_changed = index.sync().ok()?.changed();
+        if let Some(days) = self.prune_days {
+            let _ = index.sync_sessions(&self.dirs, &self.settings.external_prefixes);
+            let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
+            let _ = index.prune_snapshots(age);
+        }
+        let opts = SyncOptions {
+            live_terminals: Some(self.live),
+            ..SyncOptions::default()
+        };
+        index
+            .sync_sessions_and_cards(&self.dirs, &self.settings.external_prefixes, &opts)
+            .ok()?;
+        let own = std::process::id();
+        let sessions = index.sessions().ok()?;
+        if let Some(days) = self.prune_days {
+            let now = OffsetDateTime::now_utc();
+            let carded: Vec<&str> = sessions
+                .iter()
+                .filter(|s| crate::live_card::may_have_card(s, now))
+                .map(|s| s.id.as_str())
+                .collect();
+            let age = std::time::Duration::from_secs(u64::from(days) * 86_400);
+            let root = self.dirs.page_shots_root();
+            kiln_core::page_shots::prune(&root, age, std::time::SystemTime::now(), &carded);
+        }
+        let (attention, usage) =
+            lock(&self.ticker).update(&self.ws, &self.dirs, &sessions, OffsetDateTime::now_utc());
+        let labels = sessions
+            .iter()
+            .filter(|s| s.pid.is_none_or(|p| p == own))
+            .filter_map(|s| {
+                let binding = chips::shown_binding(&s.binding, self.settings.tickets_enabled);
+                Some((s.terminal?, binding.label()))
+            })
+            .collect();
+        let key = workspace_key_of(&self.ws);
+        let cards = recent_cards(&CardStore::new(self.dirs.cards_file()), &key).ok()?;
+        let running: Vec<&SessionRecord> = sessions
+            .iter()
+            .filter(|s| s.workspace == key && s.state != SessionState::Ended)
+            .filter(|s| s.pid.is_none_or(|p| p == own))
+            .collect();
+        let mut titles = HashMap::new();
+        for s in &running {
+            let title = match &chips::shown_binding(&s.binding, self.settings.tickets_enabled) {
+                Binding::Ticket(id) => index.resolve(id).ok().map(|t| t.title),
+                Binding::External { id, .. } => {
+                    index.external(id).ok().flatten().and_then(|e| e.title)
+                }
+                Binding::Scratch => None,
+            };
+            if let (Some(id), Some(title)) = (s.binding.id(), title) {
+                titles.insert(title_key(id), title);
+            }
+        }
+        let roots: Vec<(String, String)> = running
+            .iter()
+            .map(|s| (s.id.clone(), context_for(&index, s).root))
+            .collect();
+        let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
+        let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
+        Some(PollResult {
+            processes: self.processes.run(),
+            totals,
+            digests,
+            cards,
+            sessions,
+            tickets_changed,
+            labels,
+            titles,
+            attention,
+            usage,
+            deliveries: DeliveryStore::for_dirs(&self.dirs)
+                .load()
+                .unwrap_or_default(),
+        })
+    }
+}
+
+impl TerminalArea {
+    /// Every [`HEADER_EVERY`]: reads each terminal's folder and branch off the UI thread.
+    pub(super) fn start_headers(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let mut branches = Branches::new();
+            loop {
+                let kept = std::mem::take(&mut branches);
+                let Ok((job, epoch)) =
+                    this.update(cx, |a, _| (a.header_job(kept), a.headers_epoch))
+                else {
+                    break;
+                };
+                if let Some(job) = job {
+                    let (headers, used) = cx
+                        .background_executor()
+                        .spawn(async move { job.run() })
+                        .await;
+                    branches = used;
+                    let applied = this.update(cx, |a, acx| {
+                        if a.headers_epoch == epoch && a.headers != headers {
+                            for (id, header) in &headers {
+                                #[cfg(test)]
+                                if a.claude_held {
+                                    break;
+                                }
+                                if let Some(t) = a.service.get(*id) {
+                                    t.set_claude_seen(header.claude);
+                                }
+                            }
+                            a.headers = headers;
+                            a.check_closing(acx);
+                            a.restore_changed(acx);
+                            acx.notify();
+                        }
+                    });
+                    if applied.is_err() {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(HEADER_EVERY).await;
+            }
+        })
+        .detach();
+    }
+
+    /// `None` while there is no terminal to read.
+    fn header_job(&self, branches: Branches) -> Option<HeaderJob> {
+        let (ws, _) = self.context.as_ref()?;
+        let terminals: Vec<_> = self
+            .views
+            .keys()
+            .filter_map(|id| Some((*id, self.service.get(*id)?)))
+            .collect();
+        if terminals.is_empty() {
+            return None;
+        }
+        let docs = self
+            .chips()
+            .iter()
+            .filter_map(|c| Some((c.terminal, doc_target(&c.binding)?)))
+            .collect();
+        Some(HeaderJob {
+            ws: ws.clone(),
+            terminals,
+            docs,
+            branches,
+        })
+    }
+
+    /// Every [`POLL_EVERY`]: reads new Session events (raising drift cards, ending stale
+    /// Sessions) off the UI thread, then refreshes tab titles and the card badge.
+    ///
+    /// At `let Ok(job) = this.update(cx, |a, acx|`: Here and not after the poll, which may keep
+    /// failing.
+    pub(super) fn start_polling(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_EVERY).await;
+                let Ok(job) = this.update(cx, |a, acx| {
+                    a.check_awake(Instant::now(), acx);
+                    a.check_closing(acx);
+                    a.check_background(acx);
+                    a.poll_job()
+                }) else {
+                    break;
+                };
+                let Some(job) = job else { continue };
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { job.run() })
+                    .await;
+                if this.update(cx, |a, acx| a.apply_poll(result, acx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn poll_job(&mut self) -> Option<PollJob> {
+        let (ws, settings) = self.context.clone()?;
+        let prune_days = (!self.pruned).then(|| settings.snapshot_prune_days());
+        self.pruned = true;
+        Some(PollJob {
+            processes: self.process_job(&settings),
+            prune_days,
+            ws,
+            dirs: self.dirs.clone(),
+            settings,
+            live: self.service.ids().iter().map(|t| t.0).collect(),
+            ticker: Arc::clone(&self.ticker),
+            wanted: self.wanted_usage(),
+        })
+    }
+
+    fn process_job(&self, settings: &Settings) -> ProcessJob {
+        ProcessJob {
+            watch: Arc::clone(&self.running.watch),
+            agent_command: settings.agent_command.clone(),
+            ports: self.running.ports_wanted(),
+            service: self.service.clone(),
+        }
+    }
+
+    /// `window` opened or closed the list of processes: ports are read only while it is open.
+    pub fn want_ports(&mut self, window: WindowId, on: bool, cx: &mut Context<Self>) {
+        if self.running.want_ports(window, on) && on {
+            self.read_processes(cx);
+        }
+    }
+
+    /// Reads the processes now, off the UI thread, without waiting for the next poll.
+    fn read_processes(&mut self, cx: &mut Context<Self>) {
+        let Some((_, settings)) = &self.context else {
+            return;
+        };
+        let job = self.process_job(settings);
+        cx.spawn(async move |this, cx| {
+            let scan = cx
+                .background_executor()
+                .spawn(async move { job.run() })
+                .await;
+            let _ = this.update(cx, |a, acx| {
+                if a.running.apply(scan) {
+                    acx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The user pressed **Stop** on an entry. Nothing else stops one.
+    pub fn stop_process(&mut self, key: processes_panel::Key, cx: &mut Context<Self>) {
+        let Some(left) = self.running.begin_stop(key) else {
+            return;
+        };
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { processes::stop(&left).map_err(|e| e.to_string()) })
+                .await;
+            let stopped = result.is_ok();
+            let Ok(()) = this.update(cx, |a, acx| {
+                a.running.end_stop(key, result);
+                a.read_processes(acx);
+                acx.notify();
+            }) else {
+                return;
+            };
+            if stopped {
+                cx.background_executor().timer(PULSE).await;
+                let _ = this.update(cx, |a, acx| {
+                    a.running.remove(key);
+                    acx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The usage lines on screen: the Ticket detail (and a Ticket's cards), and the open
+    /// Session card with its Ticket.
+    fn wanted_usage(&self) -> Vec<Subject> {
+        let tickets = self.tickets_enabled();
+        let mut wanted = Vec::new();
+        if tickets
+            && (!self.sidebar_hidden || self.cards_open)
+            && let Some(id) = &self.detail_ticket
+        {
+            wanted.push(Subject::Ticket(id.clone()));
+        }
+        if self.cards_open
+            && let Some((window, id)) = &self.usage_card
+            && *window == self.cards_window
+            && let Some(record) = self.sessions.iter().find(|r| r.id == *id)
+        {
+            wanted.push(Subject::Session(id.clone()));
+            if let Some(ticket) = chips::shown_binding(&record.binding, tickets).id() {
+                let ticket = Subject::Ticket(ticket.to_owned());
+                if !wanted.contains(&ticket) {
+                    wanted.push(ticket);
+                }
+            }
+        }
+        wanted
+    }
+
+    /// At `changed |= !std::mem::replace(&mut self.polled, …`: The first poll fills the chips;
+    /// nothing in it is news.
+    ///
+    /// Usage is compared with `UsageReport::same_data`: `now` moves on every poll, nested too.
+    pub(super) fn apply_poll(&mut self, result: Option<PollResult>, cx: &mut Context<Self>) {
+        let Some(result) = result else { return };
+        self.polled_at = Instant::now();
+        let tickets = self.tickets_enabled();
+        let cards = visible_cards(result.cards, tickets);
+        let attention_before = self.attention.clone();
+        let mut changed = cards != self.cards;
+        self.cards = cards;
+        if result.sessions != self.sessions {
+            self.sessions = result.sessions;
+            self.restore_changed(cx);
+            cx.emit(AreaEvent::SessionsChanged);
+        }
+        if result.tickets_changed {
+            cx.emit(AreaEvent::TicketsChanged);
+        }
+        changed |= !std::mem::replace(&mut self.polled, true);
+        changed |= result.attention != self.attention || !result.usage.same_data(&self.usage);
+        self.attention = result.attention;
+        self.session_signals(&attention_before, cx);
+        let cards = self.cards.clone();
+        self.decision_signals(&cards, cx);
+        self.check_idle(OffsetDateTime::now_utc(), cx);
+        self.usage = result.usage;
+        self.check_limit(cx);
+        self.phone_signals(Instant::now(), cx);
+        if result.totals != self.usage_totals {
+            self.usage_totals = result.totals;
+            cx.emit(AreaEvent::UsageRead);
+            changed = true;
+        }
+        changed |= result.titles != self.titles;
+        self.titles = result.titles;
+        for (terminal, label) in result.labels {
+            let id = TerminalId(terminal);
+            if let Some(current) = self.session_labels.get_mut(&id)
+                && *current != label
+            {
+                *current = label;
+                changed = true;
+            }
+        }
+        changed |= self.running.apply(result.processes) || self.running.ports_wanted();
+        changed |= result.digests != self.digests;
+        self.digests = result.digests;
+        self.deliveries = result.deliveries;
+        changed |= self.pump_deliveries(None);
+        changed |= self.fresh_tick(cx);
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// Writes `usage.json` when it has unsaved changes, and the running Sessions' usage
+    /// records.
+    pub(super) fn save_usage(&self) {
+        let mut ticker = lock(&self.ticker);
+        ticker.save(&self.dirs);
+        if let Some((ws, _)) = &self.context {
+            ticker.records.record_running(
+                ws,
+                &self.dirs,
+                &self.sessions,
+                std::process::id(),
+                OffsetDateTime::now_utc(),
+            );
+        }
+    }
+}

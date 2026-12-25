@@ -1,0 +1,354 @@
+#![allow(clippy::unwrap_used)]
+
+use super::super::GridSize;
+use super::*;
+
+/// Screens recorded from Claude Code 2.1.358, with paths, plan and lists made neutral. The first
+/// line is `cols rows cursor_row cursor_col shown|hidden`, then `row|text`.
+fn screen(recording: &str) -> TermModel {
+    let mut lines = recording.lines();
+    let head: Vec<&str> = lines.next().unwrap().split(' ').collect();
+    let number = |i: usize| head[i].parse::<usize>().unwrap();
+    let size = GridSize {
+        cols: number(0),
+        lines: number(1),
+    };
+    let mut model = TermModel::new(size, 100);
+    for line in lines {
+        let (row, text) = line.split_once('|').unwrap();
+        let row = row.parse::<usize>().unwrap() + 1;
+        model.feed(format!("\x1b[{row};1H{text}").as_bytes());
+    }
+    let shown = if head[4] == "shown" { 'h' } else { 'l' };
+    model.feed(format!("\x1b[{};{}H\x1b[?25{shown}", number(2) + 1, number(3) + 1).as_bytes());
+    model
+}
+
+macro_rules! recorded {
+    ($name:literal) => {
+        screen(include_str!(concat!("fixtures/", $name, ".txt")))
+    };
+}
+
+fn found(model: &TermModel) -> Option<(i32, i32)> {
+    prompt_box(model).map(|r| (r.start.0, r.end.0))
+}
+
+#[test]
+fn the_box_is_found_on_every_recorded_prompt() {
+    let cases = [
+        ("empty", recorded!("empty"), (14, 19)),
+        ("one", recorded!("one"), (14, 19)),
+        ("several", recorded!("several"), (14, 21)),
+        ("several, cursor on top", recorded!("several_top"), (14, 21)),
+        ("narrow, wrapped", recorded!("narrow_wrap"), (6, 13)),
+        ("commands", recorded!("slash"), (11, 29)),
+        ("narrow commands", recorded!("narrow_slash"), (6, 24)),
+        ("shell mode", recorded!("bang"), (13, 18)),
+        ("pasted text", recorded!("pasted"), (13, 18)),
+        ("files menu", recorded!("at_menu"), (11, 27)),
+        ("help", recorded!("help"), (14, 24)),
+        ("full screen", recorded!("full_two"), (24, 30)),
+        ("after streaming", recorded!("stream_live"), (14, 19)),
+        ("after a question", recorded!("after_question"), (21, 26)),
+    ];
+    for (name, model, expected) in cases {
+        assert_eq!(found(&model), Some(expected), "{name}");
+        assert!(!asks(&model), "{name}");
+    }
+}
+
+#[test]
+fn a_dialog_has_no_box_and_asks() {
+    for (name, model) in [
+        ("trust", recorded!("trust")),
+        ("model menu", recorded!("model_menu")),
+        ("permission", recorded!("permission")),
+        ("narrow permission", recorded!("narrow_permission")),
+        ("question", recorded!("question")),
+    ] {
+        assert_eq!(found(&model), None, "{name}");
+        assert!(asks(&model), "{name}");
+    }
+}
+
+#[test]
+fn a_screen_without_the_box_is_not_guessed() {
+    let mut shell = TermModel::new(GridSize { cols: 20, lines: 6 }, 100);
+    shell.feed(b"$ ls\r\nfile\r\n$ ");
+    assert_eq!(found(&shell), None);
+    let rule = "─".repeat(20);
+    shell.feed(format!("\x1b[2J\x1b[H{rule}\r\noutput\r\n{rule}\x1b[2;3H").as_bytes());
+    assert_eq!(found(&shell), None, "no prompt mark between the rules");
+}
+
+#[test]
+fn only_an_empty_box_or_a_dim_suggestion_counts_as_empty() {
+    assert!(prompt_is_empty(&recorded!("empty")));
+    assert!(!prompt_is_empty(&recorded!("one")));
+    assert!(!prompt_is_empty(&recorded!("several_top")));
+    let mut m = recorded!("empty");
+    m.feed("\x1b[16;3H\x1b[2mTry this\x1b[0m\x1b[16;3H".as_bytes());
+    assert!(prompt_is_empty(&m));
+}
+
+#[test]
+fn a_backslash_before_the_cursor_makes_enter_a_new_line() {
+    let mut m = recorded!("empty");
+    assert!(!enter_adds_a_line(&m));
+    m.feed(b"a\\");
+    assert!(enter_adds_a_line(&m));
+}
+
+#[test]
+fn at_most_half_the_pane_is_pinned_and_the_cursor_stays_in_it() {
+    let rows = |from, to, cursor, screen| pinned_rows(Line(from)..Line(to), Line(cursor), screen);
+    assert_eq!(rows(14, 19, 15, 30), Some(14..19));
+    assert_eq!(rows(11, 29, 12, 30), Some(12..27), "a long menu under it");
+    assert_eq!(rows(10, 30, 28, 20), Some(20..30), "a long prompt");
+    assert_eq!(rows(14, 19, 15, 1), None);
+}
+
+#[test]
+fn output_while_scrolled_up_leaves_the_text_being_read() {
+    let mut m = TermModel::new(GridSize { cols: 20, lines: 8 }, 100);
+    for i in 0..30 {
+        m.feed(format!("l{i}\r\n").as_bytes());
+    }
+    let rule = "─".repeat(20);
+    m.feed(format!("{rule}\r\n❯ draft\r\n{rule}\x1b[A\x1b[3G").as_bytes());
+    m.scroll_lines(12);
+    let read = m.visible_top_line();
+    assert!(pinned(&m).is_some());
+    m.feed(format!("\x1b[B\r\nmore\r\nmore\r\n{rule}\r\n❯ draft\r\n{rule}\x1b[A").as_bytes());
+    assert_eq!(m.visible_top_line(), read);
+    assert!(pinned(&m).is_some());
+}
+
+#[test]
+fn a_resize_keeps_the_box_or_gives_nothing() {
+    let mut m = recorded!("several");
+    let resize = |m: &mut TermModel, cols, lines| {
+        m.resize(GridSize { cols, lines });
+        let rows = pinned(m);
+        if let Some(rows) = &rows {
+            assert!(
+                rows.len() <= lines / 2 && rows.end <= lines,
+                "{cols}x{lines}"
+            );
+        }
+        rows
+    };
+    // Narrower, before Claude draws again: the old rule wraps, so nothing is guessed.
+    assert_eq!(resize(&mut m, 60, 30), None);
+    assert!(resize(&mut m, 100, 30).is_some(), "back to the old width");
+    resize(&mut m, 100, 12);
+    resize(&mut m, 60, 30);
+    let rule = "─".repeat(60);
+    m.feed(
+        format!("\x1b[2J\x1b[15;1H{rule}\r\n❯ draft\r\n{rule}\r\n  footer\x1b[16;8H").as_bytes(),
+    );
+    assert!(pinned(&m).is_some(), "drawn again at 60 columns");
+}
+
+/// Left, up, down and right, as one write.
+fn arrows(left: usize, up: usize, down: usize, right: usize) -> Vec<u8> {
+    [('D', left), ('A', up), ('B', down), ('C', right)]
+        .into_iter()
+        .map(|(code, n)| format!("\x1b[{code}").repeat(n))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// A box of `text` rows on a screen 40 wide, with the cursor at `col` of its row `row`.
+fn typed(text: &[&str], row: usize, col: usize) -> TermModel {
+    let mut m = TermModel::new(
+        GridSize {
+            cols: 40,
+            lines: 20,
+        },
+        100,
+    );
+    let rule = "─".repeat(40);
+    let mut screen = format!("\x1b[1;1H{rule}");
+    for (i, line) in text.iter().enumerate() {
+        screen += &format!("\x1b[{};1H{line}", i + 2);
+    }
+    screen += &format!("\x1b[{};1H{rule}\r\n  footer", text.len() + 2);
+    screen += &format!("\x1b[{};{}H", row + 2, col + 1);
+    m.feed(screen.as_bytes());
+    m
+}
+
+#[test]
+fn the_keys_for_each_recorded_prompt() {
+    type Case = (&'static str, TermModel, (i32, usize), Option<[usize; 4]>);
+    let cases: [Case; 18] = [
+        ("empty", recorded!("empty"), (15, 2), None),
+        ("help", recorded!("help"), (15, 2), None),
+        (
+            "after a question",
+            recorded!("after_question"),
+            (22, 2),
+            None,
+        ),
+        ("shell mode", recorded!("bang"), (14, 2), None),
+        ("pasted text", recorded!("pasted"), (14, 2), None),
+        ("one", recorded!("one"), (15, 2), Some([27, 0, 0, 0])),
+        (
+            "one, the last",
+            recorded!("one"),
+            (15, 28),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "several",
+            recorded!("several"),
+            (15, 2),
+            Some([10, 2, 0, 0]),
+        ),
+        (
+            "several, up",
+            recorded!("several"),
+            (16, 4),
+            Some([10, 1, 0, 2]),
+        ),
+        (
+            "several, on the row",
+            recorded!("several"),
+            (17, 2),
+            Some([10, 0, 0, 0]),
+        ),
+        (
+            "down",
+            recorded!("several_top"),
+            (17, 4),
+            Some([10, 0, 2, 2]),
+        ),
+        (
+            "wrapped",
+            recorded!("narrow_wrap"),
+            (7, 4),
+            Some([4, 2, 0, 2]),
+        ),
+        ("commands", recorded!("slash"), (12, 2), Some([1, 0, 0, 0])),
+        (
+            "narrow commands",
+            recorded!("narrow_slash"),
+            (7, 2),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "files menu",
+            recorded!("at_menu"),
+            (12, 2),
+            Some([1, 0, 0, 0]),
+        ),
+        (
+            "full screen",
+            recorded!("full_two"),
+            (25, 2),
+            Some([3, 1, 0, 0]),
+        ),
+        (
+            "after streaming",
+            recorded!("stream_live"),
+            (15, 2),
+            Some([39, 0, 0, 0]),
+        ),
+        ("a dialog", recorded!("permission"), (15, 2), None),
+    ];
+    for (name, model, (line, col), expected) in cases {
+        let expected = expected.map(|[l, u, d, r]| arrows(l, u, d, r));
+        assert_eq!(cursor_keys(&model, line, col), expected, "{name}");
+    }
+}
+
+#[test]
+fn a_click_outside_the_typed_text_sends_nothing() {
+    let m = recorded!("several");
+    for (name, line, col) in [
+        ("the mark", 15, 0),
+        ("the indent", 16, 1),
+        ("past the end", 16, 13),
+        ("the upper rule", 14, 5),
+        ("the lower rule", 18, 5),
+        ("the footer", 19, 4),
+        ("the text above", 8, 6),
+        ("off the screen", 90, 2),
+    ] {
+        assert_eq!(cursor_keys(&m, line, col), None, "{name}");
+    }
+    let mut m = typed(&["❯ ab \x1b[2msuggested\x1b[0m"], 0, 4);
+    assert_eq!(cursor_keys(&m, 1, 7), None, "a dim suggestion");
+    assert_eq!(cursor_keys(&m, 1, 2), Some(arrows(2, 0, 0, 0)));
+    m.feed(b"\x1b[?25l");
+    assert_eq!(cursor_keys(&m, 1, 2), None, "no cursor, no box");
+}
+
+#[test]
+fn a_wide_character_is_one_step() {
+    let m = typed(&["❯ ab漢字cd", "  xx😀yy"], 1, 8);
+    // Both halves of a wide character lead to it.
+    for col in [6, 7] {
+        assert_eq!(cursor_keys(&m, 1, col), Some(arrows(5, 1, 0, 3)));
+    }
+    assert_eq!(cursor_keys(&m, 1, 8), Some(arrows(5, 1, 0, 4)));
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(5, 0, 0, 0)));
+}
+
+#[test]
+fn joined_characters_on_either_row_send_nothing() {
+    for odd in ["e\u{301}", "👨\u{200d}👩", "🇫🇮", "👍🏽", "❤\u{fe0f}"] {
+        let row = format!("  {odd} z");
+        let m = typed(&["❯ plain", &row], 1, 2);
+        assert_eq!(cursor_keys(&m, 1, 2), None, "{odd:?} under the cursor");
+        let m = typed(&["❯ plain", &row], 0, 2);
+        assert_eq!(cursor_keys(&m, 2, 2), None, "{odd:?} clicked");
+    }
+}
+
+#[test]
+fn a_row_with_a_paste_placeholder_sends_nothing() {
+    for rows in [
+        ["❯ a [Pasted text #1 +11 lines] b", "  plain"],
+        ["❯ a [Image #2] b", "  plain"],
+        [
+            "❯ a long line that ends in [Pasted",
+            "  text #1 +11 lines] and on",
+        ],
+    ] {
+        let m = typed(&rows, 1, 4);
+        assert_eq!(cursor_keys(&m, 1, 2), None, "{rows:?}");
+    }
+    let m = typed(&["❯ [Pasted text #1 +11 lines]", "  one", "  two"], 2, 5);
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(3, 1, 0, 0)));
+    assert_eq!(cursor_keys(&m, 1, 2), None);
+}
+
+#[test]
+fn an_open_file_menu_keeps_the_cursor_on_its_row() {
+    let m = typed(&["❯ first", "  see @not"], 1, 10);
+    assert_eq!(cursor_keys(&m, 1, 2), None);
+    assert_eq!(cursor_keys(&m, 2, 2), Some(arrows(8, 0, 0, 0)));
+    let m = typed(&["❯ first", "  see @not now"], 1, 14);
+    assert_eq!(cursor_keys(&m, 1, 2), Some(arrows(12, 1, 0, 0)));
+}
+
+#[test]
+fn the_keys_follow_the_cursor_mode_and_stop_at_two_thousand() {
+    let mut m = typed(&["❯ ab"], 0, 4);
+    m.feed(b"\x1b[?1h");
+    assert_eq!(cursor_keys(&m, 1, 2), Some(b"\x1bOD\x1bOD".to_vec()));
+
+    let size = GridSize {
+        cols: 2100,
+        lines: 8,
+    };
+    let mut m = TermModel::new(size, 10);
+    let rule = "─".repeat(2100);
+    let text = "a".repeat(2050);
+    m.feed(format!("{rule}\r\n❯ {text}\r\n{rule}\x1b[2;2053H").as_bytes());
+    assert_eq!(cursor_keys(&m, 1, 2), None, "2,050 keys");
+    assert_eq!(cursor_keys(&m, 1, 52), Some(arrows(2000, 0, 0, 0)));
+}

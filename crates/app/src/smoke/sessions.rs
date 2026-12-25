@@ -76,7 +76,7 @@ pub(super) async fn sessions(
     session_bar(cx, area, env, ws_root, settings).await;
 }
 
-/// The Session bar: numbers are not reused, a Session starts in the focused terminal's folder,
+/// The Session bar: a closed Session's number is reused, a Session starts in the focused terminal's folder,
 /// and Claude is typed into a shell that stays when the agent exits.
 ///
 /// At `async fn start`: Starts from the bar and returns the new focused terminal and its number.
@@ -142,7 +142,7 @@ async fn session_bar(
     })
     .await;
     let (_, n3) = start(cx, area, Launch::Shell, None).await;
-    if n3 != n2 + 1 {
+    if n3 != n2 {
         fail(&format!("number {n3} after closing {n2}"));
     }
     area.update(cx, |a, acx| a.show_numbered(MAIN_WINDOW, first, acx));

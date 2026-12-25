@@ -8,26 +8,28 @@
 //! choose, Enter sends (an Info card: picks its primary option), L puts aside, Esc closes an
 //! expansion and then the panel; in the text box Ctrl+Enter (Cmd+Enter) sends. A Script
 //! card (11.2) draws the whole command, uncondensed and as plain text, and offers "Save Script"
-//! only once it does.
+//! only once it does. A pull request card (53.2) has Merge, Chat and Discard: `M` twice (or `M`,
+//! Enter) merges, `C` chats; its checks are asked every 30 s while it is drawn.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use crate::image_view::{MarkdownImage, card_image};
 use crate::usage_line::{Subject, usage_line};
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Point, Render, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
+    KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window, actions,
+    div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
-use gpui_component::input::{Escape as InputEscape, Input, InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
-use gpui_component::{ActiveTheme, Disableable, Selectable, Sizable, Theme};
-use kiln_core::cards::{Card, CardKind, DECISION_META, DECLINE, OTHER};
+use gpui_component::{ActiveTheme, IconName, Selectable, Sizable, Theme};
+use kiln_core::cards::{Card, CardStore, DECISION_META, DECLINE, OTHER};
 use kiln_core::decide::REPLACED;
-use kiln_core::md::Doc;
+use kiln_core::pr_card::{self, PrFacts, Seen};
+use kiln_core::proposals;
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -35,18 +37,63 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, EvidenceView, OptionRow, PanelState, PanelTarget, ScriptView, card_view,
-    hold_order, is_put_aside, open_counts, outgoing, visible, with_script, with_session,
+    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
+    is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
+    with_script, with_session,
 };
 use crate::live_card::LivePanel;
-use crate::markdown::{DocRender, render_doc};
-use crate::motion::{busy_after, pulse, staged, wipe_in};
+use crate::motion::{busy_after, pulse, staged};
+use crate::retro_view::RetroPanel;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
 
-actions!(kiln_cards, [CardPrimary, CardLater, CardEscape, ClosePanel]);
+mod answer;
+mod card;
+mod copy;
+mod evidence;
+mod pr;
+mod proposal;
+
+pub(crate) use card::markdown;
+pub use card::{CardUi, render_card};
+
+actions!(
+    kiln_cards,
+    [
+        CardPrimary,
+        CardLater,
+        CardEscape,
+        CardChat,
+        CardCopy,
+        ClosePanel
+    ]
+);
+
+/// An arrow or page key on a proposal card: how far its draft moves, in pixels.
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = kiln_cards, no_json)]
+struct CardScroll(i32);
+
+/// How far an arrow and a page key move a draft.
+const LINE_STEP: i32 = 40;
+const PAGE_STEP: i32 = 240;
+
+/// The platform's copy key, for a focused card.
+const COPY_KEY: &str = if cfg!(target_os = "macos") {
+    "cmd-c"
+} else {
+    "ctrl-c"
+};
+
+/// The config folder "All projects" saves to, in place of the one the environment names (tests).
+pub struct UserConfig(pub PathBuf);
+
+impl gpui::Global for UserConfig {}
+
+/// How often the checks of a pull request card on screen are asked.
+pub const CHECKS_EVERY: Duration = Duration::from_secs(30);
 
 /// A number key on a card: the row to choose, from 0.
 #[derive(Clone, PartialEq, Eq, Action)]
@@ -62,7 +109,8 @@ pub(crate) fn image_width() -> gpui::Pixels {
     px(PANEL_WIDTH) - (space::SM + space::LG) * 2.0 - px(4.0)
 }
 
-/// Key bindings that apply while the panel or a card in it has focus. `KilnCardKeys` is on a
+/// Key bindings that apply while the panel or a card in it has focus. `M` is not one of them:
+/// a binding cannot tell a held key from a new press, so the card reads it itself. `KilnCardKeys` is on a
 /// card only while it has the focus itself, so these never take a key from its text box or from
 /// a button in it.
 pub fn bind_keys(cx: &mut App) {
@@ -72,6 +120,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("2", CardChoose(1), Some("KilnCardKeys")),
         KeyBinding::new("3", CardChoose(2), Some("KilnCardKeys")),
         KeyBinding::new("l", CardLater, Some("KilnCardKeys")),
+        KeyBinding::new("c", CardChat, Some("KilnCardKeys")),
+        KeyBinding::new(COPY_KEY, CardCopy, Some("KilnCardKeys")),
+        KeyBinding::new("up", CardScroll(-LINE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("down", CardScroll(LINE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("pageup", CardScroll(-PAGE_STEP), Some("KilnCardKeys")),
+        KeyBinding::new("pagedown", CardScroll(PAGE_STEP), Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
     ]);
@@ -90,6 +144,53 @@ pub enum CardCmd {
         id: String,
         key: String,
     },
+    /// `M` on a pull request card: the first press waits for a second, which merges.
+    Merge {
+        id: String,
+        /// What the card showed, as in the two below.
+        seen: Seen,
+    },
+    /// Enter on a pull request card: merges if `M` was pressed.
+    Confirm {
+        id: String,
+        seen: Seen,
+    },
+    /// The Merge button.
+    MergeShown {
+        id: String,
+        seen: Seen,
+    },
+    /// `M`, Enter or Space was let go on a pull request or proposal card.
+    Released(&'static str),
+    /// Enter or Space went down on a save button.
+    Pressed {
+        key: &'static str,
+        held: bool,
+    },
+    /// The end of the draft `fingerprint` was on screen.
+    Seen {
+        id: String,
+        fingerprint: u64,
+    },
+    /// Scroll a proposal card's draft.
+    Scroll {
+        id: String,
+        by: i32,
+    },
+    /// Save option `key` of the draft the button was drawn with.
+    Save {
+        id: String,
+        key: String,
+        fingerprint: u64,
+    },
+    /// Take back what a saved proposal added.
+    Undo(String),
+    /// Copy the whole text of card `id`.
+    CopyText(String),
+    /// Show a mock-up of the evidence in its own window.
+    OpenMock(PathBuf),
+    /// Open the Session of a pull request card beside the panel.
+    Chat(String),
     /// Send the chosen option, with the text as a note.
     Send(String),
     /// Ctrl+Enter in the text box: as [`Self::Send`], or something else when none is chosen.
@@ -127,648 +228,12 @@ pub enum CardCmd {
 /// Handler type of [`render_card`]: one entry point for everything a card can ask for.
 pub type CardHandler<V> = fn(&mut V, CardCmd, &mut Window, &mut Context<V>);
 
-fn kind_color(kind: CardKind, theme: &Theme) -> gpui::Hsla {
-    match kind {
-        CardKind::Decision => theme.primary,
-        CardKind::Info => theme.muted_foreground,
-    }
-}
-
-/// What a card draws besides its view.
-pub struct CardUi<'a> {
-    /// The text box of an agent's card.
-    pub note: Option<&'a Entity<InputState>>,
-    /// See [`Pulses::count`].
-    pub pulse: u64,
-}
-
-/// The card component: compact, focusable, with its options as buttons.
-///
-/// At `.border_color`: An open Decision wears the accent: it is the card that asks something.
-///
-/// At `.when(v.resolved.is_some(), |d| …`: A resolved card steps back by colour: fading it whole
-/// would cost its contrast.
-///
-/// At `if !v.body.text.is_empty()`: Body: the core markdown block model, condensed unless expanded.
-///
-/// At `card = if v.expanded`: The full body is uncovered in place.
-///
-/// At `if matches!(event, ClickEvent::Mouse(_))`: After a click Enter sends; a keyboard user stays
-/// on the row.
-///
-/// At `let leads = match &v.primary`: One primary action per card: the recommended one, which Enter
-/// also picks. A Script card has no Enter, so its first button leads.
-pub fn render_card<V: 'static>(
-    v: &CardView,
-    ui: CardUi<'_>,
-    focus: &FocusHandle,
-    window: &Window,
-    theme: &Theme,
-    cx: &mut Context<V>,
-    on: CardHandler<V>,
-) -> AnyElement {
-    let focused = focus.is_focused(window);
-    let accent = kind_color(v.kind, theme);
-    let id = v.id.clone();
-    let mut card = div()
-        .id(SharedString::from(format!("card-{}", v.id)))
-        .key_context(if focused {
-            "KilnCard KilnCardKeys"
-        } else {
-            "KilnCard"
-        })
-        .track_focus(focus)
-        .relative()
-        .on_action(cx.listener({
-            let (id, primary) = (id.clone(), v.primary.clone());
-            let compared = !v.rows.is_empty();
-            move |this, _: &CardPrimary, w, cx| {
-                if compared {
-                    on(this, CardCmd::Send(id.clone()), w, cx);
-                } else if let Some(key) = &primary {
-                    on(
-                        this,
-                        CardCmd::Option {
-                            id: id.clone(),
-                            key: key.clone(),
-                        },
-                        w,
-                        cx,
-                    );
-                }
-            }
-        }))
-        .on_action(cx.listener({
-            let id = id.clone();
-            let keys: Vec<String> = v.rows.iter().map(|r| r.key.clone()).collect();
-            move |this, n: &CardChoose, w, cx| {
-                if let Some(key) = keys.get(n.0) {
-                    let (id, key) = (id.clone(), key.clone());
-                    on(this, CardCmd::Choose { id, key }, w, cx);
-                }
-            }
-        }))
-        .on_action(cx.listener({
-            let id = id.clone();
-            let compared = !v.rows.is_empty();
-            move |this, _: &CardLater, w, cx| {
-                if compared {
-                    on(this, CardCmd::Later(id.clone()), w, cx);
-                }
-            }
-        }))
-        .on_action(cx.listener({
-            let id = id.clone();
-            move |this, _: &CardEscape, w, cx| on(this, CardCmd::Escape(id.clone()), w, cx)
-        }))
-        .flex()
-        .flex_none()
-        .flex_col()
-        .gap(space::SM)
-        .p(space::LG)
-        .rounded(radius::LG)
-        .border_1()
-        .border_color(
-            if focused || (v.kind == CardKind::Decision && v.resolved.is_none()) {
-                theme.primary
-            } else {
-                theme.border
-            },
-        )
-        .bg(theme.popover);
-
-    let muted = theme.muted_foreground;
-    let mut head = div()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .text_size(text::CAPTION)
-        .text_color(muted);
-    if v.kind == CardKind::Info {
-        head = head.child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(accent)
-                .child("Info"),
-        );
-    }
-    head = match v.terminal {
-        Some((_, terminal)) => head.child(
-            Button::new(SharedString::from(format!("card-session-{}", v.id)))
-                .xsmall()
-                .h(HIT_TARGET)
-                .ghost()
-                .label(v.who.clone())
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::Focus(terminal), w, cx);
-                })),
-        ),
-        None => head.child(div().min_w_0().child(v.who.clone())),
-    };
-    if v.urgent {
-        head = head.child(
-            div()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(theme.foreground)
-                .child("Urgent"),
-        );
-    }
-    head = head
-        .child(div().flex_1())
-        .child(div().flex_none().child(v.age.clone()));
-    card = card.child(head).child(
-        div()
-            .min_w_0()
-            .text_size(text::TITLE)
-            .font_weight(gpui::FontWeight::SEMIBOLD)
-            .when(v.resolved.is_some(), |d| d.text_color(muted))
-            .child(v.title.clone()),
-    );
-    if let Some(answer) = &v.answer {
-        card = card.child(div().text_size(text::BODY).child(answer.clone()));
-    }
-
-    if !v.body.text.is_empty() {
-        let mut body = markdown(&v.body.text, &format!("card-body-{}", v.id), theme);
-        if v.body.truncated {
-            body = body.child(div().text_color(theme.muted_foreground).child("\u{2026}"));
-        }
-        card = if v.expanded {
-            card.child(wipe_in(
-                SharedString::from(format!("card-full-{}", v.id)),
-                body,
-            ))
-        } else {
-            card.child(body)
-        };
-    }
-    if let Some(s) = &v.script {
-        card = card.child(render_script(s, theme));
-    }
-    if let Some(f) = &v.facts {
-        card = card.child(
-            div()
-                .text_size(text::CAPTION)
-                .text_color(theme.muted_foreground)
-                .child(f.clone()),
-        );
-    }
-
-    if !v.rows.is_empty() {
-        let mut rows = div().flex().flex_col().gap(space::XS);
-        for row in &v.rows {
-            let chosen = v.chosen.as_deref() == Some(row.key.as_str());
-            let (id, key) = (id.clone(), row.key.clone());
-            let card_focus = focus.clone();
-            rows = rows.child(render_row(&v.id, row, chosen, theme).on_click(cx.listener(
-                move |this, event: &ClickEvent, w, cx| {
-                    if matches!(event, ClickEvent::Mouse(_)) {
-                        w.focus(&card_focus, cx);
-                    }
-                    let (id, key) = (id.clone(), key.clone());
-                    on(this, CardCmd::Choose { id, key }, w, cx);
-                },
-            )));
-        }
-        card = card.child(rows);
-    }
-    if let Some(e) = &v.evidence {
-        let toggle = Button::new(SharedString::from(format!("card-evidence-{}", v.id)))
-            .xsmall()
-            .h(HIT_TARGET)
-            .ghost()
-            .label(e.summary())
-            .selected(v.unfolded)
-            .on_click(cx.listener({
-                let id = id.clone();
-                move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::ToggleEvidence(id.clone()), w, cx);
-                }
-            }));
-        card = card.child(div().flex().child(toggle));
-        if v.unfolded {
-            card = card.child(wipe_in(
-                SharedString::from(format!("card-evidence-open-{}", v.id)),
-                render_evidence(&v.id, e, v.terminal.is_some(), theme, cx, on),
-            ));
-        }
-    }
-
-    if let Some(done) = &v.resolved {
-        let said = if v.kind == CardKind::Decision {
-            "Answered"
-        } else {
-            "Resolved"
-        };
-        card = card.child(
-            div()
-                .min_w_0()
-                .text_size(text::SMALL)
-                .text_color(theme.muted_foreground)
-                .child(format!("{said}: {done}")),
-        );
-    }
-    if let Some(d) = &v.delivery {
-        card = card.child(
-            div()
-                .id(SharedString::from(format!("card-delivery-{}", v.id)))
-                .text_size(text::CAPTION)
-                .text_color(if d.sent { theme.success } else { theme.warning })
-                .child(d.label.clone()),
-        );
-    }
-
-    let compared = !v.rows.is_empty();
-    let act = |name: &str, label: SharedString, cmd: CardCmd, cx: &mut Context<V>| {
-        Button::new(SharedString::from(format!("card-{name}-{}", v.id)))
-            .small()
-            .h(HIT_TARGET)
-            .label(label)
-            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                on(this, cmd.clone(), w, cx);
-            }))
-    };
-    if compared {
-        if let Some(input) = ui.note {
-            let back = focus.clone();
-            card = card.child(
-                div()
-                    .on_action(cx.listener(move |_, _: &InputEscape, w, cx| w.focus(&back, cx)))
-                    .child(Input::new(input).small()),
-            );
-        }
-        let chosen = v
-            .rows
-            .iter()
-            .find(|r| v.chosen.as_deref() == Some(r.key.as_str()));
-        let effect = match chosen {
-            Some(r) => r.effect.clone(),
-            None => Some("Nothing is chosen yet.".to_owned()),
-        };
-        if let Some(effect) = effect {
-            card = card.child(
-                div()
-                    .text_size(text::CAPTION)
-                    .text_color(muted)
-                    .child(effect),
-            );
-        }
-    }
-
-    let mut row = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(space::XS)
-        .pt(space::XS);
-    if v.expandable {
-        row = row.child(
-            Button::new(SharedString::from(format!("card-expand-{}", v.id)))
-                .small()
-                .h(HIT_TARGET)
-                .ghost()
-                .label(if v.expanded { "Show less" } else { "Show full" })
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, w, cx| {
-                        on(this, CardCmd::ToggleExpand(id.clone()), w, cx);
-                    }
-                })),
-        );
-    }
-    if compared {
-        let label = v
-            .rows
-            .iter()
-            .find(|r| v.chosen.as_deref() == Some(r.key.as_str()))
-            .map(|r| r.label.clone());
-        let none = label.is_none();
-        let label = label.map_or_else(|| "Choose an option".into(), SharedString::from);
-        row = row.child(
-            act("primary", label, CardCmd::Send(id.clone()), cx)
-                .primary()
-                .disabled(none),
-        );
-        if v.agent {
-            let cmd = CardCmd::Other(id.clone());
-            row = row.child(
-                act("other", "Something else".into(), cmd, cx)
-                    .ghost()
-                    .disabled(!v.noted),
-            );
-        }
-        let later = if v.put_aside { "Bring back" } else { "Later" };
-        row = row.child(act("later", later.into(), CardCmd::Later(id.clone()), cx).ghost());
-    }
-    let buttons = if compared { &[][..] } else { &v.options[..] };
-    for (n, o) in buttons.iter().enumerate() {
-        let (id, key) = (id.clone(), o.key.clone());
-        let mut b = Button::new(SharedString::from(format!("card-{}-{}", v.id, o.key)))
-            .small()
-            .h(HIT_TARGET)
-            .label(o.label.clone());
-        let leads = match &v.primary {
-            Some(key) => *key == o.key,
-            None => n == 0 && o.key != script::DISMISS,
-        };
-        if v.kind == CardKind::Decision && leads {
-            b = b.primary();
-        } else {
-            b = b.ghost();
-        }
-        if o.key == "dismiss" && n > 0 {
-            b = b.ml(space::DESTRUCTIVE);
-        }
-        row = row.child(b.on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-            on(
-                this,
-                CardCmd::Option {
-                    id: id.clone(),
-                    key: key.clone(),
-                },
-                w,
-                cx,
-            );
-        })));
-    }
-    if v.show_session
-        && let Some(session) = v.session.clone()
-    {
-        let show = Button::new(SharedString::from(format!("card-show-session-{}", v.id)))
-            .small()
-            .h(HIT_TARGET)
-            .label("Show Session")
-            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                on(this, CardCmd::ShowSession(session.clone()), w, cx);
-            }));
-        card = card.child(div().flex().child(show));
-    }
-    if v.can_open {
-        row = row.child(
-            Button::new(SharedString::from(format!("card-open-{}", v.id)))
-                .small()
-                .h(HIT_TARGET)
-                .ghost()
-                .label("Open")
-                .on_click(cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, w, cx| on(this, CardCmd::Open(id.clone()), w, cx)
-                })),
-        );
-    }
-    if let Some(d) = &v.delivery {
-        if d.can_send_now {
-            row = row.child(
-                Button::new(SharedString::from(format!("card-send-{}", v.id)))
-                    .small()
-                    .h(HIT_TARGET)
-                    .label(d.send_label)
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _: &ClickEvent, w, cx| {
-                            on(this, CardCmd::SendNow(id.clone()), w, cx)
-                        }
-                    })),
-            );
-        }
-        if d.can_cancel {
-            row = row.child(
-                Button::new(SharedString::from(format!("card-cancel-send-{}", v.id)))
-                    .small()
-                    .h(HIT_TARGET)
-                    .ghost()
-                    .ml(space::DESTRUCTIVE)
-                    .label("Cancel send")
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _: &ClickEvent, w, cx| {
-                            on(this, CardCmd::CancelDelivery(id.clone()), w, cx)
-                        }
-                    })),
-            );
-        }
-    }
-    if compared && v.agent {
-        let cmd = CardCmd::Decline(id.clone());
-        row = row.child(
-            act("decline", "Decline".into(), cmd, cx)
-                .ghost()
-                .ml(space::DESTRUCTIVE),
-        );
-    }
-    card.child(row)
-        .children(pulse("card-pulse", ui.pulse, theme.success))
-        .into_any_element()
-}
-
-pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
-    let doc = Doc::parse(text_md);
-    let mut r = DocRender {
-        theme,
-        id,
-        link_clicked: Rc::default(),
-        on_action: None,
-        on_link: None,
-        on_diagram: None,
-        editing: None,
-        dir: None,
-    };
-    div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
-}
-
-/// An option as a row: a radio mark, the label and the "Recommended" tag, then what it gives up
-/// and gets. What it does shows below the rows once chosen. Agent text is drawn as plain text.
-fn render_row(
-    card: &str,
-    row: &OptionRow,
-    chosen: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let muted = theme.muted_foreground;
-    let mut top = div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(space::SM)
-        .child(
-            div()
-                .min_w_0()
-                .text_size(text::BODY)
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(row.label.clone()),
-        );
-    if row.recommended {
-        top = top.child(
-            div()
-                .flex_none()
-                .px(space::XS)
-                .rounded(radius::SM)
-                .border_1()
-                .border_color(theme.primary)
-                .text_size(text::CAPTION)
-                .text_color(theme.primary)
-                .child("Recommended"),
-        );
-    }
-    let mut lines = div().flex_1().min_w_0().flex().flex_col().child(top);
-    if row.gives.is_some() || row.gets.is_some() {
-        let mut trade = div()
-            .flex()
-            .flex_wrap()
-            .gap_x(space::LG)
-            .text_size(text::SMALL);
-        if let Some(gives) = &row.gives {
-            trade = trade.child(div().min_w_0().child(format!("Gives up {gives}")));
-        }
-        if let Some(gets) = &row.gets {
-            trade = trade.child(div().min_w_0().child(format!("Gets {gets}")));
-        }
-        lines = lines.child(trade);
-    }
-    div()
-        .id(SharedString::from(format!("card-row-{card}-{}", row.key)))
-        .flex()
-        .gap(space::SM)
-        .p(space::SM)
-        .rounded(radius::SM)
-        .border_1()
-        .border_color(if chosen { theme.primary } else { theme.border })
-        .tab_index(0)
-        .cursor_pointer()
-        .focus_visible(|d| d.border_color(theme.ring))
-        .child(
-            div()
-                .flex_none()
-                .mt(px(3.0))
-                .size(px(12.0))
-                .rounded_full()
-                .border_1()
-                .border_color(if chosen { theme.primary } else { muted })
-                .when(chosen, |d| d.bg(theme.primary)),
-        )
-        .child(lines)
-}
-
-/// The last two parts of `path`, with its line.
-fn short_file(path: &str, line: Option<u32>) -> String {
-    let mut parts: Vec<&str> = path.rsplit(['/', '\\']).take(2).collect();
-    parts.reverse();
-    let name = parts.join("/");
-    line.map_or(name.clone(), |l| format!("{name}:{l}"))
-}
-
-/// The folded part, in place: the detail, a button per file, the diff and the image.
-///
-/// At `if e.diff && !session_open`: The sidebar would show other work than this card's once its
-/// Session is gone.
-fn render_evidence<V: 'static>(
-    card: &str,
-    e: &EvidenceView,
-    session_open: bool,
-    theme: &Theme,
-    cx: &mut Context<V>,
-    on: CardHandler<V>,
-) -> gpui::Div {
-    let mut out = div().flex().flex_col().gap(space::SM).w_full().min_w_0();
-    if !e.detail.is_empty() {
-        out = out.child(markdown(&e.detail, &format!("card-detail-{card}"), theme));
-    }
-    let mut links = div().flex().flex_wrap().items_center().gap(space::XS);
-    for (n, file) in e.files.iter().enumerate() {
-        let (path, line) = (PathBuf::from(&file.path), file.line);
-        links = links.child(
-            Button::new(SharedString::from(format!("card-file-{card}-{n}")))
-                .xsmall()
-                .h(HIT_TARGET)
-                .label(short_file(&file.path, file.line))
-                .tooltip(file.path.clone())
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    let path = path.clone();
-                    on(this, CardCmd::OpenFile { path, line }, w, cx);
-                })),
-        );
-    }
-    if e.diff && !session_open {
-        links = links.child(
-            div()
-                .text_size(text::CAPTION)
-                .text_color(theme.muted_foreground)
-                .child("Diff: the Session is not open"),
-        );
-    } else if e.diff {
-        let id = card.to_owned();
-        links = links.child(
-            Button::new(SharedString::from(format!("card-diff-{card}")))
-                .xsmall()
-                .h(HIT_TARGET)
-                .label("Show diff")
-                .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                    on(this, CardCmd::OpenDiff(id.clone()), w, cx);
-                })),
-        );
-    }
-    out = out.child(links);
-    if let Some(image) = &e.image {
-        let muted = theme.muted_foreground;
-        let missing = div()
-            .text_size(text::CAPTION)
-            .text_color(muted)
-            .child("Image not available");
-        out = out.child(match card_image(image) {
-            Some(path) => div().w(image_width()).max_w_full().child(MarkdownImage {
-                path,
-                link: missing.into_any_element(),
-            }),
-            None => missing,
-        });
-    }
-    out
-}
-
-/// Every line of the command, as plain text that wraps: no markdown, no line limit, no
-/// ellipsis. What is drawn here is what "Save Script" writes.
-fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
-    let note = |text: String, color| {
-        div()
-            .text_size(text::CAPTION)
-            .text_color(color)
-            .child(text)
-            .into_any_element()
-    };
-    match script {
-        ScriptView::Loading => note("Reading the command\u{2026}".into(), theme.muted_foreground),
-        ScriptView::Unavailable(e) => note(format!("Cannot show it: {e}"), theme.warning),
-        ScriptView::Ready(steps) => {
-            let mut list = div().flex().flex_col().gap(space::XS).w_full().min_w_0();
-            for (n, step) in steps.iter().enumerate() {
-                list = list
-                    .child(note(
-                        format!("Step {} of {} \u{b7} {}", n + 1, steps.len(), step.tool),
-                        theme.muted_foreground,
-                    ))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .p(space::SM)
-                            .rounded(radius::SM)
-                            .bg(theme.muted)
-                            .font_family(theme.mono_font_family.clone())
-                            .text_size(text::SMALL)
-                            .child(step.text.replace('\t', "    ")),
-                    );
-            }
-            list.into_any_element()
-        }
-    }
-}
-
 /// The panel: a tab per view that has something, then the view.
 pub struct CardsPanel {
     area: Entity<TerminalArea>,
     window: WindowId,
     brief: Entity<BriefPanel>,
+    retro: Entity<RetroPanel>,
     live: Entity<LivePanel>,
     view: PanelTarget,
     /// The chip the panel grew from; `None` when the Catch up button opened it.
@@ -795,8 +260,23 @@ pub struct CardsPanel {
     /// The text of Script cards, read off the UI thread.
     scripts: HashMap<String, Result<Vec<Step>, String>>,
     reading: HashSet<String>,
+    /// What each proposal card shows, with the card's `meta` it was read from.
+    previews: HashMap<String, (serde_json::Value, Preview)>,
+    /// The preview of each card whose end was on screen.
+    seen: HashMap<String, u64>,
+    scrolls: HashMap<String, ScrollHandle>,
+    /// The new name of each proposal whose name is taken; never saved.
+    names: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// Proposal cards with a save or an undo running.
+    saving: HashSet<String>,
     /// The Tickets whose usage line is grown into its counts.
     usage_open: HashSet<String>,
+    /// Pull request cards with a button's call to GitHub running.
+    answering: HashSet<String>,
+    /// When each pull request card's checks were last asked, and why that failed.
+    checked: HashMap<String, (Instant, Option<String>)>,
+    /// A redraw is due for the next check.
+    recheck: bool,
     _sub: Subscription,
 }
 
@@ -810,12 +290,15 @@ impl CardsPanel {
             this.was_open = open;
             if !open {
                 this.state.answered.clear();
+                this.state.armed = None;
             }
             cx.notify();
         });
         let brief = cx.new(|_| BriefPanel::new(area.clone()));
         let live = cx.new(|cx| LivePanel::new(area.clone(), window, cx));
+        let retro = cx.new(|_| RetroPanel::new(area.clone()));
         Self {
+            retro,
             area,
             window,
             live,
@@ -836,7 +319,15 @@ impl CardsPanel {
             lost: Vec::new(),
             scripts: HashMap::new(),
             reading: HashSet::new(),
+            previews: HashMap::new(),
+            seen: HashMap::new(),
+            scrolls: HashMap::new(),
+            names: HashMap::new(),
+            saving: HashSet::new(),
             usage_open: HashSet::new(),
+            answering: HashSet::new(),
+            checked: HashMap::new(),
+            recheck: false,
             _sub: sub,
         }
     }
@@ -890,6 +381,9 @@ impl CardsPanel {
         if target == PanelTarget::CatchUp && !self.showing(target, cx) {
             self.brief.update(cx, BriefPanel::refresh);
         }
+        if target == PanelTarget::Retro && !self.showing(target, cx) {
+            self.retro.update(cx, RetroPanel::refresh);
+        }
         if let PanelTarget::Cards(filter) = target {
             self.state.filter = filter;
             self.shown.clear();
@@ -910,6 +404,12 @@ impl CardsPanel {
     pub fn focus_card(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.card_focus.get(id).expect("a drawn card").clone();
         window.focus(&focus, cx);
+    }
+
+    /// The Retro view (tests).
+    #[cfg(test)]
+    pub fn retro(&self) -> &Entity<RetroPanel> {
+        &self.retro
     }
 
     /// The Sessions view (tests).
@@ -992,6 +492,25 @@ impl CardsPanel {
         records.into_iter().map(|r| r.id.clone()).collect()
     }
 
+    /// Puts the card's text on the clipboard and pulses the card.
+    fn copy_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        let listed = self.listed(cx);
+        let now = OffsetDateTime::now_utc();
+        let area = self.area.read(cx);
+        let Some(card) = area.cards().iter().find(|c| c.id == id) else {
+            return;
+        };
+        let mut view = self.view_of(card, now, &listed, cx);
+        // What "Show full" would uncover is part of the card.
+        if view.expandable {
+            view.body = card_view(card, true, now).body;
+        }
+        let text = copy::card_text(&view);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.pulses.fire(format!("card-{id}"));
+        cx.notify();
+    }
+
     fn view_of(
         &self,
         c: &Card,
@@ -1016,7 +535,27 @@ impl CardsPanel {
             .notes
             .get(&c.id)
             .is_some_and(|(input, _)| !input.read(cx).value().trim().is_empty());
-        with_script(with_session(v, c, open), c, self.scripts.get(&c.id))
+        v.chatting = self.state.chatting.contains(&c.id);
+        if let Some(pr) = &mut v.pr {
+            pr.busy = self.answering.contains(&c.id);
+            pr.armed = self.state.armed.as_ref().is_some_and(|(id, _)| *id == c.id);
+            pr.trouble = self.checked.get(&c.id).and_then(|(_, why)| why.clone());
+        }
+        let v = with_script(with_session(v, c, open), c, self.scripts.get(&c.id));
+        if v.proposal.is_none() {
+            return v;
+        }
+        let preview = self.previews.get(&c.id).map(|(_, p)| p.clone());
+        let read = ProposalView {
+            sightings: sightings(c, |session| a.session_terminal(session).map(|(n, _)| n)),
+            seen: preview
+                .as_ref()
+                .is_some_and(|p| self.seen.get(&c.id) == Some(&p.fingerprint)),
+            busy: self.saving.contains(&c.id),
+            preview,
+            ..ProposalView::default()
+        };
+        with_proposal(v, c, read)
     }
 
     pub fn set_filter(&mut self, filter: CardFilter, cx: &mut Context<Self>) {
@@ -1042,7 +581,47 @@ impl CardsPanel {
     /// confirms it.
     pub fn handle(&mut self, cmd: CardCmd, cx: &mut Context<Self>) {
         match cmd {
+            CardCmd::Option { id, key } if self.pr_of(&id, cx).is_some() => {
+                self.answer_pr(id, &key, Seen::default(), cx);
+            }
+            CardCmd::Merge { id, seen } => self.press_merge(id, seen, true, cx),
+            CardCmd::Confirm { id, seen } => self.press_merge(id, seen, false, cx),
+            CardCmd::MergeShown { id, seen } => self.answer_pr(id, pr_card::MERGE, seen, cx),
+            CardCmd::Released(key) => {
+                self.state.held.remove(key);
+            }
+            CardCmd::Pressed { key, held } => {
+                if held || !self.state.held.insert(key) {
+                    cx.stop_propagation();
+                }
+                return;
+            }
+            CardCmd::Seen { id, fingerprint } => {
+                self.seen.insert(id, fingerprint);
+            }
+            CardCmd::Scroll { id, by } => self.scroll_draft(&id, by),
+            CardCmd::Save {
+                id,
+                key,
+                fingerprint,
+            } => self.save(id, key, fingerprint, cx),
+            CardCmd::Undo(id) => self.undo(id, cx),
+            CardCmd::CopyText(id) => self.copy_text(&id, cx),
+            CardCmd::OpenMock(path) => {
+                if let Err(e) = crate::webview::open_mock(&path) {
+                    self.area.update(cx, |a, acx| {
+                        a.set_notice(format!("Could not open the mock-up: {e}"), acx);
+                    });
+                }
+            }
+            CardCmd::Chat(id) => self.chat(id, cx),
             CardCmd::Option { id, key } => {
+                let proposed = self.area.read(cx).cards().iter().any(|c| {
+                    c.id == id && proposals::is_proposed(c) && (is_save(&key) || !c.is_open())
+                });
+                if proposed || self.saving.contains(&id) {
+                    return;
+                }
                 if key == script::SAVE {
                     let shown = matches!(self.scripts.remove(&id), Some(Ok(_)));
                     if !shown {
@@ -1100,7 +679,7 @@ impl CardsPanel {
                 });
             }
             CardCmd::Escape(id) => {
-                if !self.state.collapse(&id) {
+                if self.state.armed.take().is_none() && !self.state.collapse(&id) {
                     self.close(cx);
                 }
             }
@@ -1122,6 +701,188 @@ impl CardsPanel {
             }
         }
         cx.notify();
+    }
+
+    /// The facts of the open pull request card `id`.
+    fn pr_of(&self, id: &str, cx: &App) -> Option<PrFacts> {
+        let card = self.area.read(cx).cards().iter().find(|c| c.id == id)?;
+        PrFacts::of(card).filter(|_| card.is_open())
+    }
+
+    /// Merge or Discard: one call to GitHub at a time per card.
+    fn answer_pr(&mut self, id: String, key: &str, seen: Seen, cx: &mut Context<Self>) {
+        self.state.armed = None;
+        let blocked = self
+            .pr_of(&id, cx)
+            .is_some_and(|f| f.merge_blocked().is_some());
+        if (key == pr_card::MERGE && blocked) || !self.answering.insert(id.clone()) {
+            return;
+        }
+        // The result stays listed, on the card.
+        self.state.answered.insert(id.clone());
+        let resolved = self
+            .area
+            .update(cx, |a, acx| a.answer_pr_card(&id, key, seen, acx));
+        cx.spawn(async move |this, cx| {
+            let done = resolved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                this.answering.remove(&id);
+                if done {
+                    this.pulses.fire(format!("card-{id}"));
+                    this.pulses.fire("counts");
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `M` (`arms`) or Enter on the card showing `seen`: merges when `M` was pressed before on
+    /// that. A key not released since its last press is held, and its presses are not counted.
+    fn press_merge(&mut self, id: String, seen: Seen, arms: bool, cx: &mut Context<Self>) {
+        if !self.state.held.insert(if arms { "m" } else { "enter" }) {
+            return;
+        }
+        let Some(facts) = self.pr_of(&id, cx) else {
+            return;
+        };
+        if facts.merge_blocked().is_some() || self.answering.contains(&id) {
+            return;
+        }
+        let pressed = (id.clone(), seen.clone());
+        if self.state.armed.as_ref() == Some(&pressed) {
+            self.answer_pr(id, pr_card::MERGE, seen, cx);
+        } else if arms {
+            self.state.armed = Some(pressed);
+        }
+    }
+
+    /// Shows the card's Session and, when that worked, marks the card "In conversation".
+    fn chat(&mut self, id: String, cx: &mut Context<Self>) {
+        self.state.armed = None;
+        let window = self.window;
+        let session = self.area.read(cx).cards().iter().find(|c| c.id == id);
+        let session = session.and_then(|c| c.session.as_ref());
+        let session = session.map(|s| s.as_str().to_owned());
+        let shown = self
+            .area
+            .update(cx, |a, acx| a.chat_session(window, session.as_deref(), acx));
+        cx.spawn(async move |this, cx| {
+            if shown.recv_async().await == Ok(true) {
+                let _ = this.update(cx, |this, cx| {
+                    this.state.chatting.insert(id);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Asks GitHub about the pull request cards on screen that are due, and arranges the redraw
+    /// that asks again. A panel that is not drawn asks nothing.
+    fn watch_checks(&mut self, drawn: &[String], cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let mut next: Option<Duration> = None;
+        for id in drawn {
+            let since = self.checked.get(id).map(|(at, _)| now - *at);
+            let wait = match since {
+                Some(since) if since < CHECKS_EVERY => CHECKS_EVERY - since,
+                _ if self.answering.contains(id) => CHECKS_EVERY,
+                _ => {
+                    self.check(id.clone(), now, cx);
+                    CHECKS_EVERY
+                }
+            };
+            next = Some(next.map_or(wait, |n| n.min(wait)));
+        }
+        if let Some(wait) = next
+            && !self.recheck
+        {
+            self.recheck = true;
+            let timer = cx.background_executor().timer(wait);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.recheck = false;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn check(&mut self, id: String, now: Instant, cx: &mut Context<Self>) {
+        let why = self.checked.get(&id).and_then(|(_, why)| why.clone());
+        self.checked.insert(id.clone(), (now, why));
+        let asked = self.area.update(cx, |a, acx| a.refresh_pr_card(&id, acx));
+        cx.spawn(async move |this, cx| {
+            let Ok(result) = asked.recv_async().await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let why = match result {
+                    Ok(resolved) => {
+                        if resolved {
+                            this.state.answered.insert(id.clone());
+                        }
+                        None
+                    }
+                    Err(e) => Some(format!("Could not ask GitHub: {e}")),
+                };
+                if let Some(checked) = this.checked.get_mut(&id) {
+                    checked.1 = why;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A card an agent raised again takes the place of the old one: the keyboard, the typed
+    /// text and the "In conversation" mark go with it.
+    fn follow_replaced(&mut self, cards: &[Card], window: &mut Window, cx: &mut Context<Self>) {
+        for old in cards.iter().filter(|c| !c.is_open()) {
+            let Some(new) = successor(old, cards) else {
+                continue;
+            };
+            if !self.card_focus.contains_key(&new.id)
+                && let Some(focus) = self.card_focus.remove(&old.id)
+            {
+                self.card_focus.insert(new.id.clone(), focus);
+            }
+            if !self.notes.contains_key(&new.id)
+                && let Some((input, _)) = self.notes.remove(&old.id)
+            {
+                let sub = Self::listen(&input, new.id.clone(), window, cx);
+                self.notes.insert(new.id.clone(), (input, sub));
+            }
+            if self.state.chatting.remove(&old.id) {
+                self.state.chatting.insert(new.id.clone());
+            }
+            for id in self.shown.iter_mut().filter(|id| **id == old.id) {
+                id.clone_from(&new.id);
+            }
+        }
+    }
+
+    /// Ctrl+Enter in the text box of card `id` sends it; typing redraws.
+    fn listen(
+        input: &Entity<InputState>,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe_in(
+            input,
+            window,
+            move |this, _, event, window, cx| match event {
+                InputEvent::PressEnter {
+                    secondary: true, ..
+                } => this.on_card(CardCmd::SendText(id.clone()), window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        )
     }
 
     /// What `cmd` would send: the card, the option key and the text. `None` when nothing.
@@ -1218,18 +979,7 @@ impl CardsPanel {
         }
         let input = cx
             .new(|cx| InputState::new(window, cx).placeholder("Add a note, or say something else"));
-        let id = card.id.clone();
-        let sub = cx.subscribe_in(
-            &input,
-            window,
-            move |this, _, event, window, cx| match event {
-                InputEvent::PressEnter {
-                    secondary: true, ..
-                } => this.on_card(CardCmd::SendText(id.clone()), window, cx),
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            },
-        );
+        let sub = Self::listen(&input, card.id.clone(), window, cx);
         self.notes.insert(card.id.clone(), (input.clone(), sub));
         Some(input)
     }
@@ -1238,6 +988,7 @@ impl CardsPanel {
     fn read_script(&mut self, card: &Card, cx: &mut Context<Self>) {
         if !card.is_open()
             || !script::is_script(card)
+            || proposals::is_proposed(card)
             || self.scripts.contains_key(&card.id)
             || !self.reading.insert(card.id.clone())
         {
@@ -1254,6 +1005,150 @@ impl CardsPanel {
             let _ = this.update(cx, |this, cx| {
                 this.reading.remove(&id);
                 this.scripts.insert(id, read);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Whether card `id` stays listed although it is resolved.
+    #[cfg(test)]
+    pub(crate) fn kept(&self, id: &str) -> bool {
+        self.state.answered.contains(id)
+    }
+
+    /// The fingerprint of what proposal `id` shows, and whether its end was on screen.
+    #[cfg(test)]
+    pub(crate) fn draft_state(&self, id: &str) -> Option<(u64, bool)> {
+        let (_, preview) = self.previews.get(id)?;
+        let seen = self.seen.get(id) == Some(&preview.fingerprint);
+        Some((preview.fingerprint, seen))
+    }
+
+    /// The name typed for a proposal whose name is taken.
+    fn typed_name(&self, id: &str, cx: &App) -> Option<String> {
+        let (input, _) = self.names.get(id)?;
+        let typed = input.read(cx).value().trim().to_owned();
+        (!typed.is_empty()).then_some(typed)
+    }
+
+    /// Starts reading what an open proposal card would save, when that is not here or is old.
+    fn read_proposal(&mut self, card: &Card, window: &mut Window, cx: &mut Context<Self>) {
+        if !card.is_open() || !proposals::is_proposed(card) {
+            return;
+        }
+        let id = card.id.clone();
+        self.scrolls.entry(id.clone()).or_default();
+        let preview = self.previews.get(&id);
+        if preview.is_some_and(|(_, p)| p.rename) && !self.names.contains_key(&id) {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("new-name"));
+            let sub = cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
+            self.names.insert(id.clone(), (input, sub));
+        }
+        let name = self.typed_name(&id, cx);
+        let current = self
+            .previews
+            .get(&id)
+            .is_some_and(|(meta, p)| *meta == card.meta && p.name == name);
+        if current || !self.reading.insert(id.clone()) {
+            return;
+        }
+        let dirs = self.area.read(cx).dirs().clone();
+        let user_dir = match cx.try_global::<UserConfig>() {
+            Some(set) => Some(set.0.clone()),
+            None => proposals::user_config(&dirs, |k| std::env::var_os(k)),
+        };
+        let card = card.clone();
+        cx.spawn(async move |this, cx| {
+            let meta = card.meta.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let name = name.as_deref();
+                    proposal::read_preview(&dirs, &card, name, user_dir.as_deref())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.reading.remove(&id);
+                if let Some(scroll) = this.scrolls.get(&id)
+                    && this
+                        .previews
+                        .get(&id)
+                        .is_none_or(|(_, p)| p.fingerprint != read.fingerprint)
+                {
+                    scroll.set_offset(Point::default());
+                }
+                this.previews.insert(id, (meta, read));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn scroll_draft(&mut self, id: &str, by: i32) {
+        let Some(scroll) = self.scrolls.get(id) else {
+            return;
+        };
+        let mut offset = scroll.offset();
+        #[allow(clippy::cast_precision_loss)]
+        let moved = offset.y - px(by as f32);
+        offset.y = moved.max(-scroll.max_offset().y).min(px(0.0));
+        scroll.set_offset(offset);
+    }
+
+    /// Saves once, and only what the card showed to its end.
+    fn save(&mut self, id: String, key: String, fingerprint: u64, cx: &mut Context<Self>) {
+        let typed = self.typed_name(&id, cx);
+        let Some((_, preview)) = self.previews.get(&id) else {
+            return;
+        };
+        if preview.fingerprint != fingerprint
+            || self.seen.get(&id) != Some(&fingerprint)
+            || !preview.save.contains(&key)
+            || preview.name != typed
+            || !self.saving.insert(id.clone())
+        {
+            return;
+        }
+        let name = preview.name.clone();
+        self.state.answered.insert(id.clone());
+        let saved = self
+            .area
+            .update(cx, |a, acx| a.answer_card_option(&id, &key, name, acx));
+        cx.spawn(async move |this, cx| {
+            let saved = saved.recv_async().await == Ok(true);
+            let _ = this.update(cx, |this, cx| {
+                this.saving.remove(&id);
+                this.previews.remove(&id);
+                if saved {
+                    this.pulses.fire("counts");
+                } else {
+                    this.state.answered.remove(&id);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn undo(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.saving.insert(id.clone()) {
+            return;
+        }
+        let dirs = self.area.read(cx).dirs().clone();
+        cx.spawn(async move |this, cx| {
+            let card = id.clone();
+            let undone = cx
+                .background_executor()
+                .spawn(async move { proposals::undo(&CardStore::new(dirs.cards_file()), &card) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving.remove(&id);
+                let said = match undone {
+                    Ok(files) => format!("Took back {} file(s).", files.len()),
+                    Err(e) => format!("Could not take it back: {e}"),
+                };
+                this.area.update(cx, |a, acx| a.set_notice(said, acx));
                 cx.notify();
             });
         })
@@ -1292,8 +1187,15 @@ impl CardsPanel {
                 !a.tickets_awaiting().is_empty(),
             )
         };
+        let retro = {
+            let a = self.area.read(cx);
+            a.settings().is_some_and(|s| s.retro.on)
+                || a.workspace()
+                    .is_some_and(|ws| ws.root().join(".kiln").join("retro").is_dir())
+        };
         let tabs = [
             ("Sessions", PanelTarget::Sessions, sessions),
+            ("Retro", PanelTarget::Retro, retro),
             ("Needs you", PanelTarget::NeedsYou, needs),
             ("Cards", PanelTarget::Cards(CardFilter::All), cards),
             ("Tickets", PanelTarget::Tickets, tickets),
@@ -1328,6 +1230,15 @@ impl CardsPanel {
                 "cards-saving",
             ));
         }
+        row = row.child(div().flex_1()).child(
+            Button::new("panel-close")
+                .small()
+                .h(HIT_TARGET)
+                .ghost()
+                .icon(IconName::Close)
+                .tooltip("Close")
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.dismiss(window, cx))),
+        );
         row.into_any_element()
     }
 
@@ -1448,6 +1359,7 @@ impl CardsPanel {
             (a.cards().to_vec(), ticket.map(str::to_owned))
         };
         let now = OffsetDateTime::now_utc();
+        self.follow_replaced(&cards, window, cx);
         self.drop_stale_notes(&cards, cx);
         let mut shown = visible(&cards, &self.state, open_ticket.as_deref());
         let reading = !self.focus_first
@@ -1490,6 +1402,23 @@ impl CardsPanel {
             self.prior = window.focused(cx);
             window.focus(first, cx);
         }
+        // The second press counts only on the card it was asked on, showing the same commit.
+        if let Some((id, seen)) = &self.state.armed {
+            let focused = self
+                .card_focus
+                .get(id)
+                .is_some_and(|f| f.is_focused(window));
+            let same = self.pr_of(id, cx).is_some_and(|f| f.seen() == *seen);
+            if !focused || !same {
+                self.state.armed = None;
+            }
+        }
+        let watched: Vec<String> = drawn
+            .iter()
+            .filter(|c| c.is_open() && pr_card::is_pr(c))
+            .map(|c| c.id.clone())
+            .collect();
+        self.watch_checks(&watched, cx);
         let (decisions, infos) = open_counts(&cards);
 
         let mut header = div().flex().flex_wrap().items_center().gap(space::SM);
@@ -1605,6 +1534,7 @@ impl CardsPanel {
         }
         for (rank, c) in (0_u32..).zip(&drawn) {
             self.read_script(c, cx);
+            self.read_proposal(c, window, cx);
             let note = self.note_for(c, window, cx);
             let view = self.view_of(c, now, listed, cx);
             let focus = self
@@ -1614,6 +1544,8 @@ impl CardsPanel {
                 .unwrap_or_else(|| cx.focus_handle());
             let ui = CardUi {
                 note: note.as_ref(),
+                scroll: self.scrolls.get(&c.id),
+                name: self.names.get(&c.id).map(|(input, _)| input),
                 pulse: self.pulses.count(&format!("card-{}", c.id)),
             };
             let card = render_card(&view, ui, &focus, window, &theme, cx, Self::on_card);
@@ -1708,6 +1640,7 @@ impl Render for CardsPanel {
                 scrolling(rows).into_any_element()
             }
             PanelTarget::CatchUp => self.brief.clone().into_any_element(),
+            PanelTarget::Retro => self.retro.clone().into_any_element(),
             PanelTarget::Sessions => self.live.clone().into_any_element(),
         };
         if std::mem::take(&mut self.focus_first) {

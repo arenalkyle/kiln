@@ -1,6 +1,8 @@
 //! GPUI-free snapshot of what to draw: styled text segments and background
 //! spans per row, produced under the terminal lock and painted afterwards.
 
+use std::ops::Range;
+
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::Flags;
@@ -68,13 +70,62 @@ pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapsh
     } else {
         0
     };
+    let rows = row_snaps(model, first..size.lines as i32, d, pal);
+    let mode = model.mode();
+    let cursor = (d == 0 && mode.contains(TermMode::SHOW_CURSOR)).then(|| {
+        let cur = grid.cursor.point;
+        CursorSnap {
+            col: cur.column.0,
+            row: cur.line.0,
+            shape: model.term().cursor_style().shape,
+        }
+    });
+    Snapshot {
+        rows,
+        cursor,
+        mode,
+        display_offset: d as usize,
+        history,
+    }
+}
+
+/// The rows `live` of the live screen, wherever the view is scrolled to, numbered from 0 as the
+/// first of them; the cursor is there when it stands on one.
+pub fn snapshot_live(model: &TermModel, live: Range<usize>, pal: &Palette) -> Snapshot {
+    let mut rows = row_snaps(model, live.start as i32..live.end as i32, 0, pal);
+    for row in &mut rows {
+        row.row -= live.start as i32;
+    }
+    let mode = model.mode();
+    let cur = model.term().grid().cursor.point;
+    let cursor = usize::try_from(cur.line.0)
+        .ok()
+        .filter(|l| mode.contains(TermMode::SHOW_CURSOR) && live.contains(l))
+        .map(|l| CursorSnap {
+            col: cur.column.0,
+            row: (l - live.start) as i32,
+            shape: model.term().cursor_style().shape,
+        });
+    Snapshot {
+        rows,
+        cursor,
+        mode,
+        display_offset: 0,
+        history: model.history_size(),
+    }
+}
+
+/// The viewport rows `range` of a view scrolled `d` lines up.
+fn row_snaps(model: &TermModel, range: Range<i32>, d: i32, pal: &Palette) -> Vec<RowSnap> {
+    let size = model.size();
+    let grid = model.term().grid();
     let selection = model
         .term()
         .selection
         .as_ref()
         .and_then(|s| s.to_range(model.term()));
     let mut rows = Vec::new();
-    for row in first..size.lines as i32 {
+    for row in range {
         let line = Line(row - d);
         let mut snap = RowSnap {
             row,
@@ -168,22 +219,7 @@ pub fn snapshot(model: &TermModel, include_above: bool, pal: &Palette) -> Snapsh
         snap.segs.retain(|s| s.text.chars().any(|c| c != ' '));
         rows.push(snap);
     }
-    let mode = model.mode();
-    let cursor = (d == 0 && mode.contains(TermMode::SHOW_CURSOR)).then(|| {
-        let cur = grid.cursor.point;
-        CursorSnap {
-            col: cur.column.0,
-            row: cur.line.0,
-            shape: model.term().cursor_style().shape,
-        }
-    });
-    Snapshot {
-        rows,
-        cursor,
-        mode,
-        display_offset: d as usize,
-        history,
-    }
+    rows
 }
 
 #[cfg(test)]

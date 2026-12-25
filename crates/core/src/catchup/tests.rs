@@ -48,6 +48,7 @@ fn record(id: &str, ticket: Option<&str>, ended: Option<i64>, exit: Option<u32>)
         prompts: 1,
         tools: 0,
         skipped_lines: 0,
+        account: None,
     }
 }
 

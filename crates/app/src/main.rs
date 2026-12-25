@@ -1,6 +1,7 @@
 //! `kiln-desktop`: Kiln GPUI app. First-run and Settings screens (2.2), terminal panes and tabs
 //! (4.1); `--smoke` drives them against scratch dirs and exits 0 (see `smoke`).
 
+mod accounts_model;
 mod activity_feed;
 mod app;
 mod assets;
@@ -25,6 +26,10 @@ mod file_view;
 mod find_bar;
 mod first_run;
 mod frame;
+mod ghosts_model;
+mod ghosts_panel;
+mod graph_tree;
+mod graph_view;
 mod idle_alert;
 mod image_view;
 mod live_card;
@@ -33,15 +38,20 @@ mod motion;
 mod notifications;
 mod notifier;
 mod page_shots_view;
+mod panel_sides;
+mod phone;
 mod processes_panel;
 mod quick_open;
 mod restore_bar;
+mod retro_view;
 mod search_panel;
+mod selectable;
 mod session_bar;
 mod settings_view;
 mod sidebar;
 mod smoke;
 mod sound;
+mod start_box;
 mod status_bar_model;
 mod terminal_area;
 mod terminal_header;

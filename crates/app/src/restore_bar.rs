@@ -320,6 +320,7 @@ mod tests {
             age: Some(Duration::hours(2)),
             tokens,
             cache,
+            number: None,
             blocked: None,
         }
     }

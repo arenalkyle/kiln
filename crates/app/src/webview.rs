@@ -7,12 +7,21 @@
 //!
 //! A diagram's text is not trusted. Its page ([`diagram_page`]) allows only its own two scripts
 //! and loads nothing, and the helper, told so by [`DIAGRAM`], lets the window go nowhere else.
+//!
+//! An agent's mock-up ([`MOCK`]) is not trusted either. It is served from its own folder over a
+//! scheme of its own, with a policy that allows nothing but that folder, so it reaches neither
+//! the network, other files nor Kiln. Kiln gives the page no way to call it back. Where the
+//! webview takes a proxy (Windows and Linux) it also gets one that leads nowhere, and a profile
+//! of its own. On macOS, which takes none, its scripts do not run ([`mock_scripts`]).
 
+use std::borrow::Cow;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
+
+use wry::http::{Response, header};
 
 /// Command-line flag handled in `main` before GPUI starts.
 pub const FLAG: &str = "--webview-window";
@@ -20,6 +29,19 @@ pub const FLAG: &str = "--webview-window";
 pub const EXIT_ON_LOAD: &str = "--exit-on-load";
 /// Helper flag: the file is a diagram page. It may not navigate, and is deleted on close.
 pub const DIAGRAM: &str = "--diagram";
+/// Helper flag: the file is an agent's mock-up.
+pub const MOCK: &str = "--mock";
+/// The title a mock-up takes to end a run with [`EXIT_ON_LOAD`] (smoke test).
+pub const MOCK_DONE: &str = "kiln-mock-done";
+
+const MOCK_SCHEME: &str = "kiln-mock";
+const MOCK_POLICY: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
+     media-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; worker-src 'none'; \
+     object-src 'none'; base-uri 'none'; form-action 'none'; webrtc 'block'";
+/// Runs in every frame before the page: the ways out that a policy does not cover.
+const MOCK_SEAL: &str = "for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection', \
+     'WebTransport']) { Object.defineProperty(window, name, { value: undefined }); }";
 
 /// One pinned version, see `vendor/mermaid/README.md`.
 const MERMAID: &str = include_str!("../../../vendor/mermaid/mermaid.min.js");
@@ -33,6 +55,7 @@ pub struct HelperArgs {
     pub path: String,
     pub exit_on_load: bool,
     pub diagram: bool,
+    pub mock: bool,
 }
 
 /// The file path given after [`FLAG`], and the flags passed with it.
@@ -44,6 +67,7 @@ pub fn helper_args(args: &[String]) -> Option<HelperArgs> {
         path,
         exit_on_load: has(EXIT_ON_LOAD),
         diagram: has(DIAGRAM),
+        mock: has(MOCK),
     })
 }
 
@@ -107,7 +131,7 @@ pub fn spawn_diagram(source: &str, dark: bool, exit_on_load: bool) -> Result<Chi
 /// The helper and the page it was given.
 fn start_diagram(source: &str, dark: bool, exit_on_load: bool) -> Result<(Child, PathBuf), String> {
     let path = write_diagram(source, dark).map_err(|e| format!("cannot write the diagram: {e}"))?;
-    match spawn(&path, exit_on_load, true) {
+    match spawn(&path, exit_on_load, Some(DIAGRAM)) {
         Ok(child) => Ok((child, path)),
         Err(e) => {
             let _ = std::fs::remove_file(&path);
@@ -138,10 +162,12 @@ pub fn file_url(path: &Path) -> String {
     if let Some(rest) = s.strip_prefix("//?/") {
         s = rest.to_string();
     }
-    let mut out = String::from("file://");
-    if !s.starts_with('/') {
-        out.push('/');
-    }
+    let root = if s.starts_with('/') { "" } else { "/" };
+    format!("file://{root}{}", encode(&s))
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::new();
     for b in s.bytes() {
         match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
@@ -153,12 +179,118 @@ pub fn file_url(path: &Path) -> String {
     out
 }
 
-/// Opens `path` in a webview window by launching the helper process.
-pub fn spawn_window(path: &Path, exit_on_load: bool) -> Result<Child, String> {
-    spawn(path, exit_on_load, false)
+/// The text of a URL path without its percent escapes; `None` when that is no UTF-8.
+fn decode(s: &str) -> Option<String> {
+    let mut out = Vec::new();
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        let digit = |b: Option<u8>| (b? as char).to_digit(16);
+        let value = digit(bytes.next())? * 16 + digit(bytes.next())?;
+        out.push(u8::try_from(value).ok()?);
+    }
+    String::from_utf8(out).ok()
 }
 
-fn spawn(path: &Path, exit_on_load: bool, diagram: bool) -> Result<Child, String> {
+/// The file a mock-up asks for by the path of a URL: one under `root` (canonical) that no link
+/// or junction leads to, or none. Each part is checked before the file system sees it, as a
+/// path could otherwise name a server or another drive.
+fn mock_file(root: &Path, url_path: &str) -> Option<PathBuf> {
+    let wanted = decode(url_path.trim_start_matches('/'))?;
+    if wanted.contains(['\\', ':']) {
+        return None;
+    }
+    let mut file = root.to_path_buf();
+    for part in Path::new(&wanted).components() {
+        let Component::Normal(part) = part else {
+            return None;
+        };
+        file.push(part);
+        if file.symlink_metadata().ok()?.is_symlink() {
+            return None;
+        }
+    }
+    file.is_file().then_some(file)
+}
+
+/// Whether a mock-up's scripts run on `os` ([`std::env::consts::OS`]). Not on macOS: its
+/// webview takes no proxy, so a script could send what it reads out by asking to connect.
+fn mock_scripts(os: &str) -> bool {
+    os != "macos"
+}
+
+fn content_type(file: &Path) -> &'static str {
+    let extension = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    match extension.to_ascii_lowercase().as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        _ => "application/octet-stream",
+    }
+}
+
+/// What the mock-up's scheme answers: every response carries the policy.
+fn mock_response(root: &Path, url_path: &str) -> Response<Cow<'static, [u8]>> {
+    let found = mock_file(root, url_path)
+        .and_then(|file| std::fs::read(&file).ok().map(|b| (content_type(&file), b)));
+    let (status, kind, body) = match found {
+        Some((kind, body)) => (200, kind, body),
+        None => (404, "text/plain", Vec::new()),
+    };
+    let mut response = Response::new(Cow::Owned(body));
+    *response.status_mut() = wry::http::StatusCode::from_u16(status).unwrap_or_default();
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_TYPE, kind),
+        (header::CONTENT_SECURITY_POLICY, MOCK_POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_DNS_PREFETCH_CONTROL, "off"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ] {
+        headers.insert(name, header::HeaderValue::from_static(value));
+    }
+    response
+}
+
+/// Whether a mock-up window may go to `url`: only its own scheme, which Windows spells as a
+/// host under `http`.
+fn stays_in_mock(url: &str) -> bool {
+    url.starts_with(&format!("{MOCK_SCHEME}://page/"))
+        || url.starts_with(&format!("http://{MOCK_SCHEME}.page/"))
+}
+
+/// Opens `path` in a webview window by launching the helper process.
+pub fn spawn_window(path: &Path, exit_on_load: bool) -> Result<Child, String> {
+    spawn(path, exit_on_load, None)
+}
+
+/// Launches the helper on an agent's mock-up.
+pub fn spawn_mock(path: &Path, exit_on_load: bool) -> Result<Child, String> {
+    spawn(path, exit_on_load, Some(MOCK))
+}
+
+/// Opens a mock-up for a user in its own window.
+pub fn open_mock(path: &Path) -> Result<(), String> {
+    reap(spawn_mock(path, false)?, None);
+    Ok(())
+}
+
+fn spawn(path: &Path, exit_on_load: bool, mode: Option<&str>) -> Result<Child, String> {
     let path = path
         .canonicalize()
         .map_err(|e| format!("no such file: {}: {e}", path.display()))?;
@@ -168,8 +300,8 @@ fn spawn(path: &Path, exit_on_load: bool, diagram: bool) -> Result<Child, String
     if exit_on_load {
         cmd.arg(EXIT_ON_LOAD);
     }
-    if diagram {
-        cmd.arg(DIAGRAM);
+    if let Some(mode) = mode {
+        cmd.arg(mode);
     }
     cmd.spawn().map_err(|e| e.to_string())
 }
@@ -220,7 +352,7 @@ pub fn run_window(args: &HelperArgs) -> ! {
     use wry::{NewWindowResponse, PageLoadEvent, WebViewBuilder};
 
     let path = Path::new(&args.path);
-    let (exit_on_load, diagram) = (args.exit_on_load, args.diagram);
+    let (exit_on_load, diagram, mock) = (args.exit_on_load, args.diagram, args.mock);
     let event_loop = EventLoopBuilder::<bool>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let name = path.file_name().map_or_else(
@@ -233,14 +365,64 @@ pub fn run_window(args: &HelperArgs) -> ! {
         .build(&event_loop)
         .expect("window");
     let title_proxy = proxy.clone();
-    let mut builder = WebViewBuilder::new()
-        .with_url(file_url(path))
+    let mut context =
+        mock.then(|| wry::WebContext::new(Some(std::env::temp_dir().join("kiln-mock-webview"))));
+    let url = if mock {
+        format!("{MOCK_SCHEME}://page/{}", encode(&name))
+    } else {
+        file_url(path)
+    };
+    let scripts = !mock || mock_scripts(std::env::consts::OS);
+    let builder = match &mut context {
+        Some(context) => WebViewBuilder::new_with_web_context(context),
+        None => WebViewBuilder::new(),
+    };
+    let mut builder = builder
+        .with_url(url)
         .with_on_page_load_handler(move |ev, _| {
-            if exit_on_load && !diagram && matches!(ev, PageLoadEvent::Finished) {
+            let ends = !diagram && (!mock || !scripts);
+            if exit_on_load && ends && matches!(ev, PageLoadEvent::Finished) {
                 let _ = proxy.send_event(true);
             }
         });
-    if diagram {
+    if mock {
+        let root = path
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .expect("the mock-up's folder");
+        builder = builder
+            .with_custom_protocol(MOCK_SCHEME.to_owned(), move |_, request| {
+                mock_response(&root, request.uri().path())
+            })
+            .with_initialization_script_for_main_only(MOCK_SEAL, false)
+            .with_navigation_handler(|url| stays_in_mock(&url))
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+            .with_download_started_handler(|_, _| false)
+            .with_document_title_changed_handler(move |title| {
+                if exit_on_load && title == MOCK_DONE {
+                    let _ = title_proxy.send_event(true);
+                }
+            });
+        if !scripts {
+            builder = builder.with_javascript_disabled();
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewBuilderExtWindows;
+            builder = builder.with_additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                 --proxy-server=http://127.0.0.1:9 --proxy-bypass-list=<-loopback> \
+                 --force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            );
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            builder = builder.with_proxy_config(wry::ProxyConfig::Http(wry::ProxyEndpoint {
+                host: "127.0.0.1".to_owned(),
+                port: "9".to_owned(),
+            }));
+        }
+    } else if diagram {
         let page = name.clone();
         builder = builder
             .with_navigation_handler(move |url| stays_on(&url, &page))
@@ -268,7 +450,7 @@ pub fn run_window(args: &HelperArgs) -> ! {
         }
     };
     event_loop.run(move |event, _, flow| {
-        let _keep = &webview;
+        let _keep = (&webview, &context);
         *flow = if exit_on_load {
             ControlFlow::WaitUntil(deadline)
         } else {
@@ -333,6 +515,7 @@ mod tests {
                 path: "/x/a.html".into(),
                 exit_on_load,
                 diagram,
+                mock: false,
             })
         };
         let base = ["kiln", "--webview-window", "/x/a.html"];
@@ -376,6 +559,107 @@ mod tests {
         assert!(!stays_on("file:///etc/passwd", page));
         assert!(!stays_on("https://example.com/kiln-diagram-a1.html", page));
         assert!(!stays_on("about:blank", page));
+    }
+
+    #[test]
+    fn a_mock_up_reads_only_its_own_folder_and_is_served_with_the_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("mock");
+        std::fs::create_dir_all(folder.join("img")).unwrap();
+        std::fs::write(folder.join("a b.html"), "<p>x</p>").unwrap();
+        std::fs::write(folder.join("img").join("p.png"), "png").unwrap();
+        std::fs::write(tmp.path().join("secret.txt"), "s").unwrap();
+        let root = folder.canonicalize().unwrap();
+
+        for ok in ["/a%20b.html", "/img/p.png"] {
+            let response = mock_response(&root, ok);
+            assert_eq!(response.status(), 200, "{ok}");
+            let policy = &response.headers()[header::CONTENT_SECURITY_POLICY];
+            assert_eq!(policy, MOCK_POLICY);
+        }
+        let outside = encode(&tmp.path().join("secret.txt").to_string_lossy());
+        for bad in [
+            "/../secret.txt",
+            "/%2e%2e%2fsecret.txt",
+            "/img",
+            "/none",
+            "/%zz",
+        ] {
+            assert_eq!(mock_response(&root, bad).status(), 404, "{bad}");
+        }
+        assert_eq!(mock_response(&root, &format!("/{outside}")).status(), 404);
+    }
+
+    #[test]
+    fn a_mock_up_path_names_no_server_drive_or_stream() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("img")).unwrap();
+        std::fs::write(tmp.path().join("img").join("p.png"), "png").unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let inside = encode(&root.join("img").join("p.png").to_string_lossy());
+
+        assert!(mock_file(&root, "/img/p.png").is_some());
+        for bad in [
+            "/%5C%5Cserver%5Cshare%5Cp.png",
+            "/%2F%2Fserver%2Fshare%2Fp.png",
+            "/%5C%5C%3F%5CUNC%5Cserver%5Cshare",
+            "/img%5Cp.png",
+            "/C%3A%2Fp.png",
+            "/img/p.png%3A%3A$DATA",
+            &format!("/{inside}"),
+        ] {
+            assert!(mock_file(&root, bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_mock_up_reads_nothing_through_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (folder, outside) = (tmp.path().join("mock"), tmp.path().join("outside"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "s").unwrap();
+        let link = folder.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        // A junction, which unlike a symbolic link needs no right to make.
+        #[cfg(windows)]
+        assert!(
+            Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &outside])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let root = folder.canonicalize().unwrap();
+
+        // Not read through here: some Windows setups follow no junction an ordinary user made.
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert!(mock_file(&root, "/link/secret.txt").is_none());
+    }
+
+    #[test]
+    fn a_mock_up_runs_no_scripts_on_macos() {
+        assert!(!mock_scripts("macos"));
+        assert!(mock_scripts("windows") && mock_scripts("linux"));
+    }
+
+    #[test]
+    fn a_mock_up_window_leaves_its_scheme_for_nothing() {
+        assert!(stays_in_mock("kiln-mock://page/a.html"));
+        assert!(stays_in_mock("http://kiln-mock.page/a.html#x"));
+        for away in [
+            "https://example.com/",
+            "http://127.0.0.1:1/",
+            "file:///etc/passwd",
+            "http://kiln-mock.page.example.com/",
+            "mailto:a@example.com",
+        ] {
+            assert!(!stays_in_mock(away), "{away}");
+        }
+        assert!(MOCK_POLICY.starts_with("default-src 'none'") && !MOCK_POLICY.contains("http"));
     }
 
     #[test]

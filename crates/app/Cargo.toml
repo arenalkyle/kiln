@@ -19,8 +19,25 @@ gpui_platform.workspace = true
 gpui-component = { version = "=1.1.0", features = ["syntect"] }
 # Already built for gpui-component; used directly for its motion (transition, spring, reveal).
 gpui-base = "=1.1.0"
+serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+# The phone server (ADR-0023): the request parser, the pairing QR code, token hashes and
+# randomness.
+httparse = "1.10"
+qrcodegen = "1.8"
+sha2 = "0.11"
+getrandom = "0.3"
+# Web Push to a paired phone (64.2, `phone/push.rs`): the P-256 key agreement and VAPID
+# signature (RFC 8291, 8292), AES-128-GCM and HKDF (RFC 8188), base64url.
+p256 = { version = "0.14", default-features = false, features = ["ecdh", "ecdsa"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.13"
+base64 = "0.22"
+# The one request to a push service. `~3.6` as its resolver is in the unversioned part of the
+# API; `ring` rather than the default `aws-lc-rs`, which is much the heavier build.
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # The write queue (`writes`); already in the tree for gpui.
 flume = "0.12"
 # Decodes the browser's screencast JPEGs (12.2) and the X11 window icon; already in the tree
@@ -60,6 +77,9 @@ tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Drives a headless browser over DevTools for the phone page's test (64.1); already in the tree
+# for kiln-core.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # gpui_platform 0.3.0 has no headless renderer or public text system on Windows; this crate has both.
 [target.'cfg(windows)'.dev-dependencies]

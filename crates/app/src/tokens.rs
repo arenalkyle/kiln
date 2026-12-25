@@ -5,8 +5,10 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Hsla, Pixels, px};
-use gpui_component::{Theme, ThemeSet, highlighter::HighlightTheme};
+use gpui::{App, Hsla, Pixels, WindowAppearance, px};
+use gpui_component::{Theme, ThemeMode, ThemeSet, highlighter::HighlightTheme};
+use kiln_core::graph::Status;
+use kiln_core::settings::ThemeChoice;
 
 use crate::status_bar_model::{Level, Tone};
 
@@ -108,6 +110,7 @@ pub fn status_bar(tone: Tone, theme: &Theme) -> Hsla {
         gpui::rgb(if theme.mode.is_dark() { dark } else { light }).into()
     };
     match tone {
+        Tone::Account => theme.foreground,
         Tone::Status => pick(0x00dc_9fe0, 0x008a_3a92),
         Tone::FiveHour => pick(0x005f_d0d6, 0x0000_696e),
         Tone::SevenDay => pick(0x00a9_b1ff, 0x004a_4fb5),
@@ -124,6 +127,22 @@ pub fn status_bar(tone: Tone, theme: &Theme) -> Hsla {
         Tone::Level(Level::Normal) => theme.success,
         Tone::Level(Level::Warning) => theme.warning,
         Tone::Level(Level::Danger) => theme.danger,
+    }
+}
+
+/// The colour of a Ticket's status in the graph (60.1). Never without the icon and the word.
+pub fn graph_status(status: Status, theme: &Theme) -> Hsla {
+    let dark = theme.mode.is_dark();
+    let pick = |on_dark: u32, on_light: u32| -> Hsla {
+        gpui::rgb(if dark { on_dark } else { on_light }).into()
+    };
+    match status {
+        Status::NotStarted => theme.muted_foreground,
+        Status::Working => pick(0x00e8_cf4a, 0x0075_6000),
+        Status::NeedsYou => waiting(dark),
+        Status::Review => pick(0x00f5_9342, 0x00a3_4a00),
+        Status::Failed => theme.danger,
+        Status::Done => theme.success,
     }
 }
 
@@ -214,11 +233,24 @@ pub fn init(cx: &mut App) {
     Theme::change(mode, None, cx);
 }
 
+/// Shows every window in the theme of Settings `theme`. Terminals stay dark in all of them.
+pub fn apply_theme(choice: ThemeChoice, cx: &mut App) {
+    let (appearance, mode) = match choice {
+        ThemeChoice::System => (None, None),
+        ThemeChoice::Light => (Some(WindowAppearance::Light), Some(ThemeMode::Light)),
+        ThemeChoice::Dark => (Some(WindowAppearance::Dark), Some(ThemeMode::Dark)),
+    };
+    cx.set_window_appearance(appearance);
+    match mode {
+        Some(mode) => Theme::change(mode, None, cx),
+        None => Theme::sync_system_appearance(None, cx),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{Hsla, Rgba};
-    use gpui_component::ThemeMode;
 
     #[gpui::test]
     fn kiln_themes_replace_the_stock_ones(cx: &mut gpui::TestAppContext) {
@@ -380,6 +412,38 @@ mod tests {
             let ratio = contrast(c(fg), c(term::BG));
             assert!(ratio >= 4.5, "{fg:06x}: {ratio:.2}");
         }
+    }
+
+    #[gpui::test]
+    fn graph_colours_are_readable_and_apart(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = Theme::global(cx);
+                let of = |s| graph_status(s, t);
+                for status in [
+                    Status::NotStarted,
+                    Status::Working,
+                    Status::NeedsYou,
+                    Status::Review,
+                    Status::Failed,
+                    Status::Done,
+                ] {
+                    let ratio = contrast(of(status), t.sidebar);
+                    assert!(ratio >= 4.5, "{mode:?} {status:?}: {ratio:.2}");
+                }
+                for (a, b) in [
+                    (Status::Working, Status::Review),
+                    (Status::Review, Status::Failed),
+                    (Status::Working, Status::Done),
+                ] {
+                    let apart = hue_apart(of(a), of(b));
+                    assert!(apart >= 15.0, "{mode:?} {a:?} and {b:?}: {apart:.1}");
+                }
+            }
+        });
     }
 
     #[test]

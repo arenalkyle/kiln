@@ -478,7 +478,7 @@ The smoke run covers raising, showing and saving a Script card; these need a per
 
 ## 12.2 Screencast panel
 
-Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then click the globe button on its Session bar entry (no button before a page is open).
+Set Playwright MCP command in Settings (`npx @playwright/mcp@latest`), start a Claude Session and have the agent open a page, then right click its Session bar entry and choose Browser (no such item before a page is open).
 
 1. **Watch.** Ask the agent to open a site and click through it. Pass: the panel follows, including a new tab the agent opens; the terminal stays usable.
 2. **Take over.** Click "Take over" and use a login form: type (including shifted symbols and AltGr characters), Tab, Enter, Backspace, select all, paste, double-click, drag to select, scroll. Pass: the page reacts as in a browser.
@@ -613,7 +613,7 @@ Needs the installed app (on Windows the installer registers the sender) and a si
 - [ ] With three real Claude Sessions working, each card says what it does and what it needs without opening its terminal.
 - [ ] The card matches the terminal: asked, why, plan, permission and finished.
 - [ ] Keyboard: Tab reaches the cards and their buttons, Enter and Space open and press them, Esc closes the panel.
-- [ ] The card button on a Session bar entry opens the panel beside it, and a second press closes it.
+- [ ] "Session card" in the menu of a Session bar entry opens the panel beside it, and choosing it again closes it.
 
 ## 29.1 Exact copy
 
@@ -704,3 +704,218 @@ sequenceDiagram
 1. In a terminal with long output, `Ctrl+Shift+F` (`Cmd+F`): the bar appears at the top right and the terminal does not resize. `Ctrl+F` alone still reaches the program.
 2. Type a word far up: the newest match is strong, `Enter` goes up, `Shift+Enter` down, the buttons do the same. `Esc` leaves the view there and typing goes to the program.
 3. While Claude streams with the bar open, the current match stays and the view does not jump. In `vim` or `less` the bar says "this screen only".
+
+## 48.1 Settings page
+
+1. **Look and feel.** Open Settings (`ctrl-,`). Pass: the sections are at the left, the footer stays while the page scrolls, the scroll stretches and springs back at both ends, and a window narrower than 820 px puts the sections in a row on top.
+2. **Keyboard.** Type part of a setting's name, Tab to it, change it, `ctrl-s` (`cmd-s`). Pass: the focus is always visible and the change is saved.
+
+## 45.1 Status bar
+
+1. Resume a real Claude Session and send nothing for 2 minutes. Pass: its Session bar entry shows only the clock, and the status bar shows no "Needs you" chip and no "Tickets awaiting" for it.
+
+## 57.1 Repository and agent-ready
+
+- [ ] In a Ticket detail, the agent-ready switch and the repository picker look and move like the rest of the detail view, also with a narrow sidebar and long folder paths.
+
+## 53.1 Pull request cards
+
+In a throwaway repository on GitHub, with `gh` signed in and a card made for one of its pull requests (from Phase 58.2 on, Kiln makes them):
+
+- `kiln cards resolve <card> merge` merges with the repository's merge method, and the branch is still there.
+- Push a commit to another open pull request, then `merge` its card: nothing is merged and the card shows the new head.
+- `discard` closes the pull request and keeps the branch.
+
+## 53.2 Pull request card look
+
+1. Look at the CI screenshots `card-pr`, `card-pr-light` and the other `card-*` ones (both themes): the tag, the facts line, the buttons.
+2. On a real pull request card with before and after pictures: a click grows them in place; pointing at Chat or Discard says what it does.
+3. `C` on a card of an ended Session: it resumes in a pane beside the focused one, the panel stays, the card says "In conversation". `M`, `M` merges.
+
+## Dictation and IME in a terminal
+
+1. In PowerShell and in Claude, press `Win+H` (macOS: the dictation key) and say a sentence. Pass: it appears once, and nothing runs or submits until you press Enter.
+2. Type fast, for a few lines. Pass: no letter is doubled or lost. Then Enter, Backspace, Ctrl+C, `ß` or another letter of your layout, a dead key followed by a letter (`^` then `e`) and then more letters, and an AltGr character: each arrives once, and only the letter after the dead key has the accent.
+3. With a Japanese IME, in Claude and in PowerShell, compose a word, commit it, then compose another and press `Esc` until it is gone. Pass: the unfinished text is underlined at the cursor, the candidate window is beside it, the committed word arrives once and the cancelled one not at all.
+4. macOS: hold a letter key at a shell prompt. Pass: it repeats. Linux: repeat 2 with a compose key.
+5. Linux, on X11 and on Wayland, with a dead-key layout: at a shell prompt, press a dead key and a letter (dead acute then `e`), then a dead key and `Enter`. Pass: `é` arrives once, `Enter` runs the line once, and no underlined text stays at the cursor.
+
+## Line keys
+
+1. In Claude, type two lines (`Shift+Enter` between them). `Alt+Left` and `Alt+Right` (macOS `Cmd+Left`, `Cmd+Right`) go to the start and end of the line the cursor is on; `Ctrl+Left` and `Ctrl+Right` (macOS `Option`) move by word.
+2. The same at a PowerShell, `cmd` and bash prompt. macOS and Linux: also in zsh, which was not tried while building.
+3. In `vim`, `Ctrl+Left` moves by word and `Alt+Left` does not jump to the start of the line. `Alt+Shift+arrows` (macOS `Cmd+Alt+arrows`) still move between panes.
+
+## 51.1 Claude accounts
+
+Needs the Accounts page of 51.2 and a second real Claude login.
+
+1. **Two at once (Windows and macOS).** Add a second account and sign in. Start a Session in each. Pass: `/status` in each names its own account, both answer, and signing one out leaves the other signed in (on macOS this shows that the keychain keeps one entry per config folder).
+2. **Shared.** In both, `/skills`, `/agents`, `/plugin` and `/mcp` list the same, and both follow the same `CLAUDE.md`.
+3. **Installed Kiln (Windows).** Start Kiln from the installer's "Start Kiln" box and repeat 2.
+4. **Sign-in without a console.** Sign in from the page, not a terminal. Pass: the browser opens and the row shows the email.
+
+## 51.2 Accounts section
+
+Needs a second real Claude login.
+
+1. **Cancel.** Add account, then Cancel while the browser is open. Pass: no new row, and nothing under `accounts` in Kiln's local data folder.
+2. **Sign in again** on the second account. Pass: the row shows the email again, and `/status` in a new Session of it agrees.
+3. **Remove.** With a Session of the account running, Remove is off. After it ends, remove. Pass: the row and its folder are gone, and your own `claude` is still signed in with its skills in place (on macOS also: no keychain entry for that folder is left).
+
+## 45.2 Narrow Session bar
+
+- [ ] With several Sessions in two or three folders, the bar is narrow, the folder names are readable and each badge is easy to tell apart on both themes.
+- [ ] Right click an entry, and use the menu key and Shift+F10 on a focused one: the menu opens beside it, also for the lowest entry of a full bar.
+
+## 49.1 Theme and shell
+
+- [ ] With Theme on System, switch the OS between light and dark: Kiln follows without a restart.
+- [ ] Pick a shell other than the default, save, and open a new terminal: it runs that shell.
+
+## 49.2 Shortcuts
+
+- [ ] Settings, Shortcuts: change a key with your keyboard layout (also a punctuation key with `Shift`), save, and it works at once in a terminal; on macOS also one with `Option`.
+
+## 46.2 Ctrl+number
+
+- [ ] With three Sessions, `Ctrl+2` (macOS `Cmd+2`) goes to Session 2 from Claude and from a shell, also when it is in a detached window, which comes to the front with the keyboard.
+- [ ] `Ctrl+Shift+J` (macOS `Cmd+Shift+J`) from a terminal reaches the bar; `Tab`, `Enter` and `Shift+F10` work there and `Esc` returns to the terminal.
+
+## 47.1 The prompt stays while you scroll up
+
+1. In a Claude Session, ask for a long answer. While it streams, scroll up with the wheel. Pass: the prompt box and what is under it stay at the bottom above a thin line, and the text you are reading does not move by a pixel.
+2. Still scrolled up, type, move with the arrow keys, add a line with `Shift+Enter` and paste. Pass: all of it shows in the pinned box, the cursor with it, and the view does not move.
+3. `Enter` sends and the view goes to the bottom. Scrolled up with an empty prompt, `Esc` goes to the bottom too; with text in the prompt it does not.
+4. Scrolled up, let Claude ask a permission or a question. Pass: the bottom comes into view.
+5. In the pinned rows, drag to select: the selection stays below the line. A drag that starts above it stays above it.
+6. With a Japanese IME, compose while scrolled up. Pass: the unfinished text and its window are at the pinned cursor.
+7. In plan mode, let Claude finish a plan, and scroll up before it asks to approve it. Pass: the bottom comes into view. No recording covers this dialog.
+
+## 47.2 Ctrl+click moves the cursor
+
+Use `Cmd+click` on macOS.
+
+1. In a Claude Session, type a prompt of three lines (`Shift+Enter`), one long enough to wrap. `Ctrl+click` characters on every row, above and below the cursor. Pass: the cursor lands on the character clicked, and nothing is typed.
+2. Do the same with Japanese or Chinese text, an emoji in the line, and in shell mode (`!`). Pass: it lands on the character, or nothing happens.
+3. Paste more than a few lines, so the prompt shows a pasted-text placeholder. A click on the placeholder's row does nothing; a click on another row lands.
+4. With `/vim` on, try both insert and normal mode. Pass: as in check 1, and the mode does not change.
+5. `Ctrl+click` a path of an existing file typed into the prompt. Pass: the file opens and the cursor stays.
+6. Scroll up and `Ctrl+click` in the pinned prompt. Pass: the cursor moves and the view does not.
+7. If no click in the prompt does anything, check whether the terminal cursor shows in Claude's prompt or only a highlighted cell. Kiln needs the terminal cursor (`CLAUDE_CODE_ACCESSIBILITY=1` keeps it); report which you see.
+
+## 57.2 Ghost run
+
+- [ ] With the Ticket detail of an allowed Ticket open, change its repository folder in Settings and save: the agent-ready switch follows without reopening.
+- [ ] Raise the agent-ready card for the open Ticket and answer yes: the switch turns on.
+
+No way to start a Ghost from the app or `kiln` yet; its trial comes with 58.1.
+
+## 61.2 Retro scores
+
+- [ ] Set `on = true` under `[retro]` in settings.toml, then run `kiln retro run <session>` on ten real ended Sessions, small and large. Pass: each score feels comparable to the others, the sentence says what the usage went on, and the findings are worth doing.
+- [ ] Open the records in `.kiln/retro/`. Pass: no prompt, output, secret or path outside the repository is in them.
+
+## 62.2 Retro in the app
+
+Try in a throwaway Workspace; it makes real Haiku calls.
+
+- [ ] Switch the retro on in Settings and leave Kiln running after a Session ends. Pass: within 5 minutes it appears in the card panel's **Retro** tab.
+- [ ] Switch on the outside switch, run `claude` outside Kiln, wait 30 minutes. Pass: one record appears, and none for older conversations.
+- [ ] Press **Retro** on a small ended Session's card.
+
+## 63.1 Phone server and pairing
+
+Needs Tailscale on the PC and a phone in the same tailnet, with MagicDNS and HTTPS certificates on. None of this has been run against a real tailnet.
+
+- [ ] Windows, signed in as a user who is not an administrator: **Run it** under Settings > Phone succeeds. If it does not, note the message shown and whether the copied command works in a terminal.
+- [ ] With HTTPS certificates off for the tailnet, **Run it** ends within 20 s and shows what Tailscale said, with the link to switch them on.
+- [ ] `tailscale serve status` afterwards shows one new entry. With another `serve` entry on 443 made first, that entry is unchanged and Kiln takes 8443.
+- [ ] `tailscale funnel` on for the port: Settings says so (after **Check again**), offers no pairing, and the phone gets "Not over Funnel" or "Not from Kiln's address".
+- [ ] Phone switched off and saved: `tailscale serve status` no longer shows Kiln's entry, and another entry is unchanged.
+- [ ] The phone camera reads the QR code in the light and the dark theme; pairing works; the page says "Paired as ...". Unpair on the PC, reload on the phone: "This phone is not paired."
+- [ ] With the phone on mobile data and Tailscale off, the address does not load.
+
+## 52.1 Start box
+
+- [ ] Right-click **Claude**, pick another folder, press **Start**: the Session runs in that folder and in the account shown, in three clicks. Holding the button opens the same box, and letting go starts nothing.
+- [ ] **Browse…** opens the system's folder dialog on Windows, macOS and Linux, and the chosen folder is selected in the box.
+- [ ] With a second real account signed out, the box says so; **Sign in** opens the browser and the line goes once signed in.
+
+## 54.2 Proposal cards and mock-ups
+
+- [ ] `kiln decide ... --mock page.html`, then **Open mock-up**: the window opens and draws the page with a script and an image from its own folder, on Windows and Linux. On macOS the image draws and the script does not run.
+- [ ] A mock-up with a link or `fetch` to a web address: nothing loads and the window stays on the page.
+- [ ] macOS, a mock-up with no script holding `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch: note whether a connection or a lookup arrives (it probably does).
+- [ ] Windows and Linux, the same tags, with a DNS watch (and a listener) running: no lookup and no connection arrives.
+- [ ] macOS, before scripts may run in mock-ups: in a build with `mock_scripts` returning true, a page whose script adds `<link rel="preconnect">` and `<link rel="dns-prefetch">` to a listener and a host name you can watch. Pass only if neither a connection nor a lookup arrives; otherwise scripts stay off.
+- [ ] A long Skill proposal: the save buttons stay off until you scroll to the end, with the wheel and with the keyboard.
+- [ ] Hold Enter and Space on a save button (on X11 too): one save at most.
+
+## 58.1 Ghost director
+
+Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks`, and `[ghosts] on = true`.
+
+- [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
+- [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
+- [ ] A check that fails once is fixed in the same conversation.
+- [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
+
+## 58.2 Ghost pull requests
+
+None of this has been tried against GitHub. Needs a throwaway repository with at least one Actions check, a real Claude and a stack of two sub-Tickets (the first `blocks` the second).
+
+- [ ] With `merge = "when_green"` and the sentence in `CLAUDE.md` on `main`, both merge by themselves; the second is repointed to `main` and its checks run again first.
+- [ ] Without the setting, and without the sentence, each stops at a pull request card.
+- [ ] Right after a push, the card or merge does not come before the checks have appeared.
+- [ ] A failing check reaches the Ghost with the job's name and log.
+- [ ] The merged branch is deleted, also with "Automatically delete head branches" on.
+- [ ] With `method = "squash"`, the second is rebased and merges.
+
+## 55.2 Continue fresh
+
+Needs a real Claude Session with a long conversation (or a low limit under Settings > Tokens).
+
+- [ ] Press **Continue fresh**: the message stands unsent in the new Session's prompt, on several lines.
+- [ ] Send it and ask for the next step: Claude names it without reading the old transcript.
+
+## 59.1 Ghosts panel
+
+Needs what 58.1 needs, in the app.
+
+- [ ] With Ghosts on and a Ticket labelled `agent-ready`, the button and the panel show it working; no console window flashes during a check (Windows).
+- [ ] Close the window while it works: Kiln stays, the computer stays awake; quitting asks, and ends the step.
+
+## 64.1 The phone app
+
+On an iPhone and on an Android phone, each paired with this Kiln:
+
+- [ ] Add the page to the home screen and open it from there: Kiln's icon, no browser bars. If it asks for a code (iPhone keeps its own cookies), pair it there.
+- [ ] Answer a card with one hand; type a note with the keyboard up (the box and its buttons stay above it), and once by dictation.
+- [ ] Merge a test pull request: the second press is asked for in the same place.
+- [ ] Turn on flight mode: the page greys and names the time; turn it off: it comes back by itself.
+- [ ] Light and dark follow the phone; VoiceOver or TalkBack reads the tabs, a card and its buttons.
+
+## 59.2 Settings and taking over
+
+Needs what 58.2 needs, in the app: a test repository on GitHub with CI.
+
+- [ ] In Settings, Ghosts, add the repository, pick merging, **Add it**, commit the line and bring it to the base branch: the page says the base branch has it.
+- [ ] A real Ticket goes from the `agent-ready` label to a merged pull request.
+- [ ] **Open** a working one: its step stops after the present tool call and the conversation resumes in a numbered pane in the worktree. Change a file, then **Give back** (and once by closing the Session): the Ghost commits it and goes on.
+
+## 64.2 Staying awake
+
+- [ ] With a paired phone and a card open, no agent working: after an hour away the screen may be off and the phone still reaches Kiln. `powercfg /requests` (or the macOS and Linux lists of 31.1) names the request.
+- [ ] Answer the card: within a minute the request is gone.
+- [ ] With "Keep the computer awake while something waits" off, or the phone unpaired, an open card does not hold the PC.
+
+## 64.2 Notifications
+
+On an iPhone (the app on the home screen) and on an Android phone, paired with this Kiln. Nothing has been sent to a real push service yet, so Apple's may refuse the signature's contact address (`mailto:kiln@example.com`).
+
+- [ ] **Turn on notifications** asks for permission, and the button goes. It stays away after closing and opening the app.
+- [ ] Phone locked, you away from the PC: a Ghost's question reaches it within 10 s. A press opens the app on that card, and the answer there lets the Ghost go on.
+- [ ] A permission prompt, a question, a failed Ghost and a ready pull request each arrive once, naming only the kind and the Ticket ID.
+- [ ] Answer one on the PC: its notification goes when the next one arrives or the app is opened.
+- [ ] Nothing arrives while you type or move the mouse in Kiln, while Kiln is muted, or for a kind switched off in Settings.

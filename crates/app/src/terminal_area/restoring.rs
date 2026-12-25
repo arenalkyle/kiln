@@ -13,13 +13,14 @@ use kiln_core::restore::{
     WindowKind, conversation, plan, saved_tree,
 };
 use kiln_core::session::{
-    Binding, PreparedSession, SessionId, StartOptions, default_hook_path, prepare_session_opts,
+    Binding, PreparedSession, SessionId, StartOptions, account_of, default_hook_path,
+    prepare_session_opts,
 };
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
-use super::{TerminalArea, new_shell};
+use super::TerminalArea;
 use crate::writes::{QUIT_LIMIT, Writes};
 
 const SAVE_EVERY: Duration = Duration::from_secs(1);
@@ -149,6 +150,7 @@ impl TerminalArea {
                         .find(|s| &s.id == session)
                         .map_or_else(|| binding.clone(), |s| s.binding.clone()),
                 ),
+                number: self.numbers.get(id),
             },
             None => SavedTab {
                 kind: TabKind::Shell,
@@ -159,6 +161,7 @@ impl TerminalArea {
                     .unwrap_or_else(started_in),
                 session: None,
                 binding: None,
+                number: self.numbers.get(id),
             },
         })
     }
@@ -325,7 +328,8 @@ impl TerminalArea {
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.restore.progress = Some((n + 1, steps.len()));
                     acx.notify();
-                    a.restore_job(item)
+                    let session = offer.file.tabs()[step.item].session.clone();
+                    a.restore_job(item, session)
                 }) else {
                     return;
                 };
@@ -347,6 +351,11 @@ impl TerminalArea {
                         Ok((id, spec)) => {
                             a.restore_place(step, Tab { terminal: id, spec }, full, &placed);
                             placed.insert(step.item, id);
+                            let old = offer.file.tabs()[step.item].session.clone();
+                            let new = a.restore.agents.get(&id).map(|(s, _)| s.clone());
+                            if let Some((old, new)) = old.zip(new) {
+                                a.relink_ghost(&old, &new, acx);
+                            }
                             a.after_change(acx);
                         }
                         Err(e) => {
@@ -360,7 +369,7 @@ impl TerminalArea {
             }
             let rest = offer.only(&left);
             let _ = this.update(cx, |a, acx| {
-                a.restore_finish(&steps, full, &placed, failed, acx);
+                a.restore_finish(&steps, &offer.items, full, &placed, failed, acx);
                 a.restore_settle(rest, acx);
             });
         })
@@ -400,7 +409,8 @@ impl TerminalArea {
         .detach();
     }
 
-    fn restore_job(&mut self, item: &Item) -> Result<Job, String> {
+    /// `session` is the Session that ran there, whose account it goes on in.
+    fn restore_job(&mut self, item: &Item, session: Option<String>) -> Result<Job, String> {
         if item.kind == TabKind::Shell {
             return Ok(Job::Shell(item.cwd.clone()));
         }
@@ -409,13 +419,17 @@ impl TerminalArea {
         let dirs = self.dirs.clone();
         let binding = item.binding.clone().unwrap_or(Binding::Scratch);
         let cwd = item.cwd.clone();
-        let opts = StartOptions {
+        let mut opts = StartOptions {
             id: Some(SessionId::generate()),
-            shell: Some(new_shell()),
+            shell: Some(self.new_shell()),
             resume: item.conversation.clone(),
+            first_account: self.first_account.clone(),
             ..StartOptions::default()
         };
         Ok(Job::Claude(Box::new(move || {
+            opts.account = session
+                .and_then(|s| SessionId::parse(&s).ok())
+                .and_then(|id| account_of(&dirs, &id));
             prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                 .map_err(|e| e.to_string())
         })))
@@ -488,6 +502,7 @@ impl TerminalArea {
     fn restore_finish(
         &mut self,
         steps: &[Step],
+        items: &[Item],
         full: bool,
         placed: &HashMap<usize, TerminalId>,
         failed: Vec<String>,
@@ -496,8 +511,11 @@ impl TerminalArea {
         self.restore.progress = None;
         let mut saved_order: Vec<_> = placed.iter().collect();
         saved_order.sort();
-        let terminals: Vec<TerminalId> = saved_order.iter().map(|(_, t)| **t).collect();
-        self.numbers.reorder(&terminals);
+        let terminals: Vec<(TerminalId, Option<u32>)> = saved_order
+            .iter()
+            .map(|(item, t)| (**t, items[**item].number))
+            .collect();
+        self.numbers.restore(&terminals);
         if full {
             for step in steps.iter().filter(|s| s.active) {
                 let Some(t) = placed.get(&step.item) else {

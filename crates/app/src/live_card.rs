@@ -8,19 +8,20 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, Render, SharedString,
-    Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, IntoElement, Render,
+    SharedString, Subscription, Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::{ActiveTheme, Sizable as _, Theme};
+use gpui_component::{ActiveTheme, Disableable as _, IconName, Sizable as _, Theme};
 use kiln_core::Workspace;
 use kiln_core::activity::context_for;
 use kiln_core::clock::{self, Clock};
 use kiln_core::digest::{Digest, DigestTracker};
+use kiln_core::fresh;
 use kiln_core::index::Index;
 use kiln_core::layout::DiffTarget;
-use kiln_core::live::{ChangedCache, ChangedFile, LiveCard, PlanState};
+use kiln_core::live::{CardState, ChangedCache, ChangedFile, LiveCard, PlanState};
 use kiln_core::page_shots::Comparison;
 use kiln_core::session::{SessionRecord, SessionState};
 use kiln_core::time::OffsetDateTime;
@@ -29,10 +30,55 @@ use kiln_core::windows::WindowId;
 use crate::cards_panel::{image_width, markdown, quiet, scrolling};
 use crate::chips;
 use crate::motion::{expand, wipe_in};
-use crate::terminal_area::TerminalArea;
+use crate::terminal_area::{Offer, TerminalArea};
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::usage_line::{Subject, usage_line};
 use crate::{checks_panel, image_view, page_shots_view, warnings_model};
+
+/// "Continue fresh" and the button that closes it, shown at the context meter in the status bar
+/// (`place` `"bar"`) and on a Session card.
+pub(crate) fn fresh_suggestion(
+    place: &str,
+    session: &str,
+    offer: Offer,
+    area: &Entity<TerminalArea>,
+    window: WindowId,
+) -> Div {
+    let (go, of) = (area.clone(), session.to_owned());
+    let (close, closing) = (area.clone(), session.to_owned());
+    let why = SharedString::from(fresh::tooltip(offer.tokens));
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(
+            Button::new(SharedString::from(format!("fresh-{place}-{session}")))
+                .ghost()
+                .small()
+                .h(HIT_TARGET)
+                .label(FRESH_LABEL)
+                .tooltip(why)
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    go.update(cx, |a, acx| a.continue_fresh(window, &of, acx));
+                }),
+        )
+        .child(
+            Button::new(SharedString::from(format!("fresh-close-{place}-{session}")))
+                .ghost()
+                .xsmall()
+                .h(HIT_TARGET)
+                .w(HIT_TARGET)
+                .icon(IconName::Close)
+                .tooltip("Not now")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    close.update(cx, |a, acx| a.close_fresh(&closing, acx));
+                }),
+        )
+}
+
+pub(crate) const FRESH_LABEL: &str = "Continue fresh";
 
 /// How long an ended Session keeps its card.
 const ENDED_KEPT: Duration = Duration::from_secs(86_400);
@@ -273,8 +319,14 @@ pub struct LivePanel {
     grown: HashSet<String>,
     /// The Session whose pictures were last drawn.
     pictured: Option<String>,
+    /// What the Retro button got for a Session; `None` while it reads.
+    retro: HashMap<String, Option<String>>,
     /// `None` while a read is running, so that there is one at a time.
     cache: Option<ChangedCache>,
+    /// Where each Session's "Continue fresh" line was last painted.
+    #[cfg(test)]
+    pub(crate) painted:
+        std::rc::Rc<std::cell::RefCell<HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>>,
     _sub: Subscription,
 }
 
@@ -304,7 +356,10 @@ impl LivePanel {
             pages_read: None,
             grown: HashSet::new(),
             pictured: None,
+            retro: HashMap::new(),
             cache: Some(ChangedCache::default()),
+            #[cfg(test)]
+            painted: Default::default(),
             _sub: sub,
         }
     }
@@ -546,6 +601,34 @@ impl LivePanel {
         pages.map(|p| page_shots_view::key(session, p)).collect()
     }
 
+    /// The Retro button: reads one ended Session off the UI thread.
+    pub fn read_retro(&mut self, session: String, cx: &mut Context<Self>) {
+        let Some((ws, settings, dirs)) = self.area.read(cx).brief_context() else {
+            return;
+        };
+        self.retro.insert(session.clone(), None);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let id = session.clone();
+            let read = cx
+                .background_executor()
+                .spawn(async move { crate::retro_view::read_one(&ws, &dirs, &settings, &id) })
+                .await;
+            let said = match read {
+                Ok(record) => match record.difficulty {
+                    Some(d) => format!("Retro read it: difficulty {d:.1}."),
+                    None => "Retro read it, but the answer could not be used.".to_owned(),
+                },
+                Err(e) => e,
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.retro.insert(session, Some(said));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_diff(&mut self, session: &str, file: &str, cx: &mut Context<Self>) {
         let target = DiffTarget::session(session, file);
         self.area.update(cx, |a, acx| {
@@ -594,7 +677,28 @@ impl LivePanel {
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(line))
             }))
+            .children(self.fresh_line(&shown.card.session, cx))
             .into_any_element()
+    }
+
+    /// The suggestion on a card, or where its Session went on.
+    fn fresh_line(&self, session: &str, cx: &App) -> Option<Div> {
+        let a = self.area.read(cx);
+        if let Some(offer) = a.fresh_offer(session) {
+            let line = fresh_suggestion("card", session, offer, &self.area, self.window);
+            #[cfg(test)]
+            let line = line.relative().child(crate::ticker::measure(
+                &self.painted,
+                SharedString::from(session.to_owned()),
+            ));
+            return Some(line);
+        }
+        a.continued_label(session).map(|label| {
+            div()
+                .text_size(text::CAPTION)
+                .text_color(cx.theme().muted_foreground)
+                .child(SharedString::from(label))
+        })
     }
 
     /// At `let ticket = chips::shown_binding(&shown.binding, …`: The Session's own tokens, then its
@@ -645,7 +749,9 @@ impl LivePanel {
                     }),
             );
         }
-        let mut body = card_box(id, focus, &theme).child(head);
+        let mut body = card_box(id, focus, &theme)
+            .child(head)
+            .children(self.fresh_line(id, cx));
         let ticket = chips::shown_binding(&shown.binding, self.area.read(cx).tickets_enabled())
             .id()
             .map(str::to_owned);
@@ -838,6 +944,26 @@ impl LivePanel {
                         )))
                 })),
             );
+        }
+        if card.state == CardState::Ended {
+            let session = id.clone();
+            let reading = matches!(self.retro.get(id), Some(None));
+            body = body.child(
+                div().flex().child(
+                    Button::new(SharedString::from(format!("live-retro-{id}")))
+                        .small()
+                        .h(HIT_TARGET)
+                        .label(if reading { "Reading\u{2026}" } else { "Retro" })
+                        .disabled(reading)
+                        .tooltip("Read this Session now; Haiku gets excerpts of it")
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.read_retro(session.clone(), cx);
+                        })),
+                ),
+            );
+        }
+        if let Some(Some(said)) = self.retro.get(id) {
+            body = body.child(revealed(id, "retro", said, plain(said)));
         }
         body.into_any_element()
     }
@@ -1033,6 +1159,7 @@ mod tests {
             prompts: 0,
             tools: 0,
             skipped_lines: 0,
+            account: None,
         }
     }
 

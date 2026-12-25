@@ -1,5 +1,6 @@
 //! Script Decision cards (11.2, ADR-0009): raising one for a candidate when a Session ends, and
-//! saving the command to the Workspace once the user approves it.
+//! saving the command to the Workspace once the user approves it. An agent may also propose one
+//! from a draft file ([`crate::proposals`]); its card stores the file's path and SHA-256.
 //!
 //! The command text is untrusted (it comes from agent logs) and may hold secrets:
 //! - a card stores no command text, only references into the event log and a SHA-256 digest of
@@ -20,7 +21,7 @@ use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 
 use super::{
-    Candidate, CandidateKind, SessionSteps, StepRef, Thresholds, call_at, detect, flat,
+    Candidate, CandidateKind, Occurrence, SessionSteps, StepRef, Thresholds, call_at, detect, flat,
     is_trivial_part, looks_secret, parts, program,
 };
 use crate::cards::{Card, CardKind, CardOption, CardStore};
@@ -28,6 +29,7 @@ use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::events::{format_ts, read_from};
 use crate::index::Index;
+use crate::retro::normal_form;
 use crate::session::{SessionId, SessionState, workspace_key_of};
 use crate::workspace::Workspace;
 
@@ -39,6 +41,8 @@ pub const SAVE: &str = "save";
 pub const DISMISS: &str = "dismiss";
 /// Open Script cards of a Workspace at most.
 pub const MAX_OPEN: usize = 3;
+/// `meta.kind` of a Script an agent proposed.
+const PROPOSED: &str = "proposed";
 /// Command text longer than this is not offered: nobody reviews it.
 pub const MAX_BYTES: usize = 8 * 1024;
 /// Sessions looked at, newest first.
@@ -149,6 +153,13 @@ fn meta_text<'a>(card: &'a Card, key: &str) -> Result<&'a str> {
 /// The full text of a Script card's steps, to show it. Fails unless it is exactly the text the
 /// card was raised for.
 pub fn steps_of(dirs: &Dirs, card: &Card) -> Result<Vec<Step>> {
+    if card.meta["draft"].is_string() {
+        let text = crate::proposals::draft_of(card)?;
+        return Ok(vec![Step {
+            tool: meta_text(card, "tool")?.to_owned(),
+            text: text.trim_end().to_owned(),
+        }]);
+    }
     let session = SessionId::parse(meta_text(card, "session")?)?;
     let records: Vec<usize> = card
         .meta
@@ -210,7 +221,12 @@ fn script_name(kind: CandidateKind, steps: &[Step]) -> String {
             format!("{} {arg}", base(prog))
         })
     };
-    let slug = slugify(&name);
+    file_name(&name)
+}
+
+/// `name` as the stem of a Script file.
+fn file_name(name: &str) -> String {
+    let slug = slugify(name);
     let device = matches!(slug.as_str(), "con" | "prn" | "aux" | "nul")
         || (slug.len() == 4
             && (slug.starts_with("com") || slug.starts_with("lpt"))
@@ -271,6 +287,66 @@ fn card_for(c: &Candidate, steps: &[Step], at: &[StepRef], workspace: &str) -> C
     card
 }
 
+/// The card (and its "same proposal" key) for a Script an agent drafted at `path`.
+pub(crate) fn proposed_card(
+    path: &Path,
+    shown: &str,
+    draft: &crate::proposals::DraftText,
+    workspace: String,
+) -> std::result::Result<(String, Card), Vec<String>> {
+    let extension = |x: &str| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(x));
+    let step = Step {
+        tool: if extension("ps1") {
+            "PowerShell"
+        } else {
+            "Bash"
+        }
+        .into(),
+        text: draft.text.trim_end().to_owned(),
+    };
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    let name = file_name(&stem.unwrap_or_default());
+    let hash = step_hash(&step);
+    let key = format!("proposed-{hash}");
+    let mut card = Card::new(
+        CardKind::Decision,
+        format!("Save as a Script: {name}"),
+        workspace,
+    );
+    card.label = Some(crate::cards::Label::Script);
+    card.body_md = "A Script an agent proposes. Saving writes the text below to `scripts/` in \
+                    the Workspace; nothing is run."
+        .into();
+    card.options = vec![
+        CardOption {
+            key: SAVE.into(),
+            label: "Save Script".into(),
+            ..Default::default()
+        },
+        CardOption {
+            key: DISMISS.into(),
+            label: "No".into(),
+            ..Default::default()
+        },
+    ];
+    card.meta = json!({
+        "type": META_TYPE,
+        "key": key,
+        "kind": PROPOSED,
+        "name": name,
+        "tool": step.tool,
+        "draft": shown,
+        "sha256": draft.sha256,
+        "steps": [hash],
+    });
+    Ok((key, card))
+}
+
+/// Whether a file in `scripts/` of the Workspace at `root` records the candidate `key`.
+pub(crate) fn is_saved(root: &Path, key: &str) -> bool {
+    Workspace::open(root).is_ok_and(|ws| saved_as(&ws, key).is_some())
+}
+
 /// Whether an earlier card (open, saved or dismissed) already covers every one of `steps`.
 fn asked_before<'a>(mut cards: impl Iterator<Item = &'a Card>, steps: &[Step]) -> bool {
     let wanted: Vec<String> = steps.iter().map(step_hash).collect();
@@ -318,7 +394,7 @@ pub fn raise(
         .cards
         .iter()
         .filter(ours)
-        .filter(|c| c.is_open())
+        .filter(|c| c.is_open() && c.meta["kind"] != PROPOSED)
         .count();
     if open >= MAX_OPEN {
         return Ok(Vec::new());
@@ -368,6 +444,110 @@ pub fn raise(
         open += 1;
     }
     Ok(created)
+}
+
+/// The shell calls of a Session's log that are `forms` one after another, each a match.
+fn runs_of(dirs: &Dirs, session: &str, forms: &[String]) -> Vec<(OffsetDateTime, Vec<usize>)> {
+    let Ok(id) = SessionId::parse(session) else {
+        return Vec::new();
+    };
+    let Ok(tail) = read_from(&dirs.events_dir().join(format!("{id}.jsonl")), 0) else {
+        return Vec::new();
+    };
+    let calls: Vec<(usize, String)> = (0..tail.records.len())
+        .filter_map(|record| {
+            let at = StepRef {
+                session: session.to_owned(),
+                record,
+            };
+            let (tool, text) = call_at(&tail.records, &at)?;
+            matches!(tool.as_str(), "Bash" | "PowerShell")
+                .then(|| (record, normal_form(&text, tool == "PowerShell")))
+        })
+        .collect();
+    calls
+        .windows(forms.len().max(1))
+        .filter(|w| w.len() == forms.len() && w.iter().zip(forms).all(|((_, f), want)| f == want))
+        .map(|w| {
+            (
+                tail.records[w[0].0].ts,
+                w.iter().map(|(record, _)| *record).collect(),
+            )
+        })
+        .collect()
+}
+
+/// A Script card for commands whose normal forms are `forms`, run one after another, taken from
+/// the first of `sessions` (newest first) whose log has them. `None` when none has, their text
+/// cannot be shown, or a saved Script or a card of another `pattern` covers them.
+pub(crate) fn card_for_forms(
+    dirs: &Dirs,
+    ws: &Workspace,
+    cards: &[Card],
+    forms: &[String],
+    sessions: &[&str],
+    pattern: &str,
+    again: bool,
+) -> Option<Card> {
+    let mut occurrences = Vec::new();
+    let mut newest = None;
+    for session in sessions {
+        let found = runs_of(dirs, session, forms);
+        for (ts, records) in &found {
+            occurrences.push(Occurrence {
+                ts: *ts,
+                refs: records
+                    .iter()
+                    .map(|&record| StepRef {
+                        session: (*session).to_owned(),
+                        record,
+                    })
+                    .collect(),
+            });
+        }
+        if newest.is_none() {
+            newest = occurrences.last().map(|o| o.refs.clone());
+        }
+    }
+    let at = newest?;
+    let id = SessionId::parse(&at.first()?.session).ok()?;
+    let numbers: Vec<usize> = at.iter().map(|r| r.record).collect();
+    let steps = read_steps(dirs, &id, &numbers).ok()?;
+    let others: Vec<&Card> = cards
+        .iter()
+        .filter(|c| is_script(c) && c.meta["pattern"] != pattern)
+        .collect();
+    let covered = others.iter().any(|c| {
+        steps_of(dirs, c).is_ok_and(|had| {
+            let had: Vec<String> = had
+                .iter()
+                .map(|s| normal_form(&s.text, s.tool == "PowerShell"))
+                .collect();
+            forms.iter().all(|f| had.contains(f))
+        })
+    });
+    let suffix = if again { "-again" } else { "" };
+    let key = format!(
+        "retro-{}{suffix}",
+        &crate::proposals::sha(pattern.as_bytes())[..16]
+    );
+    if !reviewable(&steps)
+        || covered
+        || asked_before(others.into_iter(), &steps)
+        || saved_as(ws, &key).is_some()
+    {
+        return None;
+    }
+    let candidate = Candidate {
+        kind: CandidateKind::Repeated,
+        key,
+        steps: Vec::new(),
+        occurrences,
+        maybe_secret: false,
+    };
+    let mut card = card_for(&candidate, &steps, &at, &workspace_key_of(ws));
+    card.session = Some(id);
+    Some(card)
 }
 
 /// The Script file that records the candidate `key`, if any.
@@ -421,11 +601,16 @@ fn script_text(
     let mut out = format!(
         "---\ndescription: \"{name}: {kind}, {}\"\nmachine: \"{machine}\"\nos: \"{}\"\n\
          kind: {kind}\nkey: {key}\ncreated: {}\n---\n\n# {name}\n\n\
-         Saved by Kiln from a command path seen in Sessions, on the machine `{machine}`. Paths \
+         Saved by Kiln from {}, on the machine `{machine}`. Paths \
          and tools may differ on other machines.\n",
         count(steps.len(), "step"),
         std::env::consts::OS,
         format_ts(at),
+        if kind == PROPOSED {
+            "an agent's proposal"
+        } else {
+            "a command path seen in Sessions"
+        },
     );
     for (n, s) in steps.iter().enumerate() {
         let fence = fence(&s.text);
@@ -505,14 +690,13 @@ pub fn save(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<PathBuf> {
     let path = match saved_as(ws, key) {
         Some(path) => path,
         None => {
-            let name = script_name(
-                if kind == CandidateKind::Lookup.as_str() {
-                    CandidateKind::Lookup
-                } else {
-                    CandidateKind::Repeated
-                },
-                &steps,
-            );
+            let name = if kind == PROPOSED {
+                file_name(meta_text(card, "name")?)
+            } else if kind == CandidateKind::Lookup.as_str() {
+                script_name(CandidateKind::Lookup, &steps)
+            } else {
+                script_name(CandidateKind::Repeated, &steps)
+            };
             let text = script_text(
                 &name,
                 key,
@@ -521,7 +705,9 @@ pub fn save(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<PathBuf> {
                 OffsetDateTime::now_utc(),
                 &steps,
             );
-            create_new(&ws.root().join("scripts"), &name, &text)?
+            let made = create_new(&ws.root().join("scripts"), &name, &text)?;
+            let _ = crate::savings::mark(dirs, &format!("Script saved: {name}"));
+            made
         }
     };
     let _ = super::skill::refresh(ws);

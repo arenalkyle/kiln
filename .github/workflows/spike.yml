@@ -2,7 +2,7 @@ name: spike
 
 on:
   push:
-    branches: [main, "ci/**"]
+    branches: [main]
     paths: ["spike/**", ".github/workflows/spike.yml"]
   pull_request:
     paths: ["spike/**", ".github/workflows/spike.yml"]
@@ -24,8 +24,6 @@ env:
 jobs:
   spike:
     name: ${{ matrix.os }}
-    # A pull request from a ci/ branch of this repository already ran on the push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository || !startsWith(github.head_ref, 'ci/')
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -52,7 +50,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /spike/target/
+          git clean -ffdxq -e target/
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'

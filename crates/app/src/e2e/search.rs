@@ -8,8 +8,8 @@ use gpui_component::{Theme, ThemeMode};
 use kiln_core::events::{KilnEvent, SnapKind, append_line, kiln_line};
 use kiln_core::git::snapshot::{Recorded, record};
 use kiln_core::session::{Binding, workspace_key_of};
+use kiln_core::time::OffsetDateTime;
 use kiln_core::time::format_description::well_known::Rfc3339;
-use kiln_core::time::{Duration, OffsetDateTime};
 
 use super::Harness;
 use super::sessions::area;
@@ -32,7 +32,8 @@ const SESSION: &str = "5ea7c4ed-0000-4000-8000-000000000001";
 /// At `let key = …`: A button is pressed when the key comes up.
 #[test]
 fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
-    let mut h = Harness::sized("search", 900.0);
+    // Snapshots are pruned by age at start (2 x done_retention_days); keep the fixed date's.
+    let mut h = Harness::sized_with("search", 900.0, Some(|s| s.done_retention_days = 3650));
     let ws = h.open_workspace();
     let area = area(&mut h);
     let repo = h.neutral().join("repo");
@@ -45,7 +46,7 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     assert!(done.status.success(), "{done:?}");
     let folder = repo.display().to_string().replace('\\', "/");
 
-    let then = OffsetDateTime::now_utc() - Duration::days(8);
+    let then = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("a time");
     std::fs::create_dir_all(h.dirs.events_dir()).expect("events");
     let log = h.dirs.events_dir().join(format!("{SESSION}.jsonl"));
     let kiln = |event: &KilnEvent| {
@@ -149,4 +150,5 @@ fn a_prompt_of_an_old_session_is_found_and_its_card_opened() {
     h.wait_for("the diff tab", |h| {
         area.read_with(&h.cx, |a, _| !a.cards_open())
     });
+    h.finish();
 }

@@ -1,16 +1,22 @@
 //! Root view: owns Settings and the open Workspace and switches between screens.
 
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window,
+    actions, div, prelude::*, px,
 };
-use gpui_component::{ActiveTheme, TitleBar};
+use gpui_component::{ActiveTheme, Theme, TitleBar};
+use kiln_core::recent_folders::FolderChange;
+#[cfg(test)]
+use kiln_core::settings::PanelSides;
+use kiln_core::settings::{Side, ThemeChoice};
 use kiln_core::ui_state::{
     DiffSidebarState, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH, SidebarState, WindowState,
-    clamp_sidebar_width,
+    clamp_sidebar_width, load_panel_order, save_panel_order,
 };
 use kiln_core::{Dirs, Settings, Workspace};
 
@@ -18,7 +24,11 @@ use crate::background;
 use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
+use crate::ghosts_model::working_tip;
+use crate::ghosts_panel::{self, GhostsEvent, GhostsPanel};
 use crate::motion::{rubber_clamp, settle};
+use crate::notifications::watch_input;
+use crate::panel_sides::{Column, Columns, Panel, arrange, dragged_width, opening_order};
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
 use crate::settings_view::{SettingsEvent, SettingsView};
@@ -40,6 +50,16 @@ actions!(kiln, [OpenSettings]);
 const WINDOW_SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(500);
 /// Room a divider stretches into past its least or greatest width.
 pub(crate) const DIVIDER_STRETCH: f32 = 96.0;
+
+/// Where a panel's focus handle is in `AppView::panel_focus`.
+fn slot(panel: Panel) -> usize {
+    match panel {
+        Panel::Diff => 1,
+        Panel::Todo => 2,
+        Panel::Ghosts => 3,
+        _ => 0,
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScreenKind {
@@ -65,6 +85,10 @@ pub struct AppView {
     todo_subs: Option<[Subscription; 2]>,
     /// Not remembered: the Todo panel starts closed.
     todo_open: bool,
+    ghosts_panel: Option<Entity<GhostsPanel>>,
+    ghosts_subs: Option<[Subscription; 2]>,
+    /// Not remembered: the Ghosts panel starts closed.
+    ghosts_open: bool,
     /// The Workspace the diff panel, Todo panel and ticket sidebar were made for.
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
@@ -76,6 +100,18 @@ pub struct AppView {
     diff_sub: Option<Subscription>,
     diff_state: DiffSidebarState,
     diff_drag: bool,
+    /// Tickets, diff, Todo and Ghosts, the one opened longest ago first.
+    panel_order: Vec<Panel>,
+    /// What holds each of them, by [`slot`], to see whether one that gives way has the keyboard.
+    panel_focus: [FocusHandle; 4],
+    /// The panels drawn last.
+    drawn_panels: Vec<Panel>,
+    /// The diff had a file unfolded when last seen, so it asks for more width.
+    diff_unfolded: bool,
+    /// The main window's width as last drawn; endless before that.
+    window_width: f32,
+    /// The Session bar's width as last drawn.
+    bar_width: Rc<Cell<f32>>,
     panel_sub: Option<Subscription>,
     area_sub: Option<Subscription>,
     /// The main window as last seen, until it is written.
@@ -85,7 +121,7 @@ pub struct AppView {
     /// Writes of the settings file from outside the Settings page.
     writes: Writes,
     _quit: Subscription,
-    _window_subs: [Subscription; 2],
+    _window_subs: [Subscription; 3],
     _subs: Vec<Subscription>,
     /// Shells are being looked at before the window closes.
     pub(crate) closing_window: bool,
@@ -121,6 +157,10 @@ impl AppView {
             }
         }
         cx.set_global(TerminalFontSize(settings.terminal_font_size));
+        crate::terminal_area::apply_shortcuts(cx, &settings.shortcuts);
+        if settings.theme != ThemeChoice::System {
+            crate::tokens::apply_theme(settings.theme, cx);
+        }
         if workspace.is_none()
             && let Some(path) = &settings.workspace_path
         {
@@ -143,15 +183,25 @@ impl AppView {
         } else {
             ScreenKind::FirstRun
         };
+        let mut seen = window.appearance();
         let window_subs = [
             cx.observe_window_bounds(window, Self::window_moved),
+            // gpui also calls this once as the window opens, where nothing has changed.
+            cx.observe_window_appearance(window, move |this: &mut Self, window, cx| {
+                let changed = std::mem::replace(&mut seen, window.appearance()) != seen;
+                if changed && this.settings.theme == ThemeChoice::System {
+                    Theme::sync_system_appearance(Some(window), cx);
+                }
+            }),
             cx.on_app_quit(|this: &mut Self, _| {
                 this.save_window_state();
                 std::future::ready(())
             }),
         ];
+        crate::phone::sync(&dirs, &mut settings, cx);
         let sidebar_state = SidebarState::load(&dirs);
         let diff_state = DiffSidebarState::load(&dirs);
+        let panel_order = opening_order(&load_panel_order(&dirs));
         let mut this = Self {
             dirs,
             settings,
@@ -167,6 +217,9 @@ impl AppView {
             todo_panel: None,
             todo_subs: None,
             todo_open: false,
+            ghosts_panel: None,
+            ghosts_subs: None,
+            ghosts_open: false,
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
@@ -176,6 +229,12 @@ impl AppView {
             diff_sub: None,
             diff_state,
             diff_drag: false,
+            panel_order,
+            panel_focus: std::array::from_fn(|_| cx.focus_handle()),
+            drawn_panels: Vec::new(),
+            diff_unfolded: false,
+            window_width: f32::INFINITY,
+            bar_width: Rc::new(Cell::new(0.0)),
             panel_sub: None,
             area_sub: None,
             window_state: None,
@@ -232,6 +291,7 @@ impl AppView {
             None => {
                 let dirs = self.dirs.clone();
                 let area = cx.new(|cx| TerminalArea::new(&dirs, ws, settings, window, cx));
+                crate::phone::api::attach(&area, cx);
                 self.attach_terminals(area, window, cx);
             }
         }
@@ -268,6 +328,9 @@ impl AppView {
             if matches!(ev, AreaEvent::ShowDiff) {
                 this.set_diff_panel_collapsed(false, cx);
             }
+            if let AreaEvent::Folders(change) = ev {
+                this.save_folders(change.clone(), cx);
+            }
             let panel = this.main_terminals.as_ref();
             let panel = panel.map(|main| main.read(cx).cards_panel().clone());
             match (ev, panel) {
@@ -293,8 +356,8 @@ impl AppView {
     /// Creates the diff and Todo panels for the open Workspace (again when the Workspace changed)
     /// and, while Tickets are on, the ticket sidebar; turning Tickets off drops the sidebar.
     ///
-    /// At `self.diff_sub = Some(cx.observe(&diff, |_, _, cx| …`: Unfolding a file widens the
-    /// sidebar, which the layout here decides.
+    /// At `self.diff_sub = Some(cx.observe(&diff, …`: Unfolding a file widens the sidebar, which
+    /// the layout here decides; it then counts as the newest panel, so others give way.
     ///
     /// At `cx.observe(&todo, |_, _, cx| cx.notify())`: The button shows how many are open.
     fn ensure_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -311,7 +374,15 @@ impl AppView {
                 let (ws, area, dirs) = (ws.clone(), area.clone(), dirs.clone());
                 cx.new(|cx| DiffSidebar::new(ws, dirs, area, visible, cx))
             };
-            self.diff_sub = Some(cx.observe(&diff, |_, _, cx| cx.notify()));
+            self.diff_unfolded = false;
+            self.diff_sub = Some(cx.observe(&diff, |this, diff, cx| {
+                let unfolded = diff.read(cx).is_unfolded();
+                if unfolded && !this.diff_unfolded {
+                    this.bump(Panel::Diff, cx);
+                }
+                this.diff_unfolded = unfolded;
+                cx.notify();
+            }));
             self.diff_panel = Some(diff);
             let todo = {
                 let (ws, area) = (ws.clone(), area.clone());
@@ -325,9 +396,34 @@ impl AppView {
                 }),
             ]);
             self.todo_panel = Some(todo);
+            let ghosts = {
+                let area = area.clone();
+                cx.new(|cx| GhostsPanel::new(area, cx))
+            };
+            self.ghosts_subs = Some([
+                // The button follows the Ghosts.
+                cx.observe(&area, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&ghosts, window, {
+                    let area = area.clone();
+                    move |this, _, event, window, cx| match event {
+                        GhostsEvent::Close => this.set_ghosts_open(false, window, cx),
+                        GhostsEvent::Settings => this.open_settings(window, cx),
+                        GhostsEvent::Open(ticket) => {
+                            area.update(cx, |a, cx| a.open_ghost(MAIN_WINDOW, ticket, cx));
+                        }
+                    }
+                }),
+            ]);
+            self.ghosts_panel = Some(ghosts);
         }
-        let hidden = self.sidebar_state.collapsed;
-        area.update(cx, |a, _| a.set_sidebar_hidden(hidden));
+        if let Some(todo) = &self.todo_panel {
+            let side = self.settings.panel_sides.todo;
+            todo.update(cx, |p, cx| p.set_side(side, cx));
+        }
+        if let Some(ghosts) = &self.ghosts_panel {
+            let side = self.settings.panel_sides.ghosts;
+            ghosts.update(cx, |p, cx| p.set_side(side, cx));
+        }
         if !self.settings.tickets_enabled {
             self.sidebar = None;
             area.update(cx, |a, acx| a.set_detail_ticket(None, acx));
@@ -335,6 +431,7 @@ impl AppView {
             let days = self.settings.done_retention_days;
             self.sidebar = Some(cx.new(|cx| TicketsSidebar::new(ws, dirs, area, days, window, cx)));
         }
+        self.sync_sidebar_hidden(&self.columns(), cx);
     }
 
     pub fn diff_panel(&self) -> Option<&Entity<DiffSidebar>> {
@@ -344,6 +441,9 @@ impl AppView {
     /// At `let _ = self.diff_state.save(&self.dirs);`: A convenience only: a failed write loses the
     /// remembered state.
     pub fn set_diff_panel_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if !collapsed {
+            self.bump(Panel::Diff, cx);
+        }
         if self.diff_state.collapsed != collapsed {
             self.diff_state.collapsed = collapsed;
             let _ = self.diff_state.save(&self.dirs);
@@ -355,7 +455,227 @@ impl AppView {
     }
 
     pub fn toggle_diff_panel(&mut self, cx: &mut Context<Self>) {
-        self.set_diff_panel_collapsed(!self.diff_state.collapsed, cx);
+        self.set_diff_panel_collapsed(self.shown(Panel::Diff), cx);
+    }
+
+    /// Makes `panel` the newest, so that another gives way to it in a narrow window.
+    fn bump(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        if self.panel_order.last() == Some(&panel) {
+            return;
+        }
+        self.panel_order.retain(|p| *p != panel);
+        self.panel_order.push(panel);
+        let names: Vec<_> = self.panel_order.iter().map(|p| p.name()).collect();
+        let _ = save_panel_order(&self.dirs, &names);
+        cx.notify();
+    }
+
+    /// The columns of the main window beside the terminals.
+    fn columns(&self) -> Columns {
+        let open: Vec<_> =
+            self.panel_order
+                .iter()
+                .filter_map(|&panel| {
+                    let width = match panel {
+                        Panel::Tickets => (self.sidebar.is_some() && !self.sidebar_state.collapsed)
+                            .then(|| clamp_sidebar_width(self.sidebar_state.width)),
+                        Panel::Diff => (self.diff_panel.is_some() && !self.diff_state.collapsed)
+                            .then(|| self.diff_width()),
+                        Panel::Todo => (self.todo_panel.is_some() && self.todo_open)
+                            .then_some(todo_panel::WIDTH),
+                        Panel::Ghosts => (self.ghosts_panel.is_some() && self.ghosts_open)
+                            .then_some(ghosts_panel::WIDTH),
+                        Panel::Sessions => None,
+                    };
+                    width.map(|w| (panel, w))
+                })
+                .collect();
+        let bar = self.session_bar.is_some().then(|| self.bar_width.get());
+        arrange(&self.settings.panel_sides, bar, &open, self.window_width)
+    }
+
+    #[cfg(test)]
+    pub fn columns_for_test(&self) -> Columns {
+        self.columns()
+    }
+
+    /// `[panel_sides]` as if saved in Settings.
+    #[cfg(test)]
+    pub fn set_panel_sides(
+        &mut self,
+        sides: PanelSides,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.settings.clone();
+        next.panel_sides = sides;
+        self.settings_saved(next, window, cx);
+    }
+
+    /// Whether `panel` is open and there is room for it.
+    fn shown(&self, panel: Panel) -> bool {
+        self.columns().contains(panel)
+    }
+
+    /// The width the diff asks for: unfolded changes need room, but never more than most of the
+    /// window.
+    fn diff_width(&self) -> f32 {
+        let saved = self.diff_state.width;
+        if self.diff_unfolded {
+            saved.max(UNFOLDED_WIDTH.min(self.window_width * 0.6))
+        } else {
+            saved
+        }
+    }
+
+    /// The active terminal takes the keyboard, or the window itself when there is none.
+    fn focus_terminal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let terminal = self.terminals.as_ref().and_then(|a| {
+            let a = a.read(cx);
+            a.view(a.active_terminal(MAIN_WINDOW)?).cloned()
+        });
+        match terminal {
+            Some(view) => window.focus(&view.focus_handle(cx), cx),
+            None => window.focus(&self.focus, cx),
+        }
+    }
+
+    /// A panel closed for room is as hidden as a closed one, so it stops polling at the open rate.
+    fn sync_visible(&self, columns: &Columns, cx: &mut Context<Self>) {
+        if let Some(diff) = &self.diff_panel {
+            let seen = columns.contains(Panel::Diff);
+            diff.update(cx, |p, cx| p.set_visible(seen, cx));
+        }
+        if let Some(todo) = &self.todo_panel {
+            let seen = columns.contains(Panel::Todo);
+            if todo.read(cx).is_visible() != seen {
+                todo.update(cx, |p, cx| p.set_visible(seen, cx));
+            }
+        }
+        self.sync_sidebar_hidden(columns, cx);
+    }
+
+    /// Tells the terminal area whether the Tickets panel is off screen, closed or out of room.
+    /// Without a panel it follows the remembered collapsed state.
+    fn sync_sidebar_hidden(&self, columns: &Columns, cx: &mut Context<Self>) {
+        if let Some(area) = &self.terminals {
+            let hidden = match self.sidebar {
+                Some(_) => !columns.contains(Panel::Tickets),
+                None => self.sidebar_state.collapsed,
+            };
+            area.update(cx, |a, _| a.set_sidebar_hidden(hidden));
+        }
+    }
+
+    /// One panel with its resize handle and border on the side of the terminals.
+    fn column(
+        &self,
+        column: Column,
+        side: Side,
+        stretch: f32,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let width = column.width + stretch;
+        let left = side == Side::Left;
+        let border = cx.theme().border;
+        let slot = || {
+            div()
+                .flex_none()
+                .h_full()
+                .w(px(width))
+                .track_focus(&self.panel_focus[slot(column.panel)])
+        };
+        let bordered = || {
+            let slot = slot().border_color(border);
+            if left {
+                slot.border_r_1()
+            } else {
+                slot.border_l_1()
+            }
+        };
+        let handle = |id: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .h_full()
+                .w(px(column.panel.divider()))
+                .bg(cx.theme().background)
+                .cursor_col_resize()
+        };
+        let (panel, handle) = match column.panel {
+            Panel::Tickets => {
+                let Some(sidebar) = &self.sidebar else {
+                    return Vec::new();
+                };
+                let handle = handle("sidebar-divider").border_color(border);
+                let handle = if left {
+                    handle.border_l_1()
+                } else {
+                    handle.border_r_1()
+                };
+                let handle = handle.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.sidebar_drag = true;
+                        cx.stop_propagation();
+                    }),
+                );
+                (slot().child(sidebar.clone()), Some(handle))
+            }
+            Panel::Diff => {
+                let Some(diff) = &self.diff_panel else {
+                    return Vec::new();
+                };
+                let handle = handle("diff-divider").on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                        this.diff_drag = true;
+                        cx.stop_propagation();
+                    }),
+                );
+                (bordered().child(diff.clone()), Some(handle))
+            }
+            Panel::Todo => {
+                let Some(todo) = &self.todo_panel else {
+                    return Vec::new();
+                };
+                (bordered().child(todo.clone()), None)
+            }
+            Panel::Sessions => {
+                let Some(bar) = &self.session_bar else {
+                    return Vec::new();
+                };
+                let (seen, view) = (self.bar_width.clone(), cx.entity());
+                let measured = div()
+                    .flex_none()
+                    .h_full()
+                    .on_children_prepainted(move |bounds, _, cx| {
+                        let now = bounds.first().map_or(0.0, |b| b.size.width.as_f32());
+                        if seen.replace(now) != now {
+                            let view = view.clone();
+                            cx.defer(move |cx| view.update(cx, |_, cx| cx.notify()));
+                        }
+                    })
+                    .child(bar.clone());
+                return vec![measured.into_any_element()];
+            }
+            Panel::Ghosts => {
+                let Some(ghosts) = &self.ghosts_panel else {
+                    return Vec::new();
+                };
+                (bordered().child(ghosts.clone()), None)
+            }
+        };
+        let panel = panel.into_any_element();
+        let Some(handle) = handle else {
+            return vec![panel];
+        };
+        let handle = handle.into_any_element();
+        if left {
+            vec![panel, handle]
+        } else {
+            vec![handle, panel]
+        }
     }
 
     #[cfg(test)]
@@ -369,6 +689,9 @@ impl AppView {
             return;
         };
         self.todo_open = open;
+        if open {
+            self.bump(Panel::Todo, cx);
+        }
         panel.update(cx, |p, cx| {
             p.set_visible(open, cx);
             if open {
@@ -376,14 +699,22 @@ impl AppView {
             }
         });
         if !open {
-            let terminal = self.terminals.as_ref().and_then(|a| {
-                let a = a.read(cx);
-                a.view(a.active_terminal(MAIN_WINDOW)?).cloned()
-            });
-            match terminal {
-                Some(view) => window.focus(&view.focus_handle(cx), cx),
-                None => window.focus(&self.focus, cx),
-            }
+            self.focus_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn ghosts_panel(&self) -> Option<&Entity<GhostsPanel>> {
+        self.ghosts_panel.as_ref()
+    }
+
+    pub fn set_ghosts_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ghosts_open = open;
+        if open {
+            self.bump(Panel::Ghosts, cx);
+        } else {
+            self.focus_terminal(window, cx);
         }
         cx.notify();
     }
@@ -408,12 +739,13 @@ impl AppView {
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if !collapsed {
+            self.bump(Panel::Tickets, cx);
+        }
         if self.sidebar_state.collapsed != collapsed {
             self.sidebar_state.collapsed = collapsed;
             self.save_sidebar_state();
-            if let Some(area) = &self.terminals {
-                area.update(cx, |a, _| a.set_sidebar_hidden(collapsed));
-            }
+            self.sync_sidebar_hidden(&self.columns(), cx);
             cx.notify();
         }
     }
@@ -422,7 +754,7 @@ impl AppView {
         if !self.settings.tickets_enabled {
             return;
         }
-        self.set_sidebar_collapsed(!self.sidebar_state.collapsed, cx);
+        self.set_sidebar_collapsed(self.shown(Panel::Tickets), cx);
     }
 
     /// Opens the sidebar (when collapsed) and focuses `target` in it.
@@ -444,11 +776,29 @@ impl AppView {
             self.end_sidebar_drag(cx);
             return;
         }
-        if self.sidebar_drag {
-            (self.sidebar_state.width, self.sidebar_over) = stretched(ev.position.x.as_f32());
+        let panel = if self.sidebar_drag {
+            Panel::Tickets
         } else {
-            let right = window.viewport_size().width.as_f32() - ev.position.x.as_f32();
-            (self.diff_state.width, self.diff_over) = stretched(right);
+            Panel::Diff
+        };
+        let side = match panel {
+            Panel::Tickets => self.settings.panel_sides.tickets,
+            _ => self.settings.panel_sides.diff,
+        };
+        let columns = self.columns();
+        let outer: f32 = columns
+            .side(side)
+            .iter()
+            .take_while(|c| c.panel != panel)
+            .map(|c| c.width + c.panel.divider())
+            .sum();
+        let window_width = window.viewport_size().width.as_f32();
+        let raw = dragged_width(side, ev.position.x.as_f32(), window_width, outer);
+        let widest = columns.widest(panel, window_width);
+        if self.sidebar_drag {
+            (self.sidebar_state.width, self.sidebar_over) = stretched(raw, widest);
+        } else {
+            (self.diff_state.width, self.diff_over) = stretched(raw, widest);
         }
         cx.notify();
     }
@@ -564,12 +914,19 @@ impl AppView {
             ws.prefix().to_string(),
         );
         let view = cx.new(|cx| SettingsView::new(dirs, settings, prefix, window, cx));
+        if let Some(area) = &self.terminals {
+            view.update(cx, |v, cx| v.watch_sessions(area, cx));
+        }
         let sub = cx.subscribe_in(
             &view,
             window,
             |this, _, ev: &SettingsEvent, window, cx| match ev {
                 SettingsEvent::Saved(s) => this.settings_saved((**s).clone(), window, cx),
                 SettingsEvent::Cancelled => this.close_settings(cx),
+                SettingsEvent::AccountsChanged {
+                    accounts,
+                    folder_accounts,
+                } => this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx),
             },
         );
         self._subs.truncate(1);
@@ -596,16 +953,24 @@ impl AppView {
         }
         let muted = self.settings.muted;
         let stale = saved.muted != muted;
+        if saved.theme != self.settings.theme {
+            crate::tokens::apply_theme(saved.theme, cx);
+        }
         self.settings = Settings { muted, ..saved };
+        crate::phone::sync(&self.dirs, &mut self.settings, cx);
         if stale {
             self.save_muted(cx);
         }
         cx.set_global(TerminalFontSize(self.settings.terminal_font_size));
+        crate::terminal_area::apply_shortcuts(cx, &self.settings.shortcuts);
         cx.refresh_windows();
         self.ensure_sidebar(window, cx);
         if let Some(s) = &self.sidebar {
             let days = self.settings.done_retention_days;
-            s.update(cx, |s, cx| s.set_retention_days(days, cx));
+            s.update(cx, |s, cx| {
+                s.set_retention_days(days, cx);
+                s.refresh_ghost(cx);
+            });
         }
         if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
             let (root, ws, settings) = (ws.root().to_path_buf(), ws.clone(), self.settings.clone());
@@ -615,6 +980,27 @@ impl AppView {
             });
         }
         self.close_settings(cx);
+    }
+
+    /// Takes up accounts the Settings page has written.
+    fn accounts_changed(
+        &mut self,
+        accounts: Vec<kiln_core::settings::Account>,
+        folder_accounts: std::collections::BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.accounts = accounts;
+        self.settings.folder_accounts = folder_accounts;
+        if let (Some(area), Some(ws)) = (&self.terminals, &self.workspace) {
+            let (ws, settings) = (ws.clone(), self.settings.clone());
+            area.update(cx, |a, _| a.set_context(ws, settings));
+        }
+    }
+
+    /// The settings the app goes by.
+    #[cfg(test)]
+    pub fn settings_for_test(&self) -> &Settings {
+        &self.settings
     }
 
     /// Whether the title bar's bell has Kiln muted.
@@ -632,6 +1018,33 @@ impl AppView {
         }
         self.save_muted(cx);
         cx.notify();
+    }
+
+    /// Writes a change of the start box into the settings file as it is by then, like
+    /// [`Self::save_muted`].
+    fn save_folders(&mut self, change: FolderChange, cx: &mut Context<Self>) {
+        change.apply(&mut self.settings);
+        let Some(turn) = self.writes.begin("folders", &format!("{change:?}")) else {
+            return;
+        };
+        let id = turn.id;
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(turn.run(move || {
+            let mut settings = Settings::load_from(&dirs)?;
+            change.apply(&mut settings);
+            settings.save_to(&dirs)
+        }));
+        cx.spawn(async move |this, cx| {
+            let saved = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.writes.finish(id);
+                if let (Err(e), Some(area)) = (saved, &this.terminals) {
+                    let message = format!("Could not save the folder: {e}");
+                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     /// Writes `muted` alone into the settings file as it is by then, so that nothing saved by
@@ -671,9 +1084,11 @@ impl AppView {
 }
 
 /// The width to keep for a divider dragged to `raw`, and how far it stretches past it meanwhile.
-fn stretched(raw: f32) -> (f32, f32) {
-    let width = clamp_sidebar_width(raw);
-    let stretched = rubber_clamp(raw, SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH, DIVIDER_STRETCH);
+/// `widest` is what the terminals' room allows.
+fn stretched(raw: f32, widest: f32) -> (f32, f32) {
+    let max = widest.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
+    let width = clamp_sidebar_width(raw).min(max);
+    let stretched = rubber_clamp(raw, SIDEBAR_MIN_WIDTH, max, DIVIDER_STRETCH);
     (
         width,
         if raw.is_finite() {
@@ -691,9 +1106,6 @@ impl Focusable for AppView {
 }
 
 impl Render for AppView {
-    /// At `let widened = if unfolded`: Unfolded changes need room, but never more than most of the
-    /// window.
-    ///
     /// At `.occlude()`: Keeps clicks here from moving the window.
     ///
     /// At `.on_close_window`: Linux draws this button itself and skips `on_window_should_close`.
@@ -704,22 +1116,26 @@ impl Render for AppView {
                 window.focus(&self.focus, cx);
             }
         }
-        let sidebar_width = self
-            .sidebar_state
-            .width
-            .clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH)
-            + settle("sidebar-stretch", self.sidebar_over, window, cx);
-        let unfolded = self
-            .diff_panel
-            .as_ref()
-            .is_some_and(|p| p.read(cx).is_unfolded());
-        let widened = if unfolded {
-            UNFOLDED_WIDTH.min(window.viewport_size().width.as_f32() * 0.6)
-        } else {
-            0.0
+        let sidebar_stretch = settle("sidebar-stretch", self.sidebar_over, window, cx);
+        let diff_stretch = settle("diff-stretch", self.diff_over, window, cx);
+        self.window_width = window.viewport_size().width.as_f32();
+        let columns = self.columns();
+        let drawn: Vec<Panel> = columns.all().map(|c| c.panel).collect();
+        let gave_way = self.drawn_panels.iter().any(|&p| {
+            !drawn.contains(&p)
+                && p != Panel::Sessions
+                && self.panel_focus[slot(p)].contains_focused(window, cx)
+        });
+        if gave_way {
+            self.focus_terminal(window, cx);
+        }
+        self.drawn_panels = drawn;
+        self.sync_visible(&columns, cx);
+        let stretch = |column: Column| match column.panel {
+            Panel::Tickets => sidebar_stretch,
+            Panel::Diff => diff_stretch,
+            _ => 0.0,
         };
-        let diff_width =
-            self.diff_state.width.max(widened) + settle("diff-stretch", self.diff_over, window, cx);
         let mut heading = div()
             .flex()
             .flex_1()
@@ -747,7 +1163,7 @@ impl Render for AppView {
                 let button = |id, icon, label| ToolbarButton::new(id, icon, label).compact(compact);
                 let tickets_button = self.settings.tickets_enabled.then(|| {
                     button("toggle-sidebar", "icons/ticket.svg", "Tickets")
-                        .active(!self.sidebar_state.collapsed)
+                        .active(columns.contains(Panel::Tickets))
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
                 });
                 heading = heading.child(
@@ -758,6 +1174,22 @@ impl Render for AppView {
                         .text_color(cx.theme().muted_foreground)
                         .child(path),
                 );
+                // There while Ghosts are on or one runs, and while its panel is open.
+                let running = self
+                    .terminals
+                    .as_ref()
+                    .map_or(0, |a| a.read(cx).ghosts().running);
+                let ghosts_button = (self.settings.ghosts.on || running > 0 || self.ghosts_open)
+                    .then(|| {
+                        button("toggle-ghosts", "icons/asterisk.svg", "Ghosts")
+                            .active(columns.contains(Panel::Ghosts))
+                            .count(running)
+                            .tip(working_tip(running))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let open = !this.shown(Panel::Ghosts);
+                                this.set_ghosts_open(open, window, cx);
+                            }))
+                    });
                 actions = Some(
                     div()
                         .flex()
@@ -795,22 +1227,24 @@ impl Render for AppView {
                         )
                         .child(
                             button("toggle-diff-panel", "icons/file-diff.svg", "Diff")
-                                .active(!self.diff_state.collapsed)
+                                .active(columns.contains(Panel::Diff))
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
                         )
                         .children(tickets_button)
                         .child(
                             button("toggle-todo", "icons/list-todo.svg", "Todo")
-                                .active(self.todo_open)
+                                .active(columns.contains(Panel::Todo))
                                 .count(
                                     self.todo_panel
                                         .as_ref()
                                         .map_or(0, |p| p.read(cx).open_count()),
                                 )
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.set_todo_open(!this.todo_open, window, cx);
+                                    let open = !this.shown(Panel::Todo);
+                                    this.set_todo_open(open, window, cx);
                                 })),
                         )
+                        .children(ghosts_button)
                         .child(separator(cx))
                         .child({
                             let (icon, label) = if self.settings.muted {
@@ -833,34 +1267,8 @@ impl Render for AppView {
                 );
                 let mut body = screen(cx);
                 let mut main = div().flex().flex_1().min_h_0();
-                main = main.children(self.session_bar.clone());
-                if let (Some(sb), false) = (&self.sidebar, self.sidebar_state.collapsed) {
-                    main = main
-                        .child(
-                            div()
-                                .flex_none()
-                                .h_full()
-                                .w(px(sidebar_width))
-                                .child(sb.clone()),
-                        )
-                        .child(
-                            div()
-                                .id("sidebar-divider")
-                                .flex_none()
-                                .h_full()
-                                .w(space::XS)
-                                .bg(cx.theme().background)
-                                .border_l_1()
-                                .border_color(cx.theme().border)
-                                .cursor_col_resize()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                        this.sidebar_drag = true;
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        );
+                for &column in &columns.left {
+                    main = main.children(self.column(column, Side::Left, stretch(column), cx));
                 }
                 if let Some(t) = &self.main_terminals {
                     main = main.child(
@@ -874,48 +1282,14 @@ impl Render for AppView {
                             .child(div().flex_1().min_h_0().child(t.clone())),
                     );
                 }
-                if let (Some(panel), true) = (&self.todo_panel, self.todo_open) {
-                    main = main.child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .w(px(todo_panel::WIDTH))
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .child(panel.clone()),
-                    );
-                }
-                if let (Some(panel), false) = (&self.diff_panel, self.diff_state.collapsed) {
-                    main = main
-                        .child(
-                            div()
-                                .id("diff-divider")
-                                .flex_none()
-                                .h_full()
-                                .w(space::XS)
-                                .bg(cx.theme().background)
-                                .cursor_col_resize()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                                        this.diff_drag = true;
-                                        cx.stop_propagation();
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .h_full()
-                                .w(px(diff_width))
-                                .child(panel.clone()),
-                        );
+                for &column in columns.right.iter().rev() {
+                    main = main.children(self.column(column, Side::Right, stretch(column), cx));
                 }
                 body = body.child(main);
                 body.child(paint_probe("main"))
             }
         };
-        div()
+        let root = div()
             .id("kiln-root")
             .key_context("KilnApp")
             .track_focus(&self.focus)
@@ -954,7 +1328,11 @@ impl Render for AppView {
                     .child(heading)
                     .children(actions),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex_1().min_h_0().child(body));
+        match &self.terminals {
+            Some(area) => watch_input(root, area),
+            None => root,
+        }
     }
 }
 
@@ -964,12 +1342,16 @@ mod tests {
 
     #[test]
     fn a_divider_stretches_past_its_limits_and_keeps_the_limit() {
-        assert_eq!(stretched(300.0), (300.0, 0.0));
-        let (width, over) = stretched(SIDEBAR_MAX_WIDTH + 50.0);
+        let stretched_freely = |raw| stretched(raw, f32::INFINITY);
+        assert_eq!(stretched_freely(300.0), (300.0, 0.0));
+        let (width, over) = stretched_freely(SIDEBAR_MAX_WIDTH + 50.0);
         assert_eq!(width, SIDEBAR_MAX_WIDTH);
         assert!(over > 0.0 && over < 50.0);
-        let (width, over) = stretched(SIDEBAR_MIN_WIDTH - 50.0);
+        let (width, over) = stretched_freely(SIDEBAR_MIN_WIDTH - 50.0);
         assert_eq!(width, SIDEBAR_MIN_WIDTH);
         assert!(over < 0.0 && over > -50.0);
+        let (width, over) = stretched(500.0, 400.0);
+        assert_eq!(width, 400.0);
+        assert!(over > 0.0, "it stretches past the terminals' room");
     }
 }
