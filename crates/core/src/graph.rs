@@ -15,10 +15,10 @@ pub enum Status {
     NotStarted,
     /// An agent works on it.
     Working,
-    /// Stuck until the user acts.
-    NeedsYou,
     /// Code done, waiting for review.
     Review,
+    /// Stuck until the user acts.
+    NeedsYou,
     Failed,
     /// Merged or done.
     Done,
@@ -383,7 +383,8 @@ mod tests {
         assert_eq!(status(&waiting, &[], &[]), Status::NeedsYou);
         assert_eq!(status(&[], &[ghost(Stage::Waiting)], &[]), Status::NeedsYou);
         let open = [pull(4, PullState::Open)];
-        assert_eq!(status(&waiting, &[], &open), Status::Review);
+        assert_eq!(status(&[agent(true, false)], &[], &open), Status::Review);
+        assert_eq!(status(&waiting, &[], &open), Status::NeedsYou);
         assert_eq!(status(&[], &[ghost(Stage::PrOpen)], &[]), Status::Review);
         assert_eq!(
             status(&waiting, &[ghost(Stage::Failed)], &open),

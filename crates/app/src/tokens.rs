@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use gpui::{App, Hsla, Pixels, WindowAppearance, px};
 use gpui_component::{Theme, ThemeMode, ThemeSet, highlighter::HighlightTheme};
+use kiln_core::graph::Status;
 use kiln_core::settings::ThemeChoice;
 
 use crate::status_bar_model::{Level, Tone};
@@ -126,6 +127,22 @@ pub fn status_bar(tone: Tone, theme: &Theme) -> Hsla {
         Tone::Level(Level::Normal) => theme.success,
         Tone::Level(Level::Warning) => theme.warning,
         Tone::Level(Level::Danger) => theme.danger,
+    }
+}
+
+/// The colour of a Ticket's status in the graph (60.1). Never without the icon and the word.
+pub fn graph_status(status: Status, theme: &Theme) -> Hsla {
+    let dark = theme.mode.is_dark();
+    let pick = |on_dark: u32, on_light: u32| -> Hsla {
+        gpui::rgb(if dark { on_dark } else { on_light }).into()
+    };
+    match status {
+        Status::NotStarted => theme.muted_foreground,
+        Status::Working => pick(0x00e8_cf4a, 0x0075_6000),
+        Status::NeedsYou => waiting(dark),
+        Status::Review => pick(0x00f5_9342, 0x00a3_4a00),
+        Status::Failed => theme.danger,
+        Status::Done => theme.success,
     }
 }
 
@@ -395,6 +412,38 @@ mod tests {
             let ratio = contrast(c(fg), c(term::BG));
             assert!(ratio >= 4.5, "{fg:06x}: {ratio:.2}");
         }
+    }
+
+    #[gpui::test]
+    fn graph_colours_are_readable_and_apart(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Dark, ThemeMode::Light] {
+                Theme::change(mode, None, cx);
+                let t = Theme::global(cx);
+                let of = |s| graph_status(s, t);
+                for status in [
+                    Status::NotStarted,
+                    Status::Working,
+                    Status::NeedsYou,
+                    Status::Review,
+                    Status::Failed,
+                    Status::Done,
+                ] {
+                    let ratio = contrast(of(status), t.sidebar);
+                    assert!(ratio >= 4.5, "{mode:?} {status:?}: {ratio:.2}");
+                }
+                for (a, b) in [
+                    (Status::Working, Status::Review),
+                    (Status::Review, Status::Failed),
+                    (Status::Working, Status::Done),
+                ] {
+                    let apart = hue_apart(of(a), of(b));
+                    assert!(apart >= 15.0, "{mode:?} {a:?} and {b:?}: {apart:.1}");
+                }
+            }
+        });
     }
 
     #[test]

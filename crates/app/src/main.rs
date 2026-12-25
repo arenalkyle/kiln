@@ -28,6 +28,7 @@ mod first_run;
 mod frame;
 mod ghosts_model;
 mod ghosts_panel;
+mod graph_tree;
 mod idle_alert;
 mod image_view;
 mod live_card;

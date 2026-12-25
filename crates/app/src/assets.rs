@@ -136,6 +136,22 @@ const ICONS: &[(&str, &str)] = &[
     ),
     ("icons/check.svg", icon!(r#"<path d="M20 6 9 17l-5-5"/>"#)),
     (
+        "icons/circle.svg",
+        icon!(r#"<circle cx="12" cy="12" r="9"/>"#),
+    ),
+    (
+        "icons/lock.svg",
+        icon!(
+            r#"<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+        ),
+    ),
+    (
+        "icons/git-pull-request.svg",
+        icon!(
+            r#"<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M6 9v12"/>"#
+        ),
+    ),
+    (
         "icons/chevron-up.svg",
         icon!(r#"<path d="m18 15-6-6-6 6"/>"#),
     ),

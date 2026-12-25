@@ -15,6 +15,7 @@ use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::format_tokens;
 
 use crate::ghosts_model::{Group, Row, lasted};
+use crate::graph_tree::GraphTree;
 use crate::motion::{expand, wipe_in_from_side};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, radius, space, text};
@@ -34,6 +35,9 @@ pub struct GhostsPanel {
     /// The grown rows' Tickets.
     open: HashSet<String>,
     scroll: ScrollHandle,
+    /// The second view, and whether it is the one shown.
+    tree: Entity<GraphTree>,
+    show_tree: bool,
     _sub: Subscription,
 }
 
@@ -42,7 +46,10 @@ impl EventEmitter<GhostsEvent> for GhostsPanel {}
 impl GhostsPanel {
     pub fn new(area: Entity<TerminalArea>, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&area, |_, _, cx| cx.notify());
+        let tree = cx.new(|cx| GraphTree::new(area.clone(), cx));
         Self {
+            tree,
+            show_tree: false,
             area,
             on_right: true,
             open: HashSet::new(),
@@ -62,6 +69,17 @@ impl GhostsPanel {
             self.open.insert(ticket.to_owned());
         }
         cx.notify();
+    }
+
+    /// Shows the Tree view, or the list of Ghosts.
+    pub fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
+        self.show_tree = tree;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tree(&self) -> &Entity<GraphTree> {
+        &self.tree
     }
 
     #[cfg(test)]
@@ -234,6 +252,20 @@ impl Render for GhostsPanel {
         let (sidebar, foreground, muted) =
             (theme.sidebar, theme.foreground, theme.muted_foreground);
         let (border, danger) = (theme.border, theme.danger);
+        let show_tree = self.show_tree;
+        let view_button = |id: &'static str, label: &'static str, tree: bool| {
+            Button::new(id)
+                .label(label)
+                .when(tree != show_tree, |b| b.ghost())
+                .small()
+                .h(HIT_TARGET)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tree(tree, cx)))
+        };
+        let views = div()
+            .flex()
+            .gap(space::XS)
+            .child(view_button("ghosts-view-list", "List", false))
+            .child(view_button("ghosts-view-tree", "Tree", true));
         let header = div()
             .flex()
             .items_center()
@@ -246,6 +278,7 @@ impl Render for GhostsPanel {
                     .font_weight(FontWeight::BOLD)
                     .child("Ghosts"),
             )
+            .child(views)
             .child(
                 Button::new("ghosts-close")
                     .ghost()
@@ -316,8 +349,13 @@ impl Render for GhostsPanel {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(empty)
-                    .children(rows),
+                    .map(|list| {
+                        if show_tree {
+                            list.child(self.tree.clone())
+                        } else {
+                            list.children(empty).children(rows)
+                        }
+                    }),
             )
             .child(footer);
         div()

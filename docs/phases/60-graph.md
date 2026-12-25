@@ -25,6 +25,12 @@ Decisions:
 - A Session counts while it has not ended. A pull request closed without a merge changes nothing.
 - A cycle is cut per kind of edge: a parent blocked by its own child is not a cycle.
 - A blocker that is not among the Tickets holds nothing back, as for Ready.
+- Blue counts before orange, as the sentence under the table orders them.
+- A Ghost queued or stopped between two steps has no agent on its Ticket.
+- A pull request card outweighs the run's own word on the same pull request.
+- "Cost" per stage is tokens, as in the Ghosts panel; only Ghosts have stages.
+- Indentation stops growing at ten levels, so that a deep line keeps room for its title.
+- The tree is read again at most every 3 s, and only while it is drawn.
 
 ## 60.2 The full graph in a tab (builder)
 - Files: new `crates/app/src/graph_view.rs`, new `crates/core/src/graph/layout.rs`, `crates/core/src/layout.rs`, `crates/core/src/ui_state.rs`, `crates/app/src/terminal_window.rs`, `e2e/graph.rs`, `docs/UI.md`.
