@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-05]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A Ghost step loads what a normal Session loads, runs in repositories with committed hooks, and records that a run changed a hook or a `.claude` settings file.

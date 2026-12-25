@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-19, SP-20]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The top bar is its own module: its buttons can be dragged into an order, hidden in Settings, and the Ghosts button marks work in progress.
