@@ -1,0 +1,552 @@
+"use strict";
+
+// Everything from Kiln is set as text nodes; nothing here parses it as markup. Nothing is kept
+// on the phone, and a request is made only while the user presses: none is queued or repeated.
+
+const SECTIONS = ["cards", "ghosts", "sessions", "todos", "usage"];
+const LABELS = {
+  decision: "Decision", pr: "Pull request", finding: "Finding", script: "Script",
+  skill: "Skill", hook: "Hook", result: "Result",
+};
+/** Every how often the state is asked while all event streams are taken. */
+const ASK_EVERY = 5000;
+
+const state = { cards: [], ghosts: [], sessions: [], todos: [], usage: [] };
+/** By card ID. */
+const drafts = new Map();
+const chosen = new Map();
+const said = new Map();
+/** Cards answered while on screen, folded to the question and the answer. */
+const done = new Map();
+/** Text typed on a card that went away. */
+const lost = new Map();
+/** What is being sent, so a second press does nothing. */
+const busy = new Set();
+/** The second press being waited for: `{of, confirm, body, timer}`. */
+let armed = null;
+let live = false;
+let seen = null;
+
+const byId = (id) => document.getElementById(id);
+
+function h(tag, attrs, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return element;
+}
+
+/** A button that sends something: off while not connected. */
+function act(label, press, attrs = {}) {
+  return h("button", { type: "button", "data-act": true, onclick: press, ...attrs }, label);
+}
+
+const clock = (time) => new Date(time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+function age(since) {
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60000));
+  if (minutes < 60) return `${minutes} m`;
+  return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
+}
+
+/**
+ * Makes `box` hold one element for each item, building anew only those that changed. While the
+ * keyboard is in `box`, what is there keeps its place and new ones go to the end.
+ */
+function sync(box, items) {
+  const old = new Map([...box.children].map((c) => [c.dataset.key, c]));
+  const held = box.contains(document.activeElement);
+  const next = items.map(({ key, data, build }) => {
+    const sign = JSON.stringify(data);
+    const was = old.get(key);
+    if (was && was.sign === sign) return was;
+    const element = build();
+    element.dataset.key = key;
+    element.sign = sign;
+    if (was) {
+      const active = was.contains(document.activeElement) ? document.activeElement : null;
+      const range = active && active.tagName === "TEXTAREA"
+        ? [active.selectionStart, active.selectionEnd] : null;
+      was.replaceWith(element);
+      const again = active && element.querySelector(`[data-f="${active.dataset.f}"]`);
+      if (again) {
+        again.focus({ preventScroll: true });
+        if (range) again.setSelectionRange(...range);
+      }
+      old.set(key, element);
+    }
+    return element;
+  });
+  for (const child of [...box.children]) if (!next.includes(child)) child.remove();
+  if (held) {
+    for (const element of next) if (element.parentNode !== box) box.append(element);
+    return;
+  }
+  next.forEach((element, i) => {
+    if (box.children[i] !== element) box.insertBefore(element, box.children[i] || null);
+  });
+}
+
+function empty(text) {
+  return { key: "empty", data: text, build: () => h("p", { class: "quiet" }, text) };
+}
+
+/** Sends one thing, once. Gives the answer, or nothing when it did not arrive or was refused. */
+async function post(path, body) {
+  if (!live) return null;
+  byId("said").textContent = "";
+  try {
+    const answer = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(100000),
+    });
+    if (answer.status === 401) return location.replace("/pair"), null;
+    const given = await answer.json();
+    if (given.answered) return { answered: given.answered };
+    if (given.error) return (byId("said").textContent = given.error), null;
+    return given;
+  } catch {
+    byId("said").textContent = "Kiln did not answer. It may not have been done.";
+    return null;
+  }
+}
+
+async function sending(of, path, body) {
+  if (busy.has(of)) return null;
+  busy.add(of);
+  render();
+  const given = await post(path, body);
+  busy.delete(of);
+  render();
+  return given;
+}
+
+function disarm() {
+  if (armed) clearTimeout(armed.timer);
+  armed = null;
+}
+
+/** Answers `card` with `option`; one that needs a second press is only armed by the first. */
+async function answer(card, option, text) {
+  const body = { option: option.key };
+  if (text) body.text = text;
+  if (card.pr) Object.assign(body, { head: card.pr.head, base: card.pr.base });
+  const of = `${card.id}/${option.key}`;
+  if (armed && armed.of === of && armed.body === JSON.stringify(body)) body.confirm = armed.confirm;
+  disarm();
+  said.delete(card.id);
+  const given = await sending(card.id, `/api/cards/${encodeURIComponent(card.id)}/answer`, body);
+  if (!given) return;
+  if (given.confirm) {
+    delete body.confirm;
+    armed = {
+      of,
+      confirm: given.confirm,
+      body: JSON.stringify(body),
+      timer: setTimeout(() => (disarm(), render()), given.within * 1000),
+    };
+  } else if (given.answered) {
+    const { by, option: label } = given.answered;
+    done.set(card.id, { card, line: `Already answered by ${by}: ${label}` });
+  } else if (given.resolved) {
+    done.set(card.id, { card, line: `Answered: ${option.label}` });
+    drafts.delete(card.id);
+  } else {
+    said.set(card.id, given.note || "Not done yet.");
+  }
+  render();
+}
+
+const isArmed = (card, option) => armed !== null && armed.of === `${card.id}/${option.key}`;
+
+/** The button of `option`, asking once more in the same place when it has to. */
+function answerButton(card, option, label, text, attrs = {}) {
+  const again = isArmed(card, option);
+  return act(again ? `Confirm: ${option.label}` : label, () => answer(card, option, text && text()), {
+    ...attrs,
+    class: again ? "armed" : attrs.class,
+    "data-f": `go-${option.key}`,
+  });
+}
+
+function head(card) {
+  return h("div", { class: "meta" },
+    h("span", { class: "tag" }, LABELS[card.label] || card.label),
+    card.urgent && h("span", { class: "urgent" }, "Urgent"),
+    card.ticket && h("span", {}, card.ticket),
+    card.session && h("span", {}, `Session ${card.session.slice(0, 8)}`),
+    h("span", { class: "age", "data-since": card.created }, age(card.created)));
+}
+
+function picture(card, slot, name) {
+  return h("figure", {},
+    h("img", { src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}`, alt: `${name} of: ${card.title}` }),
+    h("figcaption", { class: "quiet" }, name));
+}
+
+function evidence(card) {
+  const { files, diff, image, script } = card.evidence;
+  if (!card.body && !files.length && !diff && !image && !script) return null;
+  return h("details", {},
+    h("summary", { "data-f": "evidence" }, "Details"),
+    card.body && h("p", { class: "text" }, card.body),
+    files.length > 0 && h("pre", {}, files.join("\n")),
+    diff && h("pre", {}, diff),
+    script && h("pre", {}, script),
+    image && h("div", { class: "pictures" }, picture(card, "image", "Picture")));
+}
+
+function pullRequest(card) {
+  const pr = card.pr;
+  const { passed, failed, pending } = pr.checks;
+  return [
+    (pr.before || pr.after) && h("div", { class: "pictures" },
+      pr.before && picture(card, "before", "Before"),
+      pr.after && picture(card, "after", "After")),
+    h("p", { class: "quiet" },
+      `Checks: ${passed} passed, ${failed} failed, ${pending} running. ` +
+      `${pr.repo} #${pr.number} into ${pr.base}. +${pr.added} -${pr.removed}`),
+    pr.note && h("p", { class: "warn" }, pr.note),
+  ];
+}
+
+function later(card) {
+  const label = card.put_aside ? "Bring back" : "Later";
+  return act(label, () => sending(card.id, `/api/cards/${encodeURIComponent(card.id)}/aside`, { on: !card.put_aside }),
+    { "data-f": "later" });
+}
+
+function decision(card) {
+  const picked = card.options.find((o) => o.key === chosen.get(card.id));
+  const text = () => (drafts.get(card.id) || "").trim();
+  const other = { key: "other", label: "Something else" };
+  const otherButton = answerButton(card, other, other.label, text);
+  otherButton.dataset.off = text() ? "" : "1";
+  const box = h("textarea", {
+    "data-f": "text", rows: 2, "aria-label": "Your note or answer", placeholder: "Note or own answer",
+    maxlength: 4000,
+    oninput: () => {
+      drafts.set(card.id, box.value);
+      otherButton.dataset.off = text() ? "" : "1";
+      offs();
+    },
+    onfocus: () => setTimeout(() => box.scrollIntoView({ block: "center" }), 300),
+  });
+  box.value = drafts.get(card.id) || "";
+  return [
+    ...card.options.map((o) => h("label", { class: o === picked ? "option chosen" : "option" },
+      h("input", {
+        type: "radio", name: `card-${card.id}`, "data-f": `row-${o.key}`, checked: o === picked,
+        onchange: () => (chosen.set(card.id, o.key), disarm(), render()),
+      }),
+      h("span", {},
+        h("strong", {}, o.label),
+        o.recommended && h("span", { class: "tag" }, "Recommended"),
+        o.gives && h("small", {}, `Gives up ${o.gives}`),
+        o.gets && h("small", {}, `Gets ${o.gets}`)))),
+    evidence(card),
+    box,
+    picked && picked.effect && h("p", { class: "quiet" }, picked.effect),
+    h("div", { class: "buttons" },
+      picked
+        ? answerButton(card, picked, picked.label, text, { class: "primary" })
+        : h("button", { type: "button", class: "primary", disabled: true }, "Choose an option"),
+      otherButton,
+      answerButton(card, { key: "decline", label: "Decline" }, "Decline", text),
+      later(card)),
+  ];
+}
+
+function plain(card) {
+  const merge = card.pr && card.options.find((o) => o.key === "merge");
+  const lead = merge || card.options.find((o) => o.recommended) || card.options[0];
+  const blocked = card.pr && card.pr.merge_blocked;
+  const apart = card.options.filter((o) => o.key === "discard");
+  return [
+    card.pr && pullRequest(card),
+    evidence(card),
+    merge && blocked && h("p", { class: "warn" }, blocked),
+    lead && lead.effect && h("p", { class: "quiet" }, lead.effect),
+    h("div", { class: "buttons" },
+      card.options.filter((o) => !apart.includes(o)).map((o) => {
+        const button = answerButton(card, o, o.label, null, { class: o === lead ? "primary" : null });
+        if (o === merge && blocked) button.dataset.off = "1";
+        return button;
+      }),
+      later(card),
+      apart.map((o) => answerButton(card, o, o.label, null, { class: "apart" }))),
+  ].flat();
+}
+
+function cardElement(card) {
+  return h("article", { "aria-label": card.title, "data-busy": busy.has(card.id) },
+    head(card),
+    h("h2", {}, card.title),
+    card.answer && h("p", { class: "text" }, card.answer),
+    ...(card.free_answer ? decision(card) : plain(card)).filter(Boolean),
+    said.has(card.id) && h("p", { class: "warn", role: "status" }, said.get(card.id)),
+    busy.has(card.id) && h("p", { class: "quiet", role: "status" }, "Sending"));
+}
+
+function cardItem(card) {
+  const data = [card, chosen.get(card.id), armed && armed.of, busy.has(card.id), said.get(card.id)];
+  return { key: `card-${card.id}`, data, build: () => cardElement(card) };
+}
+
+function renderNeeds() {
+  const cards = state.cards.filter((c) => !done.has(c.id));
+  const ids = new Set(cards.map((c) => c.id));
+  for (const [id, text] of drafts) {
+    const was = text.trim() && !ids.has(id) && !done.has(id) && !busy.has(id);
+    if (was) lost.set(id, text), drafts.delete(id);
+  }
+  // Decisions before the rest, urgent first, then the oldest.
+  const order = (a, b) =>
+    (a.kind === "info") - (b.kind === "info") || b.urgent - a.urgent || a.created.localeCompare(b.created);
+  const open = cards.filter((c) => !c.put_aside).sort(order);
+  const aside = cards.filter((c) => c.put_aside).sort(order);
+  const items = [
+    ...[...lost].map(([id, text]) => ({
+      key: `lost-${id}`,
+      data: text,
+      build: () => h("article", {},
+        h("p", { class: "warn" }, "That card was answered or replaced elsewhere. You had typed:"),
+        h("p", { class: "text" }, text),
+        h("button", { type: "button", onclick: () => (lost.delete(id), render()) }, "Dismiss")),
+    })),
+    ...[...done].map(([id, { card, line }]) => ({
+      key: `done-${id}`,
+      data: line,
+      build: () => h("article", { class: "pulse" }, h("h2", {}, card.title), h("p", { role: "status" }, line)),
+    })),
+    ...open.filter((c) => c.urgent).map(cardItem),
+    // Permission prompts and questions are answered on the computer.
+    ...state.sessions.map((s) => ({
+      key: `session-${s.session}`,
+      data: s,
+      build: () => h("article", {},
+        h("div", { class: "meta" }, h("span", { class: "tag" }, "Waiting"), h("span", {}, s.label)),
+        h("p", { class: "text" }, s.asks),
+        h("p", { class: "quiet" }, "Answer this on the computer.")),
+    })),
+    ...open.filter((c) => !c.urgent).map(cardItem),
+  ];
+  sync(byId("needs"), items.length ? items : [empty("Nothing needs you.")]);
+  byId("aside").hidden = !aside.length;
+  byId("aside-count").textContent = `Put aside (${aside.length})`;
+  sync(byId("aside-list"), aside.map(cardItem));
+  const count = open.length + state.sessions.length;
+  byId("count").hidden = !count;
+  byId("count").textContent = count;
+}
+
+function ghost(run) {
+  const of = `ghost-${run.ticket}`;
+  const send = (path) => sending(of, path, { ticket: run.ticket });
+  const finished = run.stage === "merged";
+  const address = run.pr && /^https:\/\//.test(run.pr);
+  return h("article", { "data-busy": busy.has(of) },
+    h("div", { class: "meta" },
+      h("span", { class: "tag" }, run.label),
+      h("span", {}, run.ticket),
+      run.stopped && h("span", { class: "warn" }, "Stopped"),
+      run.failed && h("span", { class: "bad" }, "Failed")),
+    h("h2", {}, run.title),
+    h("p", { class: "quiet" }, `${run.tokens.toLocaleString()} tokens` +
+      (run.cards.length ? `, ${run.cards.length} waiting on a card` : "")),
+    run.pr && (address
+      ? h("p", {}, h("a", { href: run.pr, target: "_blank", rel: "noreferrer noopener" }, "Pull request"))
+      : h("p", {}, run.pr)),
+    h("div", { class: "buttons" },
+      !run.stopped && !run.failed && !finished && act("Stop", () => send("/api/ghosts/stop")),
+      (run.failed || (run.stopped && !run.running)) && !finished &&
+        act("Start", () => send("/api/ghosts/start"), { class: "primary" })));
+}
+
+function renderGhosts() {
+  const items = state.ghosts.map((run) => ({
+    key: `ghost-${run.ticket}`, data: [run, busy.has(`ghost-${run.ticket}`)], build: () => ghost(run),
+  }));
+  sync(byId("ghosts"), items.length ? items : [empty("No Ghosts.")]);
+}
+
+function renderTodos() {
+  const items = [];
+  let band = null;
+  for (const todo of state.todos) {
+    const name = todo.band;
+    if (name !== band) {
+      items.push({ key: `band-${name}`, data: name, build: () => h("h3", {}, name) });
+      band = name;
+    }
+    const of = `todo-${todo.nth}-${todo.text}`;
+    items.push({
+      key: of,
+      data: [todo, busy.has(of)],
+      build: () => h("article", { class: "todo", "data-busy": busy.has(of) },
+        h("span", {}, todo.text),
+        act("Done", () => sending(of, "/api/todos/tick", { text: todo.text, nth: todo.nth }),
+          { "aria-label": `Done: ${todo.text}` })),
+    });
+  }
+  sync(byId("todos"), items.length ? items : [empty("No open todos.")]);
+}
+
+function limit(name, value) {
+  if (!value) return null;
+  const resets = value.resets_at && new Date(value.resets_at * 1000)
+    .toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return h("div", {},
+    h("p", {}, `${name}: ${value.used}% used` + (resets ? `, resets ${resets}` : "")),
+    h("progress", { max: 100, value: Math.min(100, value.used), "aria-label": `${name} limit` }));
+}
+
+function renderUsage() {
+  const items = state.usage
+    .filter((u) => u.five_hour || u.seven_day || u.spend)
+    .map((u) => ({
+      key: `usage-${u.account}`,
+      data: u,
+      build: () => h("article", {},
+        h("h2", {}, u.account || "Claude"),
+        limit("5 hours", u.five_hour),
+        limit("7 days", u.seven_day),
+        limit("Spend", u.spend)),
+    }));
+  sync(byId("usage"), items.length ? items : [empty("No limits reported yet.")]);
+}
+
+/** Puts every button that sends off while not connected, or while it has its own reason. */
+function offs() {
+  for (const button of document.querySelectorAll("[data-act]")) {
+    button.disabled = !live || button.dataset.off === "1" || button.closest("[data-busy]") !== null;
+  }
+}
+
+function render() {
+  renderNeeds();
+  renderGhosts();
+  renderTodos();
+  renderUsage();
+  offs();
+}
+
+function connected(note = "") {
+  live = true;
+  seen = Date.now();
+  document.body.classList.remove("stale");
+  byId("status").textContent = note;
+  offs();
+}
+
+function disconnected() {
+  if (live) seen = Date.now();
+  live = false;
+  disarm();
+  document.body.classList.add("stale");
+  byId("status").textContent = seen
+    ? `Not connected. Last state from ${clock(seen)}.` : "Not connected.";
+  render();
+}
+
+let stream = null;
+let again = null;
+/** Counts the closes, so that an answer that was asked for before one is dropped. */
+let closes = 0;
+
+function close() {
+  closes += 1;
+  clearTimeout(again);
+  if (stream) stream.close();
+  stream = null;
+}
+
+function connect() {
+  close();
+  const events = new EventSource("/api/events");
+  stream = events;
+  events.onopen = () => connected();
+  for (const name of SECTIONS) {
+    events.addEventListener(name, (event) => {
+      state[name] = JSON.parse(event.data);
+      connected();
+      render();
+    });
+  }
+  events.onerror = () => {
+    disconnected();
+    // The browser tries again by itself, except after an answer that was not a stream.
+    if (events.readyState === EventSource.CLOSED) ask(1);
+  };
+}
+
+/**
+ * Finds out why there is no stream. All four may be taken (503): then the state is asked for
+ * every few seconds, and a stream is tried again now and then.
+ */
+async function ask(turn) {
+  close();
+  const mine = closes;
+  try {
+    const answer = await fetch("/api/state", { signal: AbortSignal.timeout(15000) });
+    if (answer.status === 401) return location.replace("/pair");
+    if (!answer.ok) throw new Error();
+    const given = await answer.json();
+    if (mine !== closes) return;
+    for (const name of SECTIONS) if (name in given) state[name] = given[name];
+    connected(`Live updates are busy. Refreshing every ${ASK_EVERY / 1000} s.`);
+    render();
+  } catch {
+    if (mine !== closes) return;
+    disconnected();
+  }
+  again = setTimeout(() => (turn % 6 ? ask(turn + 1) : connect()), ASK_EVERY);
+}
+
+for (const button of document.querySelectorAll("nav button")) {
+  button.addEventListener("click", () => {
+    for (const other of document.querySelectorAll("nav button")) {
+      const on = other === button;
+      if (on) other.setAttribute("aria-current", "page");
+      else other.removeAttribute("aria-current");
+      byId(`view-${other.dataset.view}`).hidden = !on;
+    }
+    byId("title").textContent = button.querySelector("span").textContent;
+    byId("title").focus();
+    window.scrollTo(0, 0);
+  });
+}
+
+byId("add").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const input = byId("todo");
+  const text = input.value.trim();
+  if (!text) return;
+  if (await sending("add", "/api/todos", { text })) input.value = "";
+});
+
+document.addEventListener("visibilitychange", () => {
+  // A stream may die unseen while the phone sleeps, so it is opened anew.
+  if (document.hidden) {
+    close();
+    disconnected();
+  } else {
+    connect();
+  }
+});
+window.addEventListener("offline", () => (close(), disconnected()));
+window.addEventListener("online", connect);
+setInterval(() => {
+  for (const element of document.querySelectorAll("[data-since]")) {
+    element.textContent = age(element.dataset.since);
+  }
+}, 60000);
+
+render();
+connect();

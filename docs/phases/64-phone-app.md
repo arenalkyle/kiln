@@ -11,6 +11,15 @@
 - Tests: the page against a fake server in a browser, skipped with a message when there is none: pairing, each view, agent text with markup, connection lost. Screenshots at 390 px.
 - By hand: an iPhone and an Android phone, installed on the home screen.
 
+### Decisions (64.1)
+- Session permission prompts and questions are shown, not answered, on the phone (user). No "always allow".
+- Order in Needs you: urgent cards, Sessions that wait, then the rest (decisions first, oldest first); put-aside cards are folded below.
+- A Ghost has Stop or Start on its own row, as the panel does; a Ghost is not started by Ticket ID.
+- Nothing is stored on the phone: after the app is closed there is no last state until Kiln answers.
+- With all four event streams taken (`503`) the state is asked for every 5 s and a stream is tried again every 30 s.
+- `GET /` without a token is the pairing page, as an app on the home screen may not share the browser's cookie.
+- The system font; Kiln's colours, icon and view icons.
+
 ## 64.2 Notifications and staying awake (builder)
 - Files: new `crates/app/src/phone/push.rs`, `crates/app/src/phone/web/`, `crates/app/src/notifications.rs`, `crates/app/src/awake.rs`, `settings_view/sections/phone.rs`, `docs/USER_GUIDE.md`.
 - Web Push with keys Kiln makes on this PC. One notification for each new decision, permission, question, failed Ghost and pull request ready to merge. A press opens that card.

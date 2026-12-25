@@ -4024,6 +4024,7 @@ dependencies = [
  "tao",
  "tauri-winrt-notification",
  "tempfile",
+ "tungstenite",
  "windows-sys 0.61.2",
  "wry",
 ]

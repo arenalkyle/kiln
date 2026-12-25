@@ -1,0 +1,13 @@
+{
+  "name": "Kiln",
+  "short_name": "Kiln",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#151312",
+  "theme_color": "#151312",
+  "icons": [
+    { "src": "/icon-256.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

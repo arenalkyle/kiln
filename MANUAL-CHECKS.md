@@ -885,3 +885,13 @@ Needs what 58.1 needs, in the app.
 
 - [ ] With Ghosts on and a Ticket labelled `agent-ready`, the button and the panel show it working; no console window flashes during a check (Windows).
 - [ ] Close the window while it works: Kiln stays, the computer stays awake; quitting asks, and ends the step.
+
+## 64.1 The phone app
+
+On an iPhone and on an Android phone, each paired with this Kiln:
+
+- [ ] Add the page to the home screen and open it from there: Kiln's icon, no browser bars. If it asks for a code (iPhone keeps its own cookies), pair it there.
+- [ ] Answer a card with one hand; type a note with the keyboard up (the box and its buttons stay above it), and once by dictation.
+- [ ] Merge a test pull request: the second press is asked for in the same place.
+- [ ] Turn on flight mode: the page greys and names the time; turn it off: it comes back by itself.
+- [ ] Light and dark follow the phone; VoiceOver or TalkBack reads the tabs, a card and its buttons.

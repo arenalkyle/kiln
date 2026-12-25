@@ -67,6 +67,9 @@ tempfile.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Drives a headless browser over DevTools for the phone page's test (64.1); already in the tree
+# for kiln-core.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
 # gpui_platform 0.3.0 has no headless renderer or public text system on Windows; this crate has both.
 [target.'cfg(windows)'.dev-dependencies]
