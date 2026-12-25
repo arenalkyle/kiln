@@ -572,7 +572,6 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
             .values()
             .filter(|r| of_workspace(&r.workspace, &view.workspace))
             .map(|r| {
-                // An address on the web is opened as it is.
                 let pr = r.pr.as_deref().map(|pr| {
                     if pr.starts_with("https://") {
                         pr.to_owned()
@@ -639,7 +638,6 @@ fn of_workspace(run: &str, open: &str) -> bool {
 /// Whether reading `path` would ask another computer or a device: a share or a pipe, but not a
 /// drive written with Windows' long path prefix.
 fn is_network_path(path: &str) -> bool {
-    // A link's target may be told in the system's own spelling.
     if path.starts_with(r"\??\UNC\") {
         return true;
     }
@@ -673,7 +671,6 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 /// nothing but a picture ever leaves.
 fn read_picture(path: &Path) -> Option<Reply> {
     let network = |p: &Path| is_network_path(&p.to_string_lossy());
-    // Before the file is touched, which would already ask the other computer.
     if network(path) || std::fs::read_link(path).is_ok_and(|to| network(&to)) {
         return None;
     }

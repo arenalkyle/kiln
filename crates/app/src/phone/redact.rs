@@ -67,7 +67,6 @@ impl Roots {
             let unknown = match found {
                 Some(_) => None,
                 None => unknown_path(&chars, at).and_then(|path| {
-                    // A command that is kept is not taken into the path before it.
                     let kept = (at + 1..at + path.0)
                         .find(|&i| chars[i - 1] == ' ' && starts_kept(&chars[i..], keep));
                     match kept {
@@ -155,8 +154,15 @@ fn starts_kept(text: &[char], keep: &[&str]) -> bool {
     })
 }
 
-/// What may stand before a path, besides whitespace.
-const OPENS: &str = "\"'`([{<=,;:";
+/// What may stand before a path, besides whitespace: punctuation, markdown marks and dashes and
+/// quotes of typography.
+const OPENS: &str = "\"'`([{<=,;:*_>|—“”‘’";
+
+/// What stays outside a path that ends in it.
+const CLOSES: &str = ".,;:!?)]}*_—“”‘’";
+
+/// How many words ahead a folder name with spaces is looked for.
+const REACH: usize = 5;
 
 /// Whether a path ends before `c`.
 fn ends_path(c: char) -> bool {
@@ -203,7 +209,6 @@ fn path_start(chars: &[char], at: usize) -> Option<Start> {
     }
     if first == '\\' && chars.get(at + 1) == Some(&'\\') {
         let mut server = at + run(at, is_separator);
-        // `\\?\UNC\` is a share's long prefix; `\\?\C:` is found at its drive letter.
         if chars.get(server) == Some(&'?') {
             server += 1 + run(server + 1, is_separator);
             if !chars.get(server..)?.starts_with(&['U', 'N', 'C']) || !separator(server + 3) {
@@ -223,10 +228,30 @@ fn path_start(chars: &[char], at: usize) -> Option<Start> {
         });
     }
     if first == '/' {
-        let folder: String = chars[at + run(at, is_separator)..]
+        let slashes = run(at, is_separator);
+        let mut name = at + slashes;
+        let mut folder: String = chars[name..]
             .iter()
             .take_while(|c| !is_separator(**c) && !ends_path(**c))
             .collect();
+        // `/c/` and `/mnt/c/` are a drive as a Unix shell writes it; `://c/` is a web address.
+        if folder == "mnt" {
+            let below = name + folder.len() + run(name + folder.len(), is_separator);
+            if chars.get(below).is_some_and(char::is_ascii_alphabetic) && separator(below + 1) {
+                name = below;
+                folder = chars[below].to_string();
+            }
+        }
+        let letter = folder.len() == 1 && folder.chars().all(|c| c.is_ascii_alphabetic());
+        if letter && separator(name + 1) && !(before == Some(':') && slashes == 2) {
+            return Some(Start {
+                body: name + 1,
+                hosts: 0,
+                names: 1,
+                spaced: true,
+                drive: true,
+            });
+        }
         let spaced = match folder.as_str() {
             "Users" | "Volumes" | "Library" | "Applications" => true,
             "home" | "root" | "var" | "tmp" | "private" | "etc" | "opt" | "usr" | "srv" | "mnt"
@@ -252,22 +277,32 @@ fn unknown_path(chars: &[char], at: usize) -> Option<(usize, String)> {
         let rest = chars[from..].iter().take_while(|c| !ends_path(**c));
         from + rest.count()
     };
-    let mut end = word_end(start.body);
-    loop {
-        let next = end + chars[end..].iter().take_while(|c| **c == ' ').count();
-        let after = word_end(next);
-        let word = &chars[next..after];
-        let opening = word.iter().take_while(|c| OPENS.contains(**c)).count();
-        if !start.spaced
-            || next == end
-            || !word.iter().any(|c| is_separator(*c))
-            || path_start(chars, next + opening).is_some()
-        {
-            break;
+    // Where the path goes on to: the end of a word on the same line that has a separator, with
+    // no web address and no other path before it.
+    let goes_on = |mut last: usize| {
+        for _ in 0..REACH {
+            let next = last + chars[last..].iter().take_while(|c| **c == ' ').count();
+            let after = word_end(next);
+            let word = &chars[next..after];
+            let opening = word.iter().take_while(|c| OPENS.contains(**c)).count();
+            if next == last
+                || word.windows(3).any(|w| w == [':', '/', '/'])
+                || path_start(chars, next + opening).is_some()
+            {
+                break;
+            }
+            if word.iter().any(|c| is_separator(*c)) {
+                return Some(after);
+            }
+            last = after;
         }
-        end = after;
+        None
+    };
+    let mut end = word_end(start.body);
+    while let Some(on) = goes_on(end).filter(|_| start.spaced) {
+        end = on;
     }
-    while end > start.body && ".,;:!?)]}".contains(chars[end - 1]) {
+    while end > start.body && CLOSES.contains(chars[end - 1]) {
         end -= 1;
     }
     let text: String = chars[start.body..end].iter().collect();
@@ -357,6 +392,50 @@ mod tests {
             (r"C:\Users\Ana Maria\x\a.txt", "a.txt"),
             (r"C:\Program Files\Tool\run.exe -v", "run.exe -v"),
             ("file:///C:/Clients/a.html", "file:///a.html"),
+        ] {
+            assert_eq!(roots.scrub(text, &[]), told, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_path_in_markdown_or_typography_keeps_only_its_name() {
+        let roots = Roots::new(Vec::new(), None);
+        for (text, told) in [
+            (r"**C:\Clients\Acme\p.md**", "**p.md**"),
+            ("*/home/bo/x*", "*x*"),
+            (r"“C:\Clients\x”", "“x”"),
+            (r"‘C:\Clients\x’", "‘x’"),
+            (r"—C:\Clients\x", "—x"),
+            (r"_C:\Clients\x_", "_x_"),
+            (">/srv/acme/x", ">x"),
+            ("|/srv/acme/x|", "|x|"),
+        ] {
+            assert_eq!(roots.scrub(text, &[]), told, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_drive_written_as_a_folder_keeps_only_its_name() {
+        let roots = Roots::new(Vec::new(), None);
+        for (text, told) in [
+            ("/c/Users/bob/proj/a.rs", "a.rs"),
+            ("/mnt/c/Users/bob", "~"),
+        ] {
+            assert_eq!(roots.scrub(text, &[]), told, "{text}");
+        }
+    }
+
+    #[test]
+    fn folders_with_several_spaces_leave_and_a_url_stays() {
+        let roots = Roots::new(Vec::new(), None);
+        for (text, told) in [
+            (r"C:\Clients\Big Acme Corp\x.txt", "x.txt"),
+            (r"C:\Users\x\OneDrive - Acme Ltd\x.txt", "x.txt"),
+            (r"C:\Program Files (x86)\Acme\x.txt", "x.txt"),
+            (
+                r"C:\a\b.txt https://example.com/z",
+                "b.txt https://example.com/z",
+            ),
         ] {
             assert_eq!(roots.scrub(text, &[]), told, "{text}");
         }

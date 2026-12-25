@@ -3,5 +3,7 @@
 - `phone/api.rs`: `of_workspace` filters Ghost runs in `sections`, `stop_ghost` and `start_ghost`; a new route that names a Ghost run uses it too.
 - `card_json` sends every free text through `told`; new text fields on a card or a run need it as well.
 - `offered` keeps only Merge and Discard on a pull request card: a test of option text needs another card type.
-- Left open (rule 3 as written): an unknown path whose last name has a space keeps the rest (`C:\Users\Ana Maria` gives `~ Maria`); a URL right after a drive or `/Users` path is taken into it.
-- Left open: `read_picture` checks one level of symbolic link; a linked parent folder or a mapped drive is still read.
+- Minor: a path that ends in a name with a space keeps its tail (another user's home `C:\Users\Ana Maria` gives `~ Maria`); `//nas/share/a` is not scrubbed.
+- A drive or `/Users` path takes up to 5 words on its line into itself when one has a separator (`and/or` after it too); a URL stops it.
+- Minor: `read_picture` checks one level of symbolic link and no mapped drive; a linked parent folder is still read.
+- Untested: waiting label, Ghost title and pr, card files and script scrubbing, the stop/start 404, the `read_picture` call.
