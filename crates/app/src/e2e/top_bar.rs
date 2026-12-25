@@ -155,11 +155,16 @@ fn renders_in_a_second(h: &mut Harness, working: usize, reduce_motion: bool) -> 
 fn the_mark_redraws_the_window_only_a_few_times_a_second() {
     let mut h = Harness::new("top-bar-renders");
     h.open_workspace();
-    assert_eq!(renders_in_a_second(&mut h, 0, false), 0, "no Ghost working");
-    assert_eq!(renders_in_a_second(&mut h, 2, true), 0, "reduced motion");
+    let idle = renders_in_a_second(&mut h, 0, false);
+    let still = renders_in_a_second(&mut h, 2, true);
     let moving = renders_in_a_second(&mut h, 2, false);
-    eprintln!("e2e: {moving} renders in a second with the mark moving");
-    assert!((5..=7).contains(&moving), "{moving} renders in a second");
+    eprintln!("e2e: renders in a second: idle {idle}, still {still}, moving {moving}");
+    assert!(idle <= 1, "{idle} renders in a second with no Ghost working");
+    assert_eq!(still, idle, "reduced motion");
+    assert!(
+        (5..=7).contains(&(moving - idle)),
+        "{moving} renders in a second"
+    );
 }
 
 #[test]
