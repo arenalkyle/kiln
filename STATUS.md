@@ -15,10 +15,9 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## In progress (Phases 44 to 64)
 
-- Run branch `ci/phases-44-64`: 40 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 52.2, 53.1, 53.2, 54.1, 54.2, 55.1, 55.2, 56.1, 56.2, 57.1, 57.2, 58.1, 58.2, 59.1, 59.2, 60.1, 61.1, 61.2, 62.1, 62.2, 63.1, 63.2, 64.1. Also merged: selecting and copying Card text. Local checks green after the last merges (1689 run, 5 skipped; build, doctests, clippy, fmt). No GUI smoke and no CI run on anything after 491d951. No pull request yet.
-- CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally). Merges after 79199f5 have no CI result recorded here.
+- Run branch `ci/phases-44-64`: 41 of 42 sub-phases done: 44.1 to 64.1. 64.2: staying awake merged; phone notifications not built yet, approved. Also merged: selecting and copying Card text. No GUI smoke yet. Draft pull request to `main`.
+- Last CI result: run 51677279896 on 491d951 failed (retro tests on Ubuntu, two Windows scroll tests, one clippy lint). Later commits await CI.
 - 58.2: merged. Live trial in the private repo passed (PRs 1 and 2 left open). Open minors: `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
-- Not merged: 60.2 (building); 64.2 (keep-awake built, not reviewed, review stopped by the user; push notifications blocked on adding crates, not approved).
 
 ## Blocked
 
@@ -27,9 +26,9 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-1. Finish 60.2 and review 64.2 ([Phases 44 to 64](docs/phases/README.md)).
-2. Look at CI on `ci/phases-44-64`, then new screenshot baselines from CI (look at them first; search-box now uses a fixed date); README pictures; package workflow.
-3. One pull request that lists anything unfinished.
+1. Look at CI on `ci/phases-44-64`, then new screenshot baselines from CI (look at them first; search-box now uses a fixed date); README pictures; package workflow.
+2. Build the 64.2 Web Push notifications ([Phase 64](docs/phases/64-phone-app.md)).
+3. Then the next set of work (the separation and other work).
 
 ## User to do
 
