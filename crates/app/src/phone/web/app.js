@@ -472,7 +472,6 @@ function connected(note = "") {
 }
 
 function disconnected() {
-  if (live) seen = Date.now();
   live = false;
   disarm();
   document.body.classList.add("stale");

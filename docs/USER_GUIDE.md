@@ -223,8 +223,16 @@ Switching Phone off stops the server and, when Kiln's entry is all there is on i
 
 The phone's cookie belongs to the computer's Tailscale name, not to one port: the phone's browser also sends it to anything else you serve under that name (8443, 10000). Serve only programs you trust there, or unpair.
 
-There is no phone app page yet: in its browser a paired phone only sees that it is paired. Behind that, Kiln already serves a paired phone the open cards, Ghosts, waiting Sessions, todos and usage, and lets it answer or put aside cards, start or stop Ghosts, and add or tick todos. A waiting Session's permission prompt or question is answered on the computer.
+The paired phone shows a web app; add it to the home screen. A bar at the bottom switches its four views:
 
+- **Needs you:** cards (urgent first) and the Sessions that wait; cards you put aside are folded below. Answer a card with its buttons or your own note, press **Later** to put it aside, **Bring back** to undo that. Merging a pull request asks for a second press. A Session's permission prompt or question is shown only: answer it on the PC. There is no "always allow".
+- **Ghosts:** each Ghost, with **Stop** or **Start**.
+- **Todo:** add a todo, or tick one.
+- **Usage:** each account's limits.
+
+While the phone is not connected, the last state is greyed with its time and nothing can be sent; nothing is queued to send later. The phone gets no notifications yet.
+
+**Keep the computer awake while something waits** (on by default) stops the computer from sleeping by itself while a phone is paired, Phone is on and a decision, permission prompt or question waits; a card you put aside does not count. It ends 12 hours after you last did something: moved into or out of a Kiln window, or sent something from the phone. The screen may still turn off.
 ## Claude accounts
 
 **Settings > Accounts** lists your own login first, then every further account, with its email, plan and whether it is signed in. Sessions of different accounts run side by side; they share skills, agents, commands, plugins, rules, settings and MCP servers, and keep login, conversations and limits apart. What you do in this section applies at once, not on Save.
@@ -263,7 +271,7 @@ Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, statu
 
 **Status bar items** switches off single items: the 5h, 7d and spend limits, cost today, tokens, model, context, cache time, lines, the check button, the activity button and running processes. What needs you and the **Cards** button always show.
 
-**Keep the computer awake while Claude works** (on by default) stops the computer from sleeping by itself while any Session works, and for 30 s after the last one stopped; the screen may still turn off. A Claude that is idle or waits for you, and a command in a shell such as a dev server, do not count. Linux needs `systemd-inhibit`.
+**Keep the computer awake while Claude works** (on by default) stops the computer from sleeping by itself while any Session works, and for 30 s after the last one stopped; the screen may still turn off. A Claude that is idle or waits for you, and a command in a shell such as a dev server, do not count (with a paired phone, see [Phone](#phone)). Linux needs `systemd-inhibit`.
 
 **No code comments** lists repositories where agents are told to write no code comments. **Add repository…** takes any folder inside one, a worktree too, and stores its main checkout; linked worktrees are covered. Up to 10. Nothing is removed from existing code, and it applies to Sessions started from then on. If the paths are too long to name them all to an agent, Settings says so.
 

@@ -903,3 +903,9 @@ Needs what 58.2 needs, in the app: a test repository on GitHub with CI.
 - [ ] In Settings, Ghosts, add the repository, pick merging, **Add it**, commit the line and bring it to the base branch: the page says the base branch has it.
 - [ ] A real Ticket goes from the `agent-ready` label to a merged pull request.
 - [ ] **Open** a working one: its step stops after the present tool call and the conversation resumes in a numbered pane in the worktree. Change a file, then **Give back** (and once by closing the Session): the Ghost commits it and goes on.
+
+## 64.2 Staying awake
+
+- [ ] With a paired phone and a card open, no agent working: after an hour away the screen may be off and the phone still reaches Kiln. `powercfg /requests` (or the macOS and Linux lists of 31.1) names the request.
+- [ ] Answer the card: within a minute the request is gone.
+- [ ] With "Keep the computer awake while something waits" off, or the phone unpaired, an open card does not hold the PC.

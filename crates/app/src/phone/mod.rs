@@ -420,6 +420,27 @@ pub fn retry(cx: &mut App) {
     });
 }
 
+/// Whether the phone server runs and a phone is paired with it.
+pub fn paired(cx: &App) -> bool {
+    cx.try_global::<Phone>()
+        .and_then(|p| p.hub.as_ref().filter(|_| p.running.is_some()))
+        .is_some_and(|hub| !hub.pairing().phones().is_empty())
+}
+
+/// Switches Phone on and pairs a phone, as a test of the app needs it.
+#[cfg(test)]
+pub(crate) fn test_pair(dirs: &Dirs, settings: &mut Settings, cx: &mut App) {
+    sync(dirs, settings, cx);
+    let hub = hub(cx).expect("Phone is on").clone();
+    let (now, clock) = (Instant::now(), SystemTime::now());
+    let mut pairing = hub.pairing();
+    pairing.begin(now, clock).expect("a code");
+    let code = pairing.code(now, clock).expect("a code").to_string();
+    pairing
+        .redeem(&code, "Pixel", None, now, clock)
+        .expect("paired");
+}
+
 pub fn status(cx: &App) -> Option<Status> {
     let phone = cx.try_global::<Phone>()?;
     let hub = phone.hub.as_ref()?;

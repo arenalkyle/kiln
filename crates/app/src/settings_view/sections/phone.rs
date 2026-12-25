@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme;
 use gpui_component::button::{Button, ButtonVariants};
+use gpui_component::checkbox::Checkbox;
 use qrcodegen::{QrCode, QrCodeEcc};
 
 use crate::phone::{self, Status, tailscale::serve_command};
@@ -32,9 +33,13 @@ pub(in crate::settings_view) const SECTION: Section = Section {
         control: Some(Control {
             labelled: true,
             draw,
-            store: |view, s, _, _| s.phone.on = view.phone_on,
+            store: |view, s, _, _| {
+                s.phone.on = view.phone_on;
+                s.phone.keep_awake = view.phone_keep_awake;
+            },
             reset: Some(|view, s, _, cx| {
                 view.phone_on = s.phone.on;
+                view.phone_keep_awake = s.phone.keep_awake;
                 cx.notify();
             }),
         }),
@@ -81,6 +86,17 @@ fn draw(view: &SettingsView, row: &Setting, cx: &mut Context<SettingsView>) -> D
     let mut col = div().flex().flex_col().gap(space::SM).child(toggle);
     let status = phone::status(cx);
     if view.phone_on {
+        col = col.child(
+            Checkbox::new("setting-phone-keep-awake")
+                .min_h(HIT_TARGET)
+                .py(space::XS)
+                .label("Keep the computer awake while something waits")
+                .checked(view.phone_keep_awake)
+                .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    this.phone_keep_awake = *on;
+                    cx.notify();
+                })),
+        );
         if let Some(e) = phone::error(cx) {
             col = col.child(error_text(&e, cx)).child(div().flex().child(
                 button("phone-retry", "Try again").on_click(cx.listener(|_, _, _, cx| {
