@@ -79,6 +79,18 @@ impl TicketPrefs {
         }
     }
 
+    pub(crate) fn agent_ready_all(&self, ws: &Workspace) -> Vec<(String, &Value)> {
+        self.doc
+            .get("workspaces")
+            .and_then(|w| w.get(workspace_hash(ws)))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, pref)| Some((id.clone(), pref.get("agent_ready")?)))
+            .filter(|(_, grant)| !grant.is_null())
+            .collect()
+    }
+
     pub(crate) fn ghost_off(&self, ws: &Workspace) -> Vec<String> {
         self.doc
             .get("workspaces")

@@ -26,7 +26,7 @@ use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
 
 pub use agent_ready::{
     AGENT_READY_LABEL, AGENT_READY_META, AGENT_READY_NO, AGENT_READY_YES, GhostState,
-    allow_agent_ready, cover_moved, forget_unlabelled, ghost_state, is_agent_ready,
+    allow_agent_ready, cover_moved, forget_moved, forget_unlabelled, ghost_state, is_agent_ready,
     is_agent_ready_label, is_agent_ready_request, is_below_a_yes, request_agent_ready,
     revoke_agent_ready, switch_agent_ready,
 };

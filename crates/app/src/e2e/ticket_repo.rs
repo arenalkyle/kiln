@@ -83,6 +83,8 @@ fn agent_ready_and_repo_set_in_the_app_count_and_a_label_from_a_file_does_not() 
         }
         sidebar.read_with(&h.cx, |s, _| s.agent_ready())
     });
+    let allowed_by = sidebar.read_with(&h.cx, |s, _| s.allowed_by_line());
+    assert_eq!(allowed_by, Some(format!("Allowed by {}", parent.id)));
     for on in [false, true] {
         h.cx.update(|cx| sidebar.update(cx, |s, cx| s.set_agent_ready(on, cx)));
         h.wait_for("the switch of the sub-Ticket", |h| {

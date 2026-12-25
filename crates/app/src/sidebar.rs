@@ -118,6 +118,10 @@ struct Detail {
     timeline: Entity<TimelineView>,
 }
 
+fn allowed_by_line(by: &TicketId) -> String {
+    format!("Allowed by {by}")
+}
+
 /// The Working Doc of `ticket` if its file exists (or it is a link).
 fn existing_doc(ws: &Workspace, ticket: &Ticket) -> Option<WorkingDoc> {
     workdoc::resolve_for_ticket(ws, ticket).filter(|d| match d {
@@ -889,6 +893,15 @@ impl TicketsSidebar {
         self.detail
             .as_ref()
             .is_some_and(|d| d.agent_ready == Some(true))
+    }
+
+    #[cfg(test)]
+    pub fn allowed_by_line(&self) -> Option<String> {
+        self.detail
+            .as_ref()?
+            .allowed_by
+            .as_ref()
+            .map(allowed_by_line)
     }
 
     /// Sets the open Ticket's own `repo`; `None` leaves it to the parents.
@@ -1791,7 +1804,7 @@ impl TicketsSidebar {
                             div()
                                 .text_size(text::SMALL)
                                 .text_color(theme.muted_foreground)
-                                .child(format!("Allowed by {by}"))
+                                .child(allowed_by_line(by))
                         })),
                 )
                 .children((labelled && d.agent_ready == Some(false)).then(|| {

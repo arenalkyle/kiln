@@ -170,6 +170,23 @@ fn the_user_moving_a_ticket_in_covers_it_at_once() {
 }
 
 #[test]
+fn a_ticket_moved_out_and_back_by_an_agent_asks_again() {
+    for leaves in [None, Some(SESSION)] {
+        let e = env();
+        e.ok(None, &["create", "one", "--label", "agent-ready"]);
+        e.ok(None, &["create", "two"]);
+        e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+        e.ok(Some(SESSION), &["create", "below", "--parent", "kiln-2"]);
+        assert!(e.ready("kiln-2.1"));
+        e.ok(leaves, &["update", "kiln-2", "--parent", "none"]);
+        e.ok(Some(SESSION), &["update", "kiln-2", "--parent", "kiln-1"]);
+        assert!(!e.ready("kiln-2"));
+        assert!(!e.ready("kiln-2.1"));
+        assert_eq!(open_cards(&e, "kiln-2"), 1);
+    }
+}
+
+#[test]
 fn show_names_the_repo_and_the_parent_it_came_from() {
     let e = env();
     e.ok(None, &["create", "top"]);

@@ -263,13 +263,60 @@ pub(crate) fn allowed_by(
         return Some(ticket.id.clone());
     }
     let id = ticket.id.to_string();
+    let chain = above(index, ticket);
     let (top, yes) = yeses_above(dirs, ws, index, ticket, repos).find(|(top, yes)| {
-        continues(&ticket.id, top) || yes.covers.get(&id) == Some(&now.created)
+        continues(&ticket.id, top)
+            || yes.covers.get(&id) == Some(&now.created)
+            || chain.iter().take_while(|a| a.id != *top).any(|a| {
+                continues(&ticket.id, &a.id)
+                    && yes.covers.get(&a.id.to_string()) == Some(&format_ts(a.created))
+            })
     })?;
     ((&yes.repo, &yes.path) == (&now.repo, &now.path)).then_some(top)
 }
 
-/// Whether a Ticket above `ticket` has a yes of its own.
+fn moved_away(index: &Index, id: &str, top: &str) -> bool {
+    let found = index.resolve(id).ok().map(|f| f.path);
+    let Some(ticket) = found.and_then(|path| Ticket::read(&path).ok()) else {
+        return false;
+    };
+    let chain = above(index, &ticket);
+    chain.last().unwrap_or(&ticket).parent.is_none()
+        && !chain
+            .iter()
+            .any(|t| t.id.to_string().eq_ignore_ascii_case(top))
+}
+
+pub fn forget_moved(dirs: &Dirs, ws: &Workspace) -> Result<()> {
+    let covering_any = |prefs: &TicketPrefs| {
+        prefs
+            .agent_ready_all(ws)
+            .into_iter()
+            .filter_map(|(top, value)| Some((top, Grant::deserialize(value).ok()?)))
+            .filter(|(_, grant)| !grant.covers.is_empty())
+            .collect::<Vec<_>>()
+    };
+    if covering_any(&TicketPrefs::load(dirs)).is_empty() {
+        return Ok(());
+    }
+    let index = synced(dirs, ws)?;
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let mut prefs = TicketPrefs::load(dirs);
+    let mut changed = false;
+    for (top, mut grant) in covering_any(&prefs) {
+        let before = grant.covers.len();
+        grant.covers.retain(|id, _| !moved_away(&index, id, &top));
+        if grant.covers.len() != before {
+            prefs.set_agent_ready(ws, &top, Some(json!(grant)));
+            changed = true;
+        }
+    }
+    if changed {
+        prefs.save(dirs)?;
+    }
+    Ok(())
+}
+
 pub fn is_below_a_yes(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bool> {
     let repos = Settings::load_from(dirs)?.repos;
     let index = synced(dirs, ws)?;
@@ -278,8 +325,6 @@ pub fn is_below_a_yes(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bo
         .is_some())
 }
 
-/// Lets the yes of the nearest Ticket above cover `ticket`, which was moved there, and what is
-/// below it. Call only for something the user did.
 pub fn cover_moved(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
     let repos = Settings::load_from(dirs)?.repos;
     let index = synced(dirs, ws)?;
@@ -394,7 +439,6 @@ fn switch_off(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
     prefs.save(dirs)
 }
 
-/// The user's own switch. Call only for something the user did.
 pub fn switch_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket, on: bool) -> Result<()> {
     if !on {
         return switch_off(dirs, ws, ticket);
@@ -432,7 +476,7 @@ pub fn forget_unlabelled(dirs: &Dirs, ws: &Workspace, tickets: &[IndexedTicket])
             record(dirs, ws, &t.id.to_string(), None)?;
         }
     }
-    Ok(())
+    forget_moved(dirs, ws)
 }
 
 /// Whether `card` asks to let a Ghost work on a Ticket.
@@ -776,6 +820,68 @@ mod tests {
         assert!(!is_agent_ready(&dirs, &ws, &late));
         cover_moved(&dirs, &ws, &late).unwrap();
         assert_eq!(by(&dirs, &ws, &late).as_deref(), Some("kiln-1"));
+    }
+
+    #[test]
+    fn a_ticket_added_below_a_moved_in_one_is_covered_only_with_the_users_move() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        let moved = create_ticket(&ws, "moved", None).unwrap();
+        let moved = set_parent(&ws, &moved, &top);
+        let added = create_ticket(&ws, "added", Some(&moved.id)).unwrap();
+        assert_eq!(by(&dirs, &ws, &added), None, "an agent's move");
+        cover_moved(&dirs, &ws, &moved).unwrap();
+        let later = create_ticket(&ws, "later", Some(&moved.id)).unwrap();
+        let deeper = create_ticket(&ws, "deeper", Some(&later.id)).unwrap();
+        for t in [&added, &later, &deeper] {
+            assert_eq!(by(&dirs, &ws, t).as_deref(), Some("kiln-1"), "{}", t.id);
+        }
+        let loose = create_ticket(&ws, "loose", None).unwrap();
+        let loose = set_parent(&ws, &loose, &moved);
+        assert_eq!(by(&dirs, &ws, &loose), None);
+    }
+
+    #[test]
+    fn a_ticket_moved_out_loses_its_cover_but_not_its_exception() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        let inner = create_ticket(&ws, "inner", Some(&top.id)).unwrap();
+        let other = create_ticket(&ws, "other", None).unwrap();
+        let moved = create_ticket(&ws, "moved", None).unwrap();
+        let child = create_ticket(&ws, "child", None).unwrap();
+        let child = set_parent(&ws, &child, &moved);
+        let moved = set_parent(&ws, &moved, &top);
+        cover_moved(&dirs, &ws, &moved).unwrap();
+
+        let within = set_parent(&ws, &moved, &inner);
+        forget_moved(&dirs, &ws).unwrap();
+        assert!(is_agent_ready(&dirs, &ws, &within), "still below");
+        assert!(is_agent_ready(&dirs, &ws, &child));
+
+        let out = set_parent(&ws, &within, &other);
+        forget_moved(&dirs, &ws).unwrap();
+        let back = set_parent(&ws, &out, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &back));
+        assert!(!is_agent_ready(&dirs, &ws, &child));
+
+        switch_agent_ready(&dirs, &ws, &inner, false).unwrap();
+        let away = set_parent(&ws, &inner, &other);
+        forget_moved(&dirs, &ws).unwrap();
+        let again = set_parent(&ws, &away, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &again));
+    }
+
+    #[test]
+    fn a_cards_yes_covers_the_tickets_already_below() {
+        let (_t, ws, dirs) = env();
+        let top = create_ticket(&ws, "top", None).unwrap();
+        let early = create_ticket(&ws, "early", None).unwrap();
+        let early = set_parent(&ws, &early, &top);
+        let card = request_agent_ready(&dirs, &ws, &top, None).unwrap();
+        answer_agent_ready(&ws, &dirs, &card, AGENT_READY_YES, false).unwrap();
+        assert_eq!(by(&dirs, &ws, &early).as_deref(), Some("kiln-1"));
     }
 
     #[test]
