@@ -528,7 +528,7 @@ fn the_same_option_on_both_sides_names_who_was_first() {
 
 #[test]
 fn a_phone_allows_a_ghosts_ticket_on_the_second_press() {
-    let mut h = Harness::absolute("phone-allow");
+    let mut h = Harness::absolute("phone-allow-ghost");
     let ws = h.open_workspace();
     let repo = tempfile::tempdir().expect("folder");
     git(repo.path(), &["init", "-q"]);
