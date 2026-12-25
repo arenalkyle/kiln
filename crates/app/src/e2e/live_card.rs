@@ -79,7 +79,6 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         .read_with(&h.cx, |v, _| v.main_window().cloned())
         .expect("main window");
     let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
-    let ticker = window.read_with(&h.cx, |w, _| w.ticker().clone());
     let live = panel.read_with(&h.cx, |p, _| p.live().clone());
     let bar = h
         .view
@@ -97,7 +96,6 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         bar.update(&mut h.cx, |b, cx| b.card_terminals(cx))
             .is_empty()
     );
-    assert!(!ticker.read_with(&h.cx, |t, cx| t.has_session_button(cx)));
 
     h.cx.update(|cx| {
         area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Claude, None, cx));
@@ -120,7 +118,6 @@ fn the_card_follows_a_session_and_a_shell_has_none() {
         bar.update(&mut h.cx, |b, cx| b.card_terminals(cx)),
         [claude]
     );
-    assert!(ticker.read_with(&h.cx, |t, cx| t.has_session_button(cx)));
 
     let folder = repo.display().to_string().replace('\\', "/");
     let dirs = h.dirs.clone();

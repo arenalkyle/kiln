@@ -71,6 +71,7 @@ pub fn model_tone(model: &str) -> Tone {
 pub enum SegmentKey {
     /// Whose figures the others are, with more than one account.
     Account,
+    NoFigures,
     FiveHour,
     SevenDay,
     Spend,
@@ -111,6 +112,19 @@ pub fn visible(mut segments: Vec<Segment>, hidden: &[String]) -> Vec<Segment> {
     segments
 }
 
+pub fn with_account(segments: Vec<Segment>, hidden: &[String], account: Segment) -> Vec<Segment> {
+    let figures = segments
+        .iter()
+        .any(|s| matches!(s.key.group(), Group::Limits | Group::Spend | Group::Tokens));
+    let mut out = visible(segments, hidden);
+    if !figures {
+        let none = part("no figures yet");
+        out.insert(0, Segment::new(SegmentKey::NoFigures, vec![none]));
+    }
+    out.insert(0, account);
+    out
+}
+
 /// The groups of the bar, a rule between those that show anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -132,7 +146,7 @@ impl SegmentKey {
             Self::SevenDay => Some("seven_day"),
             Self::Spend => Some("spend"),
             Self::CostToday => Some("cost_today"),
-            Self::SessionCost | Self::Account => None,
+            Self::SessionCost | Self::Account | Self::NoFigures => None,
             Self::TokensToday => Some("tokens"),
             Self::Models => Some("model"),
             Self::Context => Some("context"),
@@ -145,6 +159,7 @@ impl SegmentKey {
     pub fn priority(self) -> u8 {
         match self {
             Self::Account => 115,
+            Self::NoFigures => 105,
             Self::FiveHour => 110,
             Self::Context => 100,
             Self::SevenDay => 90,
@@ -160,7 +175,7 @@ impl SegmentKey {
 
     pub fn group(self) -> Group {
         match self {
-            Self::Account | Self::FiveHour | Self::SevenDay => Group::Limits,
+            Self::Account | Self::NoFigures | Self::FiveHour | Self::SevenDay => Group::Limits,
             Self::Spend | Self::CostToday | Self::SessionCost => Group::Spend,
             Self::TokensToday => Group::Tokens,
             Self::Models => Group::Models,
@@ -174,7 +189,7 @@ impl SegmentKey {
             return Tone::Level(level);
         }
         match self {
-            Self::Account => Tone::Account,
+            Self::Account | Self::NoFigures => Tone::Account,
             Self::FiveHour => Tone::FiveHour,
             Self::SevenDay => Tone::SevenDay,
             Self::Spend => Tone::Spend,
@@ -771,5 +786,19 @@ mod tests {
         assert_eq!(fit(&items, 85.0), [false, true, true, true]);
         assert_eq!(fit(&items, 70.0), [false, true, false, false]);
         assert_eq!(fit(&items, 10.0), [false; 4]);
+    }
+
+    #[test]
+    fn an_account_without_figures_says_so() {
+        let account = || Segment::account("Work".to_owned(), None);
+        let got = with_account(Vec::new(), &[], account());
+        let keys: Vec<SegmentKey> = got.iter().map(|s| s.key).collect();
+        assert_eq!(keys, [SegmentKey::Account, SegmentKey::NoFigures]);
+        assert_eq!(got[1].text(), "no figures yet");
+
+        let five = Segment::new(SegmentKey::FiveHour, vec![part("5h")]);
+        let got = with_account(vec![five], &[], account());
+        let keys: Vec<SegmentKey> = got.iter().map(|s| s.key).collect();
+        assert_eq!(keys, [SegmentKey::Account, SegmentKey::FiveHour]);
     }
 }
