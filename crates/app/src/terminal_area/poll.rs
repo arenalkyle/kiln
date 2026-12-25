@@ -1,5 +1,7 @@
 //! The background poll: Sessions, usage, headers and processes.
 
+use kiln_core::accounts::{AccountName, Profile};
+
 use super::*;
 
 /// Every open card of the Workspace `key` and its latest [`RESOLVED_KEPT`] resolved ones, oldest
@@ -34,7 +36,10 @@ pub(super) struct TickerState {
     /// The Workspace's lasting usage records (ADR-0018).
     records: UsageCounter,
     saved_at: Option<Instant>,
+    profiles: HashMap<PathBuf, (Stamp, Profile)>,
 }
+
+type Stamp = (Option<std::time::SystemTime>, u64);
 
 /// `usage.json` is written at most this often (and when Kiln quits).
 const USAGE_SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
@@ -127,6 +132,37 @@ impl TickerState {
             .collect()
     }
 
+    fn profiles(
+        &mut self,
+        dirs: &Dirs,
+        first: Option<&accounts::First>,
+        settings: &Settings,
+    ) -> HashMap<Option<String>, Profile> {
+        std::iter::once(None)
+            .chain(settings.accounts.iter().map(|a| Some(a.id.clone())))
+            .map(|id| {
+                let file = accounts::claude_json(dirs, first, settings, id.as_deref());
+                let profile = file.map(|f| self.profile(f)).unwrap_or_default();
+                (id, profile)
+            })
+            .collect()
+    }
+
+    fn profile(&mut self, file: PathBuf) -> Profile {
+        let Ok(meta) = std::fs::metadata(&file) else {
+            return Profile::default();
+        };
+        let stamp = (meta.modified().ok(), meta.len());
+        match self.profiles.get(&file) {
+            Some((read, profile)) if *read == stamp => profile.clone(),
+            _ => {
+                let profile = accounts::read_profile(&file);
+                self.profiles.insert(file, (stamp, profile.clone()));
+                profile
+            }
+        }
+    }
+
     fn save(&mut self, dirs: &Dirs) {
         if let (true, Some(store)) = (self.unsaved, &self.usage) {
             let _ = store.save(&dirs.usage_file());
@@ -150,6 +186,7 @@ pub(super) struct PollJob {
     /// The usage lines on screen.
     wanted: Vec<Subject>,
     processes: ProcessJob,
+    first: Option<accounts::First>,
 }
 
 /// What one reading of the processes needs.
@@ -179,6 +216,7 @@ pub(super) struct PollResult {
     digests: HashMap<String, Digest>,
     deliveries: Vec<Delivery>,
     processes: processes_panel::Scan,
+    profiles: HashMap<Option<String>, Profile>,
 }
 
 impl PollJob {
@@ -247,7 +285,9 @@ impl PollJob {
             .collect();
         let digests = lock(&self.ticker).digests(&self.dirs, &roots, &self.ws.checks().0);
         let totals = lock(&self.ticker).totals(&self.ws, &self.dirs, &sessions, self.wanted);
+        let profiles = lock(&self.ticker).profiles(&self.dirs, self.first.as_ref(), &self.settings);
         Some(PollResult {
+            profiles,
             processes: self.processes.run(),
             totals,
             digests,
@@ -265,7 +305,63 @@ impl PollJob {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Names {
+    profiles: HashMap<Option<String>, Profile>,
+    status_emails: HashMap<Option<String>, String>,
+    shown: Vec<AccountName>,
+}
+
 impl TerminalArea {
+    pub(crate) fn account_names(&self) -> &[AccountName] {
+        &self.names.shown
+    }
+
+    pub(crate) fn account_profile(&self, id: Option<&str>) -> Profile {
+        let known = self.names.profiles.get(&id.map(str::to_owned));
+        known.cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn note_status_email(
+        &mut self,
+        id: Option<String>,
+        email: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match email {
+            Some(email) => self.names.status_emails.insert(id, email),
+            None => self.names.status_emails.remove(&id),
+        };
+        if self.name_accounts() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn name_accounts(&mut self) -> bool {
+        let Some((_, settings)) = &self.context else {
+            return false;
+        };
+        let shown = accounts::account_names(
+            settings,
+            &|id| {
+                let email = self.names.status_emails.get(&id.map(str::to_owned));
+                email.cloned()
+            },
+            &|id| self.account_profile(id),
+        );
+        let changed = shown != self.names.shown;
+        self.names.shown = shown;
+        changed
+    }
+
+    fn profile_source(&self) -> Option<accounts::First> {
+        if cfg!(test) {
+            self.first_account.clone()
+        } else {
+            self.first_account()
+        }
+    }
+
     /// Every [`HEADER_EVERY`]: reads each terminal's folder and branch off the UI thread.
     pub(super) fn start_headers(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
@@ -369,6 +465,7 @@ impl TerminalArea {
         let prune_days = (!self.pruned).then(|| settings.snapshot_prune_days());
         self.pruned = true;
         Some(PollJob {
+            first: self.profile_source(),
             processes: self.process_job(&settings),
             prune_days,
             ws,
@@ -497,6 +594,8 @@ impl TerminalArea {
         changed |= result.attention != self.attention || !result.usage.same_data(&self.usage);
         self.attention = result.attention;
         self.session_signals(&attention_before, cx);
+        self.names.profiles = result.profiles;
+        changed |= self.name_accounts();
         let cards = self.cards.clone();
         self.decision_signals(&cards, cx);
         self.check_idle(OffsetDateTime::now_utc(), cx);

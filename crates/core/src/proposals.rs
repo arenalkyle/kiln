@@ -191,7 +191,7 @@ pub fn user_config(dirs: &Dirs, env: impl Fn(&str) -> Option<OsString>) -> Optio
     let get = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     get("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.starts_with(dirs.data_dir()))
+        .filter(|dir| !crate::accounts::in_app_data(dirs, dir))
         .or_else(|| get(home).map(|h| h.join(".claude")))
 }
 

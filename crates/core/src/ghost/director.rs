@@ -433,6 +433,14 @@ fn stop_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts-stop.json")
 }
 
+fn director_file(dirs: &Dirs) -> PathBuf {
+    dirs.usage_file().with_file_name("ghosts-director.json")
+}
+
+fn start_file(dirs: &Dirs) -> PathBuf {
+    dirs.usage_file().with_file_name("ghosts-start.json")
+}
+
 pub fn log_file(dirs: &Dirs) -> PathBuf {
     dirs.usage_file().with_file_name("ghosts.log")
 }
@@ -540,6 +548,65 @@ pub fn request_stop(dirs: &Dirs, ws: Option<&Workspace>, ticket: &str) -> Result
         None => Stop::Everywhere(ticket.to_owned()),
     });
     save_stop_requests(dirs, &all)
+}
+
+pub fn directed(dirs: &Dirs) -> Option<String> {
+    if undirected(dirs) {
+        return None;
+    }
+    let text = std::fs::read_to_string(director_file(dirs)).ok()?;
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    doc["workspace"].as_str().map(str::to_owned)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Wish {
+    workspace: String,
+    ticket: Option<String>,
+}
+
+fn read_wishes(dirs: &Dirs) -> Vec<Wish> {
+    std::fs::read_to_string(start_file(dirs))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn save_wishes(dirs: &Dirs, all: &[Wish]) -> Result<()> {
+    write_atomic(&start_file(dirs), json!(all).to_string().as_bytes())
+}
+
+fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
+    let (own, others): (Vec<Wish>, Vec<Wish>) = read_wishes(dirs)
+        .into_iter()
+        .partition(|w| w.workspace == key);
+    if !own.is_empty() {
+        save_wishes(dirs, &others)?;
+    }
+    Ok(own.into_iter().map(|w| w.ticket).collect())
+}
+
+pub fn request_start(dirs: &Dirs, ws: &Workspace, ticket: Option<&str>) -> Result<()> {
+    let _lock = lock_stops(dirs)?;
+    let mut all = read_wishes(dirs);
+    all.push(Wish {
+        workspace: workspace_key_of(ws),
+        ticket: ticket.map(str::to_owned),
+    });
+    save_wishes(dirs, &all)
+}
+
+pub fn take_start_requests(dirs: &Dirs, ws: &Workspace) -> Result<Vec<Option<String>>> {
+    if !start_pending(dirs, ws) {
+        return Ok(Vec::new());
+    }
+    let _lock = lock_stops(dirs)?;
+    remove_wishes(dirs, &workspace_key_of(ws))
+}
+
+pub fn start_pending(dirs: &Dirs, ws: &Workspace) -> bool {
+    let key = workspace_key_of(ws);
+    read_wishes(dirs).iter().any(|w| w.workspace == key)
 }
 
 /// Takes back a stop, before a director starts. `None` takes back all. Taking one Ticket out of
@@ -670,6 +737,13 @@ impl Director {
             .map_err(|e| Error::io("open", &path, e))?;
         lock.try_lock()
             .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
+        {
+            let _stops = lock_stops(&dirs)?;
+            let key = workspace_key_of(&ws);
+            let doc = json!({ "workspace": key }).to_string();
+            write_atomic(&director_file(&dirs), doc.as_bytes())?;
+            remove_wishes(&dirs, &key)?;
+        }
         let (state, elsewhere) = load_state_of(&dirs, &ws)?;
         // Saved at once, so that runs from an older file keep this Workspace.
         if !state.runs.is_empty() {
@@ -1196,6 +1270,9 @@ impl Director {
     fn used(&mut self, session: &str) -> Result<Option<crate::ticket_usage::ModelTokens>> {
         let mut index = Index::open(&self.ws, &self.dirs)?;
         index.sync()?;
+        if let Ok(settings) = Settings::load_from(&self.dirs) {
+            let _ = index.sync_sessions(&self.dirs, &settings.external_prefixes);
+        }
         let sessions = index.sessions()?;
         Ok(self
             .counter

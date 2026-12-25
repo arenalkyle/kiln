@@ -40,6 +40,7 @@ pub enum SettingsEvent {
     AccountsChanged {
         accounts: Vec<kiln_core::settings::Account>,
         folder_accounts: std::collections::BTreeMap<String, String>,
+        first_account_name: String,
     },
 }
 
@@ -327,6 +328,7 @@ impl SettingsView {
             if let Some(disk) = &disk {
                 s.pinned_folders.clone_from(&disk.pinned_folders);
                 s.folder_accounts.clone_from(&disk.folder_accounts);
+                s.first_account_name.clone_from(&disk.first_account_name);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {

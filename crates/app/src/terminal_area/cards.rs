@@ -98,13 +98,17 @@ pub struct PhoneView {
 
 /// The limits of each account, by the name shown for it: the first account's, with no name,
 /// then every further one that has a limit standing.
-fn account_limits(report: &UsageReport, further: &[Account]) -> Vec<(Option<String>, Limits)> {
+fn account_limits(
+    report: &UsageReport,
+    names: &[kiln_core::accounts::AccountName],
+    further: &[Account],
+) -> Vec<(Option<String>, Limits)> {
     let mut all = vec![(None, report.limits)];
     for (id, part) in &report.accounts {
         if let Some(id) = id
             && part.limits != Limits::default()
         {
-            all.push((Some(account_label(further, Some(id)).0), part.limits));
+            all.push((Some(account_label(names, further, Some(id)).0), part.limits));
         }
     }
     all
@@ -369,7 +373,7 @@ impl TerminalArea {
             workspace: self.workspace_key.clone(),
             tickets: self.tickets_enabled(),
             waiting: crate::ticker_model::without_decisions(self.needs_you()),
-            limits: account_limits(&self.usage, &settings.accounts),
+            limits: account_limits(&self.usage, self.account_names(), &settings.accounts),
         })
     }
 
@@ -887,7 +891,7 @@ mod tests {
             ..UsageReport::default()
         };
         assert_eq!(
-            account_limits(&report, &[]),
+            account_limits(&report, &[], &[]),
             [
                 (None, Limits::default()),
                 (Some("A removed account".to_owned()), limits),
