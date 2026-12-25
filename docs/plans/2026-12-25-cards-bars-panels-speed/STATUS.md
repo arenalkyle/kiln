@@ -7,30 +7,52 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **SP-03 landed:** merged locally, `cargo check` passes; full checks come with the next batch
-- **Builds running:** SP-04 (lane-a, local/sp-04) and SP-07 (lane-e, local/sp-07)
+- **Full checks not yet run:** SP-03, SP-12 and SP-13, merged locally with `cargo check` passing
+- **Running now:** SP-19 fix round 1 and SP-30 fix round 2. After them, re-check only the fixes
+  - SP-19, local/sp-19 8894a9b (lane-f), reviewed: re-check the 41 Linux screenshot baselines and the USER_GUIDE line. Decided: `kiln catchup` exits 1, as docs/CLI.md says
+  - SP-30, local/sp-30 (lane-d): re-check the render_jump frame request (endless frames at zero height, found after f021351)
+- **Built, review not started:**
+  - SP-04, local/sp-04 f6b7407 (lane-a), all remote checks pass (1805 tests, smoke). Reviewer judges against the sub-plan:
+    - a tick "that acted" means a successful Start/Stop or a director tick that returned actions
+    - with Ghosts off, a failure to make the director is not shown
+    - closing the window while ending keeps it open where Kiln can run without a window, else ends at once
+    - row 69 "advance now only while a row has a since" has no code
+    - no test for the close button of the panel error, "Ending Ghosts..." or a second Quit
+    - director.rs and terminal_area.rs changed outside the Files list
+  - SP-07, local/sp-07 02ce6ff (lane-e), 1804 tests pass on Linux, phone tests pass on Windows. To judge:
+    - with Tickets off, `allow` returns a card the phone does not list
+    - `allow` answers 503 "Kiln is not ready." for an unreadable Ticket or a failed request, 404 for a missing one
+  - SP-31, local/sp-31 935e0c6 (lane-g), full Linux suite 1812 passed. To judge:
+    - a listed Ticket with no `parent` falls back to the ID parent
+    - a binding that does not parse is in no Ticket row
+    - two checkouts with equal folder and parent names get the same label
+    - `UsageStore::load` does not filter removed accounts, only `open`
+- **Next, in order:**
+  1. Review SP-04 (critical chain), then SP-07, then SP-31; land each clean one locally with a `--no-ff` merge
+  2. Land SP-30 and SP-19, then re-record Linux scrollbar.png
+  3. Full checks of the merged run branch on `server` (covers SP-03, SP-12, SP-13 and later) plus the Windows suite on this PC
+  4. Push the run branch and rewrite the body of #20; manual CI run for the macOS baselines
+  5. Build SP-05 (after 04), SP-09 (after 07), SP-20 and SP-41 (after 19), SP-16 or SP-21 (after 19 and 30)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 27 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 28 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (15):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **SP-13 landed:** merged locally, `cargo check` passes; 1756 passed and 0 failed on its branch
-- **SP-12 landed:** merged locally, `cargo check` passes; full checks come with the next batch
-- **Built, review not started:** SP-31, local/sp-31 935e0c6 (lane-g), full Linux suite 1812 passed
-- **In fix rounds:**
-  - SP-19, local/sp-19 8894a9b (lane-f), built and reviewed: 41 Linux screenshot baselines to re-record and one USER_GUIDE line. Decided: `kiln catchup` exits 1, as docs/CLI.md says
-  - SP-30 (lane-d, local/sp-30), round 2 running after f021351: render_jump draws endless frames at zero height
 - **Screenshot baselines:** macOS ones for SP-19 and SP-30 are stale and can only be recorded on macOS. Both change scrollbar.png: re-record it on the run branch after both are merged
   - macOS way (read from ci.yml and e2e.rs, not tried): after a push whose CI runs the macOS tests (a manual run of ci.yml does, as does a push to main or a pull request that is not a draft), `gh run download <run-id> -p 'e2e-macOS-*'`, look at the images, copy them to crates/app/e2e/macos/, commit
 - **Free lanes:** lane-b, lane-c, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
-- **Ready, but sharing files with work in progress:**
-  - SP-16 waits for SP-19 and SP-30; SP-21 waits for SP-19
-  - SP-16 and SP-21 both change terminal_area.rs: one after the other
-- **Then:** after SP-19: SP-20, SP-41; after SP-20: SP-23, SP-24; after SP-07: SP-09; after SP-04: SP-05
+- **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
+- **Working notes for agents:**
+  - The Bash tool moves a command to the background after 180 s in spite of a longer timeout; wait with `rtk ssh server 'timeout 170 flock kiln-remote/locks/lane-<lane>.lock true'`
+  - In remote-check.sh `-p` does not narrow the run, as it uses `--workspace`; use a filter
+  - `cmd //c start /belownormal /b /wait` loses cargo's exit code; use `rtk proxy nice -n 10 cargo ...`
+  - rtk cuts `git diff` at 80 lines; use `rtk proxy git diff`
+  - A new icon must be listed in app/src/assets.rs
+  - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
 - **Parallel work:** shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
