@@ -3,7 +3,8 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** closing out on the user's word, handed to the next General
-- **Running now:** only the build of SP-16 (lane-g, local/sp-16)
+- **Running now:** none
+- **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
@@ -30,6 +31,7 @@ updated: 2026-12-25
   - after "Got it" a still-finished Session raises a card with its whole figures again
   - with default on, each sync runs a git diff for a finished, unchanged Scratch Session for up to 24 h
   - whether the app's dismiss holds the lock without blocking the UI thread
+- **SP-16:** built; local/sp-16 at fe81dd3 (lane-g), full remote checks pass (1908 tests, smoke), Windows core and app tests passed at 9e68261, before a non-Windows test line changed; review not started. For the reviewer: rows 17 and 18 got no change, as neither flake could be found in the last 60 failed CI runs or reproduced; the 250 ms smoke poll has no assertion and its gain is not measured; the second TerminalArea at smoke/docs.rs:119 keeps the 2 s poll
 - **For SP-47:** docs/overview.html also needs `kiln result`
 - **For the owner, not blocking (SP-35):** the new Settings row says "a Session and a Ghost use", but a Ghost gets no Kit plugin, so a line reading "Kiln's" is not true for a Ghost (the plan's own wording)
 - **SP-34:** run branch merged in at e0e4437 (lane-e), full remote checks pass (1909 tests, smoke). The review at e0e4437 found 2 behaviour bugs (a Ticket added below a moved-in covered one neither starts nor asks; `covers` is never pruned on a move) and new doc comments; those fixes and the exception were built at dd3e4b2. The re-check there passed the exception but found one must fix (a sub-Ticket the user moved out is allowed again, with no card, when an agent moves it back below a covered moved-in Ticket). Fix round 2 is built at 60271f0 (lane-d, local/sp-34-except, which contains local/sp-34 e0e4437; full remote checks pass, 1922 tests, smoke); the re-check of dd3e4b2..60271f0 is not started. It checks M1 (a Ticket that left, or was outside when its parent was moved in, asks when an agent moves it back), M2 (an agent taking a Ticket out from under a switched-off one makes it ask), the sync test and the docs. Two fix rounds are used up: a further must fix goes to the user. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
@@ -40,7 +42,7 @@ updated: 2026-12-25
   2. Land what is clean in one batch
   3. SP-25 once SP-16 has landed
   4. Run the full Windows suite; push the run branch with a head commit without `[skip ci]`; rewrite the body of #20; watch CI
-  5. Map of the remaining sub-plans, with unlanded dependencies only: built or building: 16, 22, 34, 39. Then 25 (16); 26 (25), 28 (25); 29 (28), 36 (28), 40 (34,39), 42 (39); 43 (42), 46 (42); 44 (40,43); 45 (44); 47 (all). Not together, same code file: 25 with 16, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
+  5. Map of the remaining sub-plans, with unlanded dependencies only: built, not landed: 16, 22, 34, 39. Then 25 (16); 26 (25), 28 (25); 29 (28), 36 (28), 40 (34,39), 42 (39); 43 (42), 46 (42); 44 (40,43); 45 (44); 47 (all). Not together, same code file: 25 with 16, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   6. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
