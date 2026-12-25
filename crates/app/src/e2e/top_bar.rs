@@ -125,6 +125,17 @@ fn the_settings_lines_move_hide_and_reset_the_buttons() {
     assert!(saved.order.is_empty() && saved.hidden.is_empty());
 }
 
+fn frames(h: &mut Harness, count: usize) {
+    for _ in 0..count {
+        h.cx.advance_clock(Duration::from_nanos(16_666_667));
+        h.cx.run_until_parked();
+        h.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        h.cx.run_until_parked();
+    }
+}
+
 fn renders_in_a_second(h: &mut Harness, working: usize, reduce_motion: bool) -> usize {
     h.cx.update(|cx| cx.set_reduce_motion(reduce_motion));
     let area = super::sessions::area(h);
@@ -134,15 +145,9 @@ fn renders_in_a_second(h: &mut Harness, working: usize, reduce_motion: bool) -> 
     };
     h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(snapshot, cx)));
     h.settle();
+    frames(h, 60);
     let before = h.view.read_with(&h.cx, |v, _| v.renders);
-    for _ in 0..60 {
-        h.cx.advance_clock(Duration::from_nanos(16_666_667));
-        h.cx.run_until_parked();
-        h.update(|window, cx| {
-            window.simulate_next_frame(cx);
-        });
-        h.cx.run_until_parked();
-    }
+    frames(h, 60);
     h.view.read_with(&h.cx, |v, _| v.renders) - before
 }
 
