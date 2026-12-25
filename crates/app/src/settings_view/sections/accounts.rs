@@ -12,7 +12,7 @@ use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme, Selectable as _};
 use kiln_core::Settings;
-use kiln_core::accounts::{self, First, SignIn, share};
+use kiln_core::accounts::{self, AccountName, First, SignIn, share};
 use kiln_core::settings::Account;
 
 use crate::accounts_model::{
@@ -77,7 +77,7 @@ pub(in crate::settings_view) struct Accounts {
     turn: u64,
     /// The account the page asks about removing.
     asked: Option<String>,
-    names: HashMap<String, Entity<InputState>>,
+    names: HashMap<Option<String>, Entity<InputState>>,
     message: Option<String>,
     /// Knows which Sessions run.
     area: Option<WeakEntity<TerminalArea>>,
@@ -113,8 +113,54 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let first = self.settings.first_account_name.clone();
+        self.name_input(None, first, window, cx);
         for account in self.settings.accounts.clone() {
-            self.name_input(&account, window, cx);
+            self.name_input(Some(account.id), account.name, window, cx);
+        }
+        cx.observe_in(&cx.entity(), window, |this, _, window, cx| {
+            this.place_names(window, cx);
+        })
+        .detach();
+    }
+
+    fn shown_names(&self, settings: &Settings, cx: &gpui::App) -> Vec<AccountName> {
+        let area = self.accounts.area.as_ref().and_then(WeakEntity::upgrade);
+        accounts::account_names(
+            settings,
+            &|id| {
+                let login = self.accounts.logins.get(&id.map(str::to_owned));
+                login.and_then(Login::email).map(str::to_owned)
+            },
+            &|id| {
+                area.as_ref()
+                    .map(|a| a.read(cx).account_profile(id))
+                    .unwrap_or_default()
+            },
+        )
+    }
+
+    fn fallback_name(&self, id: Option<&str>, cx: &gpui::App) -> String {
+        let mut settings = self.settings.clone();
+        match id {
+            None => settings.first_account_name.clear(),
+            Some(id) => {
+                if let Some(account) = settings.accounts.iter_mut().find(|a| a.id == id) {
+                    account.name.clear();
+                }
+            }
+        }
+        self.shown_names(&settings, cx)
+            .into_iter()
+            .find(|n| n.id.as_deref() == id)
+            .map(|n| n.name)
+            .unwrap_or_default()
+    }
+
+    fn place_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for (id, input) in self.accounts.names.clone() {
+            let name = self.fallback_name(id.as_deref(), cx);
+            input.update(cx, |input, cx| input.set_placeholder(name, window, cx));
         }
     }
 
@@ -124,18 +170,27 @@ impl SettingsView {
         cx.observe(area, |_, _, cx| cx.notify()).detach();
     }
 
-    fn name_input(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
-        let (id, name) = (account.id.clone(), account.name.clone());
+    fn name_input(
+        &mut self,
+        id: Option<String>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = self.fallback_name(id.as_deref(), cx);
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .default_value(name)
-                .placeholder("Name")
+                .placeholder(placeholder)
         });
         let of = id.clone();
         cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let name = input.read(cx).value().to_string();
-                this.set_account_name(&of, &name, cx);
+                match &of {
+                    Some(id) => this.set_account_name(id, &name, cx),
+                    None => this.set_first_account_name(&name, cx),
+                }
             }
         })
         .detach();
@@ -186,12 +241,20 @@ impl SettingsView {
         cx.spawn(async move |this, cx| {
             let login = Login::from_status(job.await);
             let _ = this.update(cx, |this, cx| {
+                this.note_email(id.clone(), &login, cx);
                 this.accounts.logins.insert(id, login);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn note_email(&self, id: Option<String>, login: &Login, cx: &mut Context<Self>) {
+        if let Some(area) = self.accounts.area.as_ref().and_then(WeakEntity::upgrade) {
+            let email = login.email().map(str::to_owned);
+            area.update(cx, |a, cx| a.note_status_email(id, email, cx));
+        }
     }
 
     fn account(&self, id: &str) -> Option<Account> {
@@ -223,10 +286,12 @@ impl SettingsView {
                 for kept in [&mut self.settings, &mut self.baseline] {
                     kept.accounts.clone_from(&s.accounts);
                     kept.folder_accounts.clone_from(&s.folder_accounts);
+                    kept.first_account_name.clone_from(&s.first_account_name);
                 }
                 cx.emit(SettingsEvent::AccountsChanged {
                     accounts: s.accounts,
                     folder_accounts: s.folder_accounts,
+                    first_account_name: s.first_account_name,
                 });
                 cx.notify();
                 true
@@ -252,6 +317,13 @@ impl SettingsView {
             },
             cx,
         );
+    }
+
+    fn set_first_account_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        if self.settings.first_account_name != name {
+            self.change_accounts(|s| s.first_account_name = name, cx);
+        }
     }
 
     pub fn set_account_colour(&mut self, id: &str, colour: &str, cx: &mut Context<Self>) {
@@ -406,12 +478,9 @@ impl SettingsView {
                     this.sign_in_failed(id, cx);
                     return;
                 }
+                this.note_email(id.clone(), &login, cx);
                 let mut pending = this.accounts.pending.take();
-                if let Some(mut account) = pending.as_ref().and_then(|p| p.new.clone()) {
-                    login
-                        .email()
-                        .unwrap_or_default()
-                        .clone_into(&mut account.name);
+                if let Some(account) = pending.as_ref().and_then(|p| p.new.clone()) {
                     let added = account.clone();
                     if !this.change_accounts(|s| s.accounts.push(added), cx) {
                         return;
@@ -419,7 +488,8 @@ impl SettingsView {
                     if let Some(pending) = &mut pending {
                         pending.new = None;
                     }
-                    this.name_input(&account, window, cx);
+                    this.accounts.logins.insert(id.clone(), login.clone());
+                    this.name_input(Some(account.id), account.name, window, cx);
                 }
                 this.accounts.logins.insert(id, login);
                 cx.notify();
@@ -466,8 +536,9 @@ impl SettingsView {
         if !removed {
             return;
         }
+        let id = Some(id);
         self.accounts.names.remove(&id);
-        self.accounts.logins.remove(&Some(id));
+        self.accounts.logins.remove(&id);
         self.accounts.message = None;
         let (dirs, program, gone) = (self.dirs.clone(), self.claude(), account.clone());
         let job = cx.background_spawn(async move {
@@ -486,7 +557,8 @@ impl SettingsView {
                     Err(e) => {
                         let back = account.clone();
                         if this.change_accounts(|s| put_back(s, back, folders), cx) {
-                            this.name_input(&account, window, cx);
+                            let (id, name) = (account.id.clone(), account.name.clone());
+                            this.name_input(Some(id), name, window, cx);
                             this.check_login(Some(account.id.clone()), cx);
                         }
                         this.accounts.message = Some(format!("Could not remove the account: {e}"));
@@ -513,17 +585,20 @@ impl SettingsView {
             confirming: id.is_some() && self.accounts.asked.as_deref() == id,
         };
         let login = |id: Option<&str>| self.accounts.logins.get(&id.map(str::to_owned));
-        let mut rows = vec![row(None, "Your own login", "", login(None), state(None))];
-        let added = pending.and_then(|p| p.new.as_ref());
-        for account in self.settings.accounts.iter().chain(added) {
-            let id = Some(account.id.as_str());
-            let name = match account.name.as_str() {
-                "" => login(id).and_then(Login::email).unwrap_or("New account"),
-                name => name,
-            };
-            rows.push(row(id, name, &account.colour, login(id), state(id)));
-        }
-        rows
+        let mut settings = self.settings.clone();
+        settings
+            .accounts
+            .extend(pending.and_then(|p| p.new.clone()));
+        let colours =
+            std::iter::once("").chain(settings.accounts.iter().map(|a| a.colour.as_str()));
+        self.shown_names(&settings, cx)
+            .iter()
+            .zip(colours)
+            .map(|(n, colour)| {
+                let id = n.id.as_deref();
+                row(id, &n.name, colour, login(id), state(id))
+            })
+            .collect()
     }
 
     pub fn account_message(&self) -> Option<&str> {
@@ -536,7 +611,7 @@ impl SettingsView {
         let key = row.id.clone().unwrap_or_else(|| "first".to_owned());
         let part = |what: &str| SharedString::from(format!("account-{what}-{key}"));
         let dot = |c: gpui::Hsla| div().flex_none().size(px(12.0)).rounded_full().bg(c);
-        let input = row.id.as_ref().and_then(|id| self.accounts.names.get(id));
+        let input = self.accounts.names.get(&row.id);
         let name = match input {
             Some(input) => div().flex_1().min_w_0().child(Input::new(input)),
             None => div()

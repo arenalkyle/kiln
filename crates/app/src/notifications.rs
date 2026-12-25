@@ -18,10 +18,10 @@ use crate::notifier::{Desktop, Notice};
 use crate::phone::push::{self, Item, Kind, Source};
 use crate::session_bar::Launch;
 use crate::sound::{self, Sound};
-use crate::start_box::{FIRST_NAME, account_name};
 use crate::terminal_area::TerminalArea;
 use crate::ticker_model::without_decisions;
 use crate::waiting::WaitingFor;
+use kiln_core::accounts::AccountName;
 
 /// What [`TerminalArea`] keeps for this.
 #[derive(Default)]
@@ -265,15 +265,10 @@ impl TerminalArea {
     /// account the warning names it.
     pub fn check_limit(&mut self, cx: &mut Context<Self>) {
         let now = OffsetDateTime::now_utc().unix_timestamp();
-        let further = self.settings().map(|s| s.accounts.clone());
-        let further = further.unwrap_or_default();
-        let several = !further.is_empty();
-        let first = std::iter::once((None, FIRST_NAME.to_owned()));
-        let others = further
-            .iter()
-            .map(|a| (Some(a.id.clone()), account_name(a)));
+        let names = self.account_names().to_vec();
+        let several = names.len() > 1;
         let mut lines = Vec::new();
-        for (id, name) in first.chain(others) {
+        for AccountName { id, name, .. } in names {
             let limits = self.usage().of(id.as_deref()).limits;
             let alert = self.notifications.limits.entry(id).or_default();
             let Some(used) = alert.check(&limits, now) else {

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use kiln_core::Dirs;
+use kiln_core::accounts::{AccountName, First, account_names, claude_json, read_profile};
 use kiln_core::attention::AttentionCache;
 use kiln_core::error::Error;
 use kiln_core::restore::is_conversation_id;
@@ -300,8 +301,14 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
     let _ = store.save(&dirs.usage_file());
     let report = store.report(now);
     let further = &s.settings.accounts;
+    let first = First::from_env(|k| std::env::var_os(k));
+    let names = account_names(&s.settings, &|_| None, &|id| {
+        claude_json(dirs, first.as_ref(), &s.settings, id)
+            .map(|file| read_profile(&file))
+            .unwrap_or_default()
+    });
     if let Some(text) = &args.account {
-        let part = report.of(account_id(text, further, &report)?.as_deref());
+        let part = report.of(account_id(text, further, &names, &report)?.as_deref());
         return if args.json {
             print_json(&report_json(&part)?)
         } else {
@@ -322,7 +329,7 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
             .map(|id| {
                 let mut part = report_json(&report.of(id))?;
                 part["id"] = json!(id);
-                part["name"] = json!(account_name(further, id));
+                part["name"] = json!(account_name(&names, id));
                 Ok(part)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -336,33 +343,36 @@ pub fn run(s: &mut Session, dirs: &Dirs, args: UsageArgs) -> Result<()> {
         if at > 0 {
             println!();
         }
-        println!("{}", account_name(further, id));
+        println!("{}", account_name(&names, id));
         print_report(&report.of(id))?;
     }
     Ok(())
 }
 
-/// What an account is called, as the app calls it; `None` is the first.
-fn account_name(further: &[Account], id: Option<&str>) -> String {
-    let Some(id) = id else {
-        return "Your own login".to_owned();
-    };
-    match further.iter().find(|a| a.id == id) {
-        None => "A removed account".to_owned(),
-        Some(a) if a.name.is_empty() => "New account".to_owned(),
-        Some(a) => a.name.clone(),
-    }
+fn account_name(names: &[AccountName], id: Option<&str>) -> String {
+    names
+        .iter()
+        .find(|n| n.id.as_deref() == id)
+        .map_or_else(|| "A removed account".to_owned(), |n| n.name.clone())
 }
 
-/// The account `--account` names: `first`, a name or ID from Settings, or the ID of a removed
-/// account that still has usage.
-fn account_id(text: &str, further: &[Account], report: &UsageReport) -> Result<Option<String>> {
+/// The account `--account` names: `first`, a name or ID from Settings, a shown name, or the ID
+/// of a removed account that still has usage.
+fn account_id(
+    text: &str,
+    further: &[Account],
+    names: &[AccountName],
+    report: &UsageReport,
+) -> Result<Option<String>> {
     if text == "first" {
         return Ok(None);
     }
     let by_id = further.iter().find(|a| a.id == text);
     if let Some(a) = by_id.or_else(|| further.iter().find(|a| a.name == text)) {
         return Ok(Some(a.id.clone()));
+    }
+    if let Some(n) = names.iter().find(|n| n.name == text) {
+        return Ok(n.id.clone());
     }
     let id = Some(text.to_owned());
     if report.accounts.contains_key(&id) {

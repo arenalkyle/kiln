@@ -125,14 +125,14 @@ fn folders(h: &Harness) -> usize {
 }
 
 #[test]
-fn an_added_account_is_named_by_its_email_and_written_at_once() {
+fn signing_in_leaves_the_name_empty() {
     let (mut h, page) = accounts("accounts-add", SignIn::Succeeds);
     add(&mut h, &page);
     h.wait_for("the new account", |h| {
         rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
     });
     let account = saved(&h).accounts.first().cloned().expect("an account");
-    assert_eq!(account.name, "a@example.com");
+    assert_eq!(account.name, "");
     assert_eq!(account.colour, "lime");
     assert_eq!(rows(&mut h, &page)[0].line, "Signed out");
     assert_eq!(h.cx.update(|cx| page.read(cx).unsaved_count(cx)), 0);
@@ -153,6 +153,22 @@ fn an_added_account_is_named_by_its_email_and_written_at_once() {
         .read_with(&h.cx, |v, _| v.settings_for_test().accounts.clone());
     assert_eq!(in_app, [account]);
     h.screenshot_pending("settings-accounts");
+    h.finish();
+}
+
+#[test]
+fn the_first_account_takes_a_nickname() {
+    let (mut h, page) = accounts("accounts-first-name", SignIn::Succeeds);
+    press_tabs(&mut h, &page, 1);
+    h.type_text("Home");
+    h.settle();
+    assert_eq!(saved(&h).first_account_name, "Home");
+    let area = h
+        .view
+        .read_with(&h.cx, |v, _| v.terminals().cloned())
+        .expect("terminals");
+    let name = area.read_with(&h.cx, |a, _| a.account_names()[0].name.clone());
+    assert_eq!(name, "Home");
     h.finish();
 }
 
@@ -189,14 +205,19 @@ fn a_failed_sign_in_leaves_nothing_behind() {
     h.finish();
 }
 
-/// Presses the button `tabs` steps after the section's row.
-fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+/// Moves the keyboard `tabs` steps after the section's row.
+fn press_tabs(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
     let of = page.clone();
     h.update(|window, cx| of.update(cx, |p, cx| p.focus_row("accounts", window, cx)));
     h.settle();
     for _ in 0..tabs {
         h.press("tab");
     }
+}
+
+/// Presses the button `tabs` steps after the section's row.
+fn press_button(h: &mut Harness, page: &Entity<SettingsView>, tabs: usize) {
+    press_tabs(h, page, tabs);
     h.press("space");
     release(h, "space");
 }
@@ -215,8 +236,8 @@ fn a_button_that_goes_leaves_the_keyboard_on_its_row() {
     h.wait_for("the new account", |h| {
         rows(h, &page).get(1).is_some_and(|r| r.line == SIGNED_IN)
     });
-    // Sign in, the name, the colours, Sign in again, Remove.
-    let remove = 1 + 1 + COLOURS.len() + 2;
+    // The first name, Sign in, the name, the colours, Sign in again, Remove.
+    let remove = 1 + 1 + 1 + COLOURS.len() + 2;
     press_button(&mut h, &page, remove);
     assert!(rows(&mut h, &page)[1].confirming);
     assert!(keyboard_on_row(&mut h, &page), "after Remove");

@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::review::exec::{kill_pid_tree, resolve_program};
-use crate::settings::Account;
+use crate::settings::{Account, Settings};
 
 /// The environment variable that names a Claude Code config folder.
 pub const ENV_CLAUDE_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -84,6 +84,102 @@ pub fn folder(dirs: &Dirs, account: &Account) -> Result<PathBuf> {
         Some(dir) => Ok(dirs.data_dir().join(dir)),
         None => own_folder(dirs, &account.id),
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Profile {
+    pub display_name: Option<String>,
+    pub full_name: Option<String>,
+    pub email: Option<String>,
+}
+
+pub fn read_profile(claude_json: &Path) -> Profile {
+    let Some(v) = std::fs::read_to_string(claude_json)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return Profile::default();
+    };
+    let field = |k: &str| v.get("oauthAccount")?.get(k)?.as_str().and_then(filled);
+    Profile {
+        display_name: field("displayName"),
+        full_name: field("fullName"),
+        email: field("emailAddress"),
+    }
+}
+
+fn filled(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+pub fn claude_json(
+    dirs: &Dirs,
+    first: Option<&First>,
+    settings: &Settings,
+    id: Option<&str>,
+) -> Option<PathBuf> {
+    let Some(id) = id else {
+        return first.map(|f| f.json.clone());
+    };
+    let account = settings.accounts.iter().find(|a| a.id == id)?;
+    Some(folder(dirs, account).ok()?.join(".claude.json"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountName {
+    pub id: Option<String>,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+pub fn account_names(
+    settings: &Settings,
+    status_email: &dyn Fn(Option<&str>) -> Option<String>,
+    profile: &dyn Fn(Option<&str>) -> Profile,
+) -> Vec<AccountName> {
+    let first = (
+        None,
+        settings.first_account_name.as_str(),
+        "Main account".to_owned(),
+    );
+    let further = settings.accounts.iter().enumerate().map(|(n, a)| {
+        (
+            Some(a.id.as_str()),
+            a.name.as_str(),
+            format!("Account {}", n + 2),
+        )
+    });
+    let mut all: Vec<AccountName> = std::iter::once(first)
+        .chain(further)
+        .map(|(id, nickname, fallback)| {
+            let known = profile(id);
+            let status = status_email(id).as_deref().and_then(filled);
+            let current = status.is_none() || status == known.email;
+            let email = status.or(known.email);
+            let nickname = filled(nickname)
+                .filter(|n| !email.as_ref().is_some_and(|e| e.eq_ignore_ascii_case(n)));
+            let name = nickname
+                .or_else(|| known.display_name.filter(|_| current))
+                .or_else(|| known.full_name.filter(|_| current))
+                .or_else(|| email.clone())
+                .unwrap_or(fallback);
+            AccountName {
+                id: id.map(str::to_owned),
+                name,
+                email,
+            }
+        })
+        .collect();
+    let shown: Vec<String> = all.iter().map(|a| a.name.clone()).collect();
+    for account in &mut all {
+        if shown.iter().filter(|n| **n == account.name).count() > 1
+            && let Some(email) = &account.email
+        {
+            account.name.clone_from(email);
+        }
+    }
+    all
 }
 
 /// Deletes a removed account's folder: its login and conversations. Links in it are removed as

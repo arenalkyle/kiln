@@ -12,7 +12,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
-use kiln_core::accounts::{self, SignIn};
+use kiln_core::accounts::{self, AccountName, SignIn};
 use kiln_core::recent_folders::{self, FolderChange};
 use kiln_core::settings::Account;
 
@@ -22,28 +22,21 @@ use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
-/// What the first account, which has no name of its own, is called.
-pub(crate) const FIRST_NAME: &str = "Your own login";
 const WIDTH: f32 = 340.0;
 const SIGN_IN_POLL: Duration = Duration::from_millis(200);
 
-/// An account's name as it is shown.
-pub(crate) fn account_name(account: &Account) -> String {
-    match account.name.as_str() {
-        "" => "New account".to_owned(),
-        name => name.to_owned(),
-    }
-}
-
 /// The name and colour name shown for the account `id` among the `further` accounts of Settings;
 /// `None` is the first account, which has no colour.
-pub(crate) fn account_label(further: &[Account], id: Option<&str>) -> (String, Option<String>) {
-    let Some(id) = id else {
-        return (FIRST_NAME.to_owned(), None);
-    };
-    further.iter().find(|a| a.id == id).map_or_else(
-        || ("A removed account".to_owned(), None),
-        |a| (account_name(a), Some(a.colour.clone())),
+pub(crate) fn account_label(
+    names: &[AccountName],
+    further: &[Account],
+    id: Option<&str>,
+) -> (String, Option<String>) {
+    let name = names.iter().find(|n| n.id.as_deref() == id);
+    let colour = id.and_then(|id| further.iter().find(|a| a.id == id));
+    (
+        name.map_or_else(|| "A removed account".to_owned(), |n| n.name.clone()),
+        colour.map(|a| a.colour.clone()),
     )
 }
 
@@ -249,6 +242,10 @@ impl StartBox {
         cx.spawn(async move |this, cx| {
             let login = Login::from_status(job.await);
             let _ = this.update(cx, |this, cx| {
+                let email = login.email().map(str::to_owned);
+                this.area.update(cx, |a, cx| {
+                    a.note_status_email(account.clone(), email, cx);
+                });
                 this.logins.insert(account, login);
                 cx.notify();
             });
@@ -511,12 +508,17 @@ impl StartBox {
         let dark = cx.theme().mode.is_dark();
         let chosen = self.account(cx);
         let accounts = self.accounts(cx);
-        let mut all = vec![(None, FIRST_NAME.to_owned(), None)];
-        all.extend(
-            accounts
-                .iter()
-                .map(|a| (Some(a.id.clone()), account_name(a), colour(&a.colour, dark))),
-        );
+        let all: Vec<(Option<String>, String, Option<Hsla>)> = self
+            .area
+            .read(cx)
+            .account_names()
+            .iter()
+            .map(|n| {
+                let further = accounts.iter().find(|a| Some(&a.id) == n.id.as_ref());
+                let c = further.and_then(|a| colour(&a.colour, dark));
+                (n.id.clone(), n.name.clone(), c)
+            })
+            .collect();
         let dot = |c: Option<Hsla>| {
             div()
                 .flex_none()

@@ -376,7 +376,7 @@ impl Ticker {
         if let Some(further) = further.filter(|a| !a.is_empty())
             && !segments.is_empty()
         {
-            let (name, colour) = account_label(&further, account.as_deref());
+            let (name, colour) = account_label(area.account_names(), &further, account.as_deref());
             segments.insert(0, Segment::account(name, colour));
         }
         segments

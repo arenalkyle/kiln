@@ -922,7 +922,13 @@ impl AppView {
                 SettingsEvent::AccountsChanged {
                     accounts,
                     folder_accounts,
-                } => this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx),
+                    first_account_name,
+                } => {
+                    this.settings
+                        .first_account_name
+                        .clone_from(first_account_name);
+                    this.accounts_changed(accounts.clone(), folder_accounts.clone(), cx);
+                }
             },
         );
         self._subs.truncate(1);
