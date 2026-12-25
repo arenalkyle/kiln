@@ -123,6 +123,43 @@ fn write_tickets(ws: &Workspace, tickets: &[(String, Option<String>, State, Opti
 }
 
 #[test]
+fn an_unchanged_tree_is_not_rebuilt() {
+    let mut h = Harness::new("graph-builds");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let ticket = |id: &str, parent: &str| {
+        let parent = (!parent.is_empty()).then(|| parent.to_owned());
+        (id.to_owned(), parent, State::NotStarted, None)
+    };
+    write_tickets(&ws, &[ticket("kiln-1", ""), ticket("kiln-1.1", "kiln-1")]);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
+    h.cx.run_until_parked();
+    let panel = view
+        .read_with(&h.cx, |v, _| v.ghosts_panel().cloned())
+        .expect("the Ghosts panel");
+    h.update(|_, cx| panel.update(cx, |p, cx| p.set_tree(true, cx)));
+    let tree = panel.read_with(&h.cx, |p, _| p.tree().clone());
+    let expected = ["kiln-1 0 Not started", "kiln-1.1 1 Not started"];
+    h.wait_for("the tree", |h| {
+        tree.read_with(&h.cx, |t, cx| t.lines(cx)) == expected
+    });
+    h.settle();
+
+    let builds = |h: &Harness| tree.read_with(&h.cx, |t, _| t.builds);
+    let before = builds(&h);
+    let area = h.area();
+    h.cx.update(|cx| area.update(cx, |_, cx| cx.notify()));
+    h.settle();
+    assert_eq!(builds(&h), before);
+    let parent = TicketId::parse("kiln-1").expect("a Ticket ID");
+    h.update(|_, cx| tree.update(cx, |t, cx| t.fold(&parent, cx)));
+    h.settle();
+    assert_eq!(builds(&h), before + 1);
+    h.finish();
+}
+
+#[test]
 fn a_parent_opens_as_a_graph_tab() {
     let mut h = Harness::new("graph-tab");
     let ws = h.open_workspace();

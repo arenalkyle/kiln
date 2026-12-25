@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::accesskit::Role;
@@ -14,6 +15,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
 use gpui_component::{ActiveTheme, Icon, IconNamed, Sizable};
+use kiln_core::cards::Card;
 use kiln_core::ghost::director::load_state_of;
 use kiln_core::ghost::stage::Stage;
 use kiln_core::graph::{Agent, Ghost, Graph, Node, Pull, PullState, Sources, Status};
@@ -152,8 +154,14 @@ fn agents(
 
 /// The pull request of a card, and the card's ID.
 pub(crate) fn card_pulls(area: &TerminalArea) -> Vec<(Pull, PrFacts, String)> {
-    area.cards()
+    pulls_of(area.cards())
+}
+
+fn pulls_of(cards: &[Card]) -> Vec<(Pull, PrFacts, String)> {
+    let mut seen = HashSet::new();
+    let mut newest: Vec<_> = cards
         .iter()
+        .rev()
         .filter_map(|card| {
             let facts = PrFacts::of(card)?;
             let note = card.resolved.as_ref().and_then(|r| r.text.as_deref());
@@ -169,7 +177,12 @@ pub(crate) fn card_pulls(area: &TerminalArea) -> Vec<(Pull, PrFacts, String)> {
             };
             Some((pull, facts, card.id.clone()))
         })
-        .collect()
+        .filter(|(pull, facts, _)| {
+            seen.insert((pull.ticket.clone(), facts.repo.clone(), facts.number))
+        })
+        .collect();
+    newest.reverse();
+    newest
 }
 
 /// A card that says a pull request ended outweighs a run that has not heard of it yet.
@@ -220,18 +233,51 @@ impl IconNamed for IconPath {
     }
 }
 
+fn buttons(session: bool, pull: bool, tickets: bool, as_graph: bool) -> Vec<&'static str> {
+    [
+        (session, "Open Session"),
+        (pull, "Pull request"),
+        (tickets, "Ticket"),
+        (as_graph, "Open as graph"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect()
+}
+
+fn fold_mark(folded: bool, id: &str) -> (&'static str, &'static str, String) {
+    let (path, label) = if folded {
+        ("icons/chevron-right.svg", "Unfold")
+    } else {
+        ("icons/chevron-down.svg", "Fold")
+    };
+    (path, label, format!("{label} {id}"))
+}
+
+fn remember(graph: &Graph, first: &mut HashMap<TicketId, bool>) {
+    for row in graph.tree() {
+        if row.has_children {
+            first
+                .entry(graph.nodes[row.node].id.clone())
+                .or_insert(row.finished);
+        }
+    }
+}
+
 /// The lines shown: the branches under a folded Ticket are left out. A finished branch starts
 /// folded; `chosen` holds what the user folded or unfolded, which stays when a branch finishes.
 fn shown(
     graph: &Graph,
     chosen: &HashMap<TicketId, bool>,
+    first: &HashMap<TicketId, bool>,
 ) -> Vec<(kiln_core::graph::Row, bool, bool)> {
     let mut under: Option<usize> = None;
     graph
         .tree()
         .into_iter()
         .map(|row| {
-            let choice = chosen.get(&graph.nodes[row.node].id);
+            let id = &graph.nodes[row.node].id;
+            let choice = chosen.get(id).or_else(|| first.get(id));
             let folded = row.has_children && choice.copied().unwrap_or(row.finished);
             if under.is_some_and(|depth| row.depth <= depth) {
                 under = None;
@@ -245,8 +291,26 @@ fn shown(
         .collect()
 }
 
+fn agents_in(area: &TerminalArea) -> Vec<Agent> {
+    let workspace = area.workspace().map(workspace_key_of).unwrap_or_default();
+    agents(area.sessions(), &workspace, |s| {
+        area.session_terminal(&s.id)
+            .and_then(|(_, t)| area.waiting_for(t))
+            .is_some()
+    })
+}
+
+struct Built {
+    agents: Vec<Agent>,
+    cards: Vec<(Pull, PrFacts, String)>,
+    graph: Rc<Graph>,
+    rows: Vec<(kiln_core::graph::Row, bool, bool)>,
+}
+
 pub struct GraphTree {
     area: Entity<TerminalArea>,
+    built: Option<Built>,
+    stale: bool,
     loaded: Loaded,
     error: Option<String>,
     reading: bool,
@@ -254,6 +318,9 @@ pub struct GraphTree {
     drawn: WeakEntity<()>,
     /// Branches the user folded (`true`) or unfolded.
     chosen: HashMap<TicketId, bool>,
+    first: HashMap<TicketId, bool>,
+    #[cfg(test)]
+    pub(crate) builds: usize,
     /// The grown lines.
     open: HashSet<TicketId>,
     /// Lines grown at least once: their details are kept, so that they can collapse.
@@ -265,14 +332,22 @@ pub struct GraphTree {
 
 impl GraphTree {
     pub fn new(area: Entity<TerminalArea>, cx: &mut Context<Self>) -> Self {
-        let sub = cx.observe(&area, |_, _, cx| cx.notify());
+        let sub = cx.observe(&area, |this, _, cx| {
+            this.stale = true;
+            cx.notify();
+        });
         Self {
             area,
+            built: None,
+            stale: false,
             loaded: Loaded::default(),
             error: None,
             reading: false,
             drawn: WeakEntity::new_invalid(),
             chosen: HashMap::new(),
+            first: HashMap::new(),
+            #[cfg(test)]
+            builds: 0,
             open: HashSet::new(),
             grown: HashSet::new(),
             pictures: HashMap::new(),
@@ -290,12 +365,16 @@ impl GraphTree {
         let Some(ws) = area.workspace().cloned() else {
             return;
         };
-        if self.loaded.root != ws.root() {
+        if !self.loaded.root.as_os_str().is_empty() && self.loaded.root != ws.root() {
             self.loaded = Loaded::default();
             self.pictures.clear();
+            self.first.clear();
+            self.built = None;
         }
         if !self.reading {
             self.reading = true;
+            self.first.clear();
+            self.built = None;
             self.read_on(cx);
         }
     }
@@ -329,6 +408,9 @@ impl GraphTree {
                 if changed || error != this.error {
                     this.loaded = loaded.unwrap_or_else(|| std::mem::take(&mut this.loaded));
                     this.error = error;
+                    if changed {
+                        this.built = None;
+                    }
                     cx.notify();
                 }
             });
@@ -348,29 +430,54 @@ impl GraphTree {
     }
 
     pub(crate) fn graph(&self, area: &TerminalArea, cards: &[(Pull, PrFacts, String)]) -> Graph {
-        let workspace = area.workspace().map(workspace_key_of).unwrap_or_default();
-        let agents = agents(area.sessions(), &workspace, |s| {
-            area.session_terminal(&s.id)
-                .and_then(|(_, t)| area.waiting_for(t))
-                .is_some()
-        });
+        self.graph_of(&agents_in(area), cards)
+    }
+
+    fn graph_of(&self, agents: &[Agent], cards: &[(Pull, PrFacts, String)]) -> Graph {
         Graph::build(Sources {
             tickets: &self.loaded.tickets,
-            agents: &agents,
+            agents,
             ghosts: &self.loaded.ghosts,
             pulls: &merged_pulls(&self.loaded.pulls, cards),
         })
+    }
+
+    fn build(&mut self, cx: &gpui::App) {
+        let stale = std::mem::take(&mut self.stale);
+        if self.built.is_some() && !stale {
+            return;
+        }
+        let area = self.area.read(cx);
+        let (agents, cards) = (agents_in(area), card_pulls(area));
+        let same = |b: &Built| b.agents == agents && b.cards == cards;
+        if self.built.as_ref().is_some_and(same) {
+            return;
+        }
+        let graph = self.graph_of(&agents, &cards);
+        remember(&graph, &mut self.first);
+        let rows = shown(&graph, &self.chosen, &self.first);
+        self.built = Some(Built {
+            agents,
+            cards,
+            graph: Rc::new(graph),
+            rows,
+        });
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
     }
 
     /// Folds the Ticket's branch, or unfolds it.
     pub fn fold(&mut self, ticket: &TicketId, cx: &mut Context<Self>) {
         let area = self.area.read(cx);
         let graph = self.graph(area, &card_pulls(area));
-        let folded = shown(&graph, &self.chosen)
+        let folded = shown(&graph, &self.chosen, &self.first)
             .into_iter()
             .find(|(row, ..)| graph.nodes[row.node].id == *ticket)
             .is_some_and(|(.., folded)| folded);
         self.chosen.insert(ticket.clone(), !folded);
+        self.built = None;
         cx.notify();
     }
 
@@ -520,12 +627,12 @@ impl GraphTree {
                         .child(label),
                 )
         };
-        let open_session = session.map(|session| {
+        let mut open_session = session.map(|session| {
             button("session", "Open Session", None).on_click(cx.listener(move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.show_session(&session, cx));
             }))
         });
-        let pull = match (url, card.map(|c| c.2.clone())) {
+        let mut pull = match (url, card.map(|c| c.2.clone())) {
             (Some(url), _) => Some(
                 button("pr", "Pull request", Some("icons/external-link.svg"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
@@ -538,16 +645,23 @@ impl GraphTree {
             (None, None) => None,
         };
         let ticket = node.id.to_string();
-        let open_ticket =
-            button("ticket", "Ticket", None).on_click(cx.listener(move |this, _, _, cx| {
+        let mut open_ticket = Some(button("ticket", "Ticket", None).on_click(cx.listener(
+            move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.open_ticket(&ticket, cx));
-            }));
+            },
+        )));
         let ticket = node.id.to_string();
-        let open_graph = as_graph.then(|| {
+        let mut open_graph = as_graph.then(|| {
             button("graph", "Open as graph", None).on_click(cx.listener(move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.open_graph_tab(&ticket, cx));
             }))
         });
+        let offered = buttons(
+            open_session.is_some(),
+            pull.is_some(),
+            area.tickets_enabled(),
+            as_graph,
+        );
         let blockers = (!node.blockers.is_empty()).then(|| {
             let ids: Vec<String> = node.blockers.iter().map(ToString::to_string).collect();
             line(format!("Blocked by {}", ids.join(", ")))
@@ -574,16 +688,14 @@ impl GraphTree {
                 },
             ))
             .children(pictures)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(scaled(space::SM))
-                    .children(open_session)
-                    .children(pull)
-                    .child(open_ticket)
-                    .children(open_graph),
-            )
+            .child(div().flex().flex_wrap().gap(scaled(space::SM)).children(
+                offered.into_iter().filter_map(|name| match name {
+                    "Open Session" => open_session.take(),
+                    "Pull request" => pull.take(),
+                    "Ticket" => open_ticket.take(),
+                    _ => open_graph.take(),
+                }),
+            ))
             .into_any_element()
     }
 
@@ -614,18 +726,16 @@ impl GraphTree {
         let chevron = match fold {
             Some(folded) => {
                 let ticket = node.id.clone();
-                let (path, label) = if folded {
-                    ("icons/chevron-right.svg", "Unfold")
-                } else {
-                    ("icons/chevron-down.svg", "Fold")
-                };
+                let (path, tip, label) = fold_mark(folded, &id);
                 Button::new(SharedString::from(format!("tree-fold-{id}")))
                     .ghost()
                     .xsmall()
                     .h(HIT_TARGET)
                     .w(HIT_TARGET)
                     .icon(Icon::empty().path(path))
-                    .tooltip(label)
+                    .tooltip(tip)
+                    .accessibility_label(label)
+                    .aria_expanded(!folded)
                     .on_click(cx.listener(move |this, _, _, cx| this.fold(&ticket, cx)))
                     .into_any_element()
             }
@@ -691,28 +801,17 @@ impl GraphTree {
 impl Render for GraphTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.read(window, cx);
-        let area = self.area.read(cx);
-        let cards = card_pulls(area);
-        let graph = self.graph(area, &cards);
-        let rows = shown(&graph, &self.chosen);
-        let theme = cx.theme();
-        let (muted, danger) = (theme.muted_foreground, theme.danger);
-        let empty = (rows.is_empty() && !self.loaded.root.as_os_str().is_empty()).then(|| {
-            div()
-                .px(space::MD)
-                .py(space::SM)
-                .text_size(text::SMALL)
-                .text_color(muted)
-                .child("No parent Ticket has open work.")
-        });
-        let lines: Vec<AnyElement> = rows
-            .into_iter()
-            .map(|(row, visible, folded)| {
-                let node = &graph.nodes[row.node];
+        self.build(cx);
+        let lines: Vec<AnyElement> = self
+            .built
+            .iter()
+            .flat_map(|built| built.rows.iter().map(move |row| (built, row)))
+            .map(|(built, (row, visible, folded))| {
+                let node = &built.graph.nodes[row.node];
                 let id = node.id.to_string();
-                let head = self.line(node, row.depth, row.has_children.then_some(folded), cx);
+                let head = self.line(node, row.depth, row.has_children.then_some(*folded), cx);
                 let details = if self.grown.contains(&node.id) {
-                    self.details(node, &cards, row.has_children, 1.0, cx)
+                    self.details(node, &built.cards, row.has_children, 1.0, cx)
                 } else {
                     div().into_any_element()
                 };
@@ -722,9 +821,19 @@ impl Render for GraphTree {
                     .child(head)
                     .child(expand(grown, open, details, window, cx));
                 let line = SharedString::from(format!("tree-line-{id}"));
-                expand(line, visible, body, window, cx).into_any_element()
+                expand(line, *visible, body, window, cx).into_any_element()
             })
             .collect();
+        let theme = cx.theme();
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let empty = (lines.is_empty() && !self.loaded.root.as_os_str().is_empty()).then(|| {
+            div()
+                .px(space::MD)
+                .py(space::SM)
+                .text_size(text::SMALL)
+                .text_color(muted)
+                .child("No parent Ticket has open work.")
+        });
         div()
             .flex()
             .flex_col()
@@ -746,7 +855,7 @@ impl GraphTree {
     pub(crate) fn lines(&self, cx: &gpui::App) -> Vec<String> {
         let area = self.area.read(cx);
         let graph = self.graph(area, &card_pulls(area));
-        shown(&graph, &self.chosen)
+        shown(&graph, &self.chosen, &self.first)
             .into_iter()
             .filter(|(_, visible, _)| *visible)
             .map(|(row, ..)| {
@@ -760,6 +869,7 @@ impl GraphTree {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use kiln_core::cards::Resolution;
     use kiln_core::ticket::State;
 
     use super::*;
@@ -851,7 +961,7 @@ mod tests {
                 .iter()
                 .map(|&(i, folded)| (TicketId::parse(i).unwrap(), folded))
                 .collect();
-            shown(&graph, &chosen)
+            shown(&graph, &chosen, &HashMap::new())
                 .into_iter()
                 .filter(|r| r.1)
                 .map(|r| graph.nodes[r.0.node].id.to_string())
@@ -865,6 +975,104 @@ mod tests {
         assert_eq!(visible(&[("kiln-1", true)]), ["kiln-1"]);
         let all = ["kiln-1", "kiln-1.1", "kiln-1.1.1", "kiln-1.2"];
         assert_eq!(visible(&[("kiln-1", false), ("kiln-1.1", false)]), all);
+    }
+
+    #[test]
+    fn a_branch_does_not_fold_by_itself_while_shown() {
+        let ticket = |id: &str, parent: Option<&str>, state| {
+            let mut t = Ticket::new(TicketId::parse(id).unwrap(), "t");
+            t.parent = parent.map(|p| TicketId::parse(p).unwrap());
+            t.state = state;
+            t
+        };
+        let tree = |done| {
+            let state = if done { State::Done } else { State::NotStarted };
+            let tickets = [
+                ticket("kiln-1", None, State::NotStarted),
+                ticket("kiln-1.1", Some("kiln-1"), state),
+                ticket("kiln-1.1.1", Some("kiln-1.1"), state),
+                ticket("kiln-1.2", Some("kiln-1"), State::NotStarted),
+            ];
+            Graph::build(Sources {
+                tickets: &tickets,
+                ..Sources::default()
+            })
+        };
+        let mut first = HashMap::new();
+        remember(&tree(false), &mut first);
+        let graph = tree(true);
+        remember(&graph, &mut first);
+        let visible = |chosen: HashMap<TicketId, bool>| {
+            shown(&graph, &chosen, &first)
+                .into_iter()
+                .filter(|r| r.1)
+                .map(|r| graph.nodes[r.0.node].id.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            visible(HashMap::new()),
+            ["kiln-1", "kiln-1.1", "kiln-1.1.1", "kiln-1.2"]
+        );
+        let folded = HashMap::from([(TicketId::parse("kiln-1.1").unwrap(), true)]);
+        assert_eq!(visible(folded), ["kiln-1", "kiln-1.1", "kiln-1.2"]);
+    }
+
+    #[test]
+    fn the_ticket_button_needs_tickets() {
+        assert_eq!(buttons(false, false, false, true), ["Open as graph"]);
+        assert_eq!(
+            buttons(true, true, false, false),
+            ["Open Session", "Pull request"]
+        );
+        assert_eq!(
+            buttons(true, true, true, false),
+            ["Open Session", "Pull request", "Ticket"]
+        );
+    }
+
+    #[test]
+    fn the_newest_card_speaks_for_a_pull_request() {
+        let facts = PrFacts {
+            repo: "one".into(),
+            number: 4,
+            title: "Part".into(),
+            base: "main".into(),
+            head: "abc".into(),
+            ..PrFacts::default()
+        };
+        let card = |id: &str| {
+            let mut card = pr_card::new_card("here", &facts);
+            card.id = id.into();
+            card.ticket = Some("kiln-1".into());
+            card
+        };
+        let mut a = card("a");
+        a.resolved = Some(Resolution {
+            option_key: pr_card::DISCARD.into(),
+            at: kiln_core::time::OffsetDateTime::UNIX_EPOCH,
+            text: Some(pr_card::CLOSED.into()),
+        });
+        let found: Vec<_> = pulls_of(&[a, card("b")])
+            .into_iter()
+            .map(|(pull, _, id)| (id, pull.state))
+            .collect();
+        assert_eq!(found, [("b".to_owned(), PullState::Open)]);
+    }
+
+    #[test]
+    fn a_chevron_names_its_ticket() {
+        assert_eq!(
+            fold_mark(true, "kiln-1.1"),
+            (
+                "icons/chevron-right.svg",
+                "Unfold",
+                "Unfold kiln-1.1".to_owned()
+            )
+        );
+        assert_eq!(
+            fold_mark(false, "kiln-1"),
+            ("icons/chevron-down.svg", "Fold", "Fold kiln-1".to_owned())
+        );
     }
 
     #[test]
