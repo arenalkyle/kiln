@@ -258,7 +258,7 @@ impl TermModel {
 
     pub(super) fn watch(&self) -> Watch {
         match self.run {
-            RunState::Unconfirmed { since, .. } => Watch::Unconfirmed(since + CONFIRM_WITHIN),
+            RunState::Unconfirmed { since, .. } => Watch::Unconfirmed(since + self.confirm_within),
             RunState::Run { since, .. } => Watch::Run(since),
             RunState::Shell | RunState::Paused { .. } => Watch::Nothing,
         }
@@ -381,7 +381,7 @@ impl TermModel {
         let RunState::Unconfirmed { since, output, .. } = &mut self.run else {
             return;
         };
-        if now.saturating_duration_since(*since) >= CONFIRM_WITHIN
+        if now.saturating_duration_since(*since) >= self.confirm_within
             || output.len() + bytes.len() > MAX_UNCONFIRMED
         {
             self.undo_run();

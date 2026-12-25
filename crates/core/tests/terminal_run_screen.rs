@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use kiln_core::review::deliver::Terminals;
-use kiln_core::terminal::{GridSize, SpawnSpec, TerminalService};
+use kiln_core::terminal::{GridSize, RunTimers, SpawnSpec, TerminalService};
 
 const WAIT: Duration = Duration::from_secs(60);
 const SIZE: GridSize = GridSize {
@@ -108,7 +108,10 @@ read x"#
 )]
 #[test]
 fn a_silent_run_gives_the_shell_back() {
-    let svc = TerminalService::new();
+    let svc = TerminalService::with_run_timers(RunTimers {
+        confirm_within: Duration::from_secs(1),
+        idle_check_every: Duration::from_millis(200),
+    });
     let runs: Vec<_> = [false, true]
         .map(|report| {
             let tmp = tempfile::tempdir().unwrap();
@@ -123,6 +126,13 @@ fn a_silent_run_gives_the_shell_back() {
             && m.has_line_anywhere("shell")));
         t.kill();
     }
+}
+
+#[test]
+fn the_run_timers_are_ten_and_five_seconds() {
+    let timers = RunTimers::default();
+    assert_eq!(timers.confirm_within, Duration::from_secs(10));
+    assert_eq!(timers.idle_check_every, Duration::from_secs(5));
 }
 
 /// At `let agent = || svc.facts(t.id().0, …`: What review delivery sees: whether this terminal may

@@ -172,7 +172,7 @@ impl TickerState {
 }
 
 /// How often Session events are read.
-const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What one poll needs, copied out of the hub so it can run on a background thread.
 pub(super) struct PollJob {
@@ -430,7 +430,11 @@ impl TerminalArea {
         })
     }
 
-    /// Every [`POLL_EVERY`]: reads new Session events (raising drift cards, ending stale
+    pub(crate) fn set_poll_every(&mut self, every: std::time::Duration) {
+        self.poll_every = every;
+    }
+
+    /// Every `poll_every`: reads new Session events (raising drift cards, ending stale
     /// Sessions) off the UI thread, then refreshes tab titles and the card badge.
     ///
     /// At `let Ok(job) = this.update(cx, |a, acx|`: Here and not after the poll, which may keep
@@ -438,7 +442,10 @@ impl TerminalArea {
     pub(super) fn start_polling(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL_EVERY).await;
+                let Ok(every) = this.update(cx, |a, _| a.poll_every) else {
+                    break;
+                };
+                cx.background_executor().timer(every).await;
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.check_awake(Instant::now(), acx);
                     a.check_closing(acx);
@@ -643,5 +650,28 @@ impl TerminalArea {
                 OffsetDateTime::now_utc(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn session_events_are_read_every_two_seconds(cx: &mut gpui::TestAppContext) {
+        assert_eq!(POLL_EVERY, std::time::Duration::from_secs(2));
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ws");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let ws = Workspace::init(&root, "kiln").expect("workspace");
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        cx.update(crate::init_app);
+        let cx = cx.add_empty_window();
+        let area = cx.update(|window, cx| {
+            cx.new(|cx| TerminalArea::new(&dirs, ws, Settings::default(), window, cx))
+        });
+        area.read_with(cx, |a, _| {
+            assert_eq!(a.poll_every, std::time::Duration::from_secs(2));
+        });
     }
 }

@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -13,7 +13,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
 use parking_lot::Mutex;
 
-use super::run_screen::RunState;
+use super::run_screen::{CONFIRM_WITHIN, RunState};
 
 /// Lines of scrollback kept per terminal.
 pub const DEFAULT_SCROLLBACK: usize = 20_000;
@@ -92,6 +92,7 @@ pub struct TermModel {
     pub(super) left: bool,
     /// The process list, not a marker, ended the run: it may have been wrong.
     pub(super) left_by_list: bool,
+    pub(super) confirm_within: Duration,
     outputs: u64,
 }
 
@@ -121,6 +122,7 @@ impl TermModel {
             epoch: 0,
             left: false,
             left_by_list: false,
+            confirm_within: CONFIRM_WITHIN,
             outputs: 0,
         }
     }

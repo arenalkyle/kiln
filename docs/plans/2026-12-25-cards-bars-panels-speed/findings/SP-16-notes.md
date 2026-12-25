@@ -1,0 +1,7 @@
+- Test seconds, Windows, before to after: `a_silent_run_gives_the_shell_back` 19.4 to 2.0; `a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent` 12.9 to 9.0.
+- New tests: `the_run_timers_are_ten_and_five_seconds`, `session_events_are_read_every_two_seconds`, under 0.1 s each.
+- Row 17, no change and no test: none of the logs of the last 60 failed `ci` runs shows a failing `e2e::notify` test.
+- Row 17 reproduction (`new_tab`, then `print` at once) passed 100 of 100 alone and 30 of 30 beside the notify tests, Windows; removed.
+- Row 18, no change and no test: in the same logs no `drag-out moved`, `viewport moved` or lone `windows` scenario failure.
+- The one log naming `windows` as failed had all 12 scenarios failing (480 s, `overall timeout`).
+- Smoke reads Session events every 250 ms; the second area `smoke/docs.rs` builds keeps 2 s. Smoke wall gain not measured.

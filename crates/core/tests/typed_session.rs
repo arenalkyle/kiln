@@ -52,13 +52,17 @@ fn a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent() {
     std::fs::create_dir_all(&root).expect("mkdir");
     let ws = Workspace::init(&root, "kiln").expect("workspace");
     let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    let flag = tmp.path().join("agent-may-leave");
+    let path = flag.display();
     let agent = if cfg!(windows) {
-        "ping -n 7 127.0.0.1"
+        format!(
+            r#"powershell -NoProfile -Command "while (-not (Test-Path '{path}')) {{ Start-Sleep -Milliseconds 100 }}""#
+        )
     } else {
-        "sleep 6"
+        format!(r#"sh -c 'while [ ! -e "{path}" ]; do sleep 0.1; done'"#)
     };
     let settings = Settings {
-        agent_command: agent.into(),
+        agent_command: agent,
         ..Settings::default()
     };
     let opts = StartOptions {
@@ -84,6 +88,7 @@ fn a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent() {
     };
     wait(AgentPhase::Running);
     assert!(agent_now());
+    std::fs::write(&flag, "").expect("flag");
     wait(AgentPhase::Exited);
     assert!(!agent_now());
     assert!(t.is_alive(), "the shell is gone");

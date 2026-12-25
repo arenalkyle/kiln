@@ -221,6 +221,7 @@ struct Inner {
     reports_status: AtomicBool,
     /// A `run-watch` thread runs. Changed only with the model locked.
     watching: AtomicBool,
+    idle_check_every: Duration,
 }
 
 /// How often a run in front is looked at, and how often the process list is read for one it
@@ -310,16 +311,17 @@ fn watch_run(weak: &Weak<Inner>) {
         std::thread::sleep(WATCH_EVERY);
         let Some(inner) = weak.upgrade() else { return };
         let now = Instant::now();
-        let since = {
+        let (since, confirm_within) = {
             let model = inner.model.lock();
-            match model.watch() {
+            let since = match model.watch() {
                 Watch::Run(since) if !inner.claude_seen.load(Ordering::Acquire) => Some(since),
                 Watch::Unconfirmed(_) => None,
                 Watch::Run(_) | Watch::Nothing => {
                     inner.watching.store(false, Ordering::Release);
                     return;
                 }
-            }
+            };
+            (since, model.confirm_within)
         };
         let Some(since) = since else {
             let claude = inner.claude_runs();
@@ -335,10 +337,10 @@ fn watch_run(weak: &Weak<Inner>) {
         let Some(pid) = inner.pid.filter(|_| alive) else {
             continue;
         };
-        if now < since + CONFIRM_WITHIN || now < next_read {
+        if now < since + confirm_within || now < next_read {
             continue;
         }
-        next_read = now + IDLE_CHECK_EVERY;
+        next_read = now + inner.idle_check_every;
         let table = ProcessTable::read(&[pid]);
         idle = if !table.has_claude(pid) && table.children(pid).is_empty() {
             idle + 1
@@ -422,7 +424,12 @@ impl TerminalHandle {
     /// At `let weak = Arc::downgrade(&inner);`: Waiting on its own thread (not polling `try_wait`)
     /// keeps the child out of the lock path, so `kill` never blocks and ConPTY's late EOF cannot
     /// hide an exit.
-    fn spawn(id: TerminalId, spec: SpawnSpec, scrollback: usize) -> Result<Self> {
+    fn spawn(
+        id: TerminalId,
+        spec: SpawnSpec,
+        scrollback: usize,
+        timers: RunTimers,
+    ) -> Result<Self> {
         let err = |what: &str, e: &dyn std::fmt::Display| Error::Terminal(format!("{what}: {e}"));
         let size = spec.size;
         let pair = native_pty_system()
@@ -469,7 +476,8 @@ impl TerminalHandle {
             .take_writer()
             .map_err(|e| err("cannot write the pty", &e))?;
 
-        let model = TermModel::new(size, scrollback);
+        let mut model = TermModel::new(size, scrollback);
+        model.confirm_within = timers.confirm_within;
         let pty_input = input::PtyInput::new(pty_writer);
         let input = pty_input.downgrade();
         *model.writer().lock() = Some(Box::new(pty_input));
@@ -478,6 +486,7 @@ impl TerminalHandle {
             id,
             agent_phase: Mutex::default(),
             claude_seen: AtomicBool::new(false),
+            idle_check_every: timers.idle_check_every,
             spec,
             plain_shell,
             entered: AtomicBool::new(false),
@@ -826,6 +835,7 @@ struct ServiceInner {
     terminals: Mutex<HashMap<TerminalId, TerminalHandle>>,
     next_id: AtomicU64,
     scrollback: usize,
+    timers: RunTimers,
 }
 
 /// Owns all terminals of the process. Cheap to clone; clones share the same terminals.
@@ -838,22 +848,46 @@ impl Default for TerminalService {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RunTimers {
+    pub confirm_within: Duration,
+    pub idle_check_every: Duration,
+}
+
+impl Default for RunTimers {
+    fn default() -> Self {
+        Self {
+            confirm_within: CONFIRM_WITHIN,
+            idle_check_every: IDLE_CHECK_EVERY,
+        }
+    }
+}
+
 impl TerminalService {
     pub fn new() -> Self {
         Self::with_scrollback(DEFAULT_SCROLLBACK)
     }
 
+    pub fn with_run_timers(timers: RunTimers) -> Self {
+        Self::build(DEFAULT_SCROLLBACK, timers)
+    }
+
     pub fn with_scrollback(scrollback: usize) -> Self {
+        Self::build(scrollback, RunTimers::default())
+    }
+
+    fn build(scrollback: usize, timers: RunTimers) -> Self {
         Self(Arc::new(ServiceInner {
             terminals: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             scrollback,
+            timers,
         }))
     }
 
     pub fn spawn(&self, spec: SpawnSpec) -> Result<TerminalId> {
         let id = TerminalId(self.0.next_id.fetch_add(1, Ordering::Relaxed));
-        let handle = TerminalHandle::spawn(id, spec, self.0.scrollback)?;
+        let handle = TerminalHandle::spawn(id, spec, self.0.scrollback, self.0.timers)?;
         self.0.terminals.lock().insert(id, handle);
         Ok(id)
     }
