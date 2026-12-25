@@ -726,6 +726,37 @@ pub fn with_script(
     view
 }
 
+/// The whole text of a card, as **Copy** puts it on the clipboard: the title, the answer, the
+/// full body however little of it is shown, the command of a Script card, and the options of a
+/// Decision.
+pub fn card_text(card: &Card, view: &CardView) -> String {
+    let mut parts = vec![card.title.clone()];
+    parts.extend(card.answer.clone());
+    parts.push(card.body_md.trim().to_owned());
+    if let Some(ScriptView::Ready(steps)) = &view.script {
+        parts.extend(steps.iter().map(|s| s.text.clone()));
+    }
+    parts.extend(view.facts.clone());
+    if card.kind == CardKind::Decision {
+        let options = card.options.iter().map(|o| {
+            let mut lines = format!("- {}", o.label);
+            if o.recommended {
+                lines.push_str(" (Recommended)");
+            }
+            let gives = o.gives.as_ref().map(|g| format!("Gives up {g}"));
+            let gets = o.gets.as_ref().map(|g| format!("Gets {g}"));
+            for line in [gives, gets, o.effect.clone()].into_iter().flatten() {
+                lines.push_str("\n  ");
+                lines.push_str(&line);
+            }
+            lines
+        });
+        parts.push(options.collect::<Vec<_>>().join("\n"));
+    }
+    parts.retain(|p| !p.is_empty());
+    parts.join("\n\n")
+}
+
 /// An accepted finding's delivery as the card shows it (9.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeliveryView {
@@ -913,6 +944,27 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn the_copied_text_is_the_whole_card() {
+        let mut c = card(CardKind::Decision, "c", 0, None);
+        c.body_md = (1..40).map(|n| format!("line {n}\n\n")).collect();
+        c.options = vec![CardOption {
+            key: "a".into(),
+            label: "Do it".into(),
+            gives: Some("speed".into()),
+            gets: Some("safety".into()),
+            effect: Some("Adds a check.".into()),
+            recommended: true,
+        }];
+        let view = card_view(&c, false, at(1));
+        assert!(view.body.truncated);
+        let text = card_text(&c, &view);
+        assert!(text.starts_with("card c\n\nline 1\n"));
+        assert!(text.ends_with(
+            "line 39\n\n- Do it (Recommended)\n  Gives up speed\n  Gets safety\n  Adds a check."
+        ));
     }
 
     #[test]

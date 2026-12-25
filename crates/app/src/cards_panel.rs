@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 
 use crate::usage_line::{Subject, usage_line};
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyBinding,
-    Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window, actions, div,
-    prelude::*, px,
+    Action, AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, IntoElement,
+    KeyBinding, Pixels, Point, Render, ScrollHandle, SharedString, Subscription, Window, actions,
+    div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::checkbox::Checkbox;
@@ -37,9 +37,9 @@ use kiln_core::windows::WindowId;
 
 use crate::brief_panel::BriefPanel;
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
-    is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
-    with_script, with_session,
+    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_text, card_view,
+    hold_order, is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible,
+    with_proposal, with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
@@ -169,6 +169,8 @@ pub enum CardCmd {
     },
     /// Take back what a saved proposal added.
     Undo(String),
+    /// Copy the whole text of card `id`.
+    CopyText(String),
     /// Show a mock-up of the evidence in its own window.
     OpenMock(PathBuf),
     /// Open the Session of a pull request card beside the panel.
@@ -474,6 +476,21 @@ impl CardsPanel {
         records.into_iter().map(|r| r.id.clone()).collect()
     }
 
+    /// Puts the card's text on the clipboard and pulses the card.
+    fn copy_text(&mut self, id: &str, cx: &mut Context<Self>) {
+        let listed = self.listed(cx);
+        let now = OffsetDateTime::now_utc();
+        let area = self.area.read(cx);
+        let Some(card) = area.cards().iter().find(|c| c.id == id) else {
+            return;
+        };
+        let view = self.view_of(card, now, &listed, cx);
+        let text = card_text(card, &view);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.pulses.fire(format!("card-{id}"));
+        cx.notify();
+    }
+
     fn view_of(
         &self,
         c: &Card,
@@ -569,6 +586,7 @@ impl CardsPanel {
                 fingerprint,
             } => self.save(id, key, fingerprint, cx),
             CardCmd::Undo(id) => self.undo(id, cx),
+            CardCmd::CopyText(id) => self.copy_text(&id, cx),
             CardCmd::OpenMock(path) => {
                 if let Err(e) = crate::webview::open_mock(&path) {
                     self.area.update(cx, |a, acx| {

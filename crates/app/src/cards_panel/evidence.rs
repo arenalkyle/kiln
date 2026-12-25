@@ -10,6 +10,7 @@ use super::card::markdown;
 use super::{CardCmd, CardHandler, image_width};
 use crate::cards_model::EvidenceView;
 use crate::image_view::{MarkdownImage, card_image};
+use crate::selectable;
 use crate::tokens::{HIT_TARGET, space, text};
 
 /// The last two parts of `path`, with its line.
@@ -88,7 +89,10 @@ pub(super) fn render_evidence<V: 'static>(
                 .items_center()
                 .gap(space::SM)
                 .text_size(text::SMALL)
-                .child(div().min_w_0().child(mock.title.clone()))
+                .child(div().min_w_0().child(selectable::text(
+                    SharedString::from(format!("card-mock-title-{card}")),
+                    mock.title.clone(),
+                )))
                 .child(open),
         );
     }

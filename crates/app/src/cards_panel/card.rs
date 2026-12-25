@@ -22,7 +22,11 @@ use super::{
 use crate::cards_model::{CardView, OptionRow, ScriptView};
 use crate::markdown::{DocRender, render_doc};
 use crate::motion::{pulse, wipe_in};
+use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
+
+/// How far the pointer may move between press and release and still click an option.
+const DRAG_SLOP: gpui::Pixels = px(2.0);
 
 /// What a card draws besides its view.
 pub struct CardUi<'a> {
@@ -212,7 +216,11 @@ pub fn render_card<V: 'static>(
                     on(this, CardCmd::Focus(terminal), w, cx);
                 })),
         ),
-        None => head.child(div().min_w_0().child(v.who.clone())),
+        None => head.child(
+            div()
+                .min_w_0()
+                .child(selectable::text("card-who", v.who.clone())),
+        ),
     };
     if v.urgent {
         head = head.child(
@@ -224,6 +232,24 @@ pub fn render_card<V: 'static>(
     }
     head = head
         .child(div().flex_1())
+        .child(
+            Button::new(SharedString::from(format!("card-copy-{}", v.id)))
+                .xsmall()
+                .h(HIT_TARGET)
+                // A taller target than the line, without moving what is below.
+                .my(px(-5.0))
+                .ghost()
+                .label("Copy")
+                // For the pointer, like the selection: Tab goes on to the card's own controls.
+                .tab_stop(false)
+                .tooltip("Copy the card's text")
+                .on_click(cx.listener({
+                    let id = id.clone();
+                    move |this, _: &ClickEvent, w, cx| {
+                        on(this, CardCmd::CopyText(id.clone()), w, cx);
+                    }
+                })),
+        )
         .child(div().flex_none().child(v.age.clone()));
     card = card.child(head).child(
         div()
@@ -231,10 +257,14 @@ pub fn render_card<V: 'static>(
             .text_size(text::TITLE)
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .when(v.resolved.is_some(), |d| d.text_color(muted))
-            .child(v.title.clone()),
+            .child(selectable::text("card-title", v.title.clone())),
     );
     if let Some(answer) = &v.answer {
-        card = card.child(div().text_size(text::BODY).child(answer.clone()));
+        card = card.child(
+            div()
+                .text_size(text::BODY)
+                .child(selectable::text("card-answer", answer.clone())),
+        );
     }
 
     if !v.body.text.is_empty() {
@@ -262,7 +292,7 @@ pub fn render_card<V: 'static>(
             div()
                 .text_size(text::CAPTION)
                 .text_color(theme.muted_foreground)
-                .child(f.clone()),
+                .child(selectable::text("card-facts", f.clone())),
         );
     }
 
@@ -274,8 +304,14 @@ pub fn render_card<V: 'static>(
             let card_focus = focus.clone();
             rows = rows.child(render_row(&v.id, row, chosen, theme).on_click(cx.listener(
                 move |this, event: &ClickEvent, w, cx| {
-                    if matches!(event, ClickEvent::Mouse(_)) {
+                    if let ClickEvent::Mouse(m) = event {
                         w.focus(&card_focus, cx);
+                        // A drag is not a click, whether or not it caught any text.
+                        let moved = m.up.position - m.down.position;
+                        let dragged = moved.x.abs() > DRAG_SLOP || moved.y.abs() > DRAG_SLOP;
+                        if dragged || selectable::selecting(w, cx) {
+                            return;
+                        }
                     }
                     let (id, key) = (id.clone(), key.clone());
                     on(this, CardCmd::Choose { id, key }, w, cx);
@@ -317,7 +353,7 @@ pub fn render_card<V: 'static>(
                 .min_w_0()
                 .text_size(text::SMALL)
                 .text_color(theme.muted_foreground)
-                .child(format!("{said}: {done}")),
+                .child(selectable::text("card-resolved", format!("{said}: {done}"))),
         );
     }
     if let Some(d) = &v.delivery {
@@ -326,7 +362,7 @@ pub fn render_card<V: 'static>(
                 .id(SharedString::from(format!("card-delivery-{}", v.id)))
                 .text_size(text::CAPTION)
                 .text_color(if d.sent { theme.success } else { theme.warning })
-                .child(d.label.clone()),
+                .child(selectable::text("card-delivery-text", d.label.clone())),
         );
     }
 
@@ -351,6 +387,7 @@ pub(crate) fn markdown(text_md: &str, id: &str, theme: &Theme) -> gpui::Div {
         })),
         editing: None,
         dir: None,
+        selectable: true,
     };
     div().text_size(text::SMALL).child(render_doc(&doc, &mut r))
 }
@@ -374,7 +411,7 @@ fn render_row(
                 .min_w_0()
                 .text_size(text::BODY)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .child(row.label.clone()),
+                .child(selectable::text("row-label", row.label.clone())),
         );
     if row.recommended {
         top = top.child(
@@ -397,10 +434,12 @@ fn render_row(
             .gap_x(space::LG)
             .text_size(text::SMALL);
         if let Some(gives) = &row.gives {
-            trade = trade.child(div().min_w_0().child(format!("Gives up {gives}")));
+            let line = selectable::text("row-gives", format!("Gives up {gives}"));
+            trade = trade.child(div().min_w_0().child(line));
         }
         if let Some(gets) = &row.gets {
-            trade = trade.child(div().min_w_0().child(format!("Gets {gets}")));
+            let line = selectable::text("row-gets", format!("Gets {gets}"));
+            trade = trade.child(div().min_w_0().child(line));
         }
         lines = lines.child(trade);
     }
@@ -431,21 +470,26 @@ fn render_row(
 /// Every line of the command, as plain text that wraps: no markdown, no line limit, no
 /// ellipsis. What is drawn here is what "Save Script" writes.
 fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
-    let note = |text: String, color| {
+    let note = |id: usize, text: String, color| {
         div()
             .text_size(text::CAPTION)
             .text_color(color)
-            .child(text)
+            .child(selectable::text(("script-note", id), text))
             .into_any_element()
     };
     match script {
-        ScriptView::Loading => note("Reading the command\u{2026}".into(), theme.muted_foreground),
-        ScriptView::Unavailable(e) => note(format!("Cannot show it: {e}"), theme.warning),
+        ScriptView::Loading => note(
+            0,
+            "Reading the command\u{2026}".into(),
+            theme.muted_foreground,
+        ),
+        ScriptView::Unavailable(e) => note(0, format!("Cannot show it: {e}"), theme.warning),
         ScriptView::Ready(steps) => {
             let mut list = div().flex().flex_col().gap(space::XS).w_full().min_w_0();
             for (n, step) in steps.iter().enumerate() {
                 list = list
                     .child(note(
+                        n,
                         format!("Step {} of {} \u{b7} {}", n + 1, steps.len(), step.tool),
                         theme.muted_foreground,
                     ))
@@ -458,7 +502,10 @@ fn render_script(script: &ScriptView, theme: &Theme) -> AnyElement {
                             .bg(theme.muted)
                             .font_family(theme.mono_font_family.clone())
                             .text_size(text::SMALL)
-                            .child(step.text.replace('\t', "    ")),
+                            .child(selectable::text(
+                                ("script-step", n),
+                                step.text.replace('\t', "    "),
+                            )),
                     );
             }
             list.into_any_element()

@@ -5,8 +5,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
 use gpui::{
-    Bounds, ClickEvent, Context, Div, Entity, Pixels, ScrollHandle, SharedString, canvas, div,
-    prelude::*, px,
+    Bounds, ClickEvent, Context, Div, ElementId, Entity, Pixels, ScrollHandle, SharedString,
+    canvas, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Input, InputState};
@@ -19,6 +19,7 @@ use kiln_core::scripts::card as script;
 
 use super::{CardCmd, CardHandler};
 use crate::cards_model::{Part, Preview, ProposalView};
+use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
 /// The height of the box the draft scrolls in.
@@ -147,24 +148,24 @@ pub(super) fn render_proposal<V: 'static>(
     cx: &mut Context<V>,
     on: CardHandler<V>,
 ) -> Div {
-    let caption = |line: String| {
+    let caption = |id: ElementId, line: String| {
         div()
             .flex_none()
             .w_full()
             .min_w_0()
             .text_size(text::CAPTION)
             .text_color(theme.muted_foreground)
-            .child(line)
+            .child(selectable::text(id, line))
     };
     let mut out = div().flex().flex_col().gap(space::XS).w_full().min_w_0();
-    for line in &p.sightings {
-        out = out.child(caption(line.clone()));
+    for (n, line) in p.sightings.iter().enumerate() {
+        out = out.child(caption(("draft-seen", n).into(), line.clone()));
     }
-    for path in &p.saved {
-        out = out.child(caption(format!("Saved: {path}")));
+    for (n, path) in p.saved.iter().enumerate() {
+        out = out.child(caption(("draft-saved", n).into(), format!("Saved: {path}")));
     }
     if p.undone {
-        out = out.child(caption("Taken back.".to_owned()));
+        out = out.child(caption("draft-undone".into(), "Taken back.".to_owned()));
     }
     if p.undo {
         let id = card.to_owned();
@@ -182,7 +183,8 @@ pub(super) fn render_proposal<V: 'static>(
         return out;
     }
     let (Some(preview), Some(scroll)) = (&p.preview, scroll) else {
-        return out.child(caption("Reading the draft\u{2026}".to_owned()));
+        let reading = "Reading the draft\u{2026}".to_owned();
+        return out.child(caption("draft-reading".into(), reading));
     };
 
     let mut content = div()
@@ -195,7 +197,7 @@ pub(super) fn render_proposal<V: 'static>(
         .max_h(BOX_HEIGHT)
         .overflow_y_scroll()
         .track_scroll(scroll);
-    for part in &preview.parts {
+    for (n, part) in preview.parts.iter().enumerate() {
         let code = |body: &str| {
             div()
                 .flex_none()
@@ -206,10 +208,13 @@ pub(super) fn render_proposal<V: 'static>(
                 .bg(theme.muted)
                 .font_family(theme.mono_font_family.clone())
                 .text_size(text::SMALL)
-                .child(body.replace('\t', "    "))
+                .child(selectable::text(
+                    ("draft-text", n),
+                    body.replace('\t', "    "),
+                ))
         };
         content = content.child(match part {
-            Part::Note(line) => caption(line.clone()),
+            Part::Note(line) => caption(("draft-note", n).into(), line.clone()),
             Part::Text(body) => code(body),
             Part::Command(command) => div()
                 .flex_none()
@@ -256,13 +261,17 @@ pub(super) fn render_proposal<V: 'static>(
             .child(content),
     );
     if !preview.save.is_empty() && !p.seen {
-        out = out.child(caption("Scroll to the end to save.".to_owned()));
+        let hint = "Scroll to the end to save.".to_owned();
+        out = out.child(caption("draft-hint".into(), hint));
     }
     if preview.rename
         && let Some(input) = name
     {
         out = out
-            .child(caption("Save it under another name:".to_owned()))
+            .child(caption(
+                "draft-rename".into(),
+                "Save it under another name:".to_owned(),
+            ))
             .child(Input::new(input).small());
     }
     out

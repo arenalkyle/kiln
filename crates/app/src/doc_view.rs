@@ -466,6 +466,7 @@ impl Render for DocView {
                     on_diagram: Some(self.diagram_handler(cx)),
                     editing,
                     dir: self.path.parent(),
+                    selectable: false,
                 };
                 render_doc(f.doc(), &mut r).into_any_element()
             }

@@ -2004,6 +2004,7 @@ impl TicketsSidebar {
                 on_diagram: None,
                 editing: None,
                 dir: d.path.parent(),
+                selectable: false,
             };
             col = col.child(
                 div()

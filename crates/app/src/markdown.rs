@@ -3,6 +3,7 @@
 //! checkboxes toggle and paragraphs, headings and list items start an in-place edit.
 
 use crate::image_view::{MarkdownImage, local_image};
+use crate::selectable::{self, Selectable};
 use crate::tokens::HIT_TARGET;
 use std::cell::Cell;
 use std::ops::Range;
@@ -67,6 +68,8 @@ pub struct DocRender<'a> {
     pub editing: Option<(Target, AnyElement)>,
     /// The document's folder, to show the images it names. `None` leaves them as links.
     pub dir: Option<&'a Path>,
+    /// The text can be selected with the mouse and copied.
+    pub selectable: bool,
 }
 
 /// Concatenated text, highlights and link ranges for one run of spans.
@@ -76,6 +79,7 @@ fn inline(
     theme: &Theme,
     flag: &Rc<Cell<bool>>,
     on_link: &Option<OnLink>,
+    selectable: bool,
 ) -> AnyElement {
     let mut text = String::new();
     let mut hl: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -108,26 +112,37 @@ fn inline(
             hl.push((start..text.len(), st));
         }
     }
-    let styled = StyledText::new(SharedString::from(text)).with_highlights(hl);
+    let text = SharedString::from(text);
+    if ranges.is_empty() && selectable {
+        return selectable::text(id, text).highlights(hl).into_any_element();
+    }
+    let styled = StyledText::new(text.clone()).with_highlights(hl);
     if ranges.is_empty() {
         return styled.into_any_element();
     }
+    let layout = styled.layout().clone();
     let flag = flag.clone();
     let on_link = on_link.clone();
-    InteractiveText::new(id, styled)
-        .on_click(ranges, move |ix, _, cx| {
-            flag.set(true);
-            match urls.get(ix) {
-                Some(url) if safe_url(url) => cx.open_url(url),
-                Some(url) => {
-                    if let Some(f) = &on_link {
-                        f(url, cx);
-                    }
+    let links = InteractiveText::new(id.clone(), styled).on_click(ranges, move |ix, window, cx| {
+        flag.set(true);
+        if selectable && selectable::selecting(window, cx) {
+            return;
+        }
+        match urls.get(ix) {
+            Some(url) if safe_url(url) => cx.open_url(url),
+            Some(url) => {
+                if let Some(f) = &on_link {
+                    f(url, cx);
                 }
-                None => {}
             }
-        })
-        .into_any_element()
+            None => {}
+        }
+    });
+    if selectable {
+        Selectable::new(id, text, layout, links).into_any_element()
+    } else {
+        links.into_any_element()
+    }
 }
 
 fn heading_size(level: u8) -> f32 {
@@ -204,7 +219,14 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             let text = div()
                 .text_size(px(heading_size(*level)))
                 .font_weight(FontWeight::BOLD)
-                .child(inline(key.clone().into(), spans, theme, &flag, &r.on_link));
+                .child(inline(
+                    key.clone().into(),
+                    spans,
+                    theme,
+                    &flag,
+                    &r.on_link,
+                    r.selectable,
+                ));
             if top && b.editable {
                 editable(key.into(), r, Target::Block(ix), text)
             } else {
@@ -212,7 +234,8 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             }
         }
         BlockKind::Paragraph(spans) => {
-            let link = inline(key.clone().into(), spans, theme, &flag, &r.on_link);
+            let id = key.clone().into();
+            let link = inline(id, spans, theme, &flag, &r.on_link, r.selectable);
             let text = match lone_image(spans).zip(r.dir) {
                 Some((src, dir)) => match local_image(src, dir) {
                     Some(path) => div().child(MarkdownImage {
@@ -253,7 +276,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
                         )
                     }),
             )
-            .child(text.trim_end().to_owned())
+            .child(raw(&key, text, r.selectable))
             .into_any_element(),
         BlockKind::Quote(inner) => div()
             .pl_3()
@@ -263,6 +286,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             .child(render_blocks(inner, r, &format!("{path}-q{ix}"), false))
             .into_any_element(),
         BlockKind::Table { head, rows } => {
+            let selectable = r.selectable;
             let cell = |spans: &[Span], bold: bool, k: String| {
                 div()
                     .flex_1()
@@ -272,7 +296,14 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
                     .border_1()
                     .border_color(theme.border)
                     .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                    .child(inline(k.into(), spans, theme, &flag, &r.on_link))
+                    .child(inline(
+                        k.into(),
+                        spans,
+                        theme,
+                        &flag,
+                        &r.on_link,
+                        selectable,
+                    ))
             };
             let mut t = div().flex().flex_col();
             t = t.child(
@@ -301,9 +332,19 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             .text_xs()
             .font_family(theme.mono_font_family.clone())
             .text_color(theme.muted_foreground)
-            .child(text.trim_end().to_owned())
+            .child(raw(&key, text, r.selectable))
             .into_any_element(),
         BlockKind::Rule => div().h(px(1.0)).bg(theme.border).into_any_element(),
+    }
+}
+
+/// The text of a block shown as written.
+fn raw(key: &str, text: &str, selectable: bool) -> AnyElement {
+    let text = text.trim_end().to_owned();
+    if selectable {
+        selectable::text(SharedString::from(format!("{key}-raw")), text).into_any_element()
+    } else {
+        text.into_any_element()
     }
 }
 
@@ -375,6 +416,7 @@ fn render_list(
                 theme,
                 &r.link_clicked,
                 &r.on_link,
+                r.selectable,
             ));
             if top && item.edit.is_some() {
                 editable(
