@@ -40,6 +40,8 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - `diff_sidebar`, `diff_poll`, `diff_view`, `doc_view`, `file_view`, `image_view`, `markdown`, `webview`, `browser_panel`, `quick_open`, `search_panel`, `activity_feed`, `warnings_model`: documents, diffs, feeds.
 - `settings_view` + `settings_view/`, `accounts_model`: Settings.
 - `phone/`: `server`, `api`, `events`, `pair`, `redact`, `tailscale`.
+- `phone/web/`: the page a paired phone loads (HTML, CSS, JS, manifest), tested by `phone/web_tests.rs`.
+- `graph_tree`: the Tree view of Tickets in the Ghosts panel, built from `core/src/graph.rs`.
 - `notifications`, `notifier`, `sound`, `idle_alert`, `awake`, `close_prompt`: getting the user's attention, staying up.
 - `ui`, `tokens`, `motion`, `toolbar`, `panel_sides`, `assets`, `writes`: shared helpers.
 - `e2e` + `e2e/`, `smoke/`: tests (below).
