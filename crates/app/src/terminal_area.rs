@@ -87,6 +87,7 @@ mod browser;
 mod cards;
 mod closing;
 mod files;
+mod ghosts;
 mod keymap;
 mod launch;
 mod poll;
@@ -97,9 +98,10 @@ use browser::BrowserLink;
 #[cfg(test)]
 pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
+pub(crate) use cards::{Done, PhoneView};
 use files::DOC_TAB_BASE;
 pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
-pub(crate) use launch::{found_shells, missing_shell};
+pub(crate) use launch::{Offer, found_shells, missing_shell};
 use poll::{PollJob, TickerState};
 pub use windows::drag_source;
 
@@ -262,6 +264,7 @@ pub struct TerminalArea {
     terminal_accounts: HashMap<TerminalId, String>,
     /// The first account's files; `None` takes them from Kiln's environment.
     first_account: Option<accounts::First>,
+    fresh: launch::Fresh,
     dimmed: DimmedPanes,
     /// Card resolutions (results attached included), off the UI thread and in order.
     card_writes: Writes,
@@ -334,6 +337,8 @@ pub struct TerminalArea {
     drop_preview: Option<DropTarget>,
     /// What is saved for the next run, and the last run's offer.
     restore: Restoring,
+    /// The Ghosts' director and what it last said.
+    ghosts: ghosts::Ghosts,
     _quit: Subscription,
 }
 
@@ -368,6 +373,7 @@ impl TerminalArea {
             this.save_tabs();
             this.save_usage();
             this.restore_quit();
+            this.ghosts.shutdown();
             this.awake.release();
             this.service.close_all();
             std::future::ready(())
@@ -403,6 +409,7 @@ impl TerminalArea {
             shell_starting: false,
             terminal_accounts: HashMap::new(),
             first_account: None,
+            fresh: launch::Fresh::default(),
             dimmed: DimmedPanes::default(),
             card_writes: Writes::default(),
             pr_sends: HashSet::new(),
@@ -446,6 +453,7 @@ impl TerminalArea {
             pane_bounds: Rc::default(),
             drop_preview: None,
             restore: Restoring::new(RestoreStore::new(dirs)),
+            ghosts: ghosts::Ghosts::default(),
             _quit: quit,
         };
         let tickets = this.tickets_enabled();
@@ -460,6 +468,7 @@ impl TerminalArea {
         this.start_polling(cx);
         this.start_headers(cx);
         this.start_retro(cx);
+        this.start_ghosts(cx);
         this
     }
 

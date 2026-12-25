@@ -29,7 +29,7 @@ const PASS_EVERY: u32 = 10;
 
 fn five_hour(dirs: &Dirs) -> Option<u32> {
     let now = OffsetDateTime::now_utc();
-    let mut usage = UsageStore::load(&dirs.usage_file());
+    let mut usage = UsageStore::open(dirs);
     usage.refresh_reported(&dirs.statusline_dir(), now);
     usage
         .report(now)

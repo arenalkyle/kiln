@@ -440,7 +440,7 @@ Nothing is trimmed, and nothing said, for images, output with a NUL byte, a comm
 
 Files may hold secrets; they have the same permissions as the event log. At each Session start those older than 7 days are removed, then the oldest until at most 500 MB are left.
 
-A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`.
+A Ghost's step gets `--settings <local app data>/agent/ghost-settings-<session>.json` instead (see [Ghost step files](#ghost-step-files)): the same hooks and no status line. Because it starts with `--setting-sources project,local`, the file also holds the `permissions.deny`, `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` of its account's `settings.json`. A rule's path starting with one `/` and a relative path of `sandbox.filesystem` start at the account folder there, so they are copied as absolute paths. `permissions.deny` also has `Edit` rules for the worktree's `.claude/settings.json`, `settings.local.json`, `skills` and `commands`. `claudeMdExcludes` names the `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/CLAUDE.md`, `.claude/AGENTS.md` and `.claude/rules/**` of every folder above the worktree: Claude Code loads those as project memory, the user's `~/.claude/CLAUDE.md` among them when the worktree is under the home folder. Characters of a folder name that a pattern would read are written as `?`.
 
 ### Claude accounts
 
@@ -612,6 +612,7 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 - An agent Decision card is answered with one of its option keys, `other` (needs `text`) or `decline`. `card_resolved` then may carry `text` (the user's note or own answer, at most 1,000 characters). `{"type":"card_put_aside","id":"...","on":true}` (`false` takes it back) keeps a card open but marked for later; the last record wins. An older Kiln skips it.
 - A card raised with `--replaces` takes the old card's `created`, and the old card gets a `card_resolved` with `option` `replaced`.
 - `<local app data>/cards.lock` is an empty lock file that keeps concurrent `kiln decide` calls within the limits.
+- `{"type":"card_answered_from","id":"...","phone":"Pixel"}`, written after `card_resolved`, says the card was answered from a paired phone; it is read into `meta.answered_from`. An older Kiln skips it.
 
 - Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
 
@@ -795,7 +796,8 @@ No step runs, and a `ghost_stuck` card is raised, when the worktree's committed 
 
 In local app data:
 
-- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left.
+- `ghosts.json`: `{"v": 1, "runs": {"<ticket>": {...}}}`, one object per run (its next step, round, conversation, worktree, open cards, tokens by stage). Written atomically after every change; a file of another `v` is refused and left. For the pull request a run also keeps `reviewed` (the commit of the last clean review), `head` (the pushed one), `slug`, `number`, `target` (its base branch), `below` (the Ticket it is stacked on, until merged), `group` (parent of a shared branch), `with` (the Ticket whose pull request holds its commits), `pushed_at`, `asked_at`, `settled` and `pr_card`; all may be absent. `workspace` is the canonical key of the run's Workspace: a director acts only on its own Workspace's runs and keeps the others as they are. A run without it (older files) takes the Workspace of the next director.
+- `output/ghost-ci/<ticket>-<n>.txt`: the whole log of a failing job that was shortened.
 - `ghosts.lock`: held by the one director.
 - `ghosts-stop.json`: an array of Ticket IDs the user asked to stop, `"*"` for all.
 - `ghosts.log`: JSONL of `{"ts", "ticket", "stage", "note"}`.
@@ -865,6 +867,24 @@ While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailsca
 
 A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`. So is everything while the address is unknown or `tailscale serve` does not lead to Kiln, while Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward), and any request with a `Tailscale-Funnel-Request` header. Open without a token: `GET /pair`, `GET /pair.js` and `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`). Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A cookie is per host, not per port, so the browser sends it to every HTTPS port of the computer's name. A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
 
+With a token, a phone has these routes and no others. A `POST` body is a JSON object with `Content-Type: application/json`. A refusal is `{"error":"..."}`.
+
+| Route | Body, or what it gives |
+| --- | --- |
+| `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on the user), `todos` (open ones) and `usage` (a list of limits: the first account's, with `account` `null`, then each further account that has one, `account` being its name) |
+| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes. At most 4 streams. Token and Funnel are checked before each event |
+| `GET /api/cards/<id>/picture/<image\|before\|after>` | The card's picture: PNG, JPEG, GIF or WebP, at most 4 MiB |
+| `POST /api/cards/<id>/answer` | `{"option","text"?,"head"?,"base"?,"confirm"?}`. `head` and `base` are what a pull request card showed |
+| `POST /api/cards/<id>/aside` | `{"on":true}` |
+| `POST /api/ghosts/start` | `{"ticket":"..."}` |
+| `POST /api/ghosts/stop` | `{"ticket":"..."}` |
+| `POST /api/todos` | `{"text":"..."}`, added as Medium |
+| `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
+
+Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
+
+`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `stop ghost`, `add todo` or `tick todo`.
+
 ## UI state file
 
 `<local app data>/ui.json` (`KILN_DATA_DIR` overrides the data folder) remembers small UI state that is a convenience, never a source of truth: deleting it resets the UI to its defaults. Written atomically (temp file, then rename); keys this build does not know are kept when it rewrites the file.
@@ -921,13 +941,23 @@ A request is taken only when `Host` is the host of the address `tailscale serve`
 
 The offer reads, per Claude tab, the Session's event log: the conversation is the last main-agent `session_id` (only ASCII letters, digits and `-`), its transcript the `transcript_path` sent with it. A resumed Session without a hook event yet has its `resumed_from` as the conversation, and the transcript another Session's log names for it.
 
+## Continue fresh file
+
+`<local app data>/fresh.json` remembers, by Kiln Session ID, which "Continue fresh" suggestions were closed and which Session took over. Written atomically.
+
+```json
+{ "version": 1, "sessions": { "01a297f1437c943970f2": { "closed": ["size"], "continued_in": "01a297f99999943970f2" } } }
+```
+
+`closed` holds `size` and/or `expired`; either key of a Session may be missing. A file that does not parse counts as empty and is replaced by the next write. One with a higher `version` counts as empty and is left as it is. Only the newest 200 Sessions are kept.
+
 ## Usage file
 
 `<local app data>/usage.json` (`KILN_DATA_DIR` overrides the data folder) caches the token usage read from the agents' transcripts (the `transcript_path` of the hook payloads; one named by several Sessions, after a resume, counts once, for the newest Session ID), so startup does not read them again, and keeps the limits and cost read from the statusline snapshots (below). Deleting it costs a re-read of the transcripts of Sessions from the last 7 days and loses the cost history. Written atomically (temp file, then rename), at most every 30 seconds while the app runs and when it quits.
 
 ```json
 {
-  "v": 1,
+  "v": 2,
   "transcripts": {
     "/home/u/.claude/projects/p/abc.jsonl": {
       "session": "01a297f1437c943970f2",
@@ -936,11 +966,14 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
     }
   },
   "limits": { "five_hour": [1797847200123, 23, 1797860000] },
-  "costs": { "<claude session_id>": { "total": 1250000, "at": 1797847200123, "samples": [[1797847200, 250000, "claude-opus-5-6"]] } }
+  "account_limits": { "<account id>": { "five_hour": [1797847200456, 61, 1797860000] } },
+  "costs": { "<claude session_id>": { "total": 1250000, "at": 1797847200123, "samples": [[1797847200, 250000, "claude-opus-5-6"]], "account": "<account id>" } },
+  "sessions": { "01a297f1437c943970f2": "<account id>" }
 }
 ```
 
-- `v`: format version, currently `1`. A missing, unreadable or other-version file counts as empty and is replaced by the next write.
+- `v`: format version, currently `2`; `1` is still read, its figures as the first account's. A missing, unreadable or other-version file counts as empty and is replaced by the next write. A Kiln that writes `1` counts a `2` file as empty.
+- Added in `v` 2, by account (ADR-0019): `limits` is the first account's alone and `account_limits` has the further ones, in the same shape; a cost's `account` is absent for the first; `sessions` maps a Kiln Session ID to the account of its record, `""` for the first. A removed account keeps its ID and figures until they age out.
 - Key: the transcript path as the hook payload gave it. `session`: the Kiln Session ID it was seen in. `offset`: the byte offset after the last whole line read; the next read resumes there, and a transcript that got shorter is read again from the start.
 - `samples`: one per assistant message of the last 7 days, `[unix seconds, input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens, key, model]`. `model` is `message.model` without a context suffix such as `[1m]` or a date suffix such as `-20251001`, or `null` when missing or `<synthetic>` (shown as `unknown`). `key` is `message.id`, `|`, `requestId` (either part may be empty) or `null` when the line had neither. A message written more than once (streaming) is one sample holding the largest value of each count. Lines that are not assistant messages with `usage` and a `timestamp` are skipped.
 - Sub-agents: `<transcript without .jsonl>/subagents/*.jsonl` are read too, as entries of their own with the same `session`. A `key` found in several files of one Session counts once.
@@ -948,6 +981,27 @@ The offer reads, per Claude tab, the Session's event log: the conversation is th
 - Periods: today (since 00:00 UTC), the current 5-hour window (it starts at the first message after the previous window ended and is empty once five hours have passed with no message) and the last 7 days. All four counts are added, so `total` includes cache reads.
 - `limits` (optional): the newest reading of `five_hour`, `seven_day` and `spend_limit`: `[unix milliseconds of the snapshot, percent used (rounded), reset in unix seconds or null]`. A reading is shown until its reset (without one: 5 hours, 7 days, 31 days).
 - `costs` (optional): per Claude Code `session_id`, `total` is its last `cost.total_cost_usd` in millionths of a dollar, `at` that snapshot's time, and `samples` the increases of the last 7 days (`[unix seconds, millionths, model]`; `model` is that snapshot's `model.id`, as above, or `null`; approximate, as Claude Code reports cost per session, sub-agents included). A total that went down counts from 0. Older files without these keys read as empty.
+
+## Savings marks
+
+`savings.toml` in local app data holds the changes that should save tokens (56.2), with `savings.lock` beside it:
+
+```toml
+v = 1
+
+[seen]
+trim_output = "on"
+"models.build" = "sonnet"
+kit = "0.1.0"
+
+[[savings]]
+at = "2026-12-24T10:00:00Z"
+name = "models.build: haiku -> sonnet"
+```
+
+- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none.
+- A saved proposal adds a mark, and so does `kiln usage mark`.
+- Unknown top-level keys are kept. A file that does not parse, or has another `v`, is left alone and no mark is added.
 
 ## Recovery copies
 

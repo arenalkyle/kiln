@@ -3,6 +3,8 @@
 //! [`run`] runs one step. Call everything here off the UI thread.
 
 pub mod director;
+pub mod merge;
+pub mod pr;
 pub mod queue;
 pub mod run;
 pub mod stage;
@@ -68,13 +70,25 @@ pub fn account_for(settings: &Settings, folder: &Path) -> Option<String> {
         .filter(|id| settings.accounts.iter().any(|a| &a.id == id))
 }
 
-/// The default branch of the remote, else what is checked out.
-fn default_base(repo: &Path) -> String {
-    let args = ["rev-parse", "--verify", "--quiet", "origin/HEAD"];
-    match crate::git::git(repo, args, &[], crate::git::SHORT) {
-        Ok(_) => "origin/HEAD".to_owned(),
-        Err(_) => "HEAD".to_owned(),
+/// What `branch` starts from: the default branch of the remote, else what is checked out. It is
+/// fetched when the branch is new, so that merged work is in it.
+fn default_base(repo: &Path, branch: &str) -> Result<String> {
+    let there = |name: &str| {
+        let args = ["rev-parse", "--verify", "--quiet", name];
+        crate::git::git(repo, args, &[], crate::git::SHORT).is_ok()
+    };
+    let origin = ["config", "--get", "remote.origin.url"];
+    if !there(&format!("refs/heads/{branch}"))
+        && crate::git::git(repo, origin, &[], crate::git::SHORT).is_ok()
+    {
+        return pr::fetch_branch(repo, &pr::default_branch(repo)?);
     }
+    let head = if there("origin/HEAD") {
+        "origin/HEAD"
+    } else {
+        "HEAD"
+    };
+    Ok(head.to_owned())
 }
 
 /// The task text of the first step: the Ticket, its parent's goal, where the repository's rules
@@ -113,6 +127,18 @@ pub fn prepare_work(
     id: &str,
     base: Option<&str>,
 ) -> Result<Work> {
+    prepare_shared(ws, dirs, settings, id, base, None)
+}
+
+/// [`prepare_work`] on the branch and in the worktree that the sub-Tickets of `group` share.
+pub(crate) fn prepare_shared(
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    id: &str,
+    base: Option<&str>,
+    group: Option<&str>,
+) -> Result<Work> {
     let mut index = Index::open(ws, dirs)?;
     index.sync()?;
     let found = index.resolve(id)?;
@@ -140,11 +166,17 @@ pub fn prepare_work(
         Some(p) => Some(Ticket::read(&index.resolve(&p.to_string())?.path)?),
         None => None,
     };
-    let base = base.map_or_else(|| default_base(&found.path), str::to_owned);
     let ticket_id = ticket.id.to_string();
-    let branch = ghost_branch(&ticket_id, &ticket.title);
-    let worktree =
-        Worktrees::new(dirs).add(&found.path, &found.name, &ticket_id, &branch, &base)?;
+    let (key, title) = match (group, &parent) {
+        (Some(group), Some(p)) => (group.to_owned(), p.title.clone()),
+        _ => (ticket_id.clone(), ticket.title.clone()),
+    };
+    let branch = ghost_branch(&key, &title);
+    let base = match base {
+        Some(base) => base.to_owned(),
+        None => default_base(&found.path, &branch)?,
+    };
+    let worktree = Worktrees::new(dirs).add(&found.path, &found.name, &key, &branch, &base)?;
     let rules: Vec<&str> = RULE_FILES
         .into_iter()
         .filter(|f| worktree.path.join(f).is_file())
@@ -576,10 +608,52 @@ pub(crate) fn without_mentions(text: &str) -> String {
     out
 }
 
+/// The `claudeMdExcludes` of a step: every instruction file above the worktree. Claude Code takes
+/// each folder above it for part of the project, so the user's own `~/.claude/CLAUDE.md` would
+/// load although the user's settings source does not. The repository's files are not matched.
+fn memory_excludes(worktree: &Path) -> Vec<String> {
+    // Claude Code may name the worktree by the path its links lead to.
+    let real = std::fs::canonicalize(worktree).ok().map(|p| {
+        let p = p.to_string_lossy();
+        match p.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => p.strip_prefix(r"\\?\").unwrap_or(&p).to_owned(),
+        }
+    });
+    let mut found = BTreeSet::new();
+    for path in std::iter::once(worktree).chain(real.as_deref().map(Path::new)) {
+        for above in path.ancestors().skip(1) {
+            let above: String = above
+                .to_string_lossy()
+                .chars()
+                .map(|c| match c {
+                    '\\' if cfg!(windows) => '/',
+                    // A folder name must not read as a pattern.
+                    '*' | '?' | '[' | ']' | '{' | '}' | '(' | ')' | '!' | '+' | '@' | '|' => '?',
+                    c => c,
+                })
+                .collect();
+            let above = above.trim_end_matches('/');
+            for file in [
+                "CLAUDE.md",
+                "CLAUDE.local.md",
+                "AGENTS.md",
+                ".claude/CLAUDE.md",
+                ".claude/AGENTS.md",
+                ".claude/rules/**",
+            ] {
+                found.insert(format!("{above}/{file}"));
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// What the `--settings` file of a Ghost holds, and the variables of the user's `env` that may be
 /// secret, which go to the process and never to disk (ADR-0019). The file has Kiln's hooks and,
 /// because a Ghost does not load the user's settings source, the user's `permissions.deny` and
-/// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`.
+/// `permissions.ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper`. It also keeps the memory
+/// files above the worktree from loading ([`memory_excludes`]).
 pub(crate) fn settings_json(
     hook: &Path,
     worktree: &Path,
@@ -608,6 +682,10 @@ pub(crate) fn settings_json(
         serde_json::from_str(&agent_settings_json(hook, &Map::new())).unwrap_or_else(|_| json!({}));
     if let Some(doc) = doc.as_object_mut() {
         doc.remove("statusLine");
+        doc.insert(
+            "claudeMdExcludes".to_owned(),
+            memory_excludes(worktree).into(),
+        );
         for key in ["autoMode", "sandbox", "env", "apiKeyHelper"] {
             if let Some(v) = user.get(key) {
                 doc.insert(key.to_owned(), v.clone());

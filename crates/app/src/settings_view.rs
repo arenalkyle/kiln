@@ -123,6 +123,7 @@ pub struct SettingsView {
     preview: Previews,
     accounts: sections::accounts::Accounts,
     retro: sections::retro::State,
+    tokens: sections::tokens::State,
     scroll: ScrollHandle,
     /// The row to open and scroll to on the next draw.
     reveal: Option<&'static str>,
@@ -231,6 +232,7 @@ impl SettingsView {
             query: SharedString::default(),
             preview: Previews::new(cx),
             retro: sections::retro::State::new(&settings, window, cx),
+            tokens: sections::tokens::State::new(&settings, window, cx),
             accounts: Default::default(),
             scroll: ScrollHandle::new(),
             reveal: None,
@@ -326,7 +328,10 @@ impl SettingsView {
                 s.folder_accounts = disk.folder_accounts;
             }
             match s.save_to(&self.dirs) {
-                Ok(()) => cx.emit(SettingsEvent::Saved(Box::new(s))),
+                Ok(()) => {
+                    let _ = kiln_core::savings::observe(&self.dirs, &s);
+                    cx.emit(SettingsEvent::Saved(Box::new(s)));
+                }
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
             }
         } else {

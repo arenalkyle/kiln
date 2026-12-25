@@ -53,6 +53,10 @@ pub struct SessionStatus {
     pub model_id: Option<String>,
     /// How full the context window is.
     pub context_percentage: Option<u32>,
+    /// The tokens in the context: what the last response read, cached or not.
+    pub context_tokens: Option<u64>,
+    /// The model's ID with its context suffix, as `--model` takes it.
+    pub model_arg: Option<String>,
     /// Claude Code's estimate for this session, in micro-dollars.
     pub cost_micros: Option<u64>,
     pub lines_added: Option<u64>,
@@ -96,6 +100,22 @@ fn status_of(payload: &Value) -> SessionStatus {
             .map(str::to_owned),
         model_id: super::model_id(get("model", "id").and_then(Value::as_str)),
         context_percentage: number(get("context_window", "used_percentage")).map(percent),
+        context_tokens: get("context_window", "current_usage")
+            .and_then(Value::as_object)
+            .map(|usage| {
+                [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                ]
+                .iter()
+                .filter_map(|k| usage.get(*k).and_then(Value::as_u64))
+                .fold(0, u64::saturating_add)
+            }),
+        model_arg: get("model", "id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         cost_micros: number(get("cost", "total_cost_usd")).map(micros),
         lines_added: count("cost", "total_lines_added"),
         lines_removed: count("cost", "total_lines_removed"),
@@ -155,17 +175,20 @@ struct Spend {
     at: i64,
     /// What was spent since the reading before, one per reading that grew.
     samples: Vec<Increase>,
+    /// The account of the Session that reported it; empty is the first.
+    account: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Reported {
-    limits: BTreeMap<String, Reading>,
+    /// By account (empty is the first), then by window.
+    limits: BTreeMap<String, BTreeMap<String, Reading>>,
     /// By Claude Code session ID: its cost counts up from 0 per session.
     costs: BTreeMap<String, Spend>,
     /// By Kiln Session ID. Not saved: the snapshots are read again after a restart.
     pub(super) sessions: BTreeMap<String, SessionStatus>,
-    /// When it was read, in Unix milliseconds. Not saved either.
-    spend_amount: Option<(i64, SpendAmount)>,
+    /// By account: when it was read, in Unix milliseconds. Not saved either.
+    spend_amount: BTreeMap<String, (i64, SpendAmount)>,
 }
 
 /// Dollars or percent as reported: finite and not negative.
@@ -177,7 +200,7 @@ impl Reported {
     /// Folds in one snapshot line. Returns whether anything changed.
     ///
     /// At `let delta = …`: A smaller total is a count that started over.
-    fn ingest(&mut self, at: i64, payload: &Value) -> bool {
+    fn ingest(&mut self, at: i64, payload: &Value, account: &str) -> bool {
         let mut changed = false;
         for (name, _) in WINDOWS {
             let Some(window) = payload.get("rate_limits").and_then(|r| r.get(name)) else {
@@ -193,8 +216,9 @@ impl Reported {
                     resets_at: window.get("resets_at").and_then(Value::as_i64),
                 },
             };
-            if self.limits.get(name).is_none_or(|old| at > old.at) {
-                self.limits.insert(name.into(), reading);
+            let mine = self.limits.entry(account.to_owned()).or_default();
+            if mine.get(name).is_none_or(|old| at > old.at) {
+                mine.insert(name.into(), reading);
                 changed = true;
             }
         }
@@ -203,7 +227,10 @@ impl Reported {
             .and_then(|r| r.get("spend_limit"));
         let usd = |k| number(spend.and_then(|s| s.get(k))).map(micros);
         if let (Some(used_micros), Some(limit_micros)) = (usd("used_usd"), usd("limit_usd"))
-            && self.spend_amount.as_ref().is_none_or(|(old, _)| at >= *old)
+            && self
+                .spend_amount
+                .get(account)
+                .is_none_or(|(old, _)| at >= *old)
         {
             let amount = SpendAmount {
                 used_micros,
@@ -213,7 +240,7 @@ impl Reported {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
             };
-            self.spend_amount = Some((at, amount));
+            self.spend_amount.insert(account.to_owned(), (at, amount));
         }
         let session = payload.get("session_id").and_then(Value::as_str);
         let cost = number(payload.get("cost").and_then(|c| c.get("total_cost_usd")));
@@ -232,6 +259,7 @@ impl Reported {
                 }
                 spend.total = total;
                 spend.at = at;
+                account.clone_into(&mut spend.account);
                 changed = true;
             }
         }
@@ -239,7 +267,13 @@ impl Reported {
     }
 
     /// Reads the snapshots in `dir`, oldest first, and removes those older than a week.
-    pub(super) fn refresh(&mut self, dir: &Path, now: OffsetDateTime) -> bool {
+    /// `account_of` gives a Kiln Session's account (empty is the first).
+    pub(super) fn refresh(
+        &mut self,
+        dir: &Path,
+        now: OffsetDateTime,
+        account_of: &mut dyn FnMut(&str) -> String,
+    ) -> bool {
         let Ok(entries) = fs::read_dir(dir) else {
             return false;
         };
@@ -272,8 +306,10 @@ impl Reported {
         let mut changed = false;
         for (at, line) in found {
             if let Some(payload) = line.get("payload") {
-                changed |= self.ingest(at, payload);
-                if let Some(session) = line.get("session").and_then(Value::as_str) {
+                let session = line.get("session").and_then(Value::as_str);
+                let account = session.map(&mut *account_of).unwrap_or_default();
+                changed |= self.ingest(at, payload, &account);
+                if let Some(session) = session {
                     let status = status_of(payload);
                     self.sessions.insert(session.to_owned(), status);
                 }
@@ -294,9 +330,9 @@ impl Reported {
     }
 
     /// The limits that still stand at `now`.
-    pub(super) fn limits(&self, now: i64) -> Limits {
+    pub(super) fn limits(&self, now: i64, account: &str) -> Limits {
         let get = |(name, stands): (&str, i64)| {
-            let r = self.limits.get(name)?;
+            let r = self.limits.get(account)?.get(name)?;
             let until = r.limit.resets_at.unwrap_or(r.at / 1000 + stands);
             (now < until).then_some(r.limit)
         };
@@ -309,15 +345,24 @@ impl Reported {
     }
 
     /// The money of the spend limit; only while that limit stands.
-    pub(super) fn spend_amount(&self, now: i64) -> Option<SpendAmount> {
-        self.limits(now).spend?;
-        self.spend_amount.as_ref().map(|(_, a)| a.clone())
+    pub(super) fn spend_amount(&self, now: i64, account: &str) -> Option<SpendAmount> {
+        self.limits(now, account).spend?;
+        self.spend_amount.get(account).map(|(_, a)| a.clone())
     }
 
-    pub(super) fn cost(&self, now: i64) -> Cost {
+    /// The accounts a limit or cost is kept for.
+    pub(super) fn accounts(&self) -> impl Iterator<Item = &str> {
+        self.limits
+            .keys()
+            .chain(self.costs.values().map(|s| &s.account))
+            .map(String::as_str)
+    }
+
+    /// `only` one account's, or all.
+    pub(super) fn cost(&self, now: i64, only: Option<&str>) -> Cost {
         let today_from = now - now.rem_euclid(DAY);
         let mut cost = Cost::default();
-        for i in self.increases(now) {
+        for i in self.increases(now, only) {
             cost.week += i.micros;
             if i.ts >= today_from {
                 cost.today += i.micros;
@@ -331,10 +376,11 @@ impl Reported {
         &self,
         now: i64,
         window: Option<(i64, i64)>,
+        only: Option<&str>,
     ) -> BTreeMap<String, ModelCost> {
         let today_from = now - now.rem_euclid(DAY);
         let mut costs: BTreeMap<String, ModelCost> = BTreeMap::new();
-        for i in self.increases(now) {
+        for i in self.increases(now, only) {
             let model = i.model.as_deref().unwrap_or(super::UNKNOWN_MODEL);
             let cost = costs.entry(model.to_owned()).or_default();
             cost.week += i.micros;
@@ -349,22 +395,35 @@ impl Reported {
     }
 
     /// The increases of the last 7 days.
-    fn increases(&self, now: i64) -> impl Iterator<Item = &Increase> {
+    fn increases<'a>(
+        &'a self,
+        now: i64,
+        only: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Increase> {
         self.costs
             .values()
+            .filter(move |s| only.is_none_or(|a| s.account == a))
             .flat_map(|s| &s.samples)
             .filter(move |i| i.ts >= now - WEEK && i.ts <= now)
     }
 
-    /// The `limits` and `costs` keys of `usage.json`.
-    pub(super) fn save(&self) -> (Value, Value) {
-        let limits = self
+    /// The `limits` (the first account's), `account_limits` (the others') and `costs` keys of
+    /// `usage.json`.
+    pub(super) fn save(&self) -> (Value, Value, Value) {
+        let windows = |of: &BTreeMap<String, Reading>| {
+            of.iter()
+                .map(|(k, r)| {
+                    let row = json!([r.at, r.limit.used_percentage, r.limit.resets_at]);
+                    (k.clone(), row)
+                })
+                .collect::<serde_json::Map<_, _>>()
+        };
+        let limits = self.limits.get("").map(windows).unwrap_or_default();
+        let others = self
             .limits
             .iter()
-            .map(|(k, r)| {
-                let row = json!([r.at, r.limit.used_percentage, r.limit.resets_at]);
-                (k.clone(), row)
-            })
+            .filter(|(account, _)| !account.is_empty())
+            .map(|(account, of)| (account.clone(), Value::from(windows(of))))
             .collect::<serde_json::Map<_, _>>();
         let costs = self
             .costs
@@ -375,25 +434,36 @@ impl Reported {
                     .iter()
                     .map(|i| json!([i.ts, i.micros, i.model]))
                     .collect();
-                let row = json!({"total": s.total, "at": s.at, "samples": samples});
+                let mut row = json!({"total": s.total, "at": s.at, "samples": samples});
+                if !s.account.is_empty() {
+                    row["account"] = json!(s.account);
+                }
                 (k.clone(), row)
             })
             .collect::<serde_json::Map<_, _>>();
-        (limits.into(), costs.into())
+        (limits.into(), others.into(), costs.into())
     }
 
     pub(super) fn load(doc: &Value) -> Self {
         let map = |k: &str| doc.get(k).and_then(Value::as_object).into_iter().flatten();
-        let limits = map("limits")
-            .filter_map(|(k, row)| {
-                let limit = Limit {
-                    used_percentage: u32::try_from(row.get(1)?.as_u64()?).ok()?,
-                    resets_at: row.get(2).and_then(Value::as_i64),
-                };
-                let at = row.get(0)?.as_i64()?;
-                Some((k.clone(), Reading { at, limit }))
+        let reading = |(k, row): (&String, &Value)| {
+            let limit = Limit {
+                used_percentage: u32::try_from(row.get(1)?.as_u64()?).ok()?,
+                resets_at: row.get(2).and_then(Value::as_i64),
+            };
+            let at = row.get(0)?.as_i64()?;
+            Some((k.clone(), Reading { at, limit }))
+        };
+        let mut limits: BTreeMap<String, BTreeMap<String, Reading>> = map("account_limits")
+            .filter_map(|(account, of)| {
+                let of = of.as_object()?.iter().filter_map(reading).collect();
+                Some((account.clone(), of))
             })
             .collect();
+        let first: BTreeMap<_, _> = map("limits").filter_map(reading).collect();
+        if !first.is_empty() {
+            limits.insert(String::new(), first);
+        }
         let costs = map("costs")
             .filter_map(|(k, row)| {
                 let samples = row
@@ -412,6 +482,11 @@ impl Reported {
                     total: row.get("total")?.as_u64()?,
                     at: row.get("at")?.as_i64()?,
                     samples,
+                    account: row
+                        .get("account")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                 };
                 Some((k.clone(), spend))
             })

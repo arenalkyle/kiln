@@ -25,8 +25,9 @@ use crate::terminal_area::PrLinks;
 
 /// A GitHub with one pull request, which merging ends.
 #[derive(Default)]
-struct FakeGitHub {
-    merged: Mutex<Vec<String>>,
+pub(super) struct FakeGitHub {
+    pub(super) merged: Mutex<Vec<String>>,
+    pub(super) closed: std::sync::atomic::AtomicBool,
 }
 
 impl GitHub for FakeGitHub {
@@ -74,7 +75,8 @@ impl GitHub for FakeGitHub {
     }
 
     fn close(&self, _: &PrRef) -> GhResult<()> {
-        unreachable!("nothing is discarded")
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
     }
 }
 
@@ -253,7 +255,7 @@ pub(super) fn agent_card(ws: &Workspace, id: &str, question: &str, minutes: i64)
     card
 }
 
-fn raise(h: &mut Harness, cards: &[Card]) {
+pub(super) fn raise(h: &mut Harness, cards: &[Card]) {
     let store = CardStore::new(h.dirs.cards_file());
     for card in cards {
         store.append_created(card).expect("card");
@@ -267,7 +269,7 @@ fn raise(h: &mut Harness, cards: &[Card]) {
     h.settle();
 }
 
-fn stored(h: &Harness, id: &str) -> Card {
+pub(super) fn stored(h: &Harness, id: &str) -> Card {
     let log = CardStore::new(h.dirs.cards_file()).load().expect("cards");
     log.find(id).expect("card").clone()
 }

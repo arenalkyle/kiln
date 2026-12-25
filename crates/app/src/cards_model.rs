@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kiln_core::cards::{
-    Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
+    ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
 };
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
@@ -318,8 +318,16 @@ pub fn outgoing(
     }
 }
 
-/// The answer a resolved card shows: the option's label and the note.
+/// The answer a resolved card shows: the option's label and the note, and the phone it came from.
 fn answer_given(card: &Card) -> Option<String> {
+    let said = answer_said(card)?;
+    Some(match card.meta[ANSWERED_FROM].as_str() {
+        Some(phone) => format!("{said}. Answered from {phone}"),
+        None => said,
+    })
+}
+
+fn answer_said(card: &Card) -> Option<String> {
     let r = card.resolved.as_ref()?;
     let note = r.text.as_deref();
     if pr_card::is_pr(card) {
@@ -905,6 +913,22 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn a_card_answered_from_a_phone_says_so() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.resolved = Some(Resolution {
+            option_key: DECLINE.into(),
+            text: None,
+            at: at(1),
+        });
+        assert_eq!(answer_given(&c).as_deref(), Some("Declined"));
+        kiln_core::cards::set_answered_from(&mut c, "Pixel");
+        assert_eq!(
+            answer_given(&c).as_deref(),
+            Some("Declined. Answered from Pixel")
+        );
     }
 
     #[test]

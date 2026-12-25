@@ -58,6 +58,8 @@ pub enum Running {
     Session(Option<u32>),
     /// A shell's command line, when it could be read.
     Command(Option<String>),
+    /// A Ghost this Kiln directs: it has no terminal, so only quitting asks about it.
+    Ghost,
 }
 
 impl Running {
@@ -67,12 +69,13 @@ impl Running {
             Self::Session(None) => "this Session".to_owned(),
             Self::Command(Some(line)) => format!("`{line}`"),
             Self::Command(None) => "a command".to_owned(),
+            Self::Ghost => "a Ghost".to_owned(),
         }
     }
 
     fn does(&self) -> &'static str {
         match self {
-            Self::Session(_) => "is still working",
+            Self::Session(_) | Self::Ghost => "is still working",
             Self::Command(_) => "still runs here",
         }
     }
@@ -106,7 +109,11 @@ pub fn quit_question(running: &[Running]) -> String {
         .iter()
         .filter(|r| matches!(r, Running::Session(_)))
         .count();
-    let commands = running.len() - sessions;
+    let ghosts = running
+        .iter()
+        .filter(|r| matches!(r, Running::Ghost))
+        .count();
+    let commands = running.len() - sessions - ghosts;
     let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -119,6 +126,7 @@ pub fn quit_question(running: &[Running]) -> String {
             "Sessions are still working",
         ),
         count(commands, "command still runs", "commands still run"),
+        count(ghosts, "Ghost is still working", "Ghosts are still working"),
     ]
     .into_iter()
     .flatten()
@@ -170,6 +178,19 @@ impl TerminalArea {
                 Work::Command | Work::AgentOpen | Work::Nothing => None,
             })
             .collect()
+    }
+
+    /// The Ghosts `target` would end.
+    fn asked_ghosts(&self, target: Target) -> usize {
+        match target {
+            Target::Quit => self.ghost_quit_work(),
+            _ => 0,
+        }
+    }
+
+    /// Whether closing `target` would end no work.
+    fn nothing_running(&self, target: Target) -> bool {
+        self.asked_ghosts(target) == 0 && self.running(target).is_empty()
     }
 
     pub(crate) fn at_startup(&self, id: TerminalId) -> bool {
@@ -265,10 +286,10 @@ impl TerminalArea {
     ///
     /// At `match target`: What was asked about comes to the front.
     fn ask(&mut self, target: Target, cx: &mut Context<Self>) -> bool {
-        let running = self.running(target);
-        let Some(&(first, _)) = running.first() else {
+        if self.nothing_running(target) {
             return false;
-        };
+        }
+        let running = self.running(target);
         let focus = cx.focus_handle();
         self.closing = Some(ClosePrompt {
             target,
@@ -283,12 +304,14 @@ impl TerminalArea {
                 self.raise_window(self.windows().window_of(id), cx);
             }
             Target::Pane(..) => {
-                let shown = self
-                    .windows()
-                    .window_of(first)
-                    .and_then(|w| self.active_terminal(w));
-                if !running.iter().any(|(id, _)| Some(*id) == shown) {
-                    self.activate(first, cx);
+                if let Some(&(first, _)) = running.first() {
+                    let shown = self
+                        .windows()
+                        .window_of(first)
+                        .and_then(|w| self.active_terminal(w));
+                    if !running.iter().any(|(id, _)| Some(*id) == shown) {
+                        self.activate(first, cx);
+                    }
                 }
             }
             Target::Quit => self.raise_window(Some(MAIN_WINDOW), cx),
@@ -302,7 +325,7 @@ impl TerminalArea {
     pub(crate) fn check_closing(&mut self, cx: &mut Context<Self>) {
         let Some(prompt) = &self.closing else { return };
         let (target, had_focus) = (prompt.target, prompt.had_focus.get());
-        if !self.running(target).is_empty() {
+        if !self.nothing_running(target) {
             return;
         }
         if had_focus {
@@ -329,7 +352,7 @@ impl TerminalArea {
         let Some(target) = self.closing.as_ref().map(|p| p.target) else {
             return;
         };
-        let ended = self.running(target).is_empty();
+        let ended = self.nothing_running(target);
         self.closing = None;
         cx.notify();
         if ended {
@@ -355,19 +378,23 @@ impl TerminalArea {
     /// The words of the question shown in `window`, above `pane` or (`None`) above all panes.
     pub fn close_prompt_text(&self, window: WindowId, pane: Option<PaneId>) -> Option<String> {
         let target = self.closing.as_ref()?.target;
+        if self.nothing_running(target) {
+            return None;
+        }
         let running = self.running(target);
-        let (first, _) = running.first()?;
         let shown = match (target, pane) {
             (Target::Quit, None) => window == MAIN_WINDOW,
             (Target::Quit, Some(_)) | (_, None) => false,
             (Target::Tab(_) | Target::Pane(..), Some(pane)) => {
+                let (first, _) = running.first()?;
                 self.windows()
                     .layout(window)
                     .and_then(|l| l.pane_of(*first))
                     == Some(pane)
             }
         };
-        let words: Vec<Running> = running.into_iter().map(|(_, r)| r).collect();
+        let ghosts = std::iter::repeat_n(Running::Ghost, self.asked_ghosts(target));
+        let words: Vec<Running> = running.into_iter().map(|(_, r)| r).chain(ghosts).collect();
         shown.then(|| match target {
             Target::Quit => quit_question(&words),
             _ => close_question(&words),

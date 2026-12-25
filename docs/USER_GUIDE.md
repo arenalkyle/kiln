@@ -73,7 +73,7 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 - **Sounds.** Kiln chimes when Claude needs permission or an answer, also while you are in Kiln, and once per prompt. An optional softer one marks a finished turn (off by default). Settings has a main switch, one per sound and a **Play** button for each. Linux plays them with `pw-play`, `paplay` or `aplay`, whichever is installed. Before Claude Code 2.1.295 the permission sound can be several seconds late, as it waits for Claude Code's own notification.
 - **Idle alert.** A Claude Session with no message for 50 minutes (Settings; 0 turns it off) shows a quiet clock in the Session bar, and you get a notification and a sound, once. After `/clear` the new, empty conversation is not alerted, and shows no time and no context %, until you send a message. A working Session and a plain shell never alert. It stops at the next message or when Claude exits. The notification says when Claude's prompt cache expires, if the Session reported it. A `claude` typed into a shell counts what you type as a message.
 - **Who is waiting.** A Claude Session that needs permission, has a question or has a decision for you shows a blue hand on its Session bar entry, and a blue border and tag over its terminal. They go once you answer. With hooks only (a Claude Code that reports no status itself), a permission mark stays until the approved tool finishes. A finished turn is not marked.
-- **5-hour limit.** When Claude Code reports 80% or more of the 5-hour limit used, Kiln says so once, with the time until it resets: on the notice line while you are in Kiln, else as a desktop notification (on the notice line too if those are off or Kiln is muted). It warns again in the next window. A click on the notification brings Kiln forward, opening its window again if you closed it. No sound of its own.
+- **5-hour limit.** When Claude Code reports 80% or more of the 5-hour limit used, Kiln says so once, with the time until it resets: on the notice line while you are in Kiln, else as a desktop notification (on the notice line too if those are off or Kiln is muted). It warns again in the next window. With more than one account each is counted on its own and the warning names it. A click on the notification brings Kiln forward, opening its window again if you closed it. No sound of its own.
 - Clicking the notification shows that Session on Windows and Linux. On macOS it brings Kiln forward only.
 - Windows shows them only for the installed app (the installer registers Kiln as their sender); a build run from the source tree shows none unless an installed Kiln is present. Check Windows notification settings and Focus assist if none appear. Linux needs a notification service (every common desktop has one).
 
@@ -81,7 +81,7 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 
 - The status bar along the bottom of the window has a chip for what needs you, open decisions and info cards, and Tickets awaiting you. "Needs you" means a permission prompt, a question or an open decision; a finished turn does not count. Click a chip and its panel unfolds from it. The **Cards** button (inbox icon) is always there and opens and closes that panel on all cards.
 - For the focused Claude Session the status bar also says how its last test run went (without one, its last build or lint), and how many files changed since. It only says "pass" when Kiln saw the result; a run it could not read says "result not seen". "no test run seen" means the Session changed a file and Kiln saw no run. Click it for every run Kiln saw; Esc closes the list. `kiln session checks <id>` prints the same.
-- On the right it shows usage in groups: the 5-hour and 7-day limits, each in a box with a meter and the time until reset (amber from 75%, red from 90%); the spend limit, today's estimated cost and the focused Claude Session's cost; today's tokens in and out and the share of input read from the cache (`cached`); the focused Claude Session's model; then its context used, the time left on its prompt cache, and lines added and removed. Only what Claude Code reports is shown. In a narrow window the least important parts drop.
+- On the right it shows usage in groups: the 5-hour and 7-day limits, each in a box with a meter and the time until reset (amber from 75%, red from 90%); the spend limit, today's estimated cost and the focused Claude Session's cost; today's tokens in and out and the share of input read from the cache (`cached`); the focused Claude Session's model; then its context used, the time left on its prompt cache, and lines added and removed. Only what Claude Code reports is shown. With more than one account, the limits, spend, cost and tokens are those of the focused Session's account, named in front with its colour; a shell or file leaves the last one standing. The usage table has a part per account. In a narrow window the least important parts drop.
 - Click the tokens or the model for a table of tokens, cache efficiency and estimated cost per model and per Session, for today, the 5-hour window and 7 days. Esc or a click outside closes it.
 - A decision card reads top to bottom: Session and Ticket with its age, the question, a one-sentence answer, one row per option (what it gives up and gets, the recommended one tagged), then **Evidence**, which folds out in place: files, the diff and an image. Urgent cards come first, then the oldest, and the list does not move while you are on a card.
 - To answer, choose a row (click, or `1` to `3`) and send it with the button that names it (or Enter). On a card an agent raised you can type a note that goes with the choice, send **Something else** instead, or **Decline**; Ctrl+Enter (Cmd+Enter) sends from the text box. **Later** (`L`) puts the card aside under **Put aside**, out of the status bar's count, until you **Bring back** it. The answer reaches the agent when its Session is idle; until then the card offers **Send now** or **Cancel send**.
@@ -130,11 +130,19 @@ To change an agent, put your copy in `.kiln/kit/agents/<name>.md` in the Workspa
 
 ### Long command output
 
-When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. Its rows under **Settings > Tokens** are not shown yet; until then the keys `trim_output` (on or off) and `trim_output_chars` (the size) in the settings file do it. A change applies to Sessions started afterwards.
+When a `Bash` or `PowerShell` command in a Claude Session prints more than 8,000 characters, Claude reads a shorter version. Reading a file or searching keeps the first part; anything else keeps the start, the lines that look like errors or failures, and the end. Every gap is marked, and the mark names a file with the whole output, which Claude can read. **Settings > Tokens** turns it off (**Trim long output**) or sets the size (**Trimmed length**). A change applies to Sessions started afterwards.
 
 A command that fails (exits with an error) is not shortened: Claude Code does not allow it.
 
 The saved files are in the `output` folder of Kiln's local data, with the same permissions as the event log. They may hold secrets (whatever a command printed). They are removed after 7 days, or sooner when they pass 500 MB.
+
+### Continue fresh
+
+A long conversation is read again with every message. When a Claude Session is idle and its context is over 200,000 tokens, or over 100,000 with its prompt cache expired, **Continue fresh** appears beside the context meter in the status bar and on the Session's card. The `x` next to it closes it for that Session and that reason.
+
+It starts a new Session beside the old one, with the same folder, account, model and Ticket. Kiln puts a message in its prompt and does not send it, so you can add to it: the Ticket and Working Doc, the last three things you asked, Claude's last message, its open tasks, changed files, the latest check and open cards, each with where the rest is. The old Session stays as it is, marked "Continued in Session 4".
+
+The limit, a limit per model and the model per kind of job are under **Settings > Tokens**.
 
 ## Ticket timeline
 
@@ -224,6 +232,18 @@ All the phone can do so far is pair.
 - **Add account:** the browser opens and the row says "Waiting for the browser", with **Cancel**. After you sign in, the row shows the email, which is the name until you change it. Pick one of eight colours. Closing Settings while it waits cancels it.
 - **Sign in again** for an expired login.
 - **Remove** asks first. It removes the login and that account's conversations on this PC, not the account itself, and is off while one of its Sessions runs.
+
+## Ghost pull requests
+
+After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and opens a pull request with the agent's title and body. It needs `gh`, signed in, and an `origin` on GitHub. It never pushes to `main`, `master`, `development` or `develop`, and runs no git hooks of the repository when it pushes.
+
+- **One per sub-Ticket.** A sub-Ticket that depends on another of the same repository starts from that one's branch, and its pull request says so ("Stacked on ..."). With `one_pr = true` in the repository's `[[repos]]` entry, the sub-Tickets of one repository are commits on one branch with one pull request.
+- **Checks:** Kiln asks GitHub every minute, every five minutes after ten. A failing GitHub Actions job's name and shortened log go back to the Ghost. Passing checks count from five minutes after the push, since a later workflow may not be listed yet.
+- **Merging** needs all of: `merge = "when_green"` for the repository; at least one check that passed (a skipped one does not count), and none failed or pending, on the reviewed commit; GitHub saying it can be merged; and, for the four branches above, this exact line in `CLAUDE.md` or `AGENTS.md` **on the base branch**, with `<branch>` replaced: `Kiln Ghosts may merge pull requests into <branch> when CI passes and the review is clean.` In every other case you get a pull request card, and **Merge** there is your approval. The line does not count in a code block (also one made by indenting) or an HTML comment.
+- **Stacks** merge from the bottom. Kiln then moves the next one onto the base and waits for its checks again. With `method = "squash"` it rebases; a conflict goes back to the Ghost.
+- **After a merge** the Ticket is closed with the pull request's address, the worktree removed and the remote branch deleted unless something is still based on it.
+
+`kiln ghost start` ends when nothing is left to ask GitHub about. A pull request you merge from its card is picked up the next time it runs.
 
 ## Settings
 

@@ -25,12 +25,15 @@ use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
+use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
 use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
+use crate::live_card::{FRESH_LABEL, fresh_suggestion};
 use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
+use crate::start_box::account_label;
 use crate::status_bar_model::{
     self, Group, Level, RESET_PRIORITY, Segment, SegmentKey, Tone, fit, level,
 };
@@ -132,7 +135,12 @@ pub struct Ticker {
     /// The activity log of this window, which the Activity button opens.
     feed: Entity<ActivityFeed>,
     run_ends: RunEnds,
+    /// The account of the Session focused last, whose figures a shell or file leaves standing.
+    account: RefCell<Option<String>>,
 }
+
+/// The width of the edge in an account's colour.
+const EDGE_WIDTH: f32 = 3.0;
 
 /// The parts of the bar that open the usage table.
 const TOKENS: &str = "usage-tokens";
@@ -153,7 +161,7 @@ const CARDS: &str = "cards";
 const STRIP: &str = "strip";
 
 /// Records where the parent, which must be `relative()`, was painted.
-fn measure(
+pub(crate) fn measure(
     bounds: &Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     key: SharedString,
 ) -> impl IntoElement {
@@ -230,6 +238,7 @@ impl Ticker {
             feed,
             checks,
             run_ends: RunEnds::default(),
+            account: RefCell::default(),
             usage,
             opener: TOKENS,
             area,
@@ -337,13 +346,21 @@ impl Ticker {
     /// is the old one's.
     pub fn segments(&self, cx: &gpui::App) -> Vec<Segment> {
         let focused = self.focused(cx);
-        let report = self.area.read(cx).usage();
+        let area = self.area.read(cx);
+        if let Some(f) = &focused
+            && let Some((session, ..)) = &f.session
+        {
+            *self.account.borrow_mut() = area.session_account(f.id, session);
+        }
+        let account = self.account.borrow().clone();
+        let total = area.usage();
+        let report = total.of(account.as_deref());
         let session = focused
             .as_ref()
             .filter(|f| f.claude)
             .and_then(|f| f.session.as_ref())
             .map(|(session, ..)| session);
-        let mut status = session.and_then(|s| report.statuses.get(s)).cloned();
+        let mut status = session.and_then(|s| total.statuses.get(s)).cloned();
         let attention = self.area.read(cx).attention();
         if session
             .and_then(|s| attention.get(s))
@@ -353,8 +370,16 @@ impl Ticker {
             status.context_percentage = None;
         }
         let segments =
-            status_bar_model::segments(report, status.as_ref(), OffsetDateTime::now_utc());
-        status_bar_model::visible(segments, self.area.read(cx).status_bar_hidden())
+            status_bar_model::segments(&report, status.as_ref(), OffsetDateTime::now_utc());
+        let mut segments = status_bar_model::visible(segments, area.status_bar_hidden());
+        let further = area.settings().map(|s| s.accounts.clone());
+        if let Some(further) = further.filter(|a| !a.is_empty())
+            && !segments.is_empty()
+        {
+            let (name, colour) = account_label(&further, account.as_deref());
+            segments.insert(0, Segment::account(name, colour));
+        }
+        segments
     }
 
     /// Whether the status bar item `name` is switched on.
@@ -632,6 +657,8 @@ pub(crate) fn meter_bar(p: u32, theme: &gpui_component::Theme) -> impl IntoEleme
 fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme) -> AnyElement {
     let text_color = tokens::status_bar(segment.key.tone(segment.level), theme);
     let boxed = segment.key.boxed();
+    let dark = theme.mode.is_dark();
+    let edge = segment.colour.as_deref().and_then(|c| colour(c, dark));
     let mut parts: Vec<AnyElement> = segment
         .parts
         .iter()
@@ -651,6 +678,14 @@ fn render_segment(segment: &Segment, reset: bool, theme: &gpui_component::Theme)
                 .into_any_element()
         })
         .collect();
+    if let Some(edge) = edge {
+        let edge = div()
+            .flex_none()
+            .w(px(EDGE_WIDTH))
+            .h(px(METER_HEIGHT * 2.0))
+            .bg(edge);
+        parts.insert(0, edge.into_any_element());
+    }
     if let Some(p) = segment.meter {
         let at = if boxed { 1 } else { parts.len() };
         parts.insert(at.min(parts.len()), meter_bar(p, theme).into_any_element());
@@ -715,7 +750,8 @@ fn segment_width(s: &Segment) -> f32 {
     // At most two rules.
     #[allow(clippy::cast_precision_loss)]
     let rules = rules_within(s) as f32 * (1.0 + inner);
-    parts + rules + meter + frame + space::SM.as_f32() - inner
+    let edge = s.colour.as_ref().map_or(0.0, |_| EDGE_WIDTH + inner);
+    parts + rules + meter + edge + frame + space::SM.as_f32() - inner
 }
 
 impl Ticker {
@@ -723,6 +759,7 @@ impl Ticker {
     fn render_usage(
         &self,
         shown: &[(&Segment, bool)],
+        mut fresh: Option<AnyElement>,
         theme: &gpui_component::Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
@@ -746,7 +783,12 @@ impl Ticker {
                 Group::Tokens => (TOKENS, "Tokens today: show the usage table"),
                 Group::Models => (MODELS, "The focused Session's model: show the usage table"),
                 Group::Limits | Group::Spend | Group::Rest => {
-                    out.extend(items);
+                    for (item, (s, _)) in items.zip(group) {
+                        out.push(item);
+                        if s.key == SegmentKey::Context {
+                            out.extend(fresh.take());
+                        }
+                    }
                     continue;
                 }
             };
@@ -1024,6 +1066,11 @@ impl Render for Ticker {
                 .and_then(|f| Some(f.session.as_ref()?.0.clone())),
         );
         let segments = self.segments(cx);
+        let fresh = focused
+            .as_ref()
+            .and_then(|f| Some(f.session.as_ref()?.0.clone()))
+            .and_then(|s| Some((self.area.read(cx).fresh_offer(&s)?, s)))
+            .filter(|_| segments.iter().any(|s| s.key == SegmentKey::Context));
         let activity = self.shows("activity", cx)
             && focused.as_ref().is_some_and(|f| f.claude)
             && self.feed.read(cx).has_steps(cx);
@@ -1122,6 +1169,10 @@ impl Render for Ticker {
                     (CHANGED_PRIORITY, (part(&label.changed) - stale).max(0.0)),
                 ]
             }))
+            .chain(fresh.iter().map(|_| {
+                let width = text_width(FRESH_LABEL) + HIT_TARGET.as_f32() + 4.0 * gap;
+                (SegmentKey::Context.priority(), width)
+            }))
             .collect();
         let mut groups: Vec<Group> = segments.iter().map(|s| s.key.group()).collect();
         groups.dedup();
@@ -1141,7 +1192,13 @@ impl Render for Ticker {
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
         let (reset_shown, shown) = shown.split_at(segments.len());
-        let (activity_shown, check_shown) = shown.split_at(usize::from(activity));
+        let (activity_shown, shown) = shown.split_at(usize::from(activity));
+        let (check_shown, fresh_shown) = shown.split_at(if check.is_some() { 3 } else { 0 });
+        let fresh = fresh
+            .filter(|_| fresh_shown == [true])
+            .map(|(offer, session)| {
+                fresh_suggestion("bar", &session, offer, &self.area, self.window).into_any_element()
+            });
 
         let cluster = || {
             div()
@@ -1185,7 +1242,7 @@ impl Render for Ticker {
         for key in [TOKENS, MODELS] {
             self.bounds.borrow_mut().remove(key);
         }
-        let right = self.render_usage(&right, &theme, cx);
+        let right = self.render_usage(&right, fresh, &theme, cx);
         let table = grow("usage-grow", open, true, self.usage.clone(), window, cx).map(|wipe| {
             let place = div().absolute().bottom_full();
             let place = match left_of {

@@ -30,6 +30,8 @@ pub fn level(percentage: u32) -> Level {
 /// apart. Context goes by its level and a model by its family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
+    /// The account's name, in the text colour; its own colour is the edge before it.
+    Account,
     /// The chips that count cards and Tickets.
     Status,
     FiveHour,
@@ -67,6 +69,8 @@ pub fn model_tone(model: &str) -> Tone {
 /// In display order. [`SegmentKey::group`] says which belong together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SegmentKey {
+    /// Whose figures the others are, with more than one account.
+    Account,
     FiveHour,
     SevenDay,
     Spend,
@@ -128,7 +132,7 @@ impl SegmentKey {
             Self::SevenDay => Some("seven_day"),
             Self::Spend => Some("spend"),
             Self::CostToday => Some("cost_today"),
-            Self::SessionCost => None,
+            Self::SessionCost | Self::Account => None,
             Self::TokensToday => Some("tokens"),
             Self::Models => Some("model"),
             Self::Context => Some("context"),
@@ -140,6 +144,7 @@ impl SegmentKey {
     /// Higher stays longer.
     pub fn priority(self) -> u8 {
         match self {
+            Self::Account => 115,
             Self::FiveHour => 110,
             Self::Context => 100,
             Self::SevenDay => 90,
@@ -155,7 +160,7 @@ impl SegmentKey {
 
     pub fn group(self) -> Group {
         match self {
-            Self::FiveHour | Self::SevenDay => Group::Limits,
+            Self::Account | Self::FiveHour | Self::SevenDay => Group::Limits,
             Self::Spend | Self::CostToday | Self::SessionCost => Group::Spend,
             Self::TokensToday => Group::Tokens,
             Self::Models => Group::Models,
@@ -169,6 +174,7 @@ impl SegmentKey {
             return Tone::Level(level);
         }
         match self {
+            Self::Account => Tone::Account,
             Self::FiveHour => Tone::FiveHour,
             Self::SevenDay => Tone::SevenDay,
             Self::Spend => Tone::Spend,
@@ -215,6 +221,8 @@ pub struct Segment {
     pub level: Level,
     /// A box's time until reset, dropped before the box is.
     pub reset: Option<String>,
+    /// The account's colour by name, for the edge before its name; the first account has none.
+    pub colour: Option<String>,
 }
 
 impl Segment {
@@ -225,6 +233,17 @@ impl Segment {
             meter: None,
             level: Level::Normal,
             reset: None,
+            colour: None,
+        }
+    }
+
+    /// Whose figures follow, put before them once there is more than one account.
+    pub fn account(name: String, colour: Option<String>) -> Self {
+        let mut name = part(name);
+        name.tooltip = Some("The account these figures are for".to_owned());
+        Self {
+            colour,
+            ..Self::new(SegmentKey::Account, vec![name])
         }
     }
 
@@ -556,6 +575,8 @@ mod tests {
             model: Some("Opus".into()),
             model_id: Some("claude-opus-5-6".into()),
             context_percentage: Some(42),
+            context_tokens: None,
+            model_arg: None,
             cost_micros: Some(1_250_000),
             lines_added: Some(7),
             lines_removed: None,

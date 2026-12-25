@@ -1,12 +1,286 @@
 //! Starting terminals: shells, Sessions, new tabs and splits.
 
 use gpui::Hsla;
+use kiln_core::fresh::{self, Reason};
 use kiln_core::session::{account_of, split_command};
 
 use crate::accounts_model::colour;
-use crate::start_box::{FIRST_NAME, account_name};
+use crate::start_box::account_label;
 
 use super::*;
+
+/// What "Continue fresh" holds between polls.
+#[derive(Default)]
+pub(crate) struct Fresh {
+    /// Read at the first poll.
+    store: Option<fresh::Store>,
+    /// The suggestions on screen, by Session.
+    offers: HashMap<String, Offer>,
+    pending: Vec<Pending>,
+}
+
+/// A suggestion to continue a Session in a fresh one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub reason: Reason,
+    /// The tokens in its context.
+    pub tokens: u64,
+}
+
+/// A press whose first message is not in its new Session's prompt yet.
+struct Pending {
+    old: String,
+    /// `None` while the message is being built.
+    new: Option<String>,
+    message: String,
+}
+
+impl TerminalArea {
+    /// The suggestion for `session`, as of the last poll.
+    pub(crate) fn fresh_offer(&self, session: &str) -> Option<Offer> {
+        self.fresh.offers.get(session).copied()
+    }
+
+    /// "Continued in Session 4", once another Session took over from `session`.
+    pub(crate) fn continued_label(&self, session: &str) -> Option<String> {
+        let new = self.fresh.store.as_ref()?.continued_in(session)?;
+        Some(format!("Continued in Session {}", self.session_name(new)))
+    }
+
+    fn fresh_reasons(&self, record: &SessionRecord) -> Option<(Vec<Reason>, u64)> {
+        let (_, settings) = self.context.as_ref()?;
+        let status = self.usage.statuses.get(&record.id)?;
+        let tokens = status.context_tokens?;
+        let idle = record.state == SessionState::Running
+            && self.session_terminal(&record.id).is_some()
+            && self.attention.get(&record.id).is_some_and(|a| {
+                a.idle
+                    && !a.cleared
+                    && a.open_tools == 0
+                    && a.waiting
+                        .as_ref()
+                        .is_none_or(|w| w.kind != kiln_core::attention::WaitKind::Permission)
+            });
+        let reasons = fresh::reasons(
+            settings,
+            &fresh::State {
+                idle,
+                tokens: Some(tokens),
+                model: status.model_id.as_deref(),
+                cache_expires: status.cache.as_ref().and_then(|c| c.expires_at),
+                now: OffsetDateTime::now_utc().unix_timestamp(),
+            },
+        );
+        Some((reasons, tokens))
+    }
+
+    fn fresh_offers(&self) -> HashMap<String, Offer> {
+        let Some(store) = &self.fresh.store else {
+            return HashMap::new();
+        };
+        self.sessions
+            .iter()
+            .filter(|s| !self.fresh.pending.iter().any(|p| p.old == s.id))
+            .filter_map(|s| {
+                let (reasons, tokens) = self.fresh_reasons(s)?;
+                let reason = store.open_reason(&s.id, &reasons)?;
+                Some((s.id.clone(), Offer { reason, tokens }))
+            })
+            .collect()
+    }
+
+    /// Run by each poll: types waiting messages and updates the suggestions. True when what is
+    /// shown changed.
+    pub(super) fn fresh_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.fresh.store.is_none() {
+            self.fresh.store = Some(fresh::Store::load(&self.dirs));
+        }
+        let typed = self.type_fresh_messages(cx);
+        let offers = self.fresh_offers();
+        let changed = offers != self.fresh.offers;
+        self.fresh.offers = offers;
+        typed || changed
+    }
+
+    /// Closes the suggestion of `session`, for good for the reasons that hold now.
+    pub(crate) fn close_fresh(&mut self, session: &str, cx: &mut Context<Self>) {
+        let record = self.sessions.iter().find(|s| s.id == session);
+        let Some((reasons, _)) = record.and_then(|r| self.fresh_reasons(r)) else {
+            return;
+        };
+        if let Some(store) = &mut self.fresh.store {
+            store.close(session, &reasons);
+        }
+        self.save_fresh(cx);
+        self.fresh.offers.remove(session);
+        cx.notify();
+    }
+
+    fn save_fresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(store) = &self.fresh.store
+            && let Err(e) = store.save(&self.dirs)
+        {
+            self.set_notice(format!("Could not remember that: {e}"), cx);
+        }
+    }
+
+    /// Starts a Session beside `session`, with its folder, account, model and Ticket, and puts
+    /// a message about the old one in its prompt, not sent.
+    pub(crate) fn continue_fresh(
+        &mut self,
+        window: WindowId,
+        session: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.fresh.pending.iter().any(|p| p.old == session) {
+            return;
+        }
+        let Some((ws, settings)) = self.context.clone() else {
+            return;
+        };
+        let Some(record) = self.sessions.iter().find(|s| s.id == session).cloned() else {
+            return;
+        };
+        let model = self
+            .usage
+            .statuses
+            .get(session)
+            .and_then(|s| s.model_arg.clone());
+        let digest = self.digests.get(session).cloned().unwrap_or_default();
+        let cards = self.cards.clone();
+        let dirs = self.dirs.clone();
+        let old = session.to_owned();
+        self.fresh.offers.remove(session);
+        self.fresh.pending.push(Pending {
+            old: old.clone(),
+            new: None,
+            message: String::new(),
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let (message, account, record) = cx
+                .background_executor()
+                .spawn(async move {
+                    let tickets = settings.tickets_enabled;
+                    let facts = fresh::gather(&ws, &dirs, &record, &digest, &cards, tickets);
+                    let account = SessionId::parse(&record.id)
+                        .ok()
+                        .and_then(|id| account_of(&dirs, &id));
+                    (fresh::message(&facts), account, record)
+                })
+                .await;
+            let _ = this.update(cx, |a, cx| {
+                let started = a.context.clone().map(|(_, settings)| {
+                    let opts = StartOptions {
+                        shell: Some(a.new_shell()),
+                        account,
+                        model,
+                        ..StartOptions::default()
+                    };
+                    let cwd = PathBuf::from(&record.cwd);
+                    a.launch_session(window, &settings, record.binding.clone(), cwd, opts, cx)
+                });
+                match started {
+                    Some(Ok(id)) => {
+                        if let Some(p) = a.fresh.pending.iter_mut().find(|p| p.old == old) {
+                            p.new = Some(id.to_string());
+                            p.message = message;
+                        }
+                    }
+                    failed => {
+                        a.fresh.pending.retain(|p| p.old != old);
+                        if let Some(Err(e)) = failed {
+                            a.set_notice(format!("Could not start a Session: {e}"), cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pastes each waiting message once its new Session can take it, and marks the old Session.
+    /// Gives up when the new one did not start or ended, or, with a notice, has been typed into.
+    fn type_fresh_messages(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let mut at = 0;
+        while at < self.fresh.pending.len() {
+            let p = &self.fresh.pending[at];
+            let Some(new) = p.new.clone() else {
+                at += 1;
+                continue;
+            };
+            let old = p.old.clone();
+            let open = self.restore.agents.values().any(|(s, _)| *s == new);
+            if !open {
+                if self.starting == 0 {
+                    self.fresh.pending.remove(at);
+                } else {
+                    at += 1;
+                }
+                continue;
+            }
+            if let Some(store) = &mut self.fresh.store
+                && store.continued_in(&old) != Some(new.as_str())
+            {
+                store.continued(&old, &new);
+                self.save_fresh(cx);
+                changed = true;
+            }
+            let Some(record) = self.sessions.iter().find(|s| s.id == new) else {
+                at += 1;
+                continue;
+            };
+            // Only the user's typing and pastes are noted, never the launch command.
+            let typed = record
+                .terminal
+                .is_some_and(|t| !deliver::Terminals::text_inputs(&self.service, t).is_empty());
+            if record.state == SessionState::Ended {
+                self.fresh.pending.remove(at);
+            } else if typed {
+                self.fresh.pending.remove(at);
+                self.set_notice(
+                    "The message about the earlier Session was not pasted: \
+                     the new one was typed into."
+                        .to_owned(),
+                    cx,
+                );
+            } else if record.prompts > 0
+                || self.paste_fresh(record, &self.fresh.pending[at].message)
+            {
+                self.fresh.pending.remove(at);
+            } else {
+                at += 1;
+            }
+        }
+        changed
+    }
+
+    /// Pastes `message` into `record`'s prompt without sending it, when nothing there is asking.
+    fn paste_fresh(&self, record: &SessionRecord, message: &str) -> bool {
+        let Some(terminal) = record.terminal.map(TerminalId) else {
+            return false;
+        };
+        let verdict = deliver::decide(&deliver::Facts {
+            session: Some(record),
+            attention: self.attention.get(&record.id),
+            term: deliver::Terminals::facts(&self.service, terminal.0, &record.id),
+            inputs: &deliver::Terminals::text_inputs(&self.service, terminal.0),
+            own_pid: std::process::id(),
+            now: OffsetDateTime::now_utc(),
+            last_sent: None,
+            force: false,
+        });
+        if record.state != SessionState::Running || verdict != Verdict::Send {
+            return false;
+        }
+        let Some(terminal) = self.service.get(terminal) else {
+            return false;
+        };
+        terminal.paste(&deliver::clean(message, fresh::MESSAGE_CHARS));
+        true
+    }
+}
 
 /// The shell that Settings `shell` asks for, `None` when blank. A path to a file may have spaces;
 /// else the first word is the program. Without arguments a shell gets those of the system's.
@@ -409,12 +683,18 @@ impl TerminalArea {
         if settings.accounts.is_empty() || !self.restore.agents.contains_key(&terminal) {
             return None;
         }
-        Some(match self.terminal_accounts.get(&terminal) {
-            None => (None, FIRST_NAME.to_owned()),
-            Some(id) => settings.accounts.iter().find(|a| a.id == *id).map_or_else(
-                || (None, "A removed account".to_owned()),
-                |a| (colour(&a.colour, dark), account_name(a)),
-            ),
+        let id = self.terminal_accounts.get(&terminal);
+        let (name, edge) = account_label(&settings.accounts, id.map(String::as_str));
+        Some((edge.and_then(|c| colour(&c, dark)), name))
+    }
+
+    /// The account of the Session in `terminal`, by what it was started on here, else by its
+    /// record; `None` is the first account.
+    pub(crate) fn session_account(&self, terminal: TerminalId, session: &str) -> Option<String> {
+        let started = self.terminal_accounts.get(&terminal).cloned();
+        started.or_else(|| {
+            let record = self.sessions.iter().find(|s| s.id == session)?;
+            record.account.clone()
         })
     }
 

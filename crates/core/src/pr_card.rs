@@ -8,6 +8,7 @@ use crate::cards::{Card, CardKind, CardOption, CardStore, Label, Resolution};
 use crate::error::{Error, Result};
 use crate::github::{Checks, GhResult, GitHub, PrRef, PrState};
 use crate::review::deliver::clean;
+use crate::session::SessionId;
 
 /// Longest title (GitHub's own limit) and note kept from what GitHub and `gh` say.
 const TITLE_CHARS: usize = 256;
@@ -188,6 +189,36 @@ pub fn new_card(workspace: impl Into<String>, facts: &PrFacts) -> Card {
     .into();
     card.meta = facts.meta();
     card
+}
+
+/// Stores the card for `facts` and returns its id. An open card of the same pull request is
+/// brought up to date instead, so that there is only ever one.
+pub fn raise(
+    store: &CardStore,
+    workspace: &str,
+    facts: &PrFacts,
+    (session, ticket): (Option<SessionId>, &str),
+    said: &str,
+) -> Result<String> {
+    let log = store.load()?;
+    let known = log.open().find_map(|c| {
+        let old = PrFacts::of(c)?;
+        (c.workspace == workspace && old.pr() == facts.pr()).then(|| (c.clone(), old))
+    });
+    if let Some((card, old)) = known {
+        let facts = PrFacts {
+            before: old.before,
+            after: old.after,
+            ..facts.clone()
+        };
+        return Ok(save(store, card, &facts)?.id);
+    }
+    let mut card = new_card(workspace, facts);
+    card.session = session;
+    card.ticket = Some(ticket.to_owned());
+    card.answer = Some(clean(said, NOTE_CHARS));
+    store.append_created(&card)?;
+    Ok(card.id)
 }
 
 /// `facts` as GitHub has the pull request now. Checks are asked only while it is open. Pictures

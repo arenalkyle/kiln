@@ -93,6 +93,17 @@ impl Label {
 /// `meta.type` of a card an agent raised with `kiln decide` (ADR-0014).
 pub const DECISION_META: &str = "agent_decision";
 
+/// `meta` key holding the name of the phone that answered a card.
+pub const ANSWERED_FROM: &str = "answered_from";
+
+/// Marks `card` as answered from `phone` (see [`CardStore::append_answered_from`]).
+pub fn set_answered_from(card: &mut Card, phone: &str) {
+    if !card.meta.is_object() {
+        card.meta = json!({});
+    }
+    card.meta[ANSWERED_FROM] = json!(phone);
+}
+
 /// Answer keys every agent Decision card takes besides its own options.
 pub const OTHER: &str = "other";
 pub const DECLINE: &str = "decline";
@@ -462,6 +473,14 @@ impl CardStore {
         append_line(&self.path, &line)
     }
 
+    /// Records that the answer to card `id` came from the paired phone `phone`. It is kept in the
+    /// card's `meta` under [`ANSWERED_FROM`], also once the card is resolved.
+    pub fn append_answered_from(&self, id: &str, phone: &str) -> Result<()> {
+        let fields = json!({"id": id, "phone": phone});
+        let line = Self::line("card_answered_from", OffsetDateTime::now_utc(), fields);
+        append_line(&self.path, &line)
+    }
+
     /// Puts the open card `id` (or unique prefix) aside, or takes it back with `on` false.
     /// Returns the card as it is now.
     pub fn put_aside(&self, id: &str, on: bool) -> Result<Card> {
@@ -579,6 +598,17 @@ impl CardLog {
                 }
                 true
             }
+            Some("card_answered_from") => {
+                let id = v.get("id").and_then(Value::as_str);
+                let phone = v.get("phone").and_then(Value::as_str);
+                let (Some(id), Some(phone)) = (id, phone) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id) {
+                    set_answered_from(card, phone);
+                }
+                true
+            }
             _ => false,
         }
     }
@@ -627,6 +657,18 @@ mod tests {
         c.meta = json!({"type": "x", "n": 1});
         c.created = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         c
+    }
+
+    #[test]
+    fn a_card_keeps_which_phone_answered_it() {
+        let (_dir, store) = store();
+        let card = sample();
+        store.append_created(&card).unwrap();
+        store.append_resolved(&card.id, "a", card.created).unwrap();
+        store.append_answered_from(&card.id, "Pixel").unwrap();
+        let log = store.load().unwrap();
+        assert_eq!(log.cards[0].meta[ANSWERED_FROM], "Pixel");
+        assert_eq!(log.cards[0].meta["n"], 1);
     }
 
     /// At `store.append_resolved(&card.id, "a", at).unwrap();`: A second resolution of the same

@@ -62,3 +62,17 @@ Decisions (58.1):
 - Check first: GitHub's own stacked pull requests and what it does to a base branch that is deleted, so that Kiln does not work against it.
 - Tests: with a fake `gh` and real local repositories: a stack of three, the middle one failing, a conflict after squash, a merge refused, a head that moved, the sentence only on the Ghost's branch, no checks at all.
 - Done when: on a test repository a stack of two merges by itself with the setting and the sentence, and stops at cards without either.
+
+Check first (from GitHub's documentation and `gh` 2.97.0; nothing tried on a real repository):
+- A pull request based on another's branch is not a GitHub stack unless it is linked (`gh stack link`, "Create stack"). Kiln never links them. A linked stack is merged and rebased by GitHub itself; the lease on every push keeps Kiln from overwriting that, and a moved head gets a card.
+- When a merged pull request's branch is deleted, GitHub points open pull requests based on it at that one's base. Kiln repoints them itself before it deletes, and deletes only when none is based on the branch, so it does not depend on that.
+
+Decisions (58.2):
+- One pull request per sub-Ticket, stacked where one depends on another; `one_pr` gives one per repository and tree.
+- A sub-Ticket starts on a sibling's branch once that one's pull request is open. Sub-Tickets sharing a branch are worked one at a time.
+- After the one below is merged the base is merged into the next branch, or with `squash` the branch is rebased; the review holds when that needs no one's hand.
+- For 5 minutes after a push, checks without a failure are not taken as complete, and a head GitHub has not caught up on is waited out. A skipped check is not a passed one.
+- The default branch is fetched before a new Ghost branch is made; if that fails, the run does not start.
+- On a shared branch, each review covers everything since the branch started.
+- Upper pull requests of a stack get their card only once they are at the bottom.
+- Only GitHub Actions jobs have logs; others are named only.
