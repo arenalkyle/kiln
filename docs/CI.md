@@ -14,7 +14,7 @@ Windows smoke cannot run on a self-hosted runner: a Windows service has no deskt
 
 A push or pull request that changes only `docs/`, root `*.md` files or `LICENSE` starts no `ci` run, so the last code commit's run is the one to check.
 
-One run per push: a pull request from a `ci/` branch of this repository skips its jobs, because the push already ran them on the branch itself (not on its merge with the base). Forks and other branches run on `pull_request`.
+`ci` and `spike` run on pull requests (drafts too), on pushes to `main` and by hand. A push to a branch without a pull request starts nothing. A pull request run checks the merge with the base, so a conflicting pull request starts no run. Screenshots are the `e2e-<os>` artifacts of the run.
 
 ## Keeping other people off the machines
 
