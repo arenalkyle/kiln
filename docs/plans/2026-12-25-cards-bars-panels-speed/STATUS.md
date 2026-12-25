@@ -7,7 +7,7 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
 - **SP-20:** local/sp-20 at d60f0e9 (lane-b), re-reviewed clean; full remote checks pass (1835 tests, smoke), 115 Windows tests pass. Ready to land in the next batch, together with local/fix-phone-e2e once that is done and reviewed
-- **SP-05:** local/sp-05 at db7c9f8 (lane-d); reviewed, all sub-plan items pass, and the three must-fix findings (a wish in the CLI director's last tick lost; a settings or sync failure in `used` losing a step result and running the step again; new or detached doc comments) are fixed; full remote checks pass (1835 tests, smoke), 60 Windows tests pass; the same reviewer is re-checking only the fix
+- **SP-05:** local/sp-05 at db7c9f8 (lane-d); reviewed, all sub-plan items pass, and the three must-fix findings (a wish in the CLI director's last tick lost; a settings or sync failure in `used` losing a step result and running the step again; new or detached doc comments) are fixed and re-reviewed clean; full remote checks pass (1835 tests, smoke), 60 Windows tests pass. Ready to land in the next batch with SP-20
 - **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
   - the new fake-agent mode `--smoke-stay <scenario pid> <marker>` in the smoke scenarios `drift` and `results` must always end with its scenario
   - an unreadable Ghost runs file skips passing instead of failing the sync
@@ -27,7 +27,7 @@ updated: 2026-12-25
 - **Next:**
   - First: review SP-09, local/sp-04-kill and SP-41, all three at once; land clean ones in a batch
   - After SP-20 lands: SP-23, SP-24, and SP-16 or SP-21, one after the other as both change terminal_area.rs
-  - After SP-05 lands: SP-33 on the critical chain, if its depends_on are done
+  - After SP-05 lands: check the sub-plans' `depends_on` for what it opens, SP-33 on the critical chain first
   - Record the macOS baselines
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
