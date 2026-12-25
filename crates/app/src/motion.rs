@@ -16,7 +16,7 @@ use std::time::Duration;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ContentMask, Element, ElementId,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, RenderOnce,
-    SharedString, Transformation, Window, div, prelude::*, size,
+    SharedString, Transformation, Window, div, prelude::*, px, size,
 };
 use gpui_base::{MotionReveal, Spring, Transition, spring, transition};
 use gpui_component::{Icon, IconNamed};
@@ -97,6 +97,19 @@ pub fn pulse(id: &'static str, count: u64, color: Hsla) -> Option<impl IntoEleme
                 |overlay, t| overlay.opacity(0.35 * pulse_strength(t)),
             )
     })
+}
+
+pub fn working_dot(color: Hsla, moving: bool) -> AnyElement {
+    let dot = div().size(px(6.0)).rounded_full().bg(color);
+    if !moving {
+        return dot.into_any_element();
+    }
+    dot.with_animation(
+        "working-dot",
+        Animation::new(PULSE * 4).repeat(),
+        |dot, t| dot.opacity(0.35 + 0.65 * pulse_strength(t)),
+    )
+    .into_any_element()
 }
 
 /// Details that grow out of the element above them and collapse back into it. Render it whether

@@ -1,5 +1,16 @@
 //! The top bar: which buttons it shows and in what order.
 
+use gpui::{
+    ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Subscription, Window,
+    div, prelude::*,
+};
+
+use crate::app::AppView;
+use crate::ghosts_model::working_tip;
+use crate::panel_sides::{Columns, Panel};
+use crate::tokens::space;
+use crate::toolbar::{ToolbarButton, separator};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TopItem {
     Search,
@@ -27,28 +38,322 @@ pub enum Mark {
     Still,
 }
 
-pub fn name_of(_item: TopItem) -> &'static str {
-    ""
+pub fn name_of(item: TopItem) -> &'static str {
+    TOP_ITEMS[item as usize].1
 }
 
-pub fn ordered(_saved: &[String]) -> Vec<TopItem> {
-    Vec::new()
+pub fn label_of(item: TopItem) -> &'static str {
+    TOP_ITEMS[item as usize].2
 }
 
-pub fn moved(_order: &[TopItem], _item: TopItem, _to: usize) -> Vec<TopItem> {
-    Vec::new()
+pub fn ordered(saved: &[String]) -> Vec<TopItem> {
+    let mut order = Vec::new();
+    for name in saved {
+        if let Some(&(item, ..)) = TOP_ITEMS.iter().find(|(_, n, _)| n == name)
+            && !order.contains(&item)
+        {
+            order.push(item);
+        }
+    }
+    for (at, &(item, ..)) in TOP_ITEMS.iter().enumerate() {
+        if order.contains(&item) {
+            continue;
+        }
+        let before = TOP_ITEMS[..at]
+            .iter()
+            .rev()
+            .find_map(|(earlier, ..)| order.iter().position(|i| i == earlier));
+        order.insert(before.map_or(0, |i| i + 1), item);
+    }
+    order
 }
 
-pub fn shown(_order: &[TopItem], _hidden: &[String], _tickets: bool) -> Vec<TopItem> {
-    Vec::new()
+pub fn moved(order: &[TopItem], item: TopItem, to: usize) -> Vec<TopItem> {
+    let mut out: Vec<TopItem> = order.iter().copied().filter(|i| *i != item).collect();
+    out.insert(to.min(out.len()), item);
+    out
 }
 
-pub fn drag_started(_dx: f32) -> bool {
-    false
+pub fn shown(order: &[TopItem], hidden: &[String], tickets: bool) -> Vec<TopItem> {
+    order
+        .iter()
+        .copied()
+        .filter(|&item| {
+            (item == TopItem::Settings || !hidden.iter().any(|h| h == name_of(item)))
+                && (tickets || item != TopItem::Tickets)
+        })
+        .collect()
 }
 
-pub fn ghosts_mark(_running: usize, _reduce_motion: bool) -> Option<Mark> {
-    None
+pub fn drag_started(dx: f32) -> bool {
+    dx.abs() > 4.0
+}
+
+pub fn ghosts_mark(running: usize, reduce_motion: bool) -> Option<Mark> {
+    match (running, reduce_motion) {
+        (0, _) => None,
+        (_, true) => Some(Mark::Still),
+        (_, false) => Some(Mark::Moving),
+    }
+}
+
+/// A press on a button, and the drag it becomes past the threshold.
+pub struct Drag {
+    item: TopItem,
+    from: f32,
+    last: f32,
+    started: bool,
+    cancelled: bool,
+    before: Vec<TopItem>,
+    order: Vec<TopItem>,
+    escape: Option<Subscription>,
+}
+
+impl AppView {
+    fn top_order(&self) -> Vec<TopItem> {
+        match &self.top_drag {
+            Some(drag) if drag.started => drag.order.clone(),
+            _ => ordered(&self.settings.top_bar.order),
+        }
+    }
+
+    pub(crate) fn top_shown(&self) -> Vec<TopItem> {
+        shown(
+            &self.top_order(),
+            &self.settings.top_bar.hidden,
+            self.settings.tickets_enabled,
+        )
+    }
+
+    fn top_press(&mut self, item: TopItem, x: f32) {
+        let order = ordered(&self.settings.top_bar.order);
+        self.top_drag = Some(Drag {
+            item,
+            from: x,
+            last: x,
+            started: false,
+            cancelled: false,
+            before: order.clone(),
+            order,
+            escape: None,
+        });
+    }
+
+    /// Another button makes room only when the pointer moves towards it, so that two of unequal
+    /// width do not swap back and forth under a resting pointer.
+    pub(crate) fn top_drag_move(
+        &mut self,
+        ev: &MouseMoveEvent,
+        over: Option<TopItem>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = &mut self.top_drag else {
+            return;
+        };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.top_drag = None;
+            cx.notify();
+            return;
+        }
+        let x = ev.position.x.as_f32();
+        let step = x - drag.last;
+        drag.last = x;
+        if !drag.started {
+            if !drag_started(x - drag.from) {
+                return;
+            }
+            drag.started = true;
+            let view = cx.weak_entity();
+            drag.escape = Some(cx.intercept_keystrokes(move |event, _, cx| {
+                if event.keystroke.key == "escape" {
+                    view.update(cx, |this, cx| this.top_cancel(cx)).ok();
+                }
+            }));
+            cx.notify();
+        }
+        let Some(over) = over.filter(|_| !drag.cancelled) else {
+            return;
+        };
+        let at = |item| drag.order.iter().position(|i| *i == item);
+        let (Some(from), Some(to)) = (at(drag.item), at(over)) else {
+            return;
+        };
+        if (to > from && step > 0.0) || (to < from && step < 0.0) {
+            drag.order = moved(&drag.order, drag.item, to);
+            cx.notify();
+        }
+    }
+
+    fn top_cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.top_drag
+            && drag.started
+            && !drag.cancelled
+        {
+            drag.cancelled = true;
+            drag.order.clone_from(&drag.before);
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn top_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.top_drag.take() else {
+            return;
+        };
+        if drag.started && drag.order != drag.before {
+            let names = drag.order.iter().map(|&i| name_of(i).to_string()).collect();
+            self.change_settings(|s| s.top_bar.order = names, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn top_click(
+        &mut self,
+        item: TopItem,
+        ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match item {
+            TopItem::Search => {
+                if let Some(t) = &self.main_terminals {
+                    let at = ev.position();
+                    t.update(cx, |t, cx| t.press_search(at, window, cx));
+                }
+            }
+            TopItem::Diff => self.toggle_diff_panel(cx),
+            TopItem::Tickets => self.toggle_sidebar(cx),
+            TopItem::Todo => {
+                let open = !self.shown(Panel::Todo);
+                self.set_todo_open(open, window, cx);
+            }
+            TopItem::Ghosts => {
+                let open = !self.shown(Panel::Ghosts);
+                self.set_ghosts_open(open, window, cx);
+            }
+            TopItem::Mute => self.toggle_mute(cx),
+            TopItem::Settings => self.open_settings(window, cx),
+        }
+    }
+
+    fn top_button(
+        &self,
+        item: TopItem,
+        columns: &Columns,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> ToolbarButton {
+        let button = |id, icon| ToolbarButton::new(id, icon, label_of(item)).compact(compact);
+        let button = match item {
+            TopItem::Search => button("toggle-search", "icons/search.svg").active(
+                self.main_terminals
+                    .as_ref()
+                    .is_some_and(|t| t.read(cx).search().is_some()),
+            ),
+            TopItem::Diff => button("toggle-diff-panel", "icons/file-diff.svg")
+                .active(columns.contains(Panel::Diff)),
+            TopItem::Tickets => button("toggle-sidebar", "icons/ticket.svg")
+                .active(columns.contains(Panel::Tickets)),
+            TopItem::Todo => button("toggle-todo", "icons/list-todo.svg")
+                .active(columns.contains(Panel::Todo))
+                .count(
+                    self.todo_panel
+                        .as_ref()
+                        .map_or(0, |p| p.read(cx).open_count()),
+                ),
+            TopItem::Ghosts => {
+                let running = self
+                    .terminals
+                    .as_ref()
+                    .map_or(0, |a| a.read(cx).ghosts().running);
+                button("toggle-ghosts", "icons/asterisk.svg")
+                    .active(columns.contains(Panel::Ghosts))
+                    .count(running)
+                    .mark(ghosts_mark(running, cx.reduce_motion()))
+                    .tip(working_tip(running))
+            }
+            TopItem::Mute => {
+                let (icon, label) = if self.settings.muted {
+                    ("icons/bell-off.svg", "Unmute")
+                } else {
+                    ("icons/bell.svg", "Mute sounds and notifications")
+                };
+                ToolbarButton::new("toggle-mute", icon, label)
+                    .compact(true)
+                    .crossfade()
+            }
+            TopItem::Settings => {
+                ToolbarButton::new("open-settings", "icons/settings.svg", label_of(item))
+                    .compact(true)
+            }
+        };
+        button.on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            if !this.top_drag.as_ref().is_some_and(|d| d.started) {
+                this.top_click(item, ev, window, cx);
+            }
+        }))
+    }
+
+    pub(crate) fn top_actions(
+        &self,
+        columns: &Columns,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let items = self.top_shown();
+        let tail = items
+            .iter()
+            .rposition(|i| !matches!(i, TopItem::Mute | TopItem::Settings))
+            .map_or(0, |i| i + 1);
+        let mut actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::XS)
+            .pr(space::SM)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev, _, cx| this.top_drag_move(ev, None, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.top_release(window, cx)),
+            );
+        for (at, item) in items.into_iter().enumerate() {
+            if at == tail {
+                actions = actions.child(separator(cx));
+            }
+            let slot = div()
+                .flex()
+                .flex_none()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                        this.top_press(item, ev.position.x.as_f32());
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, ev, _, cx| {
+                    this.top_drag_move(ev, Some(item), cx);
+                }))
+                .child(self.top_button(item, columns, compact, cx));
+            #[cfg(test)]
+            let slot = slot.relative().child(self.top_probe(item));
+            actions = actions.child(slot);
+        }
+        actions
+    }
+
+    #[cfg(test)]
+    fn top_probe(&self, item: TopItem) -> impl IntoElement {
+        let seen = self.top_bounds.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                seen.borrow_mut().insert(item, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
 }
 
 #[cfg(test)]
