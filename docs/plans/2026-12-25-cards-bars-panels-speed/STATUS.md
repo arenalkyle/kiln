@@ -57,7 +57,8 @@ updated: 2026-12-25
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
 - **User decisions open:** decision 037 (default is built); merging #20 at the end
-- **User decisions open:** SP-34, asked 2026-12-25: a covered sub-Ticket cannot be left out, its switch does nothing. Proposed: switching it off keeps Ghosts away from it and everything below it; other option: show it locked with "Allowed by <parent>"
+- **User decisions open:** SP-34, asked 2026-12-25: a covered sub-Ticket cannot be left out, its switch does nothing. Proposed: switching it off keeps Ghosts away from it and everything below it; other option: show it locked with "Allowed by <parent>". Answer so far: see the "yes, that's the intention." message below; it is not clear which option it means, so do not build either until it is.
+- **User message:** 2026-12-25 "yes, that's the intention." Sent after the SP-34 question. It does not say which it means: the proposed exception (switching a covered sub-Ticket off keeps Ghosts away from it and everything below it), or that the yes always covers the whole tree. Asked again 2026-12-25; do not build either until the answer is clear.
 - **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
   - After tabs are restored, the resumed agent has a new Session ID, so open questions of the old Session pass at the next sync (restore.rs:414-432), as SP-41 defines it
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
