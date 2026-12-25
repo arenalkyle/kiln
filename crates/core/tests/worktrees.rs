@@ -284,3 +284,16 @@ fn a_repository_without_commits_gets_no_worktree() {
     assert!(err.to_string().contains("no commits"), "{err}");
     assert!(e.trees.list().unwrap().is_empty());
 }
+
+#[test]
+fn a_removed_worktree_is_remembered() {
+    // Row 45: a Session that ran in a Ghost worktree still belongs to its repository.
+    let e = env();
+    let path = e.add();
+    e.trees.remove(&path).unwrap();
+    let repo = e.trees.removed_repo(&path.join("src")).unwrap();
+    assert_eq!(
+        repo.map(|r| fs::canonicalize(r).unwrap()),
+        Some(fs::canonicalize(&e.repo).unwrap())
+    );
+}

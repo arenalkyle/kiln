@@ -331,13 +331,15 @@ impl SettingsView {
         if self.errors.is_empty() && self.banner.is_none() {
             // The start box writes these while the page is open; what the page itself changes
             // in them is on disk already.
-            if let Ok(disk) = Settings::load_from(&self.dirs) {
-                s.pinned_folders = disk.pinned_folders;
-                s.folder_accounts = disk.folder_accounts;
+            let disk = Settings::load_from(&self.dirs).ok();
+            if let Some(disk) = &disk {
+                s.pinned_folders.clone_from(&disk.pinned_folders);
+                s.folder_accounts.clone_from(&disk.folder_accounts);
             }
             match s.save_to(&self.dirs) {
                 Ok(()) => {
-                    let _ = kiln_core::savings::observe(&self.dirs, &s);
+                    let before = disk.as_ref().unwrap_or(&s);
+                    let _ = kiln_core::savings::observe_change(&self.dirs, before, &s);
                     cx.emit(SettingsEvent::Saved(Box::new(s)));
                 }
                 Err(e) => self.banner = Some(format!("Could not save settings: {e}")),
