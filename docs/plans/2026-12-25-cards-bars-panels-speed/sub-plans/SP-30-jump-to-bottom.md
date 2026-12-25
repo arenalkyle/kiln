@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A scrolled-up terminal shows a round button that jumps to the bottom and marks new output.

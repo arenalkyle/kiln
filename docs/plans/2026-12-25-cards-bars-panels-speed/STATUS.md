@@ -7,10 +7,9 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Full checks not yet run:** SP-03, SP-12 and SP-13, merged locally with `cargo check` passing
-- **Running now:** SP-19 fix round 1 and SP-30 fix round 2. After them, re-check only the fixes
+- **Full checks not yet run:** SP-03, SP-12, SP-13 and SP-30, merged locally with `cargo check` passing
+- **Running now:** SP-19 fix round 1. After it, re-check only the fixes
   - SP-19, local/sp-19 8894a9b (lane-f), reviewed: re-check the 41 Linux screenshot baselines and the USER_GUIDE line. Decided: `kiln catchup` exits 1, as docs/CLI.md says
-  - SP-30, local/sp-30 (lane-d): re-check the render_jump frame request (endless frames at zero height, found after f021351)
 - **Built, review not started:**
   - SP-04, local/sp-04 f6b7407 (lane-a), all remote checks pass (1805 tests, smoke). Reviewer judges against the sub-plan:
     - a tick "that acted" means a successful Start/Stop or a director tick that returned actions
@@ -29,20 +28,20 @@ updated: 2026-12-25
     - `UsageStore::load` does not filter removed accounts, only `open`
 - **Next, in order:**
   1. Review SP-04 (critical chain), then SP-07, then SP-31; land each clean one locally with a `--no-ff` merge
-  2. Land SP-30 and SP-19, then re-record Linux scrollbar.png
-  3. Full checks of the merged run branch on `server` (covers SP-03, SP-12, SP-13 and later) plus the Windows suite on this PC
+  2. Land SP-19, then re-record Linux scrollbar.png
+  3. Full checks of the merged run branch on `server` (covers SP-03, SP-12, SP-13, SP-30 and later) plus the Windows suite on this PC
   4. Push the run branch and rewrite the body of #20; manual CI run for the macOS baselines
-  5. Build SP-05 (after 04), SP-09 (after 07), SP-20 and SP-41 (after 19), SP-16 or SP-21 (after 19 and 30)
+  5. Build SP-05 (after 04), SP-09 (after 07), SP-20 and SP-41 (after 19), SP-16 or SP-21 (after 19)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 28 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 33 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (15):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
+- **Landed (16):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-30, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **Screenshot baselines:** macOS ones for SP-19 and SP-30 are stale and can only be recorded on macOS. Both change scrollbar.png: re-record it on the run branch after both are merged
   - macOS way (read from ci.yml and e2e.rs, not tried): after a push whose CI runs the macOS tests (a manual run of ci.yml does, as does a push to main or a pull request that is not a draft), `gh run download <run-id> -p 'e2e-macOS-*'`, look at the images, copy them to crates/app/e2e/macos/, commit
-- **Free lanes:** lane-b, lane-c, lane-h
+- **Free lanes:** lane-b, lane-c, lane-d, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
