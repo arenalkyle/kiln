@@ -352,7 +352,8 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let state = load_state(&view.dirs).map_err(|_| unavailable())?;
-    if !state.runs.contains_key(ticket) {
+    let run = state.runs.get(ticket);
+    if !run.is_some_and(|r| of_workspace(&r.workspace, &view.workspace)) {
         return Err(missing());
     }
     request_stop(&view.dirs, ticket).map_err(|_| unavailable())?;
@@ -371,6 +372,11 @@ fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
         .to_owned();
     let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
     if ticket.contains(['/', '\\']) || !file.is_file() {
+        return Err(missing());
+    }
+    let state = load_state(&view.dirs).map_err(|_| unavailable())?;
+    let run = state.runs.get(&ticket);
+    if run.is_some_and(|r| !of_workspace(&r.workspace, &view.workspace)) {
         return Err(missing());
     }
     // Starting one that is not allowed would turn a stop of all into stops of each run.
@@ -473,10 +479,10 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
         .map(|o| {
             json!({
                 "key": o.key,
-                "label": o.label,
-                "gives": o.gives,
-                "gets": o.gets,
-                "effect": o.effect,
+                "label": told(&o.label),
+                "gives": o.gives.as_deref().map(told),
+                "gets": o.gets.as_deref().map(told),
+                "effect": o.effect.as_deref().map(told),
                 "recommended": o.recommended,
                 "confirm": needs_second(card, &o.key),
             })
@@ -487,8 +493,8 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
         .files
         .iter()
         .map(|f| match f.line {
-            Some(line) => format!("{}:{line}", short_path(&f.path)),
-            None => short_path(&f.path),
+            Some(line) => told(&format!("{}:{line}", short_path(&f.path))),
+            None => told(&short_path(&f.path)),
         })
         .collect();
     let pr = PrFacts::of(card).map(|f| {
@@ -511,7 +517,7 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
             "after": f.after.is_some(),
         })
     });
-    let script = card.meta["draft"].as_str().map(short_path);
+    let script = card.meta["draft"].as_str().map(|p| told(&short_path(p)));
     json!({
         "id": card.id,
         "kind": card.kind.as_str(),
@@ -564,10 +570,18 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
         let ghosts: Vec<Value> = state
             .runs
             .values()
+            .filter(|r| of_workspace(&r.workspace, &view.workspace))
             .map(|r| {
+                let pr = r.pr.as_deref().map(|pr| {
+                    if pr.starts_with("https://") {
+                        pr.to_owned()
+                    } else {
+                        roots.scrub(pr, &[])
+                    }
+                });
                 json!({
                     "ticket": r.ticket,
-                    "title": r.title,
+                    "title": roots.scrub(&r.title, &[]),
                     "stage": r.stage().name(),
                     "label": r.stage().label(),
                     "running": r.running,
@@ -575,7 +589,7 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
                     "failed": r.failed,
                     "tokens": r.tokens.values().sum::<u64>(),
                     "cards": r.cards,
-                    "pr": r.pr,
+                    "pr": pr,
                 })
             })
             .collect();
@@ -586,7 +600,8 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
         .iter()
         .map(|w| {
             let asks = roots.scrub(&w.message, &[]);
-            json!({ "session": w.session, "label": w.label, "asks": asks })
+            let label = roots.scrub(&w.label, &[]);
+            json!({ "session": w.session, "label": label, "asks": asks })
         })
         .collect();
     all.push(("sessions", Value::from(waiting)));
@@ -614,6 +629,29 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
     all
 }
 
+/// Whether a Ghost run of the Workspace `run` is one of the `open` one. A run from before runs
+/// named their Workspace counts as one of it.
+fn of_workspace(run: &str, open: &str) -> bool {
+    run.is_empty() || run == open
+}
+
+/// Whether reading `path` would ask another computer or a device: a share or a pipe, but not a
+/// drive written with Windows' long path prefix.
+fn is_network_path(path: &str) -> bool {
+    if path.starts_with(r"\??\UNC\") {
+        return true;
+    }
+    let mut chars = path.chars();
+    let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    if !(separator(chars.next()) && separator(chars.next())) {
+        return false;
+    }
+    !matches!(
+        chars.as_str().as_bytes(),
+        [b'?', b'/' | b'\\', letter, b':', ..] if letter.is_ascii_alphabetic()
+    )
+}
+
 /// The content type of a picture, by how it begins.
 fn picture_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -632,6 +670,10 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 /// The file at `path` when it is a picture of a size to send. An agent names these paths, so
 /// nothing but a picture ever leaves.
 fn read_picture(path: &Path) -> Option<Reply> {
+    let network = |p: &Path| is_network_path(&p.to_string_lossy());
+    if network(path) || std::fs::read_link(path).is_ok_and(|to| network(&to)) {
+        return None;
+    }
     if !path.is_absolute() || !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
@@ -768,6 +810,51 @@ mod tests {
 
     fn keys(card: &Card) -> Vec<&str> {
         offered(card).iter().map(|o| o.key.as_str()).collect()
+    }
+
+    #[test]
+    fn options_waiting_and_titles_are_scrubbed() {
+        let roots = Roots::new(Vec::new(), None);
+        let mut listed = card(Some(DECISION_META), &["a"]);
+        listed.options[0].label = "Delete /srv/acme/old".to_owned();
+        listed.options[0].gives = Some(r"C:\Clients\Acme\a".to_owned());
+        listed.options[0].effect = Some("/tmp/job/out".to_owned());
+        let told = card_json(&listed, &roots);
+        assert_eq!(told["options"][0]["key"], "a");
+        assert_eq!(told["options"][0]["label"], "Delete old");
+        assert_eq!(told["options"][0]["gives"], "a");
+        assert_eq!(told["options"][0]["effect"], "out");
+
+        let command = "rm /home/bo/x";
+        let mut asks = card(None, &[]);
+        asks.meta = json!({ "type": "permission", "asked": [command] });
+        asks.title = format!("Run {command}");
+        asks.body_md = format!("`{command}`");
+        let told = card_json(&asks, &roots);
+        assert_eq!(told["title"], asks.title);
+        assert_eq!(told["body"], asks.body_md);
+    }
+
+    #[test]
+    fn a_network_picture_is_not_read() {
+        for path in [
+            r"\\nas\share\a.png",
+            "//nas/share/a.png",
+            r"\\?\UNC\nas\share\a.png",
+            r"\\.\pipe\x",
+        ] {
+            assert!(is_network_path(path), "{path}");
+        }
+        for path in [r"\\?\C:\a.png", r"C:\a.png", "/home/a.png"] {
+            assert!(!is_network_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn only_the_open_workspaces_ghosts_are_the_phones() {
+        assert!(of_workspace("a", "a"));
+        assert!(of_workspace("", "a"));
+        assert!(!of_workspace("b", "a"));
     }
 
     #[test]
