@@ -789,3 +789,111 @@ fn an_old_file_is_the_first_accounts() {
     assert_eq!(first.cost, r.cost);
     assert_eq!(first.limits.five_hour.unwrap().used_percentage, 23);
 }
+
+fn ticket_session(id: &str, ticket: &str) -> crate::session::SessionRecord {
+    crate::session::SessionRecord {
+        id: id.into(),
+        state: crate::session::SessionState::Ended,
+        binding: crate::session::Binding::Ticket(ticket.into()),
+        workspace: String::new(),
+        cwd: String::new(),
+        agent: "claude".into(),
+        branch: None,
+        terminal: None,
+        pid: None,
+        started_at: OffsetDateTime::UNIX_EPOCH,
+        last_event_at: None,
+        ended_at: None,
+        end_reason: None,
+        exit_code: None,
+        agent_session: None,
+        events: 0,
+        subagent_events: 0,
+        prompts: 0,
+        tools: 0,
+        skipped_lines: 0,
+        account: None,
+    }
+}
+
+#[test]
+fn six_days_ago_counts_and_eight_does_not() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = t("2026-12-21T12:00:00Z");
+    let mut store = UsageStore::default();
+    for (session, ts) in [
+        ("six", "2026-12-15T12:00:00Z"),
+        ("eight", "2026-12-13T12:00:00Z"),
+    ] {
+        let transcript = tmp.path().join(format!("{session}.jsonl"));
+        write(&transcript, &[assistant(ts, session, "r1", FULL)]);
+        store.refresh(session, &transcript).unwrap();
+    }
+    let sessions = [
+        ticket_session("six", "kiln-1"),
+        ticket_session("eight", "kiln-2"),
+    ];
+    let rows = crate::usage_groups::by_parent_ticket(&store.report(now), &sessions, &[]);
+    let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["kiln-1 \u{b7} deleted"]);
+    assert_eq!(rows[0].today.total(), 0);
+    assert_eq!(rows[0].cost_today, None);
+}
+
+#[test]
+fn a_removed_account_counts_nowhere() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    fs::create_dir_all(tmp.path().join("config")).unwrap();
+    let mut settings = crate::Settings::default();
+    settings.save(&dirs.settings_file()).unwrap();
+    session_in(&dirs, "work", Some("acct-1"));
+    let now = t("2026-12-21T12:00:00Z");
+    let snapshots = dirs.statusline_dir();
+    snapshot(
+        &snapshots,
+        "work",
+        "2026-12-21T10:01:00Z",
+        &reading(70, 2.0),
+    );
+    let transcript = tmp.path().join("work.jsonl");
+    write(
+        &transcript,
+        &[assistant("2026-12-21T10:00:00Z", "msg_1", "r1", FULL)],
+    );
+    let mut store = UsageStore::open(&dirs);
+    store.refresh("work", &transcript).unwrap();
+    store.refresh_reported(&snapshots, now);
+    let key = Some("acct-1".to_owned());
+
+    let r = store.report(now);
+    assert_eq!(r.total.week.total(), 0);
+    assert!(!r.accounts.contains_key(&key));
+    assert!(r.sessions.is_empty());
+    assert!(r.models.is_empty());
+    assert!(r.model_costs.is_empty());
+    assert_eq!(r.cost, Cost::default());
+
+    settings.accounts.push(crate::settings::Account {
+        id: "acct-1".into(),
+        ..Default::default()
+    });
+    settings.save(&dirs.settings_file()).unwrap();
+    let r = store.report(now);
+    assert_eq!(r.total.week.total(), 3250);
+    assert!(r.accounts.contains_key(&key));
+    assert_eq!(r.cost.week, 2_000_000);
+}
+
+#[test]
+fn a_learned_account_survives_prune() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "idle", Some("acct-1"));
+    let mut store = UsageStore::open(&dirs);
+    store
+        .refresh("idle", &tmp.path().join("missing.jsonl"))
+        .unwrap();
+    store.prune(t("2026-12-21T12:00:00Z"));
+    assert_eq!(store.account("idle"), "acct-1");
+}
