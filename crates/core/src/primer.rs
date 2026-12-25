@@ -189,7 +189,7 @@ fn kit_section(agents: &[String]) -> String {
     format!(
         "\n- For search use the agent `{search}`, for commands `{run}`, to build `{build}`, to review `{review}`; not a general one.\n\
          - Report work that keeps repeating with `kiln propose`.\n\
-         - If something slowed or blocked you, or you rebuilt something another agent would need, raise `kiln propose script --file <draft> --why \"...\"`.\n\
+         - If something slowed or blocked you, a sub-agent reported one, or you rebuilt something another agent would need, raise `kiln propose script --file <draft> --why \"...\"`.\n\
          - Keep reports short.\n"
     )
 }
