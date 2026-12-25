@@ -204,6 +204,8 @@ const ASKING: &str = r#"
 - `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
 "#;
 
+const HAND_IN: &str = "\n- Hand in what you did before you end: `kiln result --file -` with JSON {\"headline\", \"added\", \"removed\", \"changed\", \"notes\"}; only \"headline\" is required (`kiln result --help`).\n";
+
 /// Most bytes the Code comments section may take; folders past it are counted, not listed.
 const COMMENTS_BUDGET: usize = 1024;
 
@@ -259,7 +261,7 @@ fn build_with(
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
-    let comments = kit_section(agents) + &comments_section(repos);
+    let comments = HAND_IN.to_owned() + &kit_section(agents) + &comments_section(repos);
     let cap = PRIMER_CAP
         .saturating_sub(ASKING.len())
         .saturating_sub(comments.len());
@@ -608,6 +610,18 @@ mod tests {
         let p = build_primer(&b, Some(&t), &many);
         assert!(p.len() <= PRIMER_CAP, "{}", p.len());
         assert!(p.contains("truncated; run `kiln show kiln-12`"));
+    }
+
+    #[test]
+    fn every_primer_says_to_hand_in_a_result() {
+        let bound = Binding::Ticket("kiln-12".into());
+        for p in [
+            build_primer(&Binding::Scratch, None, &[]),
+            build_primer(&bound, Some(&ticket()), &[]),
+        ] {
+            assert!(p.contains("`kiln result --file -`"), "{p}");
+            assert!(p.len() <= 3072, "{}", p.len());
+        }
     }
 
     #[test]

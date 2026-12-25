@@ -356,7 +356,7 @@ pub enum Outcome {
 ///
 /// At `let repo = repo_info(cwd)?.map_or_else(|| …`: A Session outside git has its own folder
 /// instead of a repository.
-fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
+pub(crate) fn roots(session: &SessionRecord) -> Result<Vec<PathBuf>> {
     let cwd = Path::new(&session.cwd);
     let repo = repo_info(cwd)?.map_or_else(|| cwd.to_path_buf(), |r| r.toplevel);
     Ok([repo, PathBuf::from(&session.workspace)]
