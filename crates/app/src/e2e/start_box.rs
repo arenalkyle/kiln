@@ -413,10 +413,17 @@ fn arrows_move_the_focused_list_and_enter_starts() {
     started_in(&mut h, &pinned[0]);
     assert_eq!(terminals(&h), 1);
     let area = area(&h);
-    let mark = area.read_with(&h.cx, |a, _| {
-        a.account_mark(a.active_terminal(MAIN_WINDOW).expect("a terminal"), true)
+    let env = area.read_with(&h.cx, |a, cx| {
+        let terminal = a.active_terminal(MAIN_WINDOW).expect("a terminal");
+        let view = a.view(terminal).expect("a view").read(cx);
+        view.handle().spec().env.clone()
     });
-    assert_eq!(mark.expect("an account mark").1, "Work");
+    let work = h.dirs.data_dir().join("accounts").join("work");
+    let under = env
+        .iter()
+        .find(|(name, _)| name == kiln_core::accounts::ENV_CLAUDE_DIR)
+        .map(|(_, dir)| PathBuf::from(dir));
+    assert_eq!(under, Some(work));
     h.finish();
 }
 
