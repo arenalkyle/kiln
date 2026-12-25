@@ -1,8 +1,11 @@
 //! Terminal scrolling through the real app: wheel and mouse events dispatched at the window, a
 //! real shell (or a stand-in full-screen program) behind the terminal.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    Entity, Focusable, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
+    AppContext, Entity, Focusable, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
     px, size,
 };
@@ -811,6 +814,67 @@ fn the_button_sits_above_the_pinned_prompt() {
     assert_eq!(button.size, size(px(28.0), px(28.0)));
     assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
     assert_eq!(button.right(), gutter.left() - px(8.0));
+    h.finish();
+}
+
+#[test]
+fn a_wheel_passes_the_jump_button_and_a_press_does_not() {
+    let (mut h, view, t) = shell_with_history("jump-through");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    let button = view.read_with(&h.cx, |v, _| v.jump_bounds()).center();
+    let before = t.with_model(|m| m.display_offset());
+    wheel(&mut h, button, 3.0, false);
+    let after = t.with_model(|m| m.display_offset());
+    assert!(after > before, "{after} <= {before}");
+    let left = point(
+        view.read_with(&h.cx, |v, _| v.origin_x()) + px(2.0),
+        button.y,
+    );
+    down(&mut h, button);
+    drag_to(&mut h, left);
+    up(&mut h, left);
+    assert_eq!(view.read_with(&h.cx, |v, _| v.selection_text()), None);
+    assert_eq!(t.with_model(|m| m.display_offset()), after);
+    h.finish();
+}
+
+#[test]
+fn a_new_view_of_a_scrolled_up_claude_never_covers_the_prompt() {
+    let mut h = Harness::new("jump-new-view");
+    h.open_workspace();
+    let (view, t) = open(&mut h, Some(waiting_tab()));
+    hold_claude(&mut h);
+    wait_until_waiting(&mut h, &t);
+    let cols = t.with_model(|m| m.size().cols);
+    t.set_claude_seen(true);
+    feed(&mut h, &view, &t, &prompt_screen(cols, ""));
+    t.with_model(|m| m.scroll_lines(12));
+    let bounds = view.read_with(&h.cx, |v, _| {
+        let gutter = v.gutter();
+        size(gutter.right() - v.origin_x(), gutter.size.height)
+    });
+    let pasted = h.neutral().to_path_buf();
+    let slot = Rc::new(RefCell::new(None));
+    let (out, handle) = (slot.clone(), t.clone());
+    let window =
+        h.cx.open_window(bounds, move |_, cx| {
+            let view = cx.new(|cx| TerminalView::new(handle, pasted, cx));
+            *out.borrow_mut() = Some(view.clone());
+            view
+        })
+        .expect("a second window");
+    let second = slot.borrow_mut().take().expect("the second view");
+    let first_frame = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(first_frame, Default::default());
+    h.cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .expect("window is open");
+    let (top, _) = second
+        .read_with(&h.cx, |v, _| v.pinned_at())
+        .expect("the box");
+    let (y, ch) = second.read_with(&h.cx, |v, _| v.rows_at());
+    let button = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
     h.finish();
 }
 

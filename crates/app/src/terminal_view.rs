@@ -841,6 +841,11 @@ impl TerminalView {
         let shown = offset > 0;
         self.seen_output = shown.then(|| self.seen_output.unwrap_or(output));
         let marked = self.seen_output.is_some_and(|seen| output > seen);
+        let m = self.metrics.get();
+        if shown && m.height <= 0.0 {
+            window.request_animation_frame();
+            return None;
+        }
         let id = self.handle.id().0;
         let fade = transition(
             ElementId::from(SharedString::from(format!("jump-fade-{id}"))),
@@ -852,7 +857,6 @@ impl TerminalView {
         if !shown && fade <= 0.0 {
             return None;
         }
-        let m = self.metrics.get();
         let prompt = self
             .pinned()
             .map_or(0.0, |p| m.height - p.top as f32 * m.cell_h);
@@ -884,7 +888,7 @@ impl TerminalView {
                 d.role(Role::Button)
                     .aria_label(label)
                     .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
-                    .occlude()
+                    .block_mouse_except_scroll()
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|v, _, window, cx| {
