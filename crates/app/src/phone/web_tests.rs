@@ -460,6 +460,41 @@ fn an_urgent_card_never_moves_what_is_typed_in() {
 }
 
 #[test]
+fn an_urgent_card_never_moves_a_box_scrolled_to() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards[0].urgent = false; \
+         state.cards.push({ ...state.cards[0], id: 'c0', put_aside: true }); render(); \
+         document.getElementById('aside').open = true",
+    );
+    for (typed_in, arrives) in [("c0", "c3"), ("c1", "c4")] {
+        page.eval(&format!(
+            "document.querySelector('[data-key=card-{typed_in}] textarea').focus()"
+        ));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(page.eval("scrollY").as_f64().unwrap() > 0.0, "{typed_in}");
+        let top = "document.activeElement.getBoundingClientRect().top";
+        let before = page.eval(top).as_f64().unwrap();
+        page.eval(&format!(
+            "window.typed = document.activeElement; \
+             state.cards.push({{ ...state.cards[0], id: '{arrives}', urgent: true }}); render()"
+        ));
+        assert_eq!(page.eval("document.activeElement === typed"), true);
+        let after = page.eval(top).as_f64().unwrap();
+        assert!(
+            (after - before).abs() < 1.0,
+            "{typed_in} moved from {before} to {after}"
+        );
+    }
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;

@@ -61,8 +61,7 @@ function age(since) {
 /** Makes `box` hold one element for each item, building anew only those that changed. */
 function sync(box, items) {
   const old = new Map([...box.children].map((c) => [c.dataset.key, c]));
-  const typed = box.contains(document.activeElement) ? document.activeElement : null;
-  const top = typed && typed.getBoundingClientRect().top;
+  const typed = box.contains(document.activeElement);
   const next = items.map(({ key, data, build }) => {
     const sign = JSON.stringify(data);
     const was = old.get(key);
@@ -104,7 +103,13 @@ function sync(box, items) {
   if (items.slice(0, at).some((item) => item.urgent && !old.has(item.key))) {
     byId("said").textContent = "New urgent card above.";
   }
-  window.scrollBy(0, document.activeElement.getBoundingClientRect().top - top);
+}
+
+function holding(update) {
+  const listed = () => document.activeElement?.closest(".list") && document.activeElement;
+  const top = listed()?.getBoundingClientRect().top;
+  update();
+  if (top !== undefined && listed()) window.scrollBy(0, listed().getBoundingClientRect().top - top);
 }
 
 function empty(text) {
@@ -507,10 +512,12 @@ function offs() {
 }
 
 function render() {
-  renderNeeds();
-  renderGhosts();
-  renderTodos();
-  renderUsage();
+  holding(() => {
+    renderNeeds();
+    renderGhosts();
+    renderTodos();
+    renderUsage();
+  });
   offs();
   if (live) takeBack();
   show();
