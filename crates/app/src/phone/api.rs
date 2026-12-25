@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Context, Entity};
+use kiln_core::Dirs;
 use kiln_core::cards::{
     ANSWER_TEXT_CHARS, ANSWERED_FROM, Card, CardOption, CardStore, DECISION_META, DECLINE, OTHER,
     visible_cards,
@@ -17,7 +18,10 @@ use kiln_core::events::{append_line, format_ts};
 use kiln_core::ghost::director::{load_runs, request_stop};
 use kiln_core::ghost::{self, is_permission_request};
 use kiln_core::pr_card::{self, PrFacts, Seen};
-use kiln_core::ticket::{Ticket, is_agent_ready};
+use kiln_core::ticket::{
+    AGENT_READY_YES, Ticket, ghost_state, is_agent_ready, is_agent_ready_request,
+    request_agent_ready,
+};
 use kiln_core::time::OffsetDateTime;
 use kiln_core::todo::{self, Band, ItemRef, Op};
 use kiln_core::usage::Limit;
@@ -40,6 +44,8 @@ pub type Door = Arc<Mutex<Option<flume::Sender<Job>>>>;
 const CONFIRM_FOR: Duration = Duration::from_secs(30);
 /// How many second presses may be waited for at once.
 const CONFIRMS: usize = 32;
+const ACCEPTED: &str = "202 Accepted";
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
 /// How long the app may take to say what it shows, or to write.
 const APP_TIME: Duration = Duration::from_secs(10);
 /// How long Merge and Discard may take, which ask GitHub several times.
@@ -96,6 +102,14 @@ fn unavailable() -> Reply {
     refuse("503 Service Unavailable", "Kiln is not ready.")
 }
 
+fn still_working() -> Reply {
+    refuse(ACCEPTED, "Kiln is still working on it.")
+}
+
+fn busy() -> Reply {
+    refuse("409 Conflict", "This is being done already.")
+}
+
 fn send(hub: &Hub, job: Job) -> Result<(), Reply> {
     let door = hub.door.lock().unwrap_or_else(PoisonError::into_inner);
     let sent = door.as_ref().is_some_and(|d| d.send(job).is_ok());
@@ -138,17 +152,33 @@ fn act<T: Send + 'static>(
         Ok(Ok(value)) => Ok(value),
         Ok(Err(why)) => Err(refuse("409 Conflict", why)),
         // The app's queue turns away a repeat of what it is doing.
-        Err(flume::RecvTimeoutError::Disconnected) => {
-            Err(refuse("409 Conflict", "This is being done already."))
-        }
-        Err(flume::RecvTimeoutError::Timeout) => {
-            Err(refuse("202 Accepted", "Kiln is still working on it."))
-        }
+        Err(flume::RecvTimeoutError::Disconnected) => Err(busy()),
+        Err(flume::RecvTimeoutError::Timeout) => Err(still_working()),
     }
 }
 
+fn logged<T>(
+    dirs: &Dirs,
+    phone: &Device,
+    what: &str,
+    target: &str,
+    more: Value,
+    done: Result<T, Reply>,
+) -> Result<T, Reply> {
+    match &done {
+        Ok(_) => record(dirs, phone, what, target, more),
+        Err(refusal) if refusal.status == ACCEPTED => {
+            let mut more = more;
+            more["pending"] = Value::from(true);
+            record(dirs, phone, what, target, more);
+        }
+        Err(_) => {}
+    }
+    done
+}
+
 /// Puts what a phone did into the event log: `phone.jsonl` in local app data.
-fn record(view: &PhoneView, phone: &Device, what: &str, target: &str, more: Value) {
+fn record(dirs: &Dirs, phone: &Device, what: &str, target: &str, more: Value) {
     let mut line = json!({
         "v": 1,
         "ts": format_ts(OffsetDateTime::now_utc()),
@@ -160,10 +190,7 @@ fn record(view: &PhoneView, phone: &Device, what: &str, target: &str, more: Valu
         line.extend(more.clone());
     }
     // What was done stands whether or not it can be noted.
-    let _ = append_line(
-        &view.dirs.data_dir().join("phone.jsonl"),
-        &format!("{line}\n"),
-    );
+    let _ = append_line(&dirs.data_dir().join("phone.jsonl"), &format!("{line}\n"));
 }
 
 struct Confirm {
@@ -230,6 +257,7 @@ fn offered(card: &Card) -> Vec<&CardOption> {
 fn needs_second(card: &Card, option: &str) -> bool {
     pr_card::is_pr(card) && [pr_card::MERGE, pr_card::DISCARD].contains(&option)
         || is_permission_request(card) && option == ghost::YES
+        || is_agent_ready_request(card) && option == AGENT_READY_YES
 }
 
 /// Who answered the resolved `card`, and what.
@@ -303,24 +331,24 @@ fn answer(hub: &Hub, phone: &Device, id: &str, body: &Value) -> Result<Reply, Re
             a.answer_card_telling(&card_id, &key, text, Some(from), done, cx);
         })
     };
-    let done = match done {
+    let session = card.session.as_ref().map(|s| s.as_str());
+    let more = json!({ "option": option, "session": session });
+    let done = match logged(&view.dirs, phone, "answer", &card.id, more, done) {
         Ok(done) => done,
         // Someone else may have been first.
         Err(refusal) => {
-            return Err(match card_of(&view, id) {
-                Ok(now) if !now.is_open() => answered(&now),
-                _ => refusal,
-            });
+            // The app drops a repeat while the first answer is still being written.
+            let until = Instant::now() + APP_TIME;
+            let dropped = refusal.body == busy().body;
+            loop {
+                match card_of(&view, id) {
+                    Ok(now) if !now.is_open() => return Err(answered(&now)),
+                    _ if dropped && Instant::now() < until => std::thread::sleep(LOOK_AGAIN),
+                    _ => return Err(refusal),
+                }
+            }
         }
     };
-    let session = card.session.as_ref().map(|s| s.as_str());
-    record(
-        &view,
-        phone,
-        "answer",
-        &card.id,
-        json!({ "option": option, "session": session }),
-    );
     // A pull request card can stay open, with a note.
     let note = PrFacts::of(&done)
         .filter(|_| done.is_open())
@@ -338,10 +366,11 @@ fn put_aside(hub: &Hub, phone: &Device, id: &str, body: &Value) -> Result<Reply,
         return Err(answered(&card));
     }
     let card_id = card.id.clone();
-    act(hub, APP_TIME, move |a, done, cx| {
+    let done = act(hub, APP_TIME, move |a, done, cx| {
         a.put_card_aside_telling(&card_id, on, done, cx);
-    })?;
-    record(&view, phone, "put aside", &card.id, json!({ "on": on }));
+    });
+    let more = json!({ "on": on });
+    logged(&view.dirs, phone, "put aside", &card.id, more, done)?;
     Ok(ok(&json!({})))
 }
 
@@ -351,16 +380,36 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
         .get("ticket")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    has_run(&view, ticket)?;
+    request_stop(&view.dirs, Some(&view.ws), ticket).map_err(|_| unavailable())?;
+    record(&view.dirs, phone, "stop ghost", ticket, json!({}));
+    Ok(ok(&json!({})))
+}
+
+/// Refuses a Ticket with no Ghost run in the open Workspace.
+fn has_run(view: &PhoneView, ticket: &str) -> Result<(), Reply> {
     let runs = load_runs(&view.dirs).map_err(|_| unavailable())?;
-    if !runs
-        .iter()
+    runs.iter()
         .any(|r| r.ticket == ticket && of_workspace(&r.workspace, &view.workspace))
-    {
+        .then_some(())
+        .ok_or_else(missing)
+}
+
+fn allow_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
+    let view = view(hub)?;
+    let ticket = body
+        .get("ticket")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    has_run(&view, ticket)?;
+    let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
+    if !file.is_file() {
         return Err(missing());
     }
-    request_stop(&view.dirs, Some(&view.ws), ticket).map_err(|_| unavailable())?;
-    record(&view, phone, "stop ghost", ticket, json!({}));
-    Ok(ok(&json!({})))
+    let read = Ticket::read(&file).map_err(|_| unavailable())?;
+    let card = request_agent_ready(&view.dirs, &view.ws, &read, None).map_err(|_| unavailable())?;
+    record(&view.dirs, phone, "ask to allow", ticket, json!({}));
+    Ok(ok(&json!({ "card": card.id })))
 }
 
 /// What the panel's start does, with no second request, like it. The Ticket must still be
@@ -385,27 +434,32 @@ fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
         ));
     }
     let id = ticket.clone();
-    let started = act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)))?;
+    let started = act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)));
     // The director may be in the middle of a step's start, which fetches.
-    match started.recv_timeout(GITHUB_TIME) {
-        Ok(done) => done.map_err(|why| refuse("409 Conflict", why))?,
+    let started = started.and_then(|started| match started.recv_timeout(GITHUB_TIME) {
+        Ok(done) => done.map_err(|why| refuse("409 Conflict", why)),
         Err(flume::RecvTimeoutError::Disconnected) => {
-            return Err(refuse("409 Conflict", "Ghosts are not being directed"));
+            Err(refuse("409 Conflict", "Ghosts are not being directed"))
         }
-        Err(flume::RecvTimeoutError::Timeout) => {
-            return Err(refuse("202 Accepted", "Kiln is still working on it."));
-        }
-    }
-    record(&view, phone, "start ghost", &ticket, json!({}));
+        Err(flume::RecvTimeoutError::Timeout) => Err(still_working()),
+    });
+    logged(
+        &view.dirs,
+        phone,
+        "start ghost",
+        &ticket,
+        json!({}),
+        started,
+    )?;
     Ok(ok(&json!({})))
 }
 
 fn todo_write(hub: &Hub, phone: &Device, what: &str, text: &str, op: Op) -> Result<Reply, Reply> {
     let view = view(hub)?;
-    act(hub, APP_TIME, move |a, done, cx| {
+    let done = act(hub, APP_TIME, move |a, done, cx| {
         a.change_todo(op, done, cx)
-    })?;
-    record(&view, phone, what, text, json!({}));
+    });
+    logged(&view.dirs, phone, what, text, json!({}), done)?;
     Ok(ok(&json!({})))
 }
 
@@ -575,7 +629,11 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
                         roots.scrub(pr, &[])
                     }
                 });
+                let file = view.ws.tickets_dir().join(format!("{}.md", r.ticket));
+                let allowed = Ticket::read(&file)
+                    .is_ok_and(|t| ghost_state(&view.dirs, &view.ws, &t).allowed);
                 json!({
+                    "allowed": allowed,
                     "ticket": r.ticket,
                     "title": roots.scrub(&r.title, &[]),
                     "stage": r.stage().name(),
@@ -735,6 +793,7 @@ fn post(hub: &Hub, phone: &Device, parts: &[&str], body: &Value) -> Result<Reply
         ["cards", id, "aside"] => put_aside(hub, phone, id, body),
         ["ghosts", "start"] => start_ghost(hub, phone, body),
         ["ghosts", "stop"] => stop_ghost(hub, phone, body),
+        ["ghosts", "allow"] => allow_ghost(hub, phone, body),
         ["todos"] => add_todo(hub, phone, body),
         ["todos", "tick"] => tick_todo(hub, phone, body),
         ["push"] => subscribe(hub, phone, body),
@@ -916,5 +975,37 @@ mod tests {
         assert!(read_picture(&put("big.png", &big)).is_none());
         assert!(read_picture(Path::new("a.png")).is_none());
         assert!(read_picture(dir.path()).is_none());
+    }
+
+    #[test]
+    fn a_202_is_logged_as_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        let phone: Device = serde_json::from_value(json!({
+            "id": "d1", "name": "Pixel", "token_hash": "", "paired_at": 0, "last_seen": 0,
+        }))
+        .unwrap();
+        let log = |done: Result<(), Reply>| {
+            let file = dirs.data_dir().join("phone.jsonl");
+            let _ = std::fs::remove_file(&file);
+            let _ = logged(&dirs, &phone, "start ghost", "TIX-1", json!({}), done);
+            std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let lines = log(Err(refuse("202 Accepted", "Kiln is still working on it.")));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["what"], "start ghost");
+        assert_eq!(lines[0]["target"], "TIX-1");
+        assert_eq!(lines[0]["pending"], true);
+
+        let lines = log(Ok(()));
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].get("pending").is_none());
+
+        assert!(log(Err(refuse("409 Conflict", "Ghosts are off"))).is_empty());
     }
 }

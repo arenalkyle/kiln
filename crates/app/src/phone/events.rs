@@ -4,14 +4,15 @@
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::phone::{Hub, api};
+use crate::phone::{Hub, api, lock};
 
 /// Streams at once, so that half of the server's connections stay free for requests.
 const MOST: usize = 4;
+const PER_PHONE: usize = 2;
 /// How often a stream looks for changes.
 const LOOK_EVERY: Duration = Duration::from_millis(1000);
 /// After this long without an event, an empty line finds out whether the phone is still there.
@@ -21,23 +22,37 @@ const BEAT: Duration = Duration::from_secs(15);
 /// comment would not reach its script.
 pub(super) const BEAT_EVENT: &str = "event: beat\ndata: 1\n\n";
 
+/// The phone of each stream that is open.
+pub type Streams = Arc<Mutex<Vec<String>>>;
+
 /// One open stream's place; given back when dropped.
-pub struct Place(Arc<AtomicUsize>);
+pub struct Place {
+    open: Streams,
+    phone: String,
+}
 
 impl Place {
-    /// `None` when [`MOST`] streams are open.
-    pub fn take(open: &Arc<AtomicUsize>) -> Option<Self> {
-        open.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            (n < MOST).then_some(n + 1)
+    /// `None` when [`MOST`] streams are open, or [`PER_PHONE`] of `phone`.
+    pub fn take(open: &Streams, phone: &str) -> Option<Self> {
+        let mut held = lock(open);
+        if held.len() >= MOST || held.iter().filter(|p| *p == phone).count() >= PER_PHONE {
+            return None;
+        }
+        held.push(phone.to_owned());
+        drop(held);
+        Some(Self {
+            open: open.clone(),
+            phone: phone.to_owned(),
         })
-        .ok()
-        .map(|_| Self(open.clone()))
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut held = lock(&self.open);
+        if let Some(at) = held.iter().position(|p| *p == self.phone) {
+            held.remove(at);
+        }
     }
 }
 
@@ -97,4 +112,23 @@ pub fn run(
         std::thread::sleep(LOOK_EVERY);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_phone_takes_at_most_two_streams() {
+        let open = Streams::default();
+        let first = Place::take(&open, "a");
+        let second = Place::take(&open, "a");
+        assert!(first.is_some() && second.is_some());
+        assert!(Place::take(&open, "a").is_none());
+        let others = [Place::take(&open, "b"), Place::take(&open, "b")];
+        assert!(others.iter().all(Option::is_some));
+        assert!(Place::take(&open, "c").is_none());
+        drop(first);
+        assert!(Place::take(&open, "c").is_some());
+    }
 }

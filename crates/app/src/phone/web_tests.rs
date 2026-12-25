@@ -143,6 +143,8 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
         let body: Value = serde_json::from_slice(&body).unwrap_or_default();
         let answer = if path.ends_with("/c2/answer") && body.get("confirm").is_none() {
             json!({ "confirm": "again", "within": 30 })
+        } else if path == "/api/ghosts/allow" {
+            json!({ "card": "c1" })
         } else {
             json!({ "resolved": true, "note": null })
         };
@@ -565,5 +567,58 @@ fn the_page_in_a_browser() {
     page.wait("document.getElementById('status').textContent.includes('Live updates are busy')");
     page.wait("!document.body.classList.contains('stale')");
     assert_eq!(posts().len(), 6, "nothing was kept to send later");
+    browser.kill();
+}
+
+#[test]
+fn a_ghost_not_allowed_offers_allow_not_start() {
+    let Some(exe) = browser::find_browser() else {
+        eprintln!(
+            "skipped: no Chrome, Edge or Chromium (set {})",
+            browser::ENV_BROWSER
+        );
+        return;
+    };
+    let fake = Arc::new(Mutex::new(Fake::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let served = fake.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let fake = served.clone();
+            std::thread::spawn(move || serve(stream, &fake));
+        }
+    });
+    let tmp = tempfile::tempdir().unwrap();
+    let browser = Browser::launch(&exe, &tmp.path().join("browser"), false).unwrap();
+    let mut page = Page::open(&browser);
+    page.send(
+        "Page.navigate",
+        json!({ "url": format!("{address}/pair#ABCD2345") }),
+    );
+    page.wait("document.getElementById('code')?.value === 'ABCD2345'");
+    page.press("Pair");
+    page.wait("location.pathname === '/' && !document.body.classList.contains('stale')");
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.press("Ghosts");
+    page.eval(
+        "state.ghosts = [{ ticket: 'TIX-9', title: 'One', stage: 'testing', label: 'Testing', \
+         running: false, stopped: true, failed: false, tokens: 0, cards: [], pr: null, \
+         allowed: false }]; render()",
+    );
+    let buttons = "[...document.querySelectorAll('#ghosts article button')]\
+                   .map(b => b.textContent).join()";
+    assert_eq!(page.eval(buttons), "Allow…");
+    assert_eq!(
+        page.eval("document.querySelector('#ghosts article button').getAttribute('aria-label')"),
+        "Allow TIX-9"
+    );
+    page.press("Allow…");
+    page.wait("document.querySelector('[data-key=card-c1]').checkVisibility()");
+    let posts = fake.lock().unwrap().posts.clone();
+    assert_eq!(
+        posts.last().unwrap(),
+        &("/api/ghosts/allow".to_owned(), json!({ "ticket": "TIX-9" }))
+    );
     browser.kill();
 }

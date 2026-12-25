@@ -378,6 +378,12 @@ function ghost(run) {
   const send = (path) => sending(of, path, { ticket: run.ticket });
   const finished = run.stage === "merged";
   const address = run.pr && /^https:\/\//.test(run.pr);
+  const allow = async () => {
+    const given = await send("/api/ghosts/allow");
+    if (!given || !given.card) return;
+    wanted = `card-${given.card}`;
+    show();
+  };
   return h("article", { "data-busy": busy.has(of) },
     h("div", { class: "meta" },
       h("span", { class: "tag" }, run.label),
@@ -393,7 +399,9 @@ function ghost(run) {
     h("div", { class: "buttons" },
       !run.stopped && !run.failed && !finished && act("Stop", () => send("/api/ghosts/stop")),
       (run.failed || (run.stopped && !run.running)) && !finished &&
-        act("Start", () => send("/api/ghosts/start"), { class: "primary" })));
+        (run.allowed
+          ? act("Start", () => send("/api/ghosts/start"), { class: "primary" })
+          : act("Allow…", allow, { class: "primary", "aria-label": `Allow ${run.ticket}` }))));
 }
 
 function renderGhosts() {

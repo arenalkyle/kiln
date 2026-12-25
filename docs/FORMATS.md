@@ -903,22 +903,23 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 | Route | Body, or what it gives |
 | --- | --- |
 | `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on a permission or a question; a decision is only its card), `todos` (open ones) and `usage` (a list of limits: the first account's, with `account` `null`, then each further account that has one, `account` being its name) |
-| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes, and a `beat` after 15 s without one. At most 4 streams. Token and Funnel are checked before each event |
+| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes, and a `beat` after 15 s without one. At most 4 streams, 2 of them per phone; `503` for more. Token and Funnel are checked before each event |
 | `GET /api/cards/<id>/picture/<image\|before\|after>` | The card's picture: PNG, JPEG, GIF or WebP, at most 4 MiB |
 | `POST /api/cards/<id>/answer` | `{"option","text"?,"head"?,"base"?,"confirm"?}`. `head` and `base` are what a pull request card showed |
 | `POST /api/cards/<id>/aside` | `{"on":true}` |
 | `POST /api/ghosts/start` | `{"ticket":"..."}` |
 | `POST /api/ghosts/stop` | `{"ticket":"..."}` |
+| `POST /api/ghosts/allow` | `{"ticket":"..."}` of a run of the open Workspace, else `404`; gives `{"card":"<id>"}`, the card that asks to let a Ghost work on the Ticket (the open one when there is one) |
 | `POST /api/todos` | `{"text":"..."}`, added as Medium |
 | `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
 | `GET /api/push` | `{"key"}`: the public key to subscribe with |
 | `POST /api/push` | The browser's `PushSubscription` as JSON (`{"endpoint","keys":{"p256dh","auth"}}`); `400` when it is not an `https` address of the public internet |
 
-Text is sent with the folders of this computer and of network shares taken out. A folder Kiln knows leaves what is below it (the home folder reads `~`); any other absolute path (a drive, also written `/c/` or `/mnt/c/`, a `\\server\share`, or a Unix path under a usual top folder such as `/home`, `/Users`, `/tmp` or `/srv`) leaves its last name, and a bare home folder reads `~`. A command waiting for approval stays exactly as written, and so does a todo's text, by which it is ticked. A card's picture on a network share or device, or a link to one, is not read (`404`). `ghosts` holds the runs of the open Workspace only, and a stop of a Ticket with no run there is `404`. A start goes by the open Workspace's own Ticket: it is `404` when that Workspace has no Ticket of the ID, whatever another Workspace runs under it.
+Text is sent with the folders of this computer and of network shares taken out. A folder Kiln knows leaves what is below it (the home folder reads `~`); any other absolute path (a drive, also written `/c/` or `/mnt/c/`, a `\\server\share`, or a Unix path under a usual top folder such as `/home`, `/Users`, `/tmp` or `/srv`) leaves its last name, and a bare home folder reads `~`. A command waiting for approval stays exactly as written, and so does a todo's text, by which it is ticked. A card's picture on a network share or device, or a link to one, is not read (`404`). `ghosts` holds the runs of the open Workspace only, and a stop of a Ticket with no run there is `404`. Each has `allowed`: whether its Ticket still has the user's yes (`false` when the Ticket file cannot be read). A start goes by the open Workspace's own Ticket: it is `404` when that Workspace has no Ticket of the ID, whatever another Workspace runs under it.
 
-Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
+Merge, Discard, allowing a refused command and letting a Ghost work on a Ticket first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
 
-`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `stop ghost`, `add todo` or `tick todo`.
+`<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `start ghost`, `stop ghost`, `ask to allow`, `add todo` or `tick todo`. A line has `"pending":true` when the phone got `202` because Kiln was still working on it.
 
 ## UI state file
 

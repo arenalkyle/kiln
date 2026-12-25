@@ -51,7 +51,7 @@ pub struct Hub {
     door: api::Door,
     confirms: api::Confirms,
     /// Event streams that are open.
-    streams: Arc<AtomicUsize>,
+    streams: events::Streams,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -1,0 +1,4 @@
+- Page (SP-09): a Ghost carries `allowed`; one not allowed shows `Allow…`, which posts `POST /api/ghosts/allow` and sets `wanted` to `card-<id>`.
+- Streams: 4 in all, 2 per phone (`events::Streams` holds the phone ID of each open one); more is `503`.
+- Row 62 reproduced: the app's queue drops a repeat of the same card and option, and `answer` now waits for the card to close.
+- With Tickets off the phone hides Ticket cards, so `allow` returns a card the phone does not list (open).
