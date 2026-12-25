@@ -1,6 +1,6 @@
 //! Starting terminals: shells, Sessions, new tabs and splits.
 
-use gpui::Hsla;
+use gpui::{Hsla, Task};
 use kiln_core::fresh::{self, Reason};
 use kiln_core::session::{account_of, split_command};
 
@@ -200,7 +200,8 @@ impl TerminalArea {
         .detach();
     }
 
-    /// Pastes each waiting message once its new Session can take it, and marks the old Session.
+    /// Pastes each waiting message once its new Session can take it, and then marks the old
+    /// Session.
     /// Gives up when the new one did not start or ended, or, with a notice, has been typed into.
     fn type_fresh_messages(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
@@ -221,13 +222,6 @@ impl TerminalArea {
                 }
                 continue;
             }
-            if let Some(store) = &mut self.fresh.store
-                && store.continued_in(&old) != Some(new.as_str())
-            {
-                store.continued(&old, &new);
-                self.save_fresh(cx);
-                changed = true;
-            }
             let Some(record) = self.sessions.iter().find(|s| s.id == new) else {
                 at += 1;
                 continue;
@@ -246,10 +240,15 @@ impl TerminalArea {
                         .to_owned(),
                     cx,
                 );
-            } else if record.prompts > 0
-                || self.paste_fresh(record, &self.fresh.pending[at].message)
-            {
+            } else if record.prompts > 0 {
                 self.fresh.pending.remove(at);
+            } else if self.paste_fresh(record, &self.fresh.pending[at].message) {
+                self.fresh.pending.remove(at);
+                if let Some(store) = &mut self.fresh.store {
+                    store.continued(&old, &new);
+                    self.save_fresh(cx);
+                    changed = true;
+                }
             } else {
                 at += 1;
             }
@@ -460,9 +459,18 @@ impl TerminalArea {
         view
     }
 
+    /// A new shell tab, under the account of the focused terminal.
     pub fn new_tab(&mut self, window: WindowId, cx: &mut Context<Self>) {
-        let spec = self.default_spec();
-        self.open_tab(window, spec, cx);
+        let Some(account) = self.account_in_front(window) else {
+            let spec = self.default_spec();
+            self.open_tab(window, spec, cx);
+            return;
+        };
+        let folder = self.cwd.clone();
+        self.account_shell(folder, account, cx, move |a, terminal, spec, cx| {
+            a.place_tab(window, Tab { terminal, spec }, cx);
+        })
+        .detach();
     }
 
     /// Sessions being started right now.
@@ -586,8 +594,7 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// A shell in a further account, so that `claude` typed in it uses that account. The
-    /// account's folder is brought up to date first, off the UI thread.
+    /// A shell in a further account, asked for by the bar or the start box.
     fn open_account_shell(
         &mut self,
         window: WindowId,
@@ -595,69 +602,117 @@ impl TerminalArea {
         id: String,
         cx: &mut Context<Self>,
     ) {
-        let account = self
-            .context
-            .as_ref()
-            .and_then(|(_, s)| s.accounts.iter().find(|a| a.id == id).cloned());
-        let (Some(account), Some(first)) = (account, self.first_account()) else {
-            self.set_notice("Could not start a shell: no such account".into(), cx);
-            return;
-        };
         self.shell_starting = true;
-        self.starting += 1;
-        let dirs = self.dirs.clone();
+        let shell = self.account_shell(folder, id, cx, move |a, terminal, spec, cx| {
+            a.place_tab(window, Tab { terminal, spec }, cx);
+        });
         cx.spawn(async move |this, cx| {
-            let shared = cx
-                .background_executor()
-                .spawn(async move {
-                    let own = accounts::folder(&dirs, &account)?;
-                    let notices = accounts::share::share(&first, &own)?;
-                    Ok::<_, kiln_core::Error>((own, notices))
-                })
-                .await;
+            shell.await;
+            let _ = this.update(cx, |a, acx| {
+                a.shell_starting = false;
+                acx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn place_tab(&mut self, window: WindowId, tab: Tab, cx: &mut Context<Self>) {
+        let window = self.open_window_or_main(window);
+        let terminal = tab.terminal;
+        if !self.windows.add_tab(window, tab) {
+            return self.forget_terminal(terminal);
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
+    }
+
+    /// A shell in a further account, so that `claude` typed in it uses that account, placed by
+    /// `then`. The account's folder is brought up to date first, off the UI thread. The task
+    /// ends once the shell is placed or has failed.
+    fn account_shell(
+        &mut self,
+        folder: PathBuf,
+        id: String,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, TerminalId, TabSpec, &mut Context<Self>) + 'static,
+    ) -> Task<()> {
+        let Ok(share) = self.account_share(&id) else {
+            self.set_notice("Could not start a shell: no such account".into(), cx);
+            return Task::ready(());
+        };
+        self.starting += 1;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let shared = cx.background_executor().spawn(async move { share() }).await;
             let _ = this.update(cx, |a, acx| {
                 a.starting -= 1;
-                a.shell_starting = false;
                 acx.notify();
                 let (own, notices) = match shared {
                     Ok(shared) => shared,
                     Err(e) => return a.set_notice(format!("Could not start a shell: {e}"), acx),
                 };
-                let window = a.open_window_or_main(window);
-                let spec = TabSpec {
-                    cwd: Some(folder),
-                    ..a.default_spec()
-                };
-                let spawn = SpawnSpec {
-                    program: spec.program.clone(),
-                    args: spec.args.clone(),
-                    cwd: spec.cwd.clone(),
-                    env: vec![(
-                        accounts::ENV_CLAUDE_DIR.to_owned(),
-                        own.to_string_lossy().into_owned(),
-                    )],
-                    env_remove: accounts::LOGIN_ENV.map(str::to_owned).to_vec(),
-                    size: GridSize::DEFAULT,
-                };
-                let terminal = match a.spawn_spec(spawn, acx) {
-                    Ok(terminal) => terminal,
+                let (terminal, spec) = match a.spawn_account_shell(folder, &own, acx) {
+                    Ok(shell) => shell,
                     Err(e) => {
                         return a.set_notice(format!("Could not start a terminal: {e}"), acx);
                     }
                 };
-                if !a.windows.add_tab(window, Tab { terminal, spec }) {
-                    a.forget_terminal(terminal);
-                    return;
-                }
                 a.terminal_accounts.insert(terminal, id);
-                a.windows.set_focused(window);
-                a.after_change(acx);
+                then(a, terminal, spec, acx);
                 if !notices.is_empty() {
                     a.set_notice(notices.join("; "), acx);
                 }
             });
         })
-        .detach();
+    }
+
+    /// What brings the folder of the account `id` up to date, to run off the UI thread: that
+    /// folder, and what to say about it.
+    pub(super) fn account_share(
+        &self,
+        id: &str,
+    ) -> Result<impl FnOnce() -> kiln_core::Result<(PathBuf, Vec<String>)> + Send + 'static, String>
+    {
+        let account = self
+            .context
+            .as_ref()
+            .and_then(|(_, s)| s.accounts.iter().find(|a| a.id == id).cloned())
+            .ok_or_else(|| format!("no Claude account {id:?} in Settings"))?;
+        let first = self
+            .first_account()
+            .ok_or("the folder of your own Claude login is unknown")?;
+        let dirs = self.dirs.clone();
+        Ok(move || {
+            let own = accounts::folder(&dirs, &account)?;
+            let notices = accounts::share::share(&first, &own)?;
+            Ok((own, notices))
+        })
+    }
+
+    /// Starts a shell in `folder` under the account whose config folder is `own`.
+    pub(super) fn spawn_account_shell(
+        &mut self,
+        folder: PathBuf,
+        own: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalId, TabSpec), String> {
+        let spec = TabSpec {
+            cwd: Some(folder),
+            ..self.default_spec()
+        };
+        let spawn = SpawnSpec {
+            program: spec.program.clone(),
+            args: spec.args.clone(),
+            cwd: spec.cwd.clone(),
+            env: vec![(
+                accounts::ENV_CLAUDE_DIR.to_owned(),
+                own.to_string_lossy().into_owned(),
+            )],
+            env_remove: accounts::LOGIN_ENV.map(str::to_owned).to_vec(),
+            size: GridSize::DEFAULT,
+        };
+        let terminal = self.spawn_spec(spawn, cx)?;
+        Ok((terminal, spec))
     }
 
     /// The first account's files, which the further ones share.
@@ -923,29 +978,53 @@ impl TerminalArea {
             return self.new_tab(window, cx);
         }
         let pane = layout.focus();
+        let account = self.account_in_front(window);
         self.in_current_folder(window, cx, move |a, folder, cx| {
-            let spec = TabSpec {
-                cwd: Some(folder),
-                ..a.default_spec()
-            };
-            let Some(terminal) = a.spawn_terminal(&spec, cx) else {
-                return;
-            };
-            let tab = Tab { terminal, spec };
-            let split = a.windows.layout_mut(window).and_then(|l| {
-                let pane = if l.pane(pane).is_some() {
-                    pane
-                } else {
-                    l.focus()
+            let Some(account) = account else {
+                let spec = TabSpec {
+                    cwd: Some(folder),
+                    ..a.default_spec()
                 };
-                l.split(pane, axis, tab)
-            });
-            if split.is_none() {
-                a.forget_terminal(terminal);
-            }
-            a.windows.set_focused(window);
-            a.after_change(cx);
+                let Some(terminal) = a.spawn_terminal(&spec, cx) else {
+                    return;
+                };
+                return a.place_split(window, pane, axis, Tab { terminal, spec }, cx);
+            };
+            a.account_shell(folder, account, cx, move |a, terminal, spec, cx| {
+                a.place_split(window, pane, axis, Tab { terminal, spec }, cx);
+            })
+            .detach();
         });
+    }
+
+    /// The further account of the focused terminal of `window`; `None` is the user's own login.
+    fn account_in_front(&self, window: WindowId) -> Option<String> {
+        let front = self.active_terminal(window)?;
+        self.terminal_accounts.get(&front).cloned()
+    }
+
+    fn place_split(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+        axis: Axis,
+        tab: Tab,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal = tab.terminal;
+        let split = self.windows.layout_mut(window).and_then(|l| {
+            let pane = if l.pane(pane).is_some() {
+                pane
+            } else {
+                l.focus()
+            };
+            l.split(pane, axis, tab)
+        });
+        if split.is_none() {
+            self.forget_terminal(terminal);
+        }
+        self.windows.set_focused(window);
+        self.after_change(cx);
     }
 
     /// Runs `then` with the folder a new terminal of `window` starts in: the focused terminal's

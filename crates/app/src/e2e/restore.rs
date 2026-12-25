@@ -45,7 +45,7 @@ fn split(file: &RestoreFile) -> Option<(Axis, f32, SavedTab, SavedTab)> {
 }
 
 /// The app again over the same folders, as after a restart.
-fn restart(h: &mut Harness, ws: Workspace) {
+pub(super) fn restart(h: &mut Harness, ws: Workspace) {
     let dirs = h.dirs.clone();
     let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
     let out = slot.clone();

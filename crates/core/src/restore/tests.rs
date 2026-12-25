@@ -16,6 +16,7 @@ fn shell(cwd: &Path) -> SavedTab {
         session: None,
         binding: None,
         number: None,
+        account: None,
     }
 }
 
@@ -26,6 +27,7 @@ fn claude(cwd: &Path, session: &str) -> SavedTab {
         session: Some(session.into()),
         binding: Some(Binding::Ticket("kiln-3".into())),
         number: None,
+        account: None,
     }
 }
 
@@ -507,6 +509,7 @@ fn what_is_kept_of_an_offer_keeps_its_place_in_the_tree() {
         session: None,
         binding: None,
         number: None,
+        account: None,
     };
     let pane = |tabs, active| Node::Pane { tabs, active };
     let file = RestoreFile {
@@ -530,4 +533,19 @@ fn what_is_kept_of_an_offer_keeps_its_place_in_the_tree() {
     assert_eq!(rest.items.len(), 1);
     assert_eq!(rest.file.windows[0].tree, pane(vec![tab("c")], 0));
     assert!(offer.only(&BTreeSet::new()).file.windows.is_empty());
+}
+
+#[test]
+fn a_saved_tab_keeps_its_account() {
+    let old: SavedTab = serde_json::from_str(r#"{"kind":"shell","cwd":"x"}"#).unwrap();
+    assert_eq!(old.account, None);
+    let text = serde_json::to_string(&old).unwrap();
+    assert!(!text.contains("account"), "{text}");
+    let tab = SavedTab {
+        account: Some("work".into()),
+        ..old
+    };
+    let text = serde_json::to_string(&tab).unwrap();
+    assert!(text.contains(r#""account":"work""#), "{text}");
+    assert_eq!(serde_json::from_str::<SavedTab>(&text).unwrap(), tab);
 }

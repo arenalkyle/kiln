@@ -2,7 +2,7 @@
 //! (ADR-0017). Saves and the other writes to the record run one at a time, in the order asked.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -61,10 +61,31 @@ impl Restoring {
     }
 }
 
+/// Brings an account's folder up to date: that folder, and what to say about it.
+type Share = Box<dyn FnOnce() -> Result<(PathBuf, Vec<String>), String> + Send>;
+
 /// One terminal to bring back.
 enum Job {
     Shell(PathBuf),
+    /// A shell of a further Claude account: `share` brings the account's folder up to date.
+    AccountShell {
+        folder: PathBuf,
+        id: String,
+        share: Share,
+    },
     Claude(Box<dyn FnOnce() -> Result<PreparedSession, String> + Send>),
+}
+
+/// A [`Job`] with its work off the UI thread done: what is left is to start the terminal.
+enum Ready {
+    Shell(PathBuf),
+    AccountShell {
+        folder: PathBuf,
+        id: String,
+        own: PathBuf,
+        notices: Vec<String>,
+    },
+    Claude(Box<PreparedSession>),
 }
 
 impl TerminalArea {
@@ -151,6 +172,7 @@ impl TerminalArea {
                         .map_or_else(|| binding.clone(), |s| s.binding.clone()),
                 ),
                 number: self.numbers.get(id),
+                account: None,
             },
             None => SavedTab {
                 kind: TabKind::Shell,
@@ -162,6 +184,7 @@ impl TerminalArea {
                 session: None,
                 binding: None,
                 number: self.numbers.get(id),
+                account: self.terminal_accounts.get(&id).cloned(),
             },
         })
     }
@@ -328,24 +351,40 @@ impl TerminalArea {
                 let Ok(job) = this.update(cx, |a, acx| {
                     a.restore.progress = Some((n + 1, steps.len()));
                     acx.notify();
-                    let session = offer.file.tabs()[step.item].session.clone();
-                    a.restore_job(item, session)
+                    let tabs = offer.file.tabs();
+                    a.restore_job(item, tabs[step.item])
                 }) else {
                     return;
                 };
-                let prepared = match job {
+                let ready = match job {
                     Ok(Job::Claude(prepare)) => cx
                         .background_executor()
                         .spawn(async move { prepare() })
                         .await
-                        .map(Ok),
-                    Ok(Job::Shell(folder)) => Ok(Err(folder)),
+                        .map(|p| Ready::Claude(Box::new(p))),
+                    Ok(Job::AccountShell { folder, id, share }) => cx
+                        .background_executor()
+                        .spawn(async move { share() })
+                        .await
+                        .map(|(own, notices)| Ready::AccountShell {
+                            folder,
+                            id,
+                            own,
+                            notices,
+                        }),
+                    Ok(Job::Shell(folder)) => Ok(Ready::Shell(folder)),
                     Err(e) => Err(e),
                 };
                 let Ok(()) = this.update(cx, |a, acx| {
-                    let terminal = prepared.and_then(|p| match p {
-                        Ok(p) => a.spawn_session(&p, acx).inspect_err(|e| p.failed(e)),
-                        Err(folder) => a.restore_shell(folder, acx),
+                    let terminal = ready.and_then(|r| match r {
+                        Ready::Claude(p) => a.spawn_session(&p, acx).inspect_err(|e| p.failed(e)),
+                        Ready::Shell(folder) => a.restore_shell(folder, acx),
+                        Ready::AccountShell {
+                            folder,
+                            id,
+                            own,
+                            notices,
+                        } => a.restore_account_shell(folder, id, &own, notices, acx),
                     });
                     match terminal {
                         Ok((id, spec)) => {
@@ -409,11 +448,22 @@ impl TerminalArea {
         .detach();
     }
 
-    /// `session` is the Session that ran there, whose account it goes on in.
-    fn restore_job(&mut self, item: &Item, session: Option<String>) -> Result<Job, String> {
+    /// `tab` is what was saved of the terminal: a Session goes on in the account its Session
+    /// ran under, a shell under its own. A shell whose account is gone fails.
+    fn restore_job(&mut self, item: &Item, tab: &SavedTab) -> Result<Job, String> {
         if item.kind == TabKind::Shell {
-            return Ok(Job::Shell(item.cwd.clone()));
+            let folder = item.cwd.clone();
+            let Some(id) = tab.account.clone() else {
+                return Ok(Job::Shell(folder));
+            };
+            let share = self.account_share(&id)?;
+            return Ok(Job::AccountShell {
+                folder,
+                id,
+                share: Box::new(move || share().map_err(|e| e.to_string())),
+            });
         }
+        let session = tab.session.clone();
         let (ws, settings) = self.context.clone().ok_or("no Workspace is open")?;
         let hook = default_hook_path().map_err(|e| e.to_string())?;
         let dirs = self.dirs.clone();
@@ -433,6 +483,25 @@ impl TerminalArea {
             prepare_session_opts(&ws, &dirs, &settings, &hook, binding, &cwd, &opts)
                 .map_err(|e| e.to_string())
         })))
+    }
+
+    fn restore_account_shell(
+        &mut self,
+        folder: PathBuf,
+        id: String,
+        own: &Path,
+        notices: Vec<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<(TerminalId, TabSpec), String> {
+        if !folder.is_dir() {
+            return Err("the folder is gone".into());
+        }
+        let (terminal, spec) = self.spawn_account_shell(folder, own, cx)?;
+        self.terminal_accounts.insert(terminal, id);
+        if !notices.is_empty() {
+            self.set_notice(notices.join("; "), cx);
+        }
+        Ok((terminal, spec))
     }
 
     fn restore_shell(
