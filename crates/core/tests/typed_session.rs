@@ -59,7 +59,7 @@ fn a_shell_left_by_its_agent_ends_the_session_and_is_not_the_agent() {
             r#"powershell -NoProfile -Command "while (-not (Test-Path '{path}')) {{ Start-Sleep -Milliseconds 100 }}""#
         )
     } else {
-        format!(r#"sh -c 'while [ ! -e "{path}" ]; do sleep 0.1; done'"#)
+        format!(r#"sh -c "while [ ! -e '{path}' ]; do sleep 0.1; done""#)
     };
     let settings = Settings {
         agent_command: agent,
