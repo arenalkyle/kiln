@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths-ignore: ["docs/**", "*.md", LICENSE]
   pull_request:
+    # ready_for_review: drafts skip the macOS tests, so marking one ready has to run again.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ["docs/**", "*.md", LICENSE]
   workflow_dispatch:
 
@@ -134,11 +136,14 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
         # The hosted macOS runner has 3 cores, so its tests run in thirds. With lint and smoke that is
-        # the 5 macOS jobs GitHub runs at once.
-        include:
-          - { os: macos-latest, shard: 1 }
-          - { os: macos-latest, shard: 2 }
-          - { os: macos-latest, shard: 3 }
+        # the 5 macOS jobs GitHub runs at once. A draft pull request leaves them out; on a push or a
+        # manual run there is no `pull_request`, so they run.
+        include: >-
+          ${{ fromJSON(github.event.pull_request.draft && '[]' || '[
+          {"os":"macos-latest","shard":1},
+          {"os":"macos-latest","shard":2},
+          {"os":"macos-latest","shard":3}
+          ]') }}
     steps:
       # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

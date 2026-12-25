@@ -91,6 +91,8 @@ Known, unfixed or unconfirmed: the live card session and shell test (also failed
 
 `debug = "line-tables-only"` for dev and test (clean build 369 to 239 s, target 12.5 to 6.1 GB [M]); CI only on pull requests, `main` and by hand; newer runs cancel older ones; documents-only changes skip `ci`; `spike` runs only for `spike/`; `rust-cache` on hosted runners; sccache locally (73% hits).
 
+Draft pull requests skip the macOS test shards (about 4.5 min of wall time per draft push). They run when the pull request is marked ready, on pushes to `main` and by hand. The trade-off: a break only on macOS shows later. macOS lint and smoke still run on drafts.
+
 ## Looked at and not proposed
 
 - **`rust-lld`:** nothing measurable on top of line tables [M].
@@ -103,7 +105,6 @@ Known, unfixed or unconfirmed: the live card session and shell test (also failed
 
 | Option | Saves | Loses |
 | --- | --- | --- |
-| macOS only on ready (not draft) pull requests | about 4.5 wall on draft pushes | macOS faults show late |
 | Windows lint and test on hosted runners | less load on the self-hosted runners | cold cache restore; times not measured |
 
 ## Rebuild cost
