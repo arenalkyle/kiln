@@ -368,7 +368,10 @@ impl SessionRecord {
                 match &hook.kind {
                     HookKind::UserPrompt { text } => {
                         if self.prompts == 0 && self.binding == Binding::Scratch {
-                            let found = detector.detect(text).or_else(|| {
+                            let own = text
+                                .split_once(crate::fresh::CONTINUES)
+                                .map_or(text.as_str(), |(before, _)| before);
+                            let found = detector.detect(own).or_else(|| {
                                 self.branch.as_deref().and_then(|b| detector.detect(b))
                             });
                             if let Some(b) = found {

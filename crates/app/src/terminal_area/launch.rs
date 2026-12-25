@@ -66,7 +66,7 @@ impl TerminalArea {
             &fresh::State {
                 idle,
                 tokens: Some(tokens),
-                model: status.model_id.as_deref(),
+                model: status.model_arg.as_deref(),
                 cache_expires: status.cache.as_ref().and_then(|c| c.expires_at),
                 now: OffsetDateTime::now_utc().unix_timestamp(),
             },

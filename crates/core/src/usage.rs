@@ -41,7 +41,7 @@ pub const UNKNOWN_MODEL: &str = "unknown";
 /// A model ID as usage is grouped: without a context suffix (`[1m]`) or a date suffix
 /// (`-20251001`), so that the transcripts and the statusline name one model alike. `None` when
 /// missing or `<synthetic>`.
-fn model_id(raw: Option<&str>) -> Option<String> {
+pub(crate) fn model_id(raw: Option<&str>) -> Option<String> {
     let id = raw?.split('[').next()?.trim();
     let id = match id.rsplit_once('-') {
         Some((base, date)) if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) => base,

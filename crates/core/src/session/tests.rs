@@ -307,6 +307,29 @@ fn only_the_first_prompt_binds() {
     assert_eq!(s.binding, Binding::Scratch);
 }
 
+fn continuation() -> String {
+    crate::fresh::message(&crate::fresh::Facts {
+        asked: vec!["Do UX-7".to_owned()],
+        ..crate::fresh::Facts::default()
+    })
+}
+
+#[test]
+fn a_quoted_ticket_id_does_not_bind_a_continuation() {
+    let d = Detector::new(&prefixes());
+    let mut s = started(Binding::Scratch, None);
+    s.apply(&prompt(&continuation(), 1), &d);
+    assert_eq!(s.binding, Binding::Scratch);
+}
+
+#[test]
+fn words_typed_before_a_continuation_still_bind() {
+    let d = Detector::new(&prefixes());
+    let mut s = started(Binding::Scratch, None);
+    s.apply(&prompt(&format!("UX-9 now\n{}", continuation()), 1), &d);
+    assert_eq!(s.binding.id(), Some("UX-9"));
+}
+
 #[test]
 fn ticket_binding_is_never_replaced() {
     let d = Detector::new(&prefixes());

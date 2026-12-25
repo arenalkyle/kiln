@@ -5,9 +5,13 @@ use std::time::Duration;
 use gpui::{
     Entity, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, SharedString, point, px,
 };
+use kiln_core::accounts::First;
+use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::fresh::Reason;
-use kiln_core::session::Binding;
+use kiln_core::session::{Binding, SessionId, account_of};
+use kiln_core::settings::Account;
 use kiln_core::terminal::TerminalHandle;
+use kiln_core::terminal::colors::Palette;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::MAIN_WINDOW;
 
@@ -42,8 +46,12 @@ fn hook(h: &Harness, session: &str, payload: &str) {
 }
 
 fn report(h: &Harness, session: &str, tokens: u64) {
+    report_model(h, session, "claude-opus-5-6", tokens);
+}
+
+fn report_model(h: &Harness, session: &str, model: &str, tokens: u64) {
     let payload = format!(
-        r#"{{"model":{{"id":"claude-opus-5-6"}},"context_window":{{"used_percentage":90,"current_usage":{{"input_tokens":{tokens}}}}}}}"#
+        r#"{{"model":{{"id":"{model}"}},"context_window":{{"used_percentage":90,"current_usage":{{"input_tokens":{tokens}}}}}}}"#
     );
     let line = format!(
         r#"{{"v":1,"ts":"{}","session":"{session}","payload":{payload}}}"#,
@@ -116,19 +124,103 @@ fn holds_message(terminal: &TerminalHandle) -> bool {
         .any(|r| r.contains("This continues an earlier Session"))
 }
 
+fn spaced_screen(terminal: &TerminalHandle) -> String {
+    let mut screen = String::new();
+    for row in terminal.snapshot(false, &Palette::default()).rows {
+        let mut col = 0;
+        for seg in row.segs {
+            screen.extend(std::iter::repeat_n(' ', seg.col.saturating_sub(col)));
+            screen.push_str(&seg.text);
+            col = seg.col + seg.cells;
+        }
+    }
+    screen
+}
+
 #[test]
 fn a_large_idle_session_is_continued_beside_it_with_the_message_unsent() {
     let (mut h, _ticker, area, old) = offered("fresh");
+    let first_account = h.root.join("first");
+    std::fs::create_dir_all(&first_account).expect("the first account");
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            let mut settings = a.settings().expect("settings");
+            settings.accounts = vec![Account {
+                id: "work".into(),
+                name: "Work".into(),
+                colour: "teal".into(),
+                ..Account::default()
+            }];
+            a.set_context(ws, settings);
+            a.set_first_account(First {
+                json: first_account.join(".claude.json"),
+                dir: first_account,
+            });
+        });
+    });
+    let account = KilnEvent::SessionAccount {
+        account: "work".to_owned(),
+    };
+    append_line(
+        &h.dirs.events_dir().join(format!("{old}.jsonl")),
+        &kiln_line(&old, OffsetDateTime::now_utc(), &account),
+    )
+    .expect("the account line");
     let (first, _) = active(&mut h, &area);
     h.cx.update(|cx| {
         area.update(cx, |a, cx| a.continue_fresh(MAIN_WINDOW, &old, cx));
     });
     let new = new_session(&mut h, &area, &old);
-    started(&h, &new);
     let (second, terminal) = active(&mut h, &area);
     assert_ne!(first, second, "beside the old one");
+    h.wait_for("the model on the command line", |_| {
+        spaced_screen(&terminal)
+            .replace(['"', '\''], "")
+            .contains("--model claude-opus-5-6")
+    });
+    let id = SessionId::parse(&new).expect("a Session ID");
+    assert_eq!(account_of(&h.dirs, &id).as_deref(), Some("work"));
+    started(&h, &new);
     h.wait_for("the message in the prompt", |_| holds_message(&terminal));
     assert!(area.read_with(&h.cx, |a, _| a.fresh_offer(&old).is_none()));
+    let prompts = area.read_with(&h.cx, |a, _| {
+        a.sessions().iter().find(|s| s.id == new).map(|s| s.prompts)
+    });
+    assert_eq!(prompts, Some(0));
+}
+
+#[test]
+fn a_long_context_key_offers_to_continue() {
+    let binding = Binding::External {
+        id: "EXT-1".to_owned(),
+        url: "https://example.com/1".to_owned(),
+    };
+    let (mut h, _ticker) = claude_with_usage("fresh-long-context", 1600.0, binding);
+    let area = area(&mut h);
+    let old = area.read_with(&h.cx, |a, _| a.chips()[0].session.clone());
+    let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
+    h.cx.update(|cx| {
+        area.update(cx, |a, _| {
+            let mut settings = a.settings().expect("settings");
+            settings
+                .fresh_suggest_models
+                .insert("claude-opus-5-6[1m]".into(), 150_000);
+            a.set_context(ws, settings);
+        });
+    });
+    hook(
+        &h,
+        &old,
+        r#"{"hook_event_name":"UserPromptSubmit","prompt":"Fix the parser"}"#,
+    );
+    report_model(&h, &old, "claude-opus-5-6[1m]", 160_000);
+    hook(&h, &old, r#"{"hook_event_name":"Stop"}"#);
+    h.wait_for("the suggestion", |h| {
+        area.read_with(&h.cx, |a, _| a.fresh_offer(&old).is_some())
+    });
+    let offer = area.read_with(&h.cx, |a, _| a.fresh_offer(&old).expect("offer"));
+    assert_eq!((offer.reason, offer.tokens), (Reason::Size, 160_000));
 }
 
 #[test]
