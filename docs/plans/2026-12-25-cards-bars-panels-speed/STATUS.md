@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, new General since the last handoff
-- **Running now:** re-check of SP-34 (lane-d, local/sp-34-except); build of SP-39 (lane-f, local/sp-39, from local/sp-38); review of SP-32 (lane-b, local/sp-32)
+- **Running now:** landing of SP-32, SP-35 and SP-38; builds of SP-16 (lane-g, local/sp-16), SP-22 (lane-e, local/sp-22) and SP-39 (lane-f, local/sp-39, from local/sp-38); re-check of SP-34 (lane-d, local/sp-34-except at dd3e4b2)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -18,7 +18,7 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-21):** a File tab's icon now sits at the left place; Ctrl+Shift+K with a real Claude Code is a manual check
 - **SP-35:** built; local/sp-35 at 525626f (lane-c), full remote checks pass (1906 tests, smoke), review clean, not merged yet, lands in the next batch. docs/overview.html still needs the new "agents in use" Settings row, left for SP-47
 - **SP-38:** built; local/sp-38 at 9687b96 (lane-a), full remote checks pass (1908 tests, smoke), review clean, not merged yet, lands in the next batch with SP-35. SP-38 must not ship without SP-39, which closes its race when a card is resolved during a hand-in; SP-39 is being built in lane-f on local/sp-39, from local/sp-38
-- **SP-32:** built; local/sp-32 at 36bd5c7 (lane-b), full remote checks pass (1906 tests, smoke), review running
+- **SP-32:** built; local/sp-32 at 36bd5c7 (lane-b), full remote checks pass (1906 tests, smoke), review clean, landing now
 - **For SP-47:** docs/overview.html also needs `kiln result`
 - **For the owner, not blocking (SP-35):** the new Settings row says "a Session and a Ghost use", but a Ghost gets no Kit plugin, so a line reading "Kiln's" is not true for a Ghost (the plan's own wording)
 - **SP-34:** run branch merged in at e0e4437 (lane-e), full remote checks pass (1909 tests, smoke). The review at e0e4437 found 2 behaviour bugs (a Ticket added below a moved-in covered one neither starts nor asks; `covers` is never pruned on a move) and new doc comments; those fixes and the exception are built (lane-d, local/sp-34-except at dd3e4b2, full remote checks pass, 1917 tests, smoke), re-check running. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
@@ -41,7 +41,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) and of SP-21 (27 Linux files re-recorded), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-e, lane-g
+- **Free lanes:** lane-a, lane-b, lane-c
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
