@@ -134,7 +134,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [ubuntu-latest]
         # The hosted macOS runner has 3 cores, so its tests run in thirds. With lint and smoke that is
         # the 5 macOS jobs GitHub runs at once. A draft pull request leaves them out; on a push or a
         # manual run there is no `pull_request`, so they run.
@@ -232,7 +232,7 @@ jobs:
         env:
           # The Linux runners restrict the user namespaces the browser sandbox needs.
           KILN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo nextest run --workspace ${{ matrix.shard && format('--partition count:{0}/3', matrix.shard) || '' }}
+        run: cargo nextest run --workspace ${{ matrix.shard && format('--partition hash:{0}/3', matrix.shard) || '' }}
 
       # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.
       - name: e2e screenshots
@@ -244,6 +244,106 @@ jobs:
           if-no-files-found: ignore
           # The repo is public and a screenshot can show a runner's user, host and paths.
           retention-days: 7
+
+  test-windows:
+    name: test (windows-latest)
+    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
+    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
+    runs-on: >-
+      ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login == github.repository_owner))
+      ) && 'kiln-windows' || 'windows-latest' }}
+    steps:
+      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
+          persist-credentials: false
+
+      - name: Clean the workspace but keep target/
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          git reset --hard -q
+          git clean -ffdxq -e target/
+          rm -rf target/e2e
+          # Caps target/ at 30 GB, as cargo never removes old artifacts.
+          size=$(du -sk target 2>/dev/null | cut -f1) || true
+          echo "target/ before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
+
+      - name: Skip Defender scans of build output (Windows)
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: |
+          try { Add-MpPreference -ErrorAction Stop -ExclusionPath $env:GITHUB_WORKSPACE, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", $env:RUNNER_TEMP }
+          catch { Write-Host "Defender exclusion skipped: $_" }
+
+      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
+      # Visual Studio fails now and then under a service account. So name the compiler.
+      - name: Windows resource compiler
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
+          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
+
+      - name: Toolchain from rust-toolchain.toml
+        shell: bash
+        run: |
+          # A self-hosted runner may start without rustup's directory on PATH.
+          export PATH="$HOME/.cargo/bin:$PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          # Runners on one machine share ~/.rustup, and two installs at once break it, so they take turns.
+          lock=(); command -v flock >/dev/null && lock=(flock "$HOME/.rustup-install.lock")
+          ${lock[@]+"${lock[@]}"} rustup toolchain install   # reads rust-toolchain.toml
+          rustc --version
+
+      # Hosted runners start empty, so they restore a cache (saved from main only). Self-hosted runners keep target/ between runs.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: runner.environment == 'github-hosted'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        if: runner.environment == 'github-hosted'
+        with:
+          tool: nextest@0.9.154
+
+      # Settings, hung-test kill and no retries: .config/nextest.toml.
+      - name: test
+        env:
+          KILN_CHROME_NO_SANDBOX: ""
+        run: cargo nextest run --workspace
+
+      # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.
+      - name: e2e screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-${{ runner.os }}
+          path: target/e2e/out
+          if-no-files-found: ignore
+          # The repo is public and a screenshot can show a runner's user, host and paths.
+          retention-days: 7
+
+      # The scenarios call the kiln CLI and hook binaries next to the app.
+      - name: smoke build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cargo build --workspace
+          rm -rf target/smoke && mkdir -p target/smoke
+          cp target/debug/{kiln-desktop.exe,kiln.exe,kiln-hook.exe,conpty.dll,OpenConsole.exe} target/smoke/
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: smoke-windows
+          path: target/smoke
+          retention-days: 1
+          if-no-files-found: error
 
   smoke:
     name: smoke (${{ matrix.os }})
@@ -347,74 +447,10 @@ jobs:
 
   # A runner service has no desktop, so GPUI opens no window there (the app starts headless). The
   # owner's machine compiles; a hosted runner, which has a desktop, only runs the binaries.
-  smoke-windows-build:
-    name: smoke build (windows)
-    # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
-    # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
-    runs-on: >-
-      ${{ (github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
-      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login == github.repository_owner))
-      ) && 'kiln-windows' || 'windows-latest' }}
-    steps:
-      # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          clean: ${{ runner.environment == 'github-hosted' }}
-          persist-credentials: false
-
-      - name: Clean the workspace but keep target/
-        if: runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          git reset --hard -q
-          git clean -ffdxq -e target/
-          rm -rf target/e2e
-          # Caps target/ at 30 GB, as cargo never removes old artifacts.
-          size=$(du -sk target 2>/dev/null | cut -f1) || true
-          echo "target/ before build: ${size:-0} KiB"
-          if [ "${size:-0}" -gt 31457280 ]; then echo "target/ is over the cap: wiping"; rm -rf target; fi
-
-      # The registry can point the SDK at a folder without rc.exe; the fallback lookup through
-      # Visual Studio fails now and then under a service account. So name the compiler.
-      - name: Windows resource compiler
-        if: runner.os == 'Windows' && runner.environment == 'self-hosted'
-        shell: bash
-        run: |
-          rc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/x64/rc.exe | sort -V | tail -1)
-          echo "RC=$(cygpath -m "$rc")" >> "$GITHUB_ENV"
-
-      - name: Toolchain from rust-toolchain.toml
-        shell: bash
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install   # reads rust-toolchain.toml
-          rustc --version
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: runner.environment == 'github-hosted'
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      # The scenarios call the kiln CLI and hook binaries next to the app.
-      - name: build
-        shell: bash
-        run: |
-          cargo build --workspace
-          rm -rf target/smoke && mkdir -p target/smoke
-          cp target/debug/{kiln-desktop.exe,kiln.exe,kiln-hook.exe,conpty.dll,OpenConsole.exe} target/smoke/
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: smoke-windows
-          path: target/smoke
-          retention-days: 1
-          if-no-files-found: error
-
   smoke-windows:
     name: smoke (windows-latest)
-    needs: smoke-windows-build
+    needs: test-windows
+    if: ${{ !cancelled() }}
     runs-on: windows-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
