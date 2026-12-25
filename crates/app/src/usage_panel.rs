@@ -10,6 +10,7 @@ use gpui::{
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{ActiveTheme, Theme};
+use kiln_core::accounts::AccountName;
 use kiln_core::index::Index;
 use kiln_core::savings::{self, HINT, NOT_ENOUGH, Pair, Report, Spend};
 use kiln_core::settings::{Account, Settings};
@@ -59,6 +60,7 @@ pub struct Section {
 /// ones of Settings, then any removed since. One account looks as it did without parts.
 pub fn by_account(
     report: &UsageReport,
+    names: &[AccountName],
     further: &[Account],
     name: impl Fn(&str) -> Option<u32>,
 ) -> Vec<Section> {
@@ -79,7 +81,7 @@ pub fn by_account(
         .into_iter()
         .flat_map(|(id, mut sections)| {
             if headed && let Some(first) = sections.first_mut() {
-                first.account = Some(account_label(further, id));
+                first.account = Some(account_label(names, further, id));
             }
             sections
         })
@@ -372,7 +374,7 @@ impl UsagePanel {
         let area = self.area.read(cx);
         let chips = area.chips();
         let further = area.settings().map(|s| s.accounts).unwrap_or_default();
-        let mut sections = by_account(area.usage(), &further, |session| {
+        let mut sections = by_account(area.usage(), area.account_names(), &further, |session| {
             let chip = chips.iter().find(|c| c.session == session)?;
             area.numbers().get(chip.terminal)
         });
@@ -571,7 +573,7 @@ mod tests {
             models: [("claude-opus-5-6".to_owned(), periods(100, 100))].into(),
             ..UsageReport::default()
         };
-        let plain = by_account(&used, &[], |_| None);
+        let plain = by_account(&used, &[], &[], |_| None);
         assert_eq!(plain, table(&used, |_| None));
 
         let report = UsageReport {
@@ -589,11 +591,17 @@ mod tests {
             dir: None,
             extra: Default::default(),
         };
-        let heads: Vec<String> = by_account(&report, &[work], |_| None)
+        let settings = Settings {
+            accounts: vec![work],
+            ..Settings::default()
+        };
+        let names =
+            kiln_core::accounts::account_names(&settings, &|_| None, &|_| Default::default());
+        let heads: Vec<String> = by_account(&report, &names, &settings.accounts, |_| None)
             .into_iter()
             .filter_map(|s| s.account.map(|(name, _)| name))
             .collect();
-        assert_eq!(heads, ["Your own login", "A removed account"]);
+        assert_eq!(heads, ["Main account", "A removed account"]);
     }
 
     #[test]

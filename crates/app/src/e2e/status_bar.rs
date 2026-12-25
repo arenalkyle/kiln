@@ -306,7 +306,7 @@ fn with_more_accounts_the_bar_names_whose_figures_it_shows() {
     }];
     let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
     h.cx.update(|cx| area.update(cx, |a, _| a.set_context(ws, settings)));
-    assert_eq!(first(&h), "Your own login");
+    assert_eq!(first(&h), "Main account");
 
     let claude = area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW));
     h.cx.update(|cx| area.update(cx, |a, cx| a.new_tab(MAIN_WINDOW, cx)));
@@ -314,7 +314,7 @@ fn with_more_accounts_the_bar_names_whose_figures_it_shows() {
         area.read_with(&h.cx, |a, _| a.active_terminal(MAIN_WINDOW) != claude)
     });
     h.settle();
-    assert_eq!(first(&h), "Your own login");
+    assert_eq!(first(&h), "Main account");
     h.finish();
 }
 

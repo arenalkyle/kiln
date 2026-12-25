@@ -70,7 +70,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `[phone]` `notify_off` | array of strings | `[]` | Kinds of phone notification switched off. |
 | `[phone]` `ntfy` | string | `""` | ntfy address for notifications; blank means none. |
 | `[top_bar]` `order`, `hidden` | arrays of strings | `[]`, `[]` | The top bar's button order and the buttons hidden. Names Kiln does not know are kept and ignored. |
-| `first_account_name` | string | `""` | The name shown for your own login; blank means none. |
+| `first_account_name` | string | `""` | The nickname of your own login; blank, or its email, means none. A `name` of `[[accounts]]` follows the same rule. |
 | `status_bar_text` | integer | `12` | Status bar text size in px, 11 to 18. A number outside the range is clamped on load; a value that is not a whole number reads as the default and is kept as written. |
 | `result_cards` | boolean | `true` | Cards are raised when work is done. |
 | `tree_pages` | boolean | `false` | Saves a page when a Ghost tree is done. |
