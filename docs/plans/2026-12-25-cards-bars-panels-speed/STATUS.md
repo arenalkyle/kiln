@@ -11,24 +11,21 @@ updated: 2026-12-25
 - **SP-03 landed:** merged locally, `cargo check` passes; full checks come with the next batch
 - **Builds running:** SP-04 (lane-a, local/sp-04) and SP-07 (lane-e, local/sp-07)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 17 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 20 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (13):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
+- **Landed (14):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-08 and SP-11:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **Review restarted:** SP-13, local/sp-13 5f982a1 (lane-c)
-  - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
-  - One test fixed with a `spaced_screen` helper, not followed by a full run
-  - Reviewer runs the full suite with few other lanes
+- **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **SP-13 landed:** merged locally, `cargo check` passes; 1756 passed and 0 failed on its branch
+- **Next:** SP-31 (lane-g, local/sp-31)
 - **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19)
 - **Review running:** SP-30, local/sp-30 4f2f967 (lane-d), built
   - Open minor: the button blocks a wheel turn over its 28 px
-- **Free lanes:** lane-g, lane-h
+- **Free lanes:** lane-c, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
   - SP-16, SP-21
-  - SP-31 after SP-13 lands (usage.rs)
   - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
   - Not ready: SP-28 (depends on SP-04, SP-23, SP-25 and SP-27)
   - Any sub-plan that depended on SP-18 or SP-37: check depends_on

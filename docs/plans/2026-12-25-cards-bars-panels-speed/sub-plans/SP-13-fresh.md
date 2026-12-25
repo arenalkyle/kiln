@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The continuation message always keeps its cards, never binds a Ticket by quotation, and a per-model limit applies to `[1m]` models.
