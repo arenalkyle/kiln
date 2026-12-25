@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, resumed 2026-12-25
-- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill (lane-a) and local/sp-41 (lane-c); builds SP-33 (lane-b, local/sp-33, on top of local/sp-04-kill), SP-23 (lane-d, local/sp-23), SP-24 (lane-f, local/sp-24) and SP-21 (lane-g, local/sp-21, on top of local/fix-phone-e2e)
+- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill (lane-a) and fix of SP-41 (lane-c); builds SP-33 (lane-b, local/sp-33, on top of local/sp-04-kill), SP-23 (lane-d, local/sp-23), SP-24 (lane-f, local/sp-24) and SP-21 (lane-g, local/sp-21, on top of local/fix-phone-e2e)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -11,11 +11,7 @@ updated: 2026-12-25
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** run head 20971c4 (SP-20 and SP-05 landed, 22 of 47): Linux on `server` build, clippy, fmt, 1843 tests (5 skipped), smoke all pass; Windows on this PC clippy and 547 covering tests pass, not the full Windows suite. Commits after 20971c4 are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
-- **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
-  - the new fake-agent mode `--smoke-stay <scenario pid> <marker>` in the smoke scenarios `drift` and `results` must always end with its scenario
-  - an unreadable Ghost runs file skips passing instead of failing the sync
-  - "closed" needs an exact Ticket ID match, not a prefix
-  - a passed line without a known reason reads "Session ended"
+- **SP-41:** reviewed at a5289c7, one must fix, fix running in lane-c: a sync between a Ghost Session's end and the director's save passes the Ghost's open question (ghost/run.rs:865 and :1113, ghost/director.rs:763, index/sessions.rs:298-327), and answer_prompt (ghost/mod.rs:1046) takes a passed card as an answer. Everything else passes (full remote checks, 1835 tests, smoke). After the fix, re-check only that problem and the fix's diff. Settled: decisions 005 and 035, a drift card passes when its Session ends and cannot be restored.
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
 - **SP-09:** reviewed, must fix, fix not started; local/sp-09 at fc0a6b1 (lane-e). Cause: `crates/app/src/phone/web/app.css:20` `overflow-anchor: none` plus app.js sync()/renderNeeds() compensate only within the list that holds focus, so an urgent card arriving under "Needs you" pushes a textarea under "Put aside" down (183 px; the base did not move). Fix: one measure and scroll around both lists, plus a test with focus in "Put aside". It shows only with the page scrolled. Reproduce: `node .claude/worktrees/sp09-probe.js <web dir> <profile dir>`. All other review items pass; 72 Windows phone tests pass. Fitted and actual size were tried only with a 1x1 picture, not on a real phone. The reviewer's findings are the only record (no findings file). After the fix, a reviewer re-checks only that problem and the fix's diff. Minors are in QUEUE.md
@@ -64,6 +60,7 @@ updated: 2026-12-25
   - macOS test count waits for the pull request to leave draft or a manual run
 - **User decisions open:** decision 037 (default is built); merging #20 at the end
 - **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
+  - After tabs are restored, the resumed agent has a new Session ID, so open questions of the old Session pass at the next sync (restore.rs:414-432), as SP-41 defines it
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
   - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
   - Not covered: the PowerShell tool; the user was told
