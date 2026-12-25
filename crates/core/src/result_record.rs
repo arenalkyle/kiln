@@ -526,10 +526,14 @@ fn highest(folder: &Path) -> Result<u64> {
     Ok(highest)
 }
 
-pub fn plain_text(content: &Content) -> String {
+pub fn plain_text(content: &Content, parts: &[Part]) -> String {
     let numbers = content.numbers.iter().map(|n| match &n.before {
-        Some(before) => format!("{}: {before} -> {}", n.label, n.after),
+        Some(before) => format!("{}: {before} → {}", n.label, n.after),
         None => format!("{}: {}", n.label, n.after),
+    });
+    let parts = parts.iter().map(|p| {
+        let name = p.ticket.as_deref().or(p.label.as_deref());
+        format!("{}: {}", name.unwrap_or_default(), p.content.headline)
     });
     let sections = [
         ("Added", content.added.clone()),
@@ -537,6 +541,7 @@ pub fn plain_text(content: &Content) -> String {
         ("Changed", content.changed.clone()),
         ("Numbers", numbers.collect()),
         ("Notes", content.notes.clone()),
+        ("Parts", parts.collect()),
     ];
     let mut text = content.headline.clone();
     for (heading, items) in sections {
@@ -771,9 +776,24 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(
-            plain_text(&content),
+            plain_text(&content, &[]),
             "h\n\nAdded\n- a\n\nRemoved\n- r\n\nChanged\n- c\n\nNumbers\n\
-             - Cold start: 900 ms -> 420 ms\n- Size: 4 MB\n\nNotes\n- n"
+             - Cold start: 900 ms → 420 ms\n- Size: 4 MB\n\nNotes\n- n"
+        );
+    }
+
+    #[test]
+    fn parts_follow_the_notes_named_by_ticket_or_label() {
+        let content: Content =
+            serde_json::from_value(json!({"headline": "h", "notes": ["n"]})).unwrap();
+        let parts: Vec<Part> = serde_json::from_value(json!([
+            {"ticket": "kiln-7.1", "label": "x", "state": "done", "content": {"headline": "b"}},
+            {"label": "c", "state": "failed", "content": {"headline": "d"}},
+        ]))
+        .unwrap();
+        assert_eq!(
+            plain_text(&content, &parts),
+            "h\n\nNotes\n- n\n\nParts\n- kiln-7.1: b\n- c: d"
         );
     }
 }

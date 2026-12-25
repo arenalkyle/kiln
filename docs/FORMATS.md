@@ -631,7 +631,7 @@ A card may carry `result` (ADR-0027), in `card_created` as a key of `card`, or s
 - `tree`: `total`, `finished`, `failed`, `ended`, `stopped`.
 - Empty lists, missing values and an absent `tree` are left out; `shared` is written only when `true`.
 - Pictures are copies in `<Workspace>/.kiln/cards/<card id>/<n>.png` or `.jpg` (by content), numbered upwards and never overwritten. `file`, `before` and `after` are relative to `<Workspace>/.kiln/cards/`.
-- `body_md` of a result card is the headline, then each non-empty list under `Added`, `Removed`, `Changed`, `Numbers` and `Notes` as `- ` lines.
+- `body_md` of a result card is the headline, then each non-empty list under `Added`, `Removed`, `Changed`, `Numbers`, `Notes` and `Parts` as `- ` lines. A number with a `before` reads `before → after`; a part reads `<ticket>: <headline>`, with its label when it has no ticket.
 
 ### Session result cards
 

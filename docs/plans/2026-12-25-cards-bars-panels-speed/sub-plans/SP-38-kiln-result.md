@@ -53,7 +53,7 @@ Command: `kiln result --file <FILE|-> [--check] [--json]`, run like `kiln decide
 
 Output: `--check` prints `the result is valid` (`--json`: `{"valid":true}`). A hand-in prints `handed in: card <id>` per card (`--json`: `{"cards":[<card>]}`, the shape of `cards show --json`). A refusal prints `error: the result was not handed in:` and one `- rule` line each on stderr, exit code 2, nothing written.
 
-The result card: kind Info; title and `result.content.headline` are the headline; `body_md` is `plain_text`; `ticket` is the draft's `ticket`, else the Session's, resolved to its canonical ID (External IDs stay); `session` and `workspace` from the Session; options `attach` (not for Scratch) then `dismiss` labelled `Got it`; meta `{"type":"session_result","binding":...,"handed":true,"has_text":true}`; `result.facts` holds only `tickets` and `sessions`; parts get state `Failed` for `failed`, `Open` for `partial`, `Done` for `done`.
+The result card: kind Info; title and `result.content.headline` are the headline; `body_md` is `plain_text(&content, &parts)`; `ticket` is the draft's `ticket`, else the Session's, resolved to its canonical ID (External IDs stay); `session` and `workspace` from the Session; options `attach` (not for Scratch) then `dismiss` labelled `Got it`; meta `{"type":"session_result","binding":...,"handed":true,"has_text":true}`; `result.facts` holds only `tickets` and `sessions`; parts get state `Failed` for `failed`, `Open` for `partial`, `Done` for `done`.
 
 Primer, a new constant placed first in `comments` in `build_with`, so it counts towards `PRIMER_CAP`:
 
