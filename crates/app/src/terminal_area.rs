@@ -69,6 +69,7 @@ use crate::doc_view::DocView;
 use crate::doc_view::OpenSource;
 use crate::file_view::{FileEvent, FileView};
 use crate::frame::Frame;
+use crate::graph_view::GraphView;
 use crate::idle_alert::IdleAlerts;
 use crate::notifications::Notifications;
 use crate::processes_panel::{self, Running};
@@ -221,6 +222,7 @@ pub struct TerminalArea {
     docs: HashMap<TerminalId, Entity<DocView>>,
     /// Diff tabs, keyed by their virtual tab ID (same ID space as `docs`).
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    graphs: HashMap<TerminalId, Entity<GraphView>>,
     /// File tabs, keyed by their virtual tab ID (same ID space as `docs`).
     files: HashMap<TerminalId, Entity<FileView>>,
     /// The File and document tabs with unsaved changes.
@@ -384,6 +386,7 @@ impl TerminalArea {
             views: HashMap::new(),
             docs: HashMap::new(),
             diffs: HashMap::new(),
+            graphs: HashMap::new(),
             files: HashMap::new(),
             unsaved: HashSet::new(),
             next_doc: 0,
@@ -811,6 +814,7 @@ impl TerminalArea {
             .filter(|id| {
                 !self.docs.contains_key(id)
                     && !self.diffs.contains_key(id)
+                    && !self.graphs.contains_key(id)
                     && !self.files.contains_key(id)
             })
             .collect();
@@ -900,6 +904,7 @@ impl TerminalArea {
             doc: None,
             diff: None,
             file: None,
+            graph: None,
         }
     }
 

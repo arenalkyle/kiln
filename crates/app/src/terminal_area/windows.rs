@@ -154,6 +154,9 @@ impl TerminalArea {
         if let Some(view) = active.and_then(|id| self.files.get(&id)) {
             view.update(cx, |v, cx| v.request_focus(cx));
         }
+        if let Some(view) = active.and_then(|id| self.graphs.get(&id)) {
+            view.update(cx, |v, cx| v.request_focus(cx));
+        }
     }
 
     /// Whether the keyboard of `window`, which shows `here`, is still in a view that has moved to
@@ -174,6 +177,7 @@ impl TerminalArea {
             || held(&self.files, gone, window, cx)
             || held(&self.docs, gone, window, cx)
             || held(&self.diffs, gone, window, cx)
+            || held(&self.graphs, gone, window, cx)
             || held(&self.browser_panels, gone, window, cx)
     }
 
@@ -502,6 +506,7 @@ impl TerminalArea {
             doc: None,
             diff: None,
             file: None,
+            graph: None,
         };
         self.numbers.assign(terminal);
         self.restore.background.insert(terminal);

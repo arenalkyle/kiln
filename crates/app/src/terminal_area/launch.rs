@@ -380,6 +380,15 @@ impl TerminalArea {
                 .insert(id, cx.new(|cx| DiffView::new(target, ws, dirs, area, cx)));
             return Some(id);
         }
+        if let Some(ticket) = &spec.graph {
+            let ticket = kiln_core::ticket::TicketId::parse(ticket).ok()?;
+            let id = TerminalId(DOC_TAB_BASE + self.next_doc);
+            self.next_doc += 1;
+            let area = cx.entity();
+            self.graphs
+                .insert(id, cx.new(|cx| GraphView::new(ticket, area, cx)));
+            return Some(id);
+        }
         if let Some(path) = &spec.file {
             let id = TerminalId(DOC_TAB_BASE + self.next_doc);
             self.next_doc += 1;
@@ -857,6 +866,7 @@ impl TerminalArea {
             doc: None,
             diff: None,
             file: None,
+            graph: None,
         };
         self.session_labels.insert(terminal, prepared.title.clone());
         self.restore.agents.insert(

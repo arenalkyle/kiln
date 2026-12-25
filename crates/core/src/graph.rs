@@ -2,6 +2,8 @@
 //! "blocked by" edges. Pure: the caller hands in what it knows about Sessions, Ghosts and pull
 //! requests.
 
+pub mod layout;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ghost::stage::Stage;
