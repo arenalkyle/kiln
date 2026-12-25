@@ -15,6 +15,7 @@ use crate::phone::events::BEAT_EVENT;
 use crate::phone::server::{APP_PAGE, PAIR_PAGE, PAIR_SCRIPT, POLICY, asset};
 
 const MARKUP: &str = "<img src=x onerror=\"window.pwned=1\"><b>bold</b>";
+const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 #[derive(Default)]
 struct Fake {
@@ -191,6 +192,9 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
             respond(&stream, "200 OK", json_type, "", state.as_bytes());
         }
         "/api/events" if full => respond(&stream, "503 Service Unavailable", "text/plain", "", b""),
+        path if path.ends_with("/picture/image") => {
+            respond(&stream, "200 OK", "image/png", "", &from_base64(PIXEL))
+        }
         "/api/events" => {
             fake.lock().unwrap().streams += 1;
             let mut to = &stream;
@@ -376,14 +380,15 @@ fn markup_is_text(page: &mut Page, view: &str) {
     assert_eq!(page.eval("window.pwned === undefined"), true);
 }
 
-#[test]
-fn the_page_in_a_browser() {
+type Paired = (Arc<Browser>, Page, Arc<Mutex<Fake>>, tempfile::TempDir);
+
+fn paired_page() -> Option<Paired> {
     let Some(exe) = browser::find_browser() else {
         eprintln!(
             "skipped: no Chrome, Edge or Chromium (set {})",
             browser::ENV_BROWSER
         );
-        return;
+        return None;
     };
     let fake = Arc::new(Mutex::new(Fake::default()));
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -403,7 +408,6 @@ fn the_page_in_a_browser() {
         json!({ "width": 390, "height": 844, "deviceScaleFactor": 1, "mobile": true }),
     );
     page.colours("light");
-    let posts = || fake.lock().unwrap().posts.clone();
 
     // Pairing: the code comes with the address.
     page.send(
@@ -414,6 +418,178 @@ fn the_page_in_a_browser() {
     page.shot("pair");
     page.press("Pair");
     page.wait("location.pathname === '/' && !document.body.classList.contains('stale')");
+    Some((browser, page, fake, tmp))
+}
+
+#[test]
+fn an_urgent_card_never_moves_what_is_typed_in() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval("state.cards[0].urgent = false; render()");
+    page.eval("document.querySelector('[data-key=card-c1] textarea').focus()");
+    // The box scrolls itself to the middle a moment after it takes the keyboard.
+    std::thread::sleep(Duration::from_millis(600));
+    page.eval(
+        "window.typed = document.activeElement; typed.value = 'abc'; \
+         typed.dispatchEvent(new Event('input')); typed.setSelectionRange(1, 1)",
+    );
+    let top = "typed.getBoundingClientRect().top";
+    let before = page.eval(top).as_f64().unwrap();
+    page.eval(
+        "state.cards.push({ ...state.cards[0], id: 'c3', created: '2026-01-02T10:00:00Z', \
+         urgent: true }); render()",
+    );
+    let keys = page
+        .eval("[...document.querySelectorAll('#needs article')].map(a => a.dataset.key).join()");
+    assert!(keys.as_str().unwrap().starts_with("card-c3"), "{keys}");
+    let after = page.eval(top).as_f64().unwrap();
+    assert!(
+        (after - before).abs() < 1.0,
+        "moved from {before} to {after}"
+    );
+    assert_eq!(page.eval("document.activeElement === typed"), true);
+    assert_eq!(page.eval("typed.value"), "abc");
+    assert_eq!(page.eval("typed.selectionStart"), 1);
+    assert_eq!(
+        page.eval("document.getElementById('said').textContent"),
+        "New urgent card above."
+    );
+    browser.kill();
+}
+
+#[test]
+fn an_urgent_card_never_moves_a_box_scrolled_to() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards[0].urgent = false; \
+         state.cards.push({ ...state.cards[0], id: 'c0', put_aside: true }); render(); \
+         document.getElementById('aside').open = true",
+    );
+    for (typed_in, arrives) in [("c0", "c3"), ("c1", "c4")] {
+        page.eval(&format!(
+            "document.querySelector('[data-key=card-{typed_in}] textarea').focus()"
+        ));
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(page.eval("scrollY").as_f64().unwrap() > 0.0, "{typed_in}");
+        let top = "document.activeElement.getBoundingClientRect().top";
+        let before = page.eval(top).as_f64().unwrap();
+        page.eval(&format!(
+            "window.typed = document.activeElement; \
+             state.cards.push({{ ...state.cards[0], id: '{arrives}', urgent: true }}); render()"
+        ));
+        assert_eq!(page.eval("document.activeElement === typed"), true);
+        let after = page.eval(top).as_f64().unwrap();
+        assert!(
+            (after - before).abs() < 1.0,
+            "{typed_in} moved from {before} to {after}"
+        );
+    }
+    browser.kill();
+}
+
+#[test]
+fn an_answered_card_falls_below_the_urgent_ones() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    // A silent stream sends the fake's own urgencies no more.
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval("state.cards[0].urgent = false; state.cards[1].urgent = true; render()");
+    page.eval("document.querySelector('[data-key=card-c1] input[type=radio]').click()");
+    page.press("SQLite");
+    page.wait("document.querySelector('[data-key=done-c1]')");
+    assert_eq!(
+        page.eval(
+            "[...document.querySelectorAll('#needs article')].map(a => a.dataset.key).join()"
+        ),
+        "card-c2,session-s1,done-c1"
+    );
+    browser.kill();
+}
+
+#[test]
+fn busy_streams_never_grey_the_page() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval(
+        "window.greyed = false; new MutationObserver(() => { \
+         if (document.body.classList.contains('stale')) greyed = true; }) \
+         .observe(document.body, { attributes: true, attributeFilter: ['class'] })",
+    );
+    fake.lock().unwrap().full = true;
+    page.eval("connect()");
+    page.wait("document.getElementById('status').textContent.includes('Live updates are busy')");
+    assert_eq!(page.eval("greyed"), false);
+    browser.kill();
+}
+
+#[test]
+fn a_picture_opens_large_and_closes_by_keyboard() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval("state.cards[1].evidence.image = true; render()");
+    page.eval("document.querySelector('[data-key=card-c2] details').open = true");
+    let control = "document.querySelector('[data-key=card-c2] figure button')";
+    page.wait(control);
+    assert_eq!(
+        page.eval(&format!("{control}.getAttribute('aria-label')")),
+        "Enlarge Picture of: Show the build time"
+    );
+    page.wait(&format!(
+        "{control}.querySelector('img').naturalWidth === 1"
+    ));
+    page.fits();
+    page.eval(&format!("{control}.click()"));
+    page.wait("document.querySelector('dialog[open].viewer img')");
+    assert_eq!(
+        page.eval(&format!(
+            "document.querySelector('dialog[open].viewer img').getAttribute('src') === \
+             {control}.querySelector('img').getAttribute('src')"
+        )),
+        true
+    );
+    page.fits();
+    page.shot("picture");
+    let size = "document.querySelector('.viewer .size')";
+    page.eval(&format!("{size}.click()"));
+    assert_eq!(
+        page.eval(&format!("{size}.getAttribute('aria-pressed')")),
+        "true"
+    );
+    for kind in ["keyDown", "keyUp"] {
+        page.send(
+            "Input.dispatchKeyEvent",
+            json!({ "type": kind, "key": "Escape", "code": "Escape",
+                    "windowsVirtualKeyCode": 27 }),
+        );
+    }
+    page.wait("!document.querySelector('dialog[open]')");
+    page.wait(&format!("document.activeElement === {control}"));
+    page.eval(&format!("{control}.click()"));
+    page.eval("document.querySelector('.viewer .frame').click()");
+    page.wait("!document.querySelector('dialog[open]')");
+    browser.kill();
+}
+
+#[test]
+fn the_page_in_a_browser() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let posts = || fake.lock().unwrap().posts.clone();
     assert_eq!(posts()[0].0, "/pair");
     assert_eq!(posts()[0].1["code"], "ABCD2345");
 
@@ -572,33 +748,9 @@ fn the_page_in_a_browser() {
 
 #[test]
 fn a_ghost_not_allowed_offers_allow_not_start() {
-    let Some(exe) = browser::find_browser() else {
-        eprintln!(
-            "skipped: no Chrome, Edge or Chromium (set {})",
-            browser::ENV_BROWSER
-        );
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;
     };
-    let fake = Arc::new(Mutex::new(Fake::default()));
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
-    let served = fake.clone();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let fake = served.clone();
-            std::thread::spawn(move || serve(stream, &fake));
-        }
-    });
-    let tmp = tempfile::tempdir().unwrap();
-    let browser = Browser::launch(&exe, &tmp.path().join("browser"), false).unwrap();
-    let mut page = Page::open(&browser);
-    page.send(
-        "Page.navigate",
-        json!({ "url": format!("{address}/pair#ABCD2345") }),
-    );
-    page.wait("document.getElementById('code')?.value === 'ABCD2345'");
-    page.press("Pair");
-    page.wait("location.pathname === '/' && !document.body.classList.contains('stale')");
     page.wait("document.querySelectorAll('#needs article').length === 3");
     page.press("Ghosts");
     page.eval(
