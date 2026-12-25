@@ -8,12 +8,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
+use crate::result_record::ResultRecord;
 use crate::session::SessionId;
 
 /// Card line format version this build writes and reads.
@@ -255,6 +257,7 @@ pub struct Card {
     pub resolved: Option<Resolution>,
     /// The user said "later": still open. Kept by its own record, not by `card_created`.
     pub put_aside: bool,
+    pub result: Option<ResultRecord>,
 }
 
 impl Card {
@@ -277,6 +280,7 @@ impl Card {
             created: OffsetDateTime::now_utc(),
             resolved: None,
             put_aside: false,
+            result: None,
         }
     }
 
@@ -341,6 +345,9 @@ impl Card {
         if !self.evidence.is_empty() {
             v["evidence"] = self.evidence.to_json();
         }
+        if let Some(result) = &self.result {
+            v["result"] = json!(result);
+        }
         v
     }
 
@@ -371,6 +378,9 @@ impl Card {
             created: parse_ts(v.get("created")?.as_str()?)?,
             resolved: None,
             put_aside: false,
+            result: v
+                .get("result")
+                .and_then(|r| ResultRecord::deserialize(r).ok()),
         })
     }
 }
@@ -444,6 +454,19 @@ impl CardStore {
             card.created,
             json!({ "card": card.to_json() }),
         );
+        append_line(&self.path, &line)
+    }
+
+    pub fn append_result(&self, card: &Card) -> Result<()> {
+        let fields = json!({
+            "id": card.id,
+            "title": card.title,
+            "body_md": card.body_md,
+            "ticket": card.ticket,
+            "meta": card.meta,
+            "result": card.result,
+        });
+        let line = Self::line("card_result", OffsetDateTime::now_utc(), fields);
         append_line(&self.path, &line)
     }
 
@@ -587,6 +610,29 @@ impl CardLog {
                 }
                 true
             }
+            Some("card_result") => {
+                let text = |k: &str| v.get(k).and_then(Value::as_str);
+                let result = v.get("result").map(Option::<ResultRecord>::deserialize);
+                let (Some(id), Some(title), Some(body), Some(meta), Some(Ok(result))) = (
+                    text("id"),
+                    text("title"),
+                    text("body_md"),
+                    v.get("meta"),
+                    result,
+                ) else {
+                    return false;
+                };
+                if let Some(card) = self.cards.iter_mut().find(|c| c.id == id)
+                    && card.resolved.is_none()
+                {
+                    card.title = title.to_owned();
+                    card.body_md = body.to_owned();
+                    card.ticket = text("ticket").map(str::to_owned);
+                    card.meta = meta.clone();
+                    card.result = result;
+                }
+                true
+            }
             Some("card_put_aside") => {
                 let id = v.get("id").and_then(Value::as_str);
                 let on = v.get("on").and_then(Value::as_bool);
@@ -635,6 +681,32 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = CardStore::new(dir.path().join("data").join("cards.jsonl"));
         (dir, store)
+    }
+
+    #[test]
+    fn a_result_line_updates_only_an_open_card() {
+        let (_dir, store) = store();
+        let mut card = sample();
+        store.append_created(&card).unwrap();
+        let mut result = ResultRecord::default();
+        result.content.headline = "b".into();
+        card.title = "b".into();
+        card.ticket = None;
+        card.result = Some(result);
+        store.append_result(&card).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.cards[0].title, "b");
+        assert_eq!(loaded.cards[0].ticket, None);
+        assert_eq!(loaded.cards[0].result, card.result);
+
+        store
+            .append_resolved(&card.id, "a", OffsetDateTime::now_utc())
+            .unwrap();
+        card.title = "c".into();
+        store.append_result(&card).unwrap();
+        let loaded = store.load().unwrap();
+        assert_eq!(loaded.cards[0].title, "b");
+        assert_eq!(loaded.skipped, 0);
     }
 
     fn sample() -> Card {
