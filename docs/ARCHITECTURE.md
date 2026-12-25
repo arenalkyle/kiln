@@ -69,7 +69,7 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 ### Ghosts
 
 - Logic: `Director::tick` (`core/src/ghost/director.rs`), `request_stop`, `run_step` (`core/src/ghost/run.rs`), `decide` (`core/src/ghost/merge.rs`). CLI: `cli/src/ghost.rs`.
-- App side, on branch `local/p59-1` until merged: `app/src/terminal_area/ghosts.rs` (director thread; `start_ghost`, `stop_ghost`, `Snapshot` taken in by `take_ghosts`), `app/src/ghosts_model.rs` (`rows`), `app/src/ghosts_panel.rs` (`GhostsPanel`), `app/src/e2e/ghosts.rs`.
+- App side: `app/src/terminal_area/ghosts.rs` (director thread; `start_ghost`, `stop_ghost`, `Snapshot` taken in by `take_ghosts`), `app/src/ghosts_model.rs` (`rows`), `app/src/ghosts_panel.rs` (`GhostsPanel`), `app/src/e2e/ghosts.rs`.
 
 ### Status bar and Settings
 

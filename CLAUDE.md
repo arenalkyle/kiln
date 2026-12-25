@@ -60,8 +60,8 @@ When the user says `continue plan`, that is the go to implement and to spawn sub
 1. Send a sub-agent to read `STATUS.md` and `docs/phases/README.md` (Phases 44 on: order, parallel steps, rules) and to check `git status`, `git log`, open `ci/` branches, worktrees and any `HANDOFF.md`; each builder reads only its own phase file. Finish half-done work first, else take the first unfinished sub-phase.
 2. A sub-agent marks it in progress in `STATUS.md`.
 3. One sub-agent per sub-phase: a `builder` (Sonnet; `model: "haiku"` for small contained work), then a `reviewer`; `runner` for checks and CI logs, `finder` for searches. Give each the sub-phase, the decisions that apply and these rules. Agents commit locally and never push. Run independent sub-phases in parallel only in separate git worktrees.
-4. After each, the `reviewer` (never the builder) reads the risky code and runs build, nextest, clippy and fmt again. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
-5. One `ci/` run branch and one pull request to `main` per run; sub-agents merge sub-phases into it locally and push in batches, and a different sub-agent checks each result. Ready to merge only when Windows, macOS and Linux all pass.
+4. After each, the `reviewer` (never the builder) starts the targeted tests in the background and reads the risky code while they run. Local cargo runs at BelowNormal priority with about 4 jobs; GUI smoke runs only in CI. Never hide a flaky test with retries.
+5. One `ci/` run branch and one draft pull request to `main` per run; sub-agents merge sub-phases into it locally and push in batches, and a different sub-agent checks each result. CI runs on the pull request; mark it ready when Windows, macOS and Linux all pass. Never push `main`.
 6. A sub-agent marks it done in `STATUS.md`; go on to the next without asking.
 
 Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyle; when a "Check first" item fails without a fallback or a decision is missing; before a release, installing anything that needs an account or money, or leaving GPUI.
@@ -69,7 +69,7 @@ Stop and ask: to pick the logo (16.2); to show screenshots after the 16.2 restyl
 ## Workflow
 
 - One sub-phase at a time: `docs/PHASES.md` N.1 / N.2.
-- Before hand-off: build, test, clippy (`-D warnings`) and fmt all pass.
+- Checks by role, no separate `cargo build` (nextest builds): builder and fixer run `cargo fmt --all --check`, `cargo clippy -p <crate> --all-targets -- -D warnings` and `cargo nextest run -p <crate>`; the reviewer runs the targeted tests; the merger runs nextest `--workspace`, doctests, clippy `--workspace` and fmt once per merge batch.
 - Write no code comments; say why in your reply. Still allowed: doc comments, licence headers, `SAFETY:` notes, reasons on lint exceptions, and lines a tool reads (a comment that keeps a clippy lint quiet counts).
 - Conventional commits, e.g. `feat(core): ...`, `fix(app): ...`, `chore(deps): ...`.
 - `STATUS.md` is current state only: overwrite in place, keep a last-updated date, no changelog.
