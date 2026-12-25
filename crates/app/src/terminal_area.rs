@@ -141,7 +141,8 @@ actions!(
         DetachTab,
         RedockTab,
         MaximisePane,
-        FocusSessionBar
+        FocusSessionBar,
+        OpenStartBox
     ]
 );
 
@@ -160,6 +161,7 @@ pub enum AreaEvent {
     AskingToQuit,
     /// The shortcut asked for the Session bar of this window.
     FocusSessionBar(WindowId),
+    OpenStartBox(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.

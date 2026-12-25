@@ -170,7 +170,10 @@ pub fn start_folder(current: Option<PathBuf>, root: &Path) -> PathBuf {
 }
 
 fn button_tip(launch: Launch) -> &'static str {
-    launch.name()
+    match launch {
+        Launch::Claude => "Claude. Right-click or hold for folder and account",
+        Launch::Shell => "Shell. Right-click or hold for folder and account",
+    }
 }
 
 /// A terminal's entry name for screen readers: its kind and number, e.g. "Claude 3".
@@ -429,6 +432,36 @@ const BUTTON_WIDTH: gpui::Pixels = px(28.0);
 const SHELL_ICON: gpui::Pixels = px(14.0);
 const SPARK_ICON: gpui::Pixels = px(18.0);
 
+const KIND_PLACE: Pixels = px(18.0);
+const NUMBER_PLACE: Pixels = px(18.0);
+const MARK_PLACE: Pixels = px(14.0);
+const PLACE_GAP: Pixels = px(2.0);
+
+#[cfg_attr(not(test), allow(unused_variables))]
+fn place(terminal: TerminalId, at: usize, width: Pixels) -> gpui::Div {
+    let place = div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(width);
+    #[cfg(test)]
+    let place = place.child(
+        gpui::canvas(
+            move |bounds, _, _| {
+                rows::PLACES.with_borrow_mut(|p| p.insert((terminal, at), bounds));
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full(),
+    );
+    place
+}
+
 pub struct SessionBar {
     area: Entity<TerminalArea>,
     window: WindowId,
@@ -469,8 +502,14 @@ impl SessionBar {
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
             cx.subscribe_in(&area, window, |this, _, ev: &AreaEvent, window, cx| {
-                if matches!(ev, AreaEvent::FocusSessionBar(at) if *at == this.window) {
-                    this.take_focus(window, cx);
+                match ev {
+                    AreaEvent::FocusSessionBar(at) if *at == this.window => {
+                        this.take_focus(window, cx);
+                    }
+                    AreaEvent::OpenStartBox(at) if *at == this.window => {
+                        this.open_box(Launch::Claude, window, cx);
+                    }
+                    _ => {}
                 }
             }),
             // Tab, a shortcut or a click took the keyboard elsewhere: it stays there. A window that
@@ -765,7 +804,7 @@ impl SessionBar {
             .id(SharedString::from(format!("bar-hit-{name}")))
             .relative()
             .cursor_pointer()
-            .tooltip(move |window, cx| Tooltip::new(name).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(button_tip(launch)).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.click(launch, cx)))
             .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 if ev.button == MouseButton::Left {
@@ -1118,13 +1157,7 @@ impl SessionBar {
                     .bg(theme.foreground)
                     .into_any_element(),
             };
-            div()
-                .absolute()
-                .top(px(-6.0))
-                .right(px(-8.0))
-                .rounded_full()
-                .bg(theme.sidebar)
-                .child(mark)
+            mark
         });
         let row = div()
             .id(group.clone())
@@ -1139,7 +1172,7 @@ impl SessionBar {
             .justify_center()
             .w_full()
             .h(HIT_TARGET)
-            .gap(space::XS)
+            .gap(PLACE_GAP)
             .map(|d| match mark {
                 Mark::Terminal(Launch::Claude) => d.rounded_full(),
                 Mark::Terminal(Launch::Shell) => d.rounded(radius::SM),
@@ -1208,21 +1241,16 @@ impl SessionBar {
                     window.focus(&back, cx);
                 }
             }))
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(mark_icon)
-                    .children(badge),
-            )
-            .children(number.map(|n| {
+            .child(place(terminal, 0, KIND_PLACE).child(mark_icon))
+            .child(place(terminal, 1, NUMBER_PLACE).children(number.map(|n| {
                 div()
                     .flex_none()
                     .font_family(theme.mono_font_family.clone())
                     .font_weight(gpui::FontWeight::BOLD)
                     .when(struck(exit), |d| d.line_through())
                     .child(n.to_string())
-            }))
+            })))
+            .child(place(terminal, 2, MARK_PLACE).children(badge))
             .children(pulse("bar-pulse-tab", count, theme.foreground))
             .children(edge.map(|colour| {
                 div()
@@ -1242,9 +1270,10 @@ impl SessionBar {
                 |_, _, _, _| {},
             )
             .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
+            .top(px(-1.0))
+            .right(px(-1.0))
+            .bottom(px(-1.0))
+            .left(px(-1.0)),
         );
         let menu = match self.popover {
             Some(Popover::Entry(open, _)) if open == terminal => {

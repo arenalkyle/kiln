@@ -269,6 +269,15 @@ pub const KEYMAP: &[KeyRow] = &[
         bound: || Box::new(FocusSessionBar),
         context: "TerminalArea",
     },
+    KeyRow {
+        name: "open_start_box",
+        group: "Terminals",
+        action: "Open the start box",
+        other: "ctrl-shift-k",
+        mac: "cmd-shift-k",
+        bound: || Box::new(OpenStartBox),
+        context: "TerminalArea",
+    },
 ];
 
 /// Registers the terminal key bindings. Call once at startup.
