@@ -21,6 +21,8 @@
 - The system font; Kiln's colours, icon and view icons.
 
 ## 64.2 Notifications and staying awake (builder)
+Built. Not tried on a real phone (MANUAL-CHECKS 64.2).
+
 - Files: new `crates/app/src/phone/push.rs`, `crates/app/src/phone/web/`, `crates/app/src/notifications.rs`, `crates/app/src/awake.rs`, `settings_view/sections/phone.rs`, `docs/USER_GUIDE.md`.
 - Web Push with keys Kiln makes on this PC. One notification for each new decision, permission, question, failed Ghost and pull request ready to merge. A press opens that card.
 - The text names the kind, the Ticket's ID and nothing else: "TIX-4 has a decision for you".
