@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::accesskit::Role;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, Render, SharedString, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, Context, Entity, FontWeight, Hsla, IntoElement, Pixels, Render, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*, px, rems,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::tooltip::Tooltip;
@@ -36,6 +36,9 @@ const READ_AGAIN: Duration = Duration::from_secs(3);
 /// Deeper lines are indented no further, so that they keep room for their title.
 const MAX_INDENT: usize = 10;
 const PICTURE_WIDTH: f32 = 120.0;
+const BUTTON_TEXT_REMS: f32 = 0.875;
+const BUTTON_PADDING_REMS: f32 = 0.5;
+const BUTTON_GAP_REMS: f32 = 0.25;
 
 /// What a read of the Workspace and the Ghosts' state found.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -454,10 +457,12 @@ impl GraphTree {
         node: &Node,
         cards: &[(Pull, PrFacts, String)],
         as_graph: bool,
+        zoom: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let line = |words: String| div().text_color(muted).child(words);
+        let scaled = |size: Pixels| px(f32::from(size) * zoom);
         let area = self.area.read(cx);
         let session = self.session_of(&node.id, area);
         let card = cards
@@ -485,11 +490,11 @@ impl GraphTree {
         let pictures = (!pictures.is_empty()).then(|| {
             div()
                 .flex()
-                .gap(space::SM)
+                .gap(scaled(space::SM))
                 .children(pictures.into_iter().map(|(label, path)| {
                     div()
-                        .w(px(PICTURE_WIDTH))
-                        .child(div().text_size(text::CAPTION).child(label))
+                        .w(px(PICTURE_WIDTH * zoom))
+                        .child(div().text_size(scaled(text::CAPTION)).child(label))
                         .child(MarkdownImage {
                             path,
                             link: line("Picture not shown".to_owned()).into_any_element(),
@@ -497,24 +502,35 @@ impl GraphTree {
                 }))
         });
         let id = node.id.to_string();
-        let button = |kind: &str, label: &'static str| {
+        let button = |kind: &str, label: &'static str, icon: Option<&'static str>| {
+            let icon =
+                icon.map(|path| Icon::empty().path(path).size(rems(BUTTON_TEXT_REMS * zoom)));
             Button::new(SharedString::from(format!("tree-{kind}-{id}")))
-                .label(label)
+                .accessibility_label(label)
                 .small()
-                .h(HIT_TARGET)
+                .h(scaled(HIT_TARGET))
+                .px(rems(BUTTON_PADDING_REMS * zoom))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(rems(BUTTON_GAP_REMS * zoom))
+                        .text_size(rems(BUTTON_TEXT_REMS * zoom))
+                        .children(icon)
+                        .child(label),
+                )
         };
         let open_session = session.map(|session| {
-            button("session", "Open Session").on_click(cx.listener(move |this, _, _, cx| {
+            button("session", "Open Session", None).on_click(cx.listener(move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.show_session(&session, cx));
             }))
         });
         let pull = match (url, card.map(|c| c.2.clone())) {
             (Some(url), _) => Some(
-                button("pr", "Pull request")
-                    .icon(Icon::empty().path("icons/external-link.svg"))
+                button("pr", "Pull request", Some("icons/external-link.svg"))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             ),
-            (None, Some(card)) => Some(button("pr", "Pull request").on_click(cx.listener(
+            (None, Some(card)) => Some(button("pr", "Pull request", None).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.area.update(cx, |a, cx| a.show_decision(&card, cx));
                 },
@@ -523,12 +539,12 @@ impl GraphTree {
         };
         let ticket = node.id.to_string();
         let open_ticket =
-            button("ticket", "Ticket").on_click(cx.listener(move |this, _, _, cx| {
+            button("ticket", "Ticket", None).on_click(cx.listener(move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.open_ticket(&ticket, cx));
             }));
         let ticket = node.id.to_string();
         let open_graph = as_graph.then(|| {
-            button("graph", "Open as graph").on_click(cx.listener(move |this, _, _, cx| {
+            button("graph", "Open as graph", None).on_click(cx.listener(move |this, _, _, cx| {
                 this.area.update(cx, |a, cx| a.open_graph_tab(&ticket, cx));
             }))
         });
@@ -539,10 +555,10 @@ impl GraphTree {
         div()
             .flex()
             .flex_col()
-            .gap(space::XS)
-            .px(space::MD)
-            .pb(space::SM)
-            .text_size(text::SMALL)
+            .gap(scaled(space::XS))
+            .px(scaled(space::MD))
+            .pb(scaled(space::SM))
+            .text_size(scaled(text::SMALL))
             .children(
                 self.loaded
                     .repos
@@ -562,7 +578,7 @@ impl GraphTree {
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(space::SM)
+                    .gap(scaled(space::SM))
                     .children(open_session)
                     .children(pull)
                     .child(open_ticket)
@@ -696,7 +712,7 @@ impl Render for GraphTree {
                 let id = node.id.to_string();
                 let head = self.line(node, row.depth, row.has_children.then_some(folded), cx);
                 let details = if self.grown.contains(&node.id) {
-                    self.details(node, &cards, row.has_children, cx)
+                    self.details(node, &cards, row.has_children, 1.0, cx)
                 } else {
                     div().into_any_element()
                 };
