@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Entity, Focusable, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
-    px, size,
+    AnyWindowHandle, AppContext, Entity, Focusable, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta,
+    ScrollEvent, Size, point, px, size,
 };
 use kiln_core::layout::{Axis, TabSpec};
 use kiln_core::terminal::TerminalHandle;
@@ -854,6 +854,41 @@ fn a_new_view_of_a_scrolled_up_claude_never_covers_the_prompt() {
         let gutter = v.gutter();
         size(gutter.right() - v.origin_x(), gutter.size.height)
     });
+    let (window, second) = second_view(&mut h, &t, bounds);
+    let first_frame = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(first_frame, Default::default());
+    assert_eq!(next_frame(&mut h, window), 1);
+    let (top, _) = second
+        .read_with(&h.cx, |v, _| v.pinned_at())
+        .expect("the box");
+    let (y, ch) = second.read_with(&h.cx, |v, _| v.rows_at());
+    let button = second.read_with(&h.cx, |v, _| v.jump_bounds());
+    assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
+    h.finish();
+}
+
+#[test]
+fn a_view_with_no_height_asks_for_no_more_frames() {
+    let (mut h, view, t) = shell_with_history("jump-flat");
+    let at = over_text(&h, &view);
+    wheel(&mut h, at, 3.0, false);
+    let width = view.read_with(&h.cx, |v, _| v.gutter().right() - v.origin_x());
+    let (window, second) = second_view(&mut h, &t, size(width, px(0.0)));
+    assert!(t.with_model(|m| m.display_offset()) > 0);
+    assert_eq!(next_frame(&mut h, window), 1);
+    assert_eq!(next_frame(&mut h, window), 0);
+    assert_eq!(
+        second.read_with(&h.cx, |v, _| v.jump_bounds()),
+        Default::default()
+    );
+    h.finish();
+}
+
+fn second_view(
+    h: &mut Harness,
+    t: &TerminalHandle,
+    bounds: Size<Pixels>,
+) -> (AnyWindowHandle, Entity<TerminalView>) {
     let pasted = h.neutral().to_path_buf();
     let slot = Rc::new(RefCell::new(None));
     let (out, handle) = (slot.clone(), t.clone());
@@ -864,18 +899,19 @@ fn a_new_view_of_a_scrolled_up_claude_never_covers_the_prompt() {
             view
         })
         .expect("a second window");
-    let second = slot.borrow_mut().take().expect("the second view");
-    let first_frame = second.read_with(&h.cx, |v, _| v.jump_bounds());
-    assert_eq!(first_frame, Default::default());
-    h.cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+    let view = slot.borrow_mut().take().expect("the second view");
+    (window.into(), view)
+}
+
+/// Delivers the frames the window asked for, draws, and says how many were asked for.
+fn next_frame(h: &mut Harness, window: AnyWindowHandle) -> usize {
+    let asked =
+        h.cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("window is open");
+    h.cx.run_until_parked();
+    h.cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
         .expect("window is open");
-    let (top, _) = second
-        .read_with(&h.cx, |v, _| v.pinned_at())
-        .expect("the box");
-    let (y, ch) = second.read_with(&h.cx, |v, _| v.rows_at());
-    let button = second.read_with(&h.cx, |v, _| v.jump_bounds());
-    assert_eq!(button.bottom(), y + px(top as f32 * ch) - px(8.0));
-    h.finish();
+    asked
 }
 
 #[test]

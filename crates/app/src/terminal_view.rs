@@ -843,7 +843,9 @@ impl TerminalView {
         let marked = self.seen_output.is_some_and(|seen| output > seen);
         let m = self.metrics.get();
         if shown && m.height <= 0.0 {
-            window.request_animation_frame();
+            if m.cell_h <= 0.0 {
+                window.request_animation_frame();
+            }
             return None;
         }
         let id = self.handle.id().0;
