@@ -7,16 +7,17 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
 - **SP-20:** built on local/sp-20 at e094c3a (lane-b); full remote checks pass at 16a0ccd (1834 tests, smoke); its review is running
+- **SP-05:** built on local/sp-05 at d2a19f5 (lane-d); full remote checks pass (1833 tests); its review is running
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** builds of SP-41 (lane-c, local/sp-41), SP-05 (lane-d, local/sp-05) and SP-09 (lane-e, local/sp-09); SP-04 exit fix (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive; CI on #20
+- **Running now:** builds of SP-41 (lane-c, local/sp-41) and SP-09 (lane-e, local/sp-09); reviews of SP-05 and SP-20; SP-04 exit fix (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive; CI on #20
 - **Next, in order:**
   1. Review each build and land in batches
   2. Record the macOS baselines
   3. SP-16 and SP-21 after SP-20, one after the other
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at the head that carries this status update (on top of be8e897); draft pull request #20 to main; CI on that head pending (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; main (c73e8cc) is merged in (e506999); pushed at the head that carries this status update; draft pull request #20 to main; CI on #20 is running on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (20):** SP-01, SP-02, SP-03, SP-04, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-31, SP-37
