@@ -15,10 +15,10 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Paused (Phases 44 to 64)
 
-- Run branch `ci/phases-44-64`: 36 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 52.2, 53.1, 53.2, 54.1, 54.2, 55.1, 55.2, 56.1, 56.2, 57.1, 57.2, 58.1, 58.2, 61.1, 61.2, 62.1, 62.2, 63.1, 63.2. Pushed up to 491d951; later merges are local, not pushed. Local checks green after the merges (1642 run, 5 skipped; build, doctests, clippy, fmt). No pull request yet.
+- Run branch `ci/phases-44-64`: 37 of 42 sub-phases merged: 44.1, 44.2, 45.1, 45.2, 46.1, 46.2, 47.1, 47.2, 48.1, 48.2, 49.1, 49.2, 50.1, 50.2, 51.1, 51.2, 52.1, 52.2, 53.1, 53.2, 54.1, 54.2, 55.1, 55.2, 56.1, 56.2, 57.1, 57.2, 58.1, 58.2, 59.1, 61.1, 61.2, 62.1, 62.2, 63.1, 63.2. Pushed up to 491d951; later merges are local, not pushed. Local checks green after the merges (1658 run, 5 skipped; build, doctests, clippy, fmt). No pull request yet.
 - CI run 51665349927 on 79199f5: lint and smoke green, tests red (15 screenshot mismatches on macOS and Linux, judged intended; one Windows Ctrl+click test, fixed locally). Merges after 79199f5 have no CI result recorded here.
 - 58.2: merged. Live trial in the private repo passed (PRs 1 and 2 left open). Open minors: `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
-- Not merged: 59.1, 59.2, 60.1, 60.2, 64.1, 64.2.
+- Not merged: 59.2, 60.1, 60.2, 64.1, 64.2.
 
 ## Blocked
 

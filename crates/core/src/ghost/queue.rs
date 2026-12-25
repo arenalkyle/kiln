@@ -41,6 +41,8 @@ pub struct Queue {
     pub allowed: BTreeSet<String>,
     /// Which of the asked Tickets an open Ticket blocks.
     pub blocked: BTreeSet<String>,
+    /// Allowed Tickets without a run that wait for another Ticket: the first one in the way.
+    pub held: BTreeMap<String, String>,
 }
 
 fn rank(priority: Option<Priority>) -> u8 {
@@ -159,6 +161,13 @@ pub fn read(
             continue;
         };
         let Some(below) = stacked(&index, settings, known, &found, &repo.path)? else {
+            if let Some(first) = index
+                .blockers(&found.id)?
+                .into_iter()
+                .find(|b| b.state != State::Done)
+            {
+                queue.held.insert(id, first.id.to_string());
+            }
             continue;
         };
         let one_pr = settings

@@ -41,6 +41,7 @@ mod drop;
 mod files;
 mod find;
 mod fresh;
+mod ghosts;
 mod keys;
 mod live_card;
 mod maximise;

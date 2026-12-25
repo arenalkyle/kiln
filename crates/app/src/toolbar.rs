@@ -31,6 +31,7 @@ pub struct ToolbarButton {
     compact: bool,
     count: usize,
     crossfade: bool,
+    tip: Option<SharedString>,
     on_click: Option<OnClick>,
 }
 
@@ -44,8 +45,15 @@ impl ToolbarButton {
             compact: false,
             count: 0,
             crossfade: false,
+            tip: None,
             on_click: None,
         }
+    }
+
+    /// A tooltip that says more than the label, shown with or without it.
+    pub fn tip(mut self, tip: impl Into<SharedString>) -> Self {
+        self.tip = Some(tip.into());
+        self
     }
 
     /// What the button opens is showing.
@@ -114,7 +122,7 @@ impl RenderOnce for ToolbarButton {
             .border_1()
             .border_color(border)
             .bg(surface)
-            .accessibility_label(self.label.clone())
+            .accessibility_label(self.tip.clone().unwrap_or_else(|| self.label.clone()))
             .child(
                 div()
                     .flex()
@@ -141,8 +149,8 @@ impl RenderOnce for ToolbarButton {
                         )
                     }),
             );
-        if self.compact {
-            button = button.tooltip(self.label);
+        if let Some(tip) = self.tip.or_else(|| self.compact.then_some(self.label)) {
+            button = button.tooltip(tip);
         }
         if let Some(f) = self.on_click {
             button = button.on_click(f);

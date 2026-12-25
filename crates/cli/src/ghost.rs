@@ -152,9 +152,9 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
     };
     // Before any step starts, so that none is left behind.
     let end = end_requested()?;
-    let mut director = Director::new(ws, dirs.clone(), Arc::new(programs))?
+    let mut director = Director::new(ws.clone(), dirs.clone(), Arc::new(programs))?
         .with_github(Arc::new(GhCli::default()));
-    take_back_stop(dirs, ticket)?;
+    take_back_stop(&ws, dirs, &settings, ticket)?;
     director.restart(ticket)?;
     drive(&mut director, dirs, &end, json)
 }

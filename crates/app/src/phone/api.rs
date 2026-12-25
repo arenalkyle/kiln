@@ -357,6 +357,25 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
     Ok(ok(&json!({})))
 }
 
+/// What the panel's start does, with no second request, like it. The Ticket must still be
+/// allowed for a Ghost to work on it.
+fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
+    let view = view(hub)?;
+    let ticket = body
+        .get("ticket")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
+    if ticket.contains(['/', '\\']) || !file.is_file() {
+        return Err(missing());
+    }
+    let id = ticket.clone();
+    act(hub, APP_TIME, move |a, done, _| done(a.start_ghost(&id)))?;
+    record(&view, phone, "start ghost", &ticket, json!({}));
+    Ok(ok(&json!({})))
+}
+
 fn todo_write(hub: &Hub, phone: &Device, what: &str, text: &str, op: Op) -> Result<Reply, Reply> {
     let view = view(hub)?;
     act(hub, APP_TIME, move |a, done, cx| {
@@ -639,6 +658,7 @@ fn post(hub: &Hub, phone: &Device, parts: &[&str], body: &Value) -> Result<Reply
     match parts {
         ["cards", id, "answer"] => answer(hub, phone, id, body),
         ["cards", id, "aside"] => put_aside(hub, phone, id, body),
+        ["ghosts", "start"] => start_ghost(hub, phone, body),
         ["ghosts", "stop"] => stop_ghost(hub, phone, body),
         ["todos"] => add_todo(hub, phone, body),
         ["todos", "tick"] => tick_todo(hub, phone, body),

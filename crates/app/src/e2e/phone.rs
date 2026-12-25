@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kiln_core::cards::{Card, CardStore, FileRef};
 use kiln_core::ghost;
-use kiln_core::ghost::director::{Director, Runner};
+use kiln_core::ghost::director::{Director, Runner, request_stop, stop_requests};
 use kiln_core::ghost::run::{Outcome, Step, StepResult};
 use kiln_core::github::Checks;
 use kiln_core::pr_card::{self, PrFacts};
@@ -544,6 +544,42 @@ fn a_phone_stops_a_running_ghost() {
     });
     assert!(director.state().runs[&id].stopped);
     drop(director);
+    drop(phone);
+    h.finish();
+}
+
+#[test]
+fn a_phone_starts_a_stopped_ghost_only_with_ghosts_on() {
+    let mut h = Harness::new("phone-start");
+    let ws = h.open_workspace();
+    let id = create_ticket(&ws, "One", None)
+        .expect("Ticket")
+        .id
+        .to_string();
+    request_stop(&h.dirs, &id).expect("stopped");
+    let phone = pair(&mut h);
+    let body = json!({ "ticket": id });
+
+    let (status, _) = phone.post(&mut h, "/api/ghosts/start", json!({ "ticket": "nope" }));
+    assert_eq!(status, 404);
+    let (status, said) = phone.post(&mut h, "/api/ghosts/start", body.clone());
+    assert_eq!((status, &said["error"]), (409, &json!("Ghosts are off")));
+    assert!(stop_requests(&h.dirs).contains(&id));
+
+    // Not allowed for a Ghost, so no agent starts: only the stop is taken back.
+    let area = area(&mut h);
+    let mut settings = area.read_with(&h.cx, |a, _| a.settings().expect("Settings"));
+    settings.ghosts.on = true;
+    settings.save_to(&h.dirs).expect("settings");
+    area.update(&mut h.cx, |a, _| a.set_context(ws.clone(), settings));
+    h.cx.advance_clock(Duration::from_secs(1));
+    h.cx.run_until_parked();
+
+    let (status, said) = phone.post(&mut h, "/api/ghosts/start", body);
+    assert_eq!(status, 200, "{said}");
+    h.wait_for("the stop taken back", |h| {
+        !stop_requests(&h.dirs).contains(&id)
+    });
     drop(phone);
     h.finish();
 }

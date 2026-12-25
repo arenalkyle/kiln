@@ -87,6 +87,9 @@ pub struct Pending {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub ticket: String,
+    /// The canonical key of the Workspace the run belongs to; empty in older state files.
+    #[serde(default)]
+    pub workspace: String,
     pub todo: Todo,
     /// A process was started for `todo` and has not been heard from.
     #[serde(default)]
@@ -216,6 +219,7 @@ impl Run {
     pub fn new(ticket: &str) -> Self {
         Self {
             ticket: ticket.to_owned(),
+            workspace: String::new(),
             todo: Todo::Build,
             running: false,
             stopped: false,
