@@ -319,7 +319,11 @@ impl Pairing {
 
     /// The keys notifications are signed with, kept beside the phones in `push.json`.
     pub fn vapid(&self) -> io::Result<Vapid> {
-        Vapid::load(&self.path.with_file_name("push.json"))
+        Vapid::load(&self.vapid_path())
+    }
+
+    pub fn vapid_path(&self) -> PathBuf {
+        self.path.with_file_name("push.json")
     }
 
     fn save(&self) -> io::Result<()> {

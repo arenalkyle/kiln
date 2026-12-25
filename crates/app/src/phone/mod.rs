@@ -26,7 +26,9 @@ use server::{Limits, Server};
 use tailscale::{Route, Tailscale};
 
 /// How often Tailscale is asked again what it serves.
-const LOOK_EVERY: Duration = Duration::from_secs(60);
+fn look_after(phones: bool, code: bool) -> Duration {
+    Duration::from_secs(if phones || code { 10 } else { 60 })
+}
 
 /// What Tailscale last said.
 #[derive(Default)]
@@ -36,6 +38,7 @@ pub struct Link {
     pub problem: Option<String>,
     /// What went wrong other than in asking Tailscale: saving, a code, switching off.
     pub note: Option<String>,
+    pub push: Option<String>,
     pub busy: bool,
 }
 
@@ -157,7 +160,12 @@ fn watch_tailscale(
             failed = None;
         }
         hub.found(found, failed.clone());
-        ask = match asks.recv_timeout(LOOK_EVERY) {
+        let (phones, code) = {
+            let pairing = hub.pairing();
+            let code = pairing.code(Instant::now(), SystemTime::now());
+            (!pairing.phones().is_empty(), code.is_some())
+        };
+        ask = match asks.recv_timeout(look_after(phones, code)) {
             Ok(ask) => ask,
             Err(flume::RecvTimeoutError::Timeout) => Ask::Look,
             Err(flume::RecvTimeoutError::Disconnected) => return,
@@ -264,6 +272,7 @@ impl Phone {
             link.route = None;
             link.problem = None;
             link.note = None;
+            link.push = None;
             link.busy = false;
         }
         hub.pairing().cancel();
@@ -428,7 +437,7 @@ pub fn retry(cx: &mut App) {
 pub fn paired(cx: &App) -> bool {
     cx.try_global::<Phone>()
         .and_then(|p| p.hub.as_ref().filter(|_| p.running.is_some()))
-        .is_some_and(|hub| !hub.pairing().phones().is_empty())
+        .is_some_and(|hub| hub.address().is_some() && !hub.pairing().phones().is_empty())
 }
 
 /// Sends `items` to the phones that asked for notifications, off the UI thread. `open` is all
@@ -440,20 +449,12 @@ pub fn notify(items: Vec<push::Item>, open: Vec<String>, cx: &App) {
     let (Some(hub), Some(_)) = (&phone.hub, &phone.running) else {
         return;
     };
-    let vapid = {
+    let vapid_path = {
         let pairing = hub.pairing();
         if pairing.subscriptions().is_empty() {
             return;
         }
-        pairing.vapid()
-    };
-    let vapid = match vapid {
-        Ok(vapid) => vapid,
-        Err(e) => {
-            hub.link().note = Some(format!("No phone is notified: {e}"));
-            hub.changed();
-            return;
-        }
+        pairing.vapid_path()
     };
     let via = push::network;
     #[cfg(test)]
@@ -461,8 +462,25 @@ pub fn notify(items: Vec<push::Item>, open: Vec<String>, cx: &App) {
         let fake = phone.push.clone();
         move || fake.unwrap_or_else(via)
     };
-    let pairing = hub.pairing.clone();
-    let send = move || push::deliver(&items, &open, &pairing, &vapid, via().as_ref());
+    let hub = hub.clone();
+    let send = move || {
+        let vapid = match push::Vapid::load(&vapid_path) {
+            Ok(vapid) => vapid,
+            Err(e) => {
+                hub.link().note = Some(format!("No phone is notified: {e}"));
+                hub.changed();
+                return;
+            }
+        };
+        let failed = push::deliver(&items, &open, &hub.pairing, &vapid, via().as_ref());
+        let note = push::failure_note(&failed, &|id| {
+            let pairing = hub.pairing();
+            let phone = pairing.phones().iter().find(|p| p.id == id);
+            phone.map_or_else(|| "a phone".to_owned(), |p| p.name.clone())
+        });
+        hub.link().push = note;
+        hub.changed();
+    };
     // Without a thread nothing is sent, which the next thing that waits tries again.
     let _ = std::thread::Builder::new()
         .name("phone-push".into())
@@ -489,7 +507,15 @@ pub(crate) fn test_subscribe(endpoint: &str, cx: &App) {
 /// Switches Phone on and pairs a phone, as a test of the app needs it.
 #[cfg(test)]
 pub(crate) fn test_pair(dirs: &Dirs, settings: &mut Settings, cx: &mut App) {
-    sync(dirs, settings, cx);
+    if settings.phone.port == 0 {
+        settings.phone.port = free_port().expect("a free port");
+    }
+    let port = settings.phone.port;
+    let serve = format!(
+        r#"{{"Web":{{"pc.tail.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{port}"}}}}}}}}}}"#
+    );
+    let fake = Arc::new(tailscale::fake::Fake::new(&serve));
+    sync_with(dirs, settings, fake, cx);
     let hub = hub(cx).expect("Phone is on").clone();
     let (now, clock) = (Instant::now(), SystemTime::now());
     let mut pairing = hub.pairing();
@@ -508,7 +534,7 @@ pub fn status(cx: &App) -> Option<Status> {
         (
             link.route.clone(),
             link.problem.clone(),
-            link.note.clone(),
+            link.note.clone().or_else(|| link.push.clone()),
             link.busy,
         )
     };
@@ -660,5 +686,68 @@ mod tests {
         cx.update(|cx| unpair("a", cx));
         assert!(cx.update(|cx| status(cx).unwrap().phones.is_empty()));
         assert!(Pairing::load(&phones).phones().is_empty());
+    }
+
+    #[gpui::test]
+    fn a_phone_is_reachable_only_while_tailscale_leads_here(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data.clone());
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(
+            data.join("phones.json"),
+            r#"{"version":1,"phones":[{"id":"a","name":"p","token_hash":"h","paired_at":1,"last_seen":1}]}"#,
+        )
+        .unwrap();
+        let mut settings = Settings::default();
+        let port = free_port().unwrap();
+        settings.phone.port = port;
+        let fake = Arc::new(Fake::new(&format!(
+            r#"{{"Web":{{"pc.tail.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{port}"}}}}}}}}}}"#
+        )));
+        sync_on(true, &dirs, &mut settings, &fake, cx);
+        until(cx, |cx| status(cx).unwrap().route.is_some());
+        assert!(cx.update(|cx| paired(cx)));
+        let served = cx.update(|cx| hub(cx).unwrap().clone());
+        let route = served.link().route.clone().unwrap();
+        let funnel = Route {
+            funnel: Some("on".into()),
+            ..route.clone()
+        };
+        served.found(Ok(funnel), None);
+        assert!(!cx.update(|cx| paired(cx)));
+        let unserved = Route {
+            served: false,
+            ..route
+        };
+        served.found(Ok(unserved), None);
+        assert!(!cx.update(|cx| paired(cx)));
+        sync_on(false, &dirs, &mut settings, &fake, cx);
+    }
+
+    #[gpui::test]
+    fn the_key_is_read_by_the_sender_and_a_damaged_one_is_said(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data.clone());
+        let mut settings = Settings::default();
+        settings.phone.on = true;
+        cx.update(|cx| test_pair(&dirs, &mut settings, cx));
+        cx.update(|cx| test_subscribe("https://push.example.net/a", cx));
+        let key = data.join("push.json");
+        std::fs::write(&key, "x").unwrap();
+        cx.update(|cx| notify(vec![push::Item::of_ghost("TIX-9")], Vec::new(), cx));
+        until(cx, |cx| {
+            let note = status(cx).unwrap().note;
+            note.is_some_and(|n| n.contains("push.json cannot be read"))
+        });
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), "x");
+    }
+
+    #[test]
+    fn the_link_is_looked_at_often_while_a_phone_can_use_it() {
+        assert_eq!(look_after(false, false), Duration::from_secs(60));
+        assert_eq!(look_after(true, false), Duration::from_secs(10));
+        assert_eq!(look_after(false, true), Duration::from_secs(10));
     }
 }

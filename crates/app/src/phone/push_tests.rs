@@ -1,5 +1,6 @@
 //! The published test vectors, the address that is gone, and who gets what and when.
 
+use std::sync::Barrier;
 use std::time::Instant;
 
 use kiln_core::github::Checks;
@@ -209,6 +210,94 @@ fn an_address_that_is_gone_is_forgotten_and_the_phone_stays_paired() {
     // Paired again, the phone's browser gives the same address: it is not told twice.
     let again = subscribed(&mut pairing.lock().unwrap(), "https://push.example.net/a");
     assert_eq!(pairing.lock().unwrap().subscriptions(), [(again, to)]);
+}
+
+struct Stuck {
+    first: String,
+    second: String,
+    gate: Barrier,
+    posted: Mutex<Vec<String>>,
+}
+
+impl Transport for Stuck {
+    fn post(&self, endpoint: &str, _: &[(&str, String)], _: &[u8]) -> Option<u16> {
+        self.posted.lock().unwrap().push(endpoint.to_owned());
+        if endpoint == self.first || endpoint == self.second {
+            self.gate.wait();
+        }
+        Some(201)
+    }
+}
+
+#[test]
+fn a_slow_address_holds_up_no_other_phone() {
+    let (first, second) = (
+        "https://push.example.net/a".to_owned(),
+        "https://other.example.net/b".to_owned(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let pairing = Arc::new(Mutex::new(Pairing::load(&dir.path().join("phones.json"))));
+    subscribed(&mut pairing.lock().unwrap(), &first);
+    subscribed(&mut pairing.lock().unwrap(), &second);
+    let vapid = Vapid::load(&dir.path().join("push.json")).unwrap();
+    let via = Arc::new(Stuck {
+        first: first.clone(),
+        second: second.clone(),
+        gate: Barrier::new(2),
+        posted: Mutex::default(),
+    });
+    let (done, ended) = std::sync::mpsc::channel();
+    let stuck = via.clone();
+    std::thread::spawn(move || {
+        deliver(&[item("session-1")], &[], &pairing, &vapid, stuck.as_ref());
+        done.send(()).unwrap();
+    });
+    assert!(ended.recv_timeout(Duration::from_secs(10)).is_ok());
+    let mut posted = via.posted.lock().unwrap().clone();
+    posted.sort();
+    assert_eq!(posted, [second, first]);
+}
+
+#[test]
+fn a_failed_send_is_told() {
+    let dir = tempfile::tempdir().unwrap();
+    let pairing = Mutex::new(Pairing::load(&dir.path().join("phones.json")));
+    let id = subscribed(&mut pairing.lock().unwrap(), "https://push.example.net/a");
+    let vapid = Vapid::load(&dir.path().join("push.json")).unwrap();
+    let send = |via: &dyn Transport| deliver(&[item("session-1")], &[], &pairing, &vapid, via);
+    let note = |failed: &[Failure]| failure_note(failed, &|_| "Pixel".to_owned());
+
+    let failed = send(Fake::new(413).as_ref());
+    assert_eq!(
+        failed,
+        [Failure {
+            phone: id,
+            status: Some(413)
+        }]
+    );
+    assert_eq!(
+        note(&failed).as_deref(),
+        Some("Could not notify Pixel: the push service answered 413.")
+    );
+    assert_eq!(
+        note(&send(network().as_ref())).as_deref(),
+        Some("Could not notify Pixel: the push service did not answer.")
+    );
+    assert_eq!(note(&send(Fake::new(201).as_ref())), None);
+    assert_eq!(note(&send(Fake::new(410).as_ref())), None);
+    assert!(pairing.lock().unwrap().subscriptions().is_empty());
+
+    for endpoint in ["a", "b", "c"] {
+        let endpoint = format!("https://push.example.net/{endpoint}");
+        subscribed(&mut pairing.lock().unwrap(), &endpoint);
+    }
+    assert_eq!(
+        note(&send(Fake::new(413).as_ref())).as_deref(),
+        Some(
+            "Could not notify Pixel: the push service answered 413. \
+             2 more phones were not notified either."
+        )
+    );
 }
 
 #[test]

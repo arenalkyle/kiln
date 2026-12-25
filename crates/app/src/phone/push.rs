@@ -301,20 +301,11 @@ impl Vapid {
     /// The keys in `path`, made and saved there the first time. A file that cannot be read, or
     /// is from a newer Kiln, is left as it is.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let unreadable = || io::Error::other("push.json cannot be read and is left as it is.");
         match std::fs::read(path) {
-            Ok(bytes) => {
-                let file: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
-                if file["version"].as_u64().is_none_or(|v| v > VERSION) {
-                    return Err(unreadable());
-                }
-                let key = file["key"].as_str().and_then(decode);
-                let key = key.and_then(|k| SecretKey::from_slice(&k).ok());
-                Ok(Self(SigningKey::from(key.ok_or_else(unreadable)?)))
-            }
+            Ok(bytes) => Self::saved(&bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 let secret = new_secret()?;
-                let dir = path.parent().ok_or_else(unreadable)?;
+                let dir = path.parent().ok_or_else(Self::unreadable)?;
                 std::fs::create_dir_all(dir)?;
                 let file = json!({
                     "version": VERSION,
@@ -323,11 +314,31 @@ impl Vapid {
                 // A temporary file is the user's alone, and stays so under its final name.
                 let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
                 tmp.write_all(file.to_string().as_bytes())?;
-                tmp.persist(path).map_err(|e| e.error)?;
-                Ok(Self(SigningKey::from(secret)))
+                tmp.as_file().sync_all()?;
+                match tmp.persist_noclobber(path) {
+                    Ok(_) => Ok(Self(SigningKey::from(secret))),
+                    Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+                        Self::saved(&std::fs::read(path)?)
+                    }
+                    Err(e) => Err(e.error),
+                }
             }
             Err(e) => Err(e),
         }
+    }
+
+    fn unreadable() -> io::Error {
+        io::Error::other("push.json cannot be read and is left as it is.")
+    }
+
+    fn saved(bytes: &[u8]) -> io::Result<Self> {
+        let file: Value = serde_json::from_slice(bytes).map_err(|_| Self::unreadable())?;
+        if file["version"].as_u64().is_none_or(|v| v > VERSION) {
+            return Err(Self::unreadable());
+        }
+        let key = file["key"].as_str().and_then(decode);
+        let key = key.and_then(|k| SecretKey::from_slice(&k).ok());
+        Ok(Self(SigningKey::from(key.ok_or_else(Self::unreadable)?)))
     }
 
     /// The public key, as a browser takes it: base64url of the uncompressed point.
@@ -535,6 +546,29 @@ fn send(
     via.post(&to.endpoint, &headers, &body)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub phone: String,
+    pub status: Option<u16>,
+}
+
+pub fn failure_note(failed: &[Failure], names: &dyn Fn(&str) -> String) -> Option<String> {
+    let (first, rest) = failed.split_first()?;
+    let name = names(&first.phone);
+    let why = match first.status {
+        Some(status) => format!("answered {status}"),
+        None => "did not answer".to_owned(),
+    };
+    let more = match rest.len() {
+        0 => String::new(),
+        1 => " 1 more phone was not notified either.".to_owned(),
+        n => format!(" {n} more phones were not notified either."),
+    };
+    Some(format!(
+        "Could not notify {name}: the push service {why}.{more}"
+    ))
+}
+
 /// Sends `items` to every phone that asked for notifications. An address the push service says
 /// is gone is forgotten; any other failure is not tried again. Blocks: not for the UI thread.
 pub fn deliver(
@@ -543,22 +577,38 @@ pub fn deliver(
     pairing: &Mutex<Pairing>,
     vapid: &Vapid,
     via: &dyn Transport,
-) {
+) -> Vec<Failure> {
     let lock = || pairing.lock().unwrap_or_else(PoisonError::into_inner);
     let phones = lock().subscriptions();
-    for (id, to) in phones {
+    let turn = |id: String, to: Subscription| {
         for item in items {
             // Unpaired, or subscribed anew, since.
             if !lock().subscriptions().contains(&(id.clone(), to.clone())) {
                 break;
             }
-            if let Some(404 | 410) = send(&to, item, open, vapid, via) {
-                // Forgotten now even if the file cannot be written.
-                let _ = lock().unsubscribe(&id, &to.endpoint);
-                break;
+            match send(&to, item, open, vapid, via) {
+                Some(200..=299) => {}
+                Some(404 | 410) => {
+                    // Forgotten now even if the file cannot be written.
+                    let _ = lock().unsubscribe(&id, &to.endpoint);
+                    break;
+                }
+                status => return Some(Failure { phone: id, status }),
             }
         }
-    }
+        None
+    };
+    std::thread::scope(|scope| {
+        let turn = &turn;
+        let turns: Vec<_> = phones
+            .into_iter()
+            .map(|(id, to)| scope.spawn(move || turn(id, to)))
+            .collect();
+        turns
+            .into_iter()
+            .filter_map(|t| t.join().ok().flatten())
+            .collect()
+    })
 }
 
 #[cfg(test)]
