@@ -10,7 +10,7 @@ updated: 2026-12-25
 - **SP-03 landed:** merged locally, `cargo check` passes; full checks come with the next batch
 - **Builds running:** SP-04 (lane-a, local/sp-04) and SP-07 (lane-e, local/sp-07)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 21 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 22 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (14):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
@@ -18,10 +18,11 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **SP-13 landed:** merged locally, `cargo check` passes; 1756 passed and 0 failed on its branch
 - **Build running:** SP-31 (lane-g, local/sp-31)
-- **Review running:** SP-12, local/sp-12 3cffc42 (lane-b), built; full Linux suite 1794 passed
-- **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19)
-- **Review running:** SP-30, local/sp-30 4f2f967 (lane-d), built
-  - Open minor: the button blocks a wheel turn over its 28 px
+- **In fix round 1:**
+  - SP-12, local/sp-12 3cffc42 (lane-b), full Linux suite 1794 passed: graph_tree.rs:370-374, a new read loop folds from the stale snapshot
+  - SP-19, local/sp-19 8894a9b (lane-f), built and reviewed: 41 Linux screenshot baselines to re-record and one USER_GUIDE line. Decided: `kiln catchup` exits 1, as docs/CLI.md says
+  - SP-30, local/sp-30 4f2f967 (lane-d): Linux scrollbar.png, USER_GUIDE.md:43, and let a wheel turn pass through the button
+- **Screenshot baselines:** macOS ones for SP-19 and SP-30 are stale and can only be recorded on macOS; how is being looked up. Both change scrollbar.png: re-record it on the run branch after both are merged
 - **Free lanes:** lane-c, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
