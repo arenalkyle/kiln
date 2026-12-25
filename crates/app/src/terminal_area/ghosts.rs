@@ -38,8 +38,11 @@ const TAKE_EVERY: Duration = Duration::from_millis(500);
 /// How long quitting waits for the running steps to end.
 const QUIT_WAIT: Duration = Duration::from_secs(15);
 
+/// How a start went, sent back by the thread.
+pub(crate) type Started = flume::Receiver<Result<(), String>>;
+
 enum Command {
-    Start(String),
+    Start(String, flume::Sender<Result<(), String>>),
     Stop(String),
     Quit,
 }
@@ -153,16 +156,29 @@ impl Worker {
                     Err(e) => error = Some(e),
                 }
             }
-            let done = match command {
-                Some(Command::Start(ticket)) => director.as_mut().map(|d| {
-                    take_back_stop(&self.ws, &self.dirs, &settings, Some(&ticket))
-                        .and_then(|()| d.restart(Some(&ticket)))
-                }),
-                Some(Command::Stop(ticket)) => Some(request_stop(&self.dirs, &ticket)),
-                _ => None,
-            };
-            if let Some(Err(e)) = done {
-                error = Some(e.to_string());
+            match command {
+                Some(Command::Start(ticket, reply)) => {
+                    let started = match &mut director {
+                        Some(d) => take_back_stop(&self.ws, &self.dirs, &settings, Some(&ticket))
+                            .and_then(|()| d.restart(Some(&ticket)))
+                            .map_err(|e| e.to_string()),
+                        None if !settings.ghosts.on => Err("Ghosts are off".to_owned()),
+                        None => Err(error
+                            .clone()
+                            .unwrap_or_else(|| "Ghosts are not being directed".to_owned())),
+                    };
+                    if let Err(e) = &started {
+                        error = Some(e.clone());
+                    }
+                    // Nobody waits any more once the caller has given up.
+                    let _ = reply.send(started);
+                }
+                Some(Command::Stop(ticket)) => {
+                    if let Err(e) = request_stop(&self.dirs, &ticket) {
+                        error = Some(e.to_string());
+                    }
+                }
+                _ => {}
             }
             if let Some(d) = &mut director
                 && let Err(e) = d.tick(&settings)
@@ -476,6 +492,33 @@ impl TerminalArea {
         self.ghosts.host.as_ref().map(|h| h.root.as_path())
     }
 
+    /// Tests only: directs with `runner`, so that no built hook or agent is needed.
+    #[cfg(test)]
+    pub(crate) fn direct_ghosts_with(
+        &mut self,
+        runner: Arc<dyn kiln_core::ghost::director::Runner>,
+    ) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        let make = {
+            let (ws, dirs) = (ws.clone(), dirs.clone());
+            move || {
+                Director::new(ws.clone(), dirs.clone(), Arc::clone(&runner))
+                    .map_err(|e| e.to_string())
+            }
+        };
+        self.ghosts.shutdown();
+        self.ghosts.host = Host::spawn(ws, dirs, make);
+    }
+
+    /// Tests only: ends the director and its steps.
+    #[cfg(test)]
+    pub(crate) fn end_ghosts(&mut self) {
+        self.ghosts.shutdown();
+    }
+
     /// What the Ghosts panel and its button show.
     pub fn ghosts(&self) -> &Snapshot {
         &self.ghosts.view
@@ -483,12 +526,33 @@ impl TerminalArea {
 
     /// Lets the director work on `ticket` again or anew: takes back a stop and starts a failed
     /// run over. It then starts by the queue's rules, so the Ticket must be allowed. The phone
-    /// (63.2) calls this too.
-    pub fn start_ghost(&mut self, ticket: &str) -> Result<(), String> {
+    /// (63.2) calls this too. The director says on the returned channel how it went.
+    pub(crate) fn start_ghost(&mut self, ticket: &str) -> Result<Started, String> {
         if !self.settings().is_some_and(|s| s.ghosts.on) {
             return Err("Ghosts are off".to_owned());
         }
-        self.tell_ghosts(Command::Start(ticket.to_owned()))
+        let (reply, started) = flume::bounded(1);
+        self.tell_ghosts(Command::Start(ticket.to_owned(), reply))?;
+        Ok(started)
+    }
+
+    /// [`Self::start_ghost`] for the panel: why it did not start becomes a notice.
+    pub(crate) fn start_ghost_noting(&mut self, ticket: String, cx: &mut Context<Self>) {
+        let started = self.start_ghost(&ticket);
+        cx.spawn(async move |this, cx| {
+            let done = match started {
+                Ok(started) => started
+                    .recv_async()
+                    .await
+                    .unwrap_or_else(|_| Err("Ghosts are not being directed".to_owned())),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = done {
+                let why = format!("Cannot start the Ghost on {ticket}: {e}");
+                let _ = this.update(cx, |a, cx| a.set_notice(why, cx));
+            }
+        })
+        .detach();
     }
 
     /// Ends the Ghost on `ticket`; its worktree stays.

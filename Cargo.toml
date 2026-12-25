@@ -24,6 +24,12 @@ tempfile = "3"
 thiserror = "2"
 toml = "0.9"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.test]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 

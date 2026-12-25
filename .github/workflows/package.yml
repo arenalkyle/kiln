@@ -3,7 +3,7 @@
 # then the release is only a draft. Installers are not code signed.
 name: package
 
-# By hand only: ci.yml already builds and tests every push.
+# By hand only: ci.yml already builds and tests every pull request.
 on:
   workflow_dispatch:
     inputs:
