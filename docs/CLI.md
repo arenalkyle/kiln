@@ -135,7 +135,7 @@ kiln stage implementing
 - `stop` asks the director to end that Ticket's step, or every step, and to start no more. The worktree stays. `start` takes the request back. With a Ticket that has no Ghost run it fails.
 - Ctrl-C on `start` ends the running steps; their runs go on at the next `start`.
 - `start` and `stop` are refused where `KILN_SESSION` is set.
-- `list --json` is an array of `{"ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
+- `list --json` is an array of `{"ticket", "stage", "label", "running", "stopped", "cards", "pr", "tokens"}`, where `pr` is the pull request that holds the Ticket's commits, also when it was opened for another Ticket of a shared branch; `log --json` of `{"ts", "ticket", "stage", "note"}`; `stop --json` is `{"stop"}`. `start --json` prints log arrays as they grow.
 - `stage` is the builder's: it says that the Ghost changes code now. It needs `KILN_SESSION`.
 
 ## Todo

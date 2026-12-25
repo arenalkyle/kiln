@@ -679,7 +679,7 @@ The block's fence is longer than any run of backticks in the step. The file is t
 
 Cards with `meta.type` `"shared_checkout"` (two Sessions in one checkout, removed by [ADR-0010](adr/0010-sessions-are-numbered-terminals.md)) may be in `cards.jsonl`; readers ignore them.
 
-- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read.
+- Ghost permission cards (`meta.type` `ghost_permission`, with `asked` (what auto mode refused), `allow` (permission rules) and `conversation`) are urgent Decision cards with options `yes` and `no`. `yes` allows the exact rules for the next step only and is refused where `KILN_SESSION` is set. Ghost stuck cards (`meta.type` `ghost_stuck`, with `conversation`) are urgent, with the same options: a step failed, ran out of time or rounds, ended not done, auto mode was not there, or the user's `settings.json` could not be read. Ghost stopped cards (`meta.type` `ghost-stopped`) are urgent, with the same options: a stopped sub-Ticket holds the pull request of a shared branch; `yes` lets it go on, `no` opens the pull request without it.
 
 ## Reviews
 

@@ -35,7 +35,7 @@ use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
 use super::take;
-use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
+use super::{NO, STOPPED_META, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
 
 const STATE_VERSION: u64 = 1;
 /// In the stop requests, every Ticket.
@@ -136,7 +136,13 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
     let mut due = Vec::new();
     let held = take::held(state, &facts.taken);
     for (ticket, run) in &state.runs {
-        if stop(ticket) {
+        let answer = facts
+            .answers
+            .get(ticket)
+            .filter(|_| !run.cards.is_empty() && !run.running && !held.contains(ticket));
+        if let Some(answer) = answer {
+            actions.push(Action::Answer(ticket.clone(), answer.clone()));
+        } else if stop(ticket) {
             if !run.stopped && !run.failed && run.todo != Todo::Watch {
                 actions.push(Action::Stop(ticket.clone()));
             }
@@ -146,8 +152,6 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
             }
         } else if held.contains(ticket) {
             continue;
-        } else if let Some(answer) = facts.answers.get(ticket).filter(|_| !run.cards.is_empty()) {
-            actions.push(Action::Answer(ticket.clone(), answer.clone()));
         } else if run.todo == Todo::OpenPr && run.cards.is_empty() && !run.failed && !run.stopped {
             if facts.on {
                 actions.push(Action::OpenPr(ticket.clone()));
@@ -857,10 +861,22 @@ impl Director {
             }
             Action::Launch(ticket) => self.launch(settings, ticket),
             Action::Answer(ticket, answer) => {
+                let cards = CardStore::new(self.dirs.cards_file()).load()?;
+                let mut goes_on = false;
                 if let Some(run) = self.state.runs.get_mut(ticket) {
+                    let asked = run
+                        .cards
+                        .iter()
+                        .any(|id| cards.find(id).is_ok_and(|c| c.meta["type"] == STOPPED_META));
+                    goes_on = asked && run.stopped && matches!(answer, Answer::Go(_));
+                    run.stopped &= !goes_on;
                     run.answered(answer.clone());
                 }
-                self.save(ticket, "answered")
+                self.save(ticket, "answered")?;
+                if goes_on {
+                    take_back_stop(&self.ws, &self.dirs, settings, Some(ticket))?;
+                }
+                Ok(())
             }
             Action::Lost(ticket) => self.lost(ticket),
             Action::Stop(ticket) => {
