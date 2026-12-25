@@ -3,13 +3,13 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
-- **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context."
+- **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Full checks not yet run:** SP-03, SP-12, SP-13 and SP-30, merged locally with `cargo check` passing
-- **Running now:** SP-19 fix round 1. After it, re-check only the fixes
-  - SP-19, local/sp-19 8894a9b (lane-f), reviewed: re-check the 41 Linux screenshot baselines and the USER_GUIDE line. Decided: `kiln catchup` exits 1, as docs/CLI.md says
+- **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
+- **Running now:** nothing
+- **Full checks not yet run:** SP-03, SP-12, SP-13, SP-19 and SP-30, merged locally with `cargo check` passing
 - **Built, review not started:**
   - SP-04, local/sp-04 f6b7407 (lane-a), all remote checks pass (1805 tests, smoke). Reviewer judges against the sub-plan:
     - a tick "that acted" means a successful Start/Stop or a director tick that returned actions
@@ -27,21 +27,21 @@ updated: 2026-12-25
     - two checkouts with equal folder and parent names get the same label
     - `UsageStore::load` does not filter removed accounts, only `open`
 - **Next, in order:**
-  1. Review SP-04 (critical chain), then SP-07, then SP-31; land each clean one locally with a `--no-ff` merge
-  2. Land SP-19, then re-record Linux scrollbar.png
-  3. Full checks of the merged run branch on `server` (covers SP-03, SP-12, SP-13, SP-30 and later) plus the Windows suite on this PC
-  4. Push the run branch and rewrite the body of #20; manual CI run for the macOS baselines
-  5. Build SP-05 (after 04), SP-09 (after 07), SP-20 and SP-41 (after 19), SP-16 or SP-21 (after 19)
+  1. In parallel: review SP-04 (critical chain), SP-07 and SP-31; and re-record Linux scrollbar.png on the run branch, then run the full checks there on `server`
+  2. Land each clean one locally with a `--no-ff` merge; run the Windows suite on this PC
+  3. Push the run branch and rewrite the body of #20; record the macOS baselines
+  4. SP-20, SP-41, and SP-16 or SP-21, can be built now; SP-05 after SP-04, SP-09 after SP-07
+- **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 33 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 39 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (16):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-30, SP-37
+- **Landed (17):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **Screenshot baselines:** macOS ones for SP-19 and SP-30 are stale and can only be recorded on macOS. Both change scrollbar.png: re-record it on the run branch after both are merged
-  - macOS way (read from ci.yml and e2e.rs, not tried): after a push whose CI runs the macOS tests (a manual run of ci.yml does, as does a push to main or a pull request that is not a draft), `gh run download <run-id> -p 'e2e-macOS-*'`, look at the images, copy them to crates/app/e2e/macos/, commit
-- **Free lanes:** lane-b, lane-c, lane-d, lane-h
+- **Minors from SP-03, SP-08, SP-11, SP-13 and SP-30:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
+  - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
+- **Free lanes:** lane-b, lane-c, lane-d, lane-f, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
