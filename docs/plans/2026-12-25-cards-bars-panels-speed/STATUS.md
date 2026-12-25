@@ -3,26 +3,32 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, new General since the last handoff
-- **Running now:** review of SP-21 (lane-g); merge of the run branch into local/sp-34 (lane-e); builds of SP-38 (lane-a, local/sp-38), SP-32 (lane-b, local/sp-32), SP-35 (lane-c, local/sp-35)
+- **Running now:** re-check of SP-34 (lane-d, local/sp-34-except); build of SP-39 (lane-f, local/sp-39, from local/sp-38); review of SP-32 (lane-b, local/sp-32)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 34eedca (SP-23 and SP-33 landed, 27 of 47): Linux on `server` build, clippy, fmt, 1901 tests (5 skipped), smoke all pass; Windows on this PC only the 96 core tests of ghost, ghost_director and ghost_pr, and the 73 phone tests single-threaded (run at 3e21488, same phone files). Commits after 34eedca are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
+- **Checked:** run head 08d4472 (SP-21 landed, 28 of 47): Linux on `server` build, clippy, fmt, 1906 tests (5 skipped), smoke all pass; Windows on this PC workspace clippy with -D warnings passes, no Windows tests run at this head (last: the 96 core tests of ghost, ghost_director and ghost_pr, and the 73 phone tests single-threaded, at earlier heads). Commits after 08d4472 are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Prompt for the next General:** read this file, never redo landed work (27 of 47); start at once, in parallel: review of SP-21 (lane-g), merge of the run branch into local/sp-34 and its review (lane-e; the question to the user on exceptions is still open and only blocks that part), builds of SP-25, SP-32, SP-35 and SP-38 (SP-25 and SP-32 share e2e/status_bar.rs: one after the other; SP-38 first, as it is on the critical chain). About four builders keep both server slots full. One status writer can be resumed for every update
+- **Prompt for the next General:** read this file, never redo landed work (28 of 47); start at once, in parallel: landing of SP-35 and SP-38 in the next batch (reviews clean; SP-38 must not ship without SP-39), build of SP-39 (lane-f), re-check of SP-34 (lane-d), review of SP-32 (lane-b), builds of SP-16 and SP-25 (they do not run together, and SP-25 waits for SP-32 to land, as they share code files). About four builders keep both server slots full. One status writer can be resumed for every update
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
-- **SP-21:** built, review not started; local/sp-21 at 52c2b76 (lane-g), from local/fix-phone-e2e with the run branch merged at 7d033a5. Full remote checks pass (1848 tests, smoke), Windows clippy passes. 27 Linux baselines re-recorded (differences only inside the bar), the same macOS ones stale; they overlap with SP-23 and SP-24, so re-record after merging instead of picking a side. For the owner's look: a File tab's icon sits at the left place. Ctrl+Shift+K with a real Claude Code is a manual check.
-- **SP-34:** built, review not started; local/sp-34 at 03916ff (lane-e), on local/sp-33 331ccc7; SP-33 has landed, so merge the run branch into local/sp-34 before its review. Full remote checks pass (1857 tests, smoke). sidebar.rs lines 109, 634, 939, 1783-1801 will meet SP-21's. For the reviewer to judge against SPEC R-G6 and decision 030: (b) a sub-Ticket added later below a moved-in covered Ticket is not covered; (c) `covers` is never pruned, so a Ticket moved out and back by an agent starts without asking; (d) an agent that writes a file with an ID below the parent by hand is covered; (e) the agent-ready card does not say its yes covers the whole tree; the sidebar text "Allowed by" and the card-yes fill have no test. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
+- **For the owner, not blocking (SP-21):** a File tab's icon now sits at the left place; Ctrl+Shift+K with a real Claude Code is a manual check
+- **SP-35:** built; local/sp-35 at 525626f (lane-c), full remote checks pass (1906 tests, smoke), review clean, not merged yet, lands in the next batch. docs/overview.html still needs the new "agents in use" Settings row, left for SP-47
+- **SP-38:** built; local/sp-38 at 9687b96 (lane-a), full remote checks pass (1908 tests, smoke), review clean, not merged yet, lands in the next batch with SP-35. SP-38 must not ship without SP-39, which closes its race when a card is resolved during a hand-in; SP-39 is being built in lane-f on local/sp-39, from local/sp-38
+- **SP-32:** built; local/sp-32 at 36bd5c7 (lane-b), full remote checks pass (1906 tests, smoke), review running
+- **For SP-47:** docs/overview.html also needs `kiln result`
+- **For the owner, not blocking (SP-35):** the new Settings row says "a Session and a Ghost use", but a Ghost gets no Kit plugin, so a line reading "Kiln's" is not true for a Ghost (the plan's own wording)
+- **SP-34:** run branch merged in at e0e4437 (lane-e), full remote checks pass (1909 tests, smoke). The review at e0e4437 found 2 behaviour bugs (a Ticket added below a moved-in covered one neither starts nor asks; `covers` is never pruned on a move) and new doc comments; those fixes and the exception are built (lane-d, local/sp-34-except at dd3e4b2, full remote checks pass, 1917 tests, smoke), re-check running. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
+- **For SP-40:** the agent-ready card does not say its yes covers the whole tree, nor that a move raised it
 - **Working notes:** server slots are the bottleneck (waits of 11 to 30 min), so re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
 - **Next, in order:**
-  1. Review of SP-34 after its merge into local/sp-34
-  2. SP-25 and SP-16 after SP-21 has landed (shared code files)
+  1. Re-check of SP-34 on local/sp-34-except
+  2. SP-25 and SP-16 can start (SP-21 has landed)
   3. Land what is clean; run the full Windows suite; push the run branch with a head commit without `[skip ci]`; rewrite the body of #20; watch CI; keep the sub-plan map and the macOS baseline item after these
-  4. Map of the remaining sub-plans: Can start: 16, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
+  4. Map of the remaining sub-plans: Can start: 16, 25; 32 and 34 are under way. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   5. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
@@ -30,12 +36,12 @@ updated: 2026-12-25
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 at 77ec26f (`ci` run 51847254245) is red on the Ubuntu and Windows test jobs; lint, smoke on all three systems and spike pass (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (27):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-20, SP-23, SP-24, SP-27, SP-30, SP-31, SP-33, SP-37, SP-41
+- **Landed (28):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-20, SP-21, SP-23, SP-24, SP-27, SP-30, SP-31, SP-33, SP-37, SP-41
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) and, once it lands, SP-21 (27), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
+- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) and of SP-21 (27 Linux files re-recorded), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-d, lane-f
+- **Free lanes:** lane-e, lane-g
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
@@ -57,8 +63,8 @@ updated: 2026-12-25
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
 - **User decisions open:** decision 037 (default is built); merging #20 at the end
-- **User decisions open:** SP-34, asked 2026-12-25: a covered sub-Ticket cannot be left out, its switch does nothing. Proposed: switching it off keeps Ghosts away from it and everything below it; other option: show it locked with "Allowed by <parent>". Answer so far: see the "yes, that's the intention." message below; it is not clear which option it means, so do not build either until it is.
-- **User message:** 2026-12-25 "yes, that's the intention." Sent after the SP-34 question. It does not say which it means: the proposed exception (switching a covered sub-Ticket off keeps Ghosts away from it and everything below it), or that the yes always covers the whole tree. Asked again 2026-12-25; do not build either until the answer is clear.
+- **User message:** 2026-12-25 "yes, that's the intention." and then, asked again, "yes the proposed fix you offered the first time, yes." Decided (SP-34): the proposed exception, so switching a covered sub-Ticket off keeps Ghosts away from it and everything below it, until it is switched on again. It is built in lane-d on local/sp-34-except, from local/sp-34 e0e4437
+- **For the owner, not blocking (SP-34):** a Ticket below a switched-off one stays off even with its own yes, and its switch does not say why; `kiln update --remove-label agent-ready` does not switch a covered Ticket off, only the app's switch does
 - **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open
   - After tabs are restored, the resumed agent has a new Session ID, so open questions of the old Session pass at the next sync (restore.rs:414-432), as SP-41 defines it
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."

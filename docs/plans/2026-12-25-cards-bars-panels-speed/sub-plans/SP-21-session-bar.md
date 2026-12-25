@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A bar entry's mark has its own place, and the start box has a shortcut that the buttons' tooltips and the docs make findable.
