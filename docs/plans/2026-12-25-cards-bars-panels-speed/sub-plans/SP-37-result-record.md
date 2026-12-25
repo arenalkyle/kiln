@@ -46,7 +46,7 @@ Produces: every type and function of the PLAN.md SP-37 block, exactly. `ResultDr
 ```rust
 pub const MAX_PICTURE_FILES: usize = 12;
 pub const MAX_PICTURE_BYTES: u64 = 20 * 1024 * 1024;
-pub fn plain_text(content: &Content) -> String;   // body_md of a result card
+pub fn plain_text(content: &Content, parts: &[Part]) -> String;   // body_md of a result card
 pub(crate) fn prune_pictures(ws: &Workspace, card: &str, record: &ResultRecord);
 impl CardStore { pub fn append_result(&self, card: &Card) -> Result<()>; }
 ```

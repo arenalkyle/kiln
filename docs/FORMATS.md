@@ -621,6 +621,23 @@ Local app data, never part of a Workspace: `<local app data>/cards.jsonl` (`KILN
 
 - Ghost approval cards (`meta.type` `agent_ready`, with `created`, `repo` and `path` as in `agent_ready` of the Ticket prefs file) are Decision cards titled `Let a Ghost work on <ID>?`, raised when a Session asks for the label `agent-ready`, at most one open per Ticket. The text names the repository and folder. A request made after either changed closes the open card with `no` and raises a new one. Options: `yes` adds the label and records the user's approval, and is refused when the Ticket's repository or folder differs from the card's; `no` does neither. `kiln` with `KILN_SESSION` set cannot answer `yes`; an answer in the app always counts as the user's.
 
+### Result records
+
+A card may carry `result` (ADR-0027), in `card_created` as a key of `card`, or set by its own line. Still `"v":1`. An older Kiln skips the line and shows the card's title and `body_md`.
+
+```json
+{"v":1,"ts":"2026-12-25T10:00:00.000Z","type":"card_result","id":"01a2","title":"...","body_md":"...","ticket":"kiln-7","meta":{},"result":{"content":{"headline":"Result cards join per Ticket","outcome":"done","added":["kiln result"],"numbers":[{"label":"Cold start","before":"900 ms","after":"420 ms"}],"pictures":[{"file":"01a2/1.png","caption":"Card"},{"before":"01a2/2.png","after":"01a2/3.png","caption":"Bar"}]},"parts":[{"ticket":"kiln-7.1","state":"open","content":{"headline":"Record stored","outcome":"partial"},"facts":{}}],"facts":{"tickets":["kiln-7"],"sessions":["01a297f1437c943970f2"],"cost_micros":3000000,"prices":"2026-12-24","tokens":1100000,"secs":720,"files":[3,40,5],"checks":[2,1]},"tree":{"total":12,"finished":5,"failed":0,"ended":false,"stopped":false}}}
+```
+
+- `card_result` replaces `title`, `body_md`, `ticket`, `meta` and `result` of an open card; on a resolved or unknown card it changes nothing. `ticket` and `result` may be `null`.
+- `content`: `headline`, `outcome` (`done`, `partial` or `failed`), and the lists `added`, `removed`, `changed`, `numbers` (`label`, optional `before`, `after`), `notes` and `pictures`. A picture is `file` or `before` and `after`, each with `caption` (may be empty).
+- `parts`: `ticket` and/or `label`, `state` (`failed`, `open` or `done`), `content` and `facts`.
+- `facts`: `tickets`, `sessions`, `cost_micros`, `prices` (date of the price list), `shared`, `tokens`, `secs`, `files` (files changed, lines added, lines removed) and `checks` (passed, failed).
+- `tree`: `total`, `finished`, `failed`, `ended`, `stopped`.
+- Empty lists, missing values and an absent `tree` are left out; `shared` is written only when `true`.
+- Pictures are copies in `<Workspace>/.kiln/cards/<card id>/<n>.png` or `.jpg` (by content), numbered upwards and never overwritten. `file`, `before` and `after` are relative to `<Workspace>/.kiln/cards/`.
+- `body_md` of a result card is the headline, then each non-empty list under `Added`, `Removed`, `Changed`, `Numbers`, `Notes` and `Parts` as `- ` lines. A number with a `before` reads `before → after`; a part reads `<ticket>: <headline>`, with its label when it has no ticket.
+
 ### Session result cards
 
 An Info card with `meta.type` `session_result`, raised by a sync (app or CLI) for a Session of the Workspace that has ended, ran at least one agent event, ended less than 24 hours ago and has result cards on, and that has no result card yet (open or resolved). Sub-agents never get cards: only main-agent events count. The Session's start-time Ticket toggle is read at that moment: Ticket or External ticket Sessions follow `ticket_prefs.json` (by the Session's binding), Scratch Sessions the `scratch_result_cards` Setting. Off is the default everywhere. Rebuilding the index raises no new cards (the existing ones are found by Session).
