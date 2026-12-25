@@ -402,9 +402,15 @@ impl AppView {
             self.ghosts_subs = Some([
                 // The button follows the Ghosts.
                 cx.observe(&area, |_, _, cx| cx.notify()),
-                cx.subscribe_in(&ghosts, window, |this, _, event, window, cx| match event {
-                    GhostsEvent::Close => this.set_ghosts_open(false, window, cx),
-                    GhostsEvent::Settings => this.open_settings(window, cx),
+                cx.subscribe_in(&ghosts, window, {
+                    let area = area.clone();
+                    move |this, _, event, window, cx| match event {
+                        GhostsEvent::Close => this.set_ghosts_open(false, window, cx),
+                        GhostsEvent::Settings => this.open_settings(window, cx),
+                        GhostsEvent::Open(ticket) => {
+                            area.update(cx, |a, cx| a.open_ghost(MAIN_WINDOW, ticket, cx));
+                        }
+                    }
                 }),
             ]);
             self.ghosts_panel = Some(ghosts);

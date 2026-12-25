@@ -6,6 +6,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+const LEFT_UNCOMMITTED: &str = "The user worked in this worktree and left changes that are not \
+                                committed. Commit those that belong to the task.";
+
 /// What the user sees of a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +99,9 @@ pub struct Run {
     pub running: bool,
     #[serde(default)]
     pub stopped: bool,
+    /// The director saw that the user took the Ticket over, and has not yet seen it given back.
+    #[serde(default)]
+    pub taken: bool,
     #[serde(default)]
     pub failed: bool,
     /// Open cards that hold the run.
@@ -223,6 +229,7 @@ impl Run {
             todo: Todo::Build,
             running: false,
             stopped: false,
+            taken: false,
             failed: false,
             cards: Vec::new(),
             lost: 0,
@@ -351,6 +358,37 @@ impl Run {
         }
     }
 
+    /// The user gives the Ticket back after working in its worktree: `head` is the commit checked
+    /// out there and `uncommitted` whether changes are left. What was checked or reviewed before
+    /// is checked again if it changed.
+    pub fn given_back(&mut self, head: &str, uncommitted: bool) {
+        self.lost = 0;
+        if self.failed || self.merged {
+            return;
+        }
+        // A fresh review, in any case.
+        self.review = None;
+        match self.todo {
+            // The builder's next step sees the changes itself.
+            Todo::Build | Todo::Fix => {}
+            _ if uncommitted => {
+                self.round = self.round.max(1);
+                self.failures = Some(LEFT_UNCOMMITTED.to_owned());
+                self.pending = None;
+                self.settled = false;
+                self.todo = Todo::Fix;
+            }
+            Todo::Check => {}
+            Todo::Review => self.todo = Todo::Check,
+            Todo::OpenPr if head != self.reviewed => self.todo = Todo::Check,
+            Todo::Watch if head != self.head => {
+                self.settled = false;
+                self.todo = Todo::Check;
+            }
+            Todo::OpenPr | Todo::Watch => {}
+        }
+    }
+
     /// The process is gone without a word. `false` when it was resumed once already.
     pub fn lost(&mut self) -> bool {
         self.running = false;
@@ -432,6 +470,30 @@ mod tests {
         run.ended(Ended::Cards(vec!["c".into()]));
         run.answered(Answer::GiveUp);
         assert_eq!(run.stage(), Stage::Failed);
+    }
+
+    #[test]
+    fn giving_back_checks_again_what_changed() {
+        let after = |todo: Todo, head: &str, uncommitted: bool| {
+            let mut run = Run::new("T-1");
+            run.todo = todo;
+            run.reviewed = "a".into();
+            run.head = "a".into();
+            run.given_back(head, uncommitted);
+            run.todo
+        };
+        for todo in [Todo::Build, Todo::Fix] {
+            assert_eq!(after(todo, "b", true), todo);
+        }
+        for todo in [Todo::Check, Todo::Review, Todo::OpenPr, Todo::Watch] {
+            assert_eq!(after(todo, "a", true), Todo::Fix, "{todo:?}");
+        }
+        assert_eq!(after(Todo::Check, "b", false), Todo::Check);
+        assert_eq!(after(Todo::Review, "a", false), Todo::Check);
+        assert_eq!(after(Todo::OpenPr, "a", false), Todo::OpenPr);
+        assert_eq!(after(Todo::OpenPr, "b", false), Todo::Check);
+        assert_eq!(after(Todo::Watch, "a", false), Todo::Watch);
+        assert_eq!(after(Todo::Watch, "b", false), Todo::Check);
     }
 
     #[test]

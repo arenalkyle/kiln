@@ -2,12 +2,13 @@
 //! turned into an [`Outcome`]. Whatever cannot be read becomes a card, not a guess. The step is a
 //! Session of its own; a later step resumes the conversation.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -85,6 +86,8 @@ pub struct Step {
     pub id: Option<SessionId>,
     /// `None` takes it from Kiln's environment.
     pub first_account: Option<accounts::First>,
+    /// Set to end the step once the tool call it is in is done, as for taking over.
+    pub finish: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -239,14 +242,41 @@ pub struct Stream {
     pub result: Option<(String, bool)>,
     pub first_request_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    /// The tool calls without a result yet.
+    calls: BTreeSet<String>,
 }
 
 impl Stream {
+    /// Whether the conversation is under way and no tool call is.
+    pub fn between_calls(&self) -> bool {
+        self.mode.is_some() && self.calls.is_empty()
+    }
+
+    fn follow_calls(&mut self, v: &Value) {
+        let (key, kind) = match v["type"].as_str() {
+            Some("assistant") => ("id", "tool_use"),
+            Some("user") => ("tool_use_id", "tool_result"),
+            _ => return,
+        };
+        let content = v["message"]["content"].as_array().into_iter().flatten();
+        for id in content
+            .filter(|c| c["type"] == kind)
+            .filter_map(|c| c[key].as_str())
+        {
+            if kind == "tool_use" {
+                self.calls.insert(id.to_owned());
+            } else {
+                self.calls.remove(id);
+            }
+        }
+    }
+
     /// Takes one line; what is not a known event is skipped.
     pub fn feed(&mut self, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             return;
         };
+        self.follow_calls(&v);
         match v["type"].as_str() {
             Some("system") if v["subtype"] == "init" => {
                 self.mode = v["permissionMode"].as_str().map(str::to_owned);
@@ -639,6 +669,7 @@ fn follow(
     prompt: &str,
     limits: Limits,
     stop: &AtomicBool,
+    finish: &AtomicBool,
 ) -> std::io::Result<(End, Stream, String)> {
     let spawn = &prepared.spawn;
     let mut cmd = Command::new(resolve_program(
@@ -685,7 +716,9 @@ fn follow(
         if not_auto(&stream) {
             break End::NoAutoMode;
         }
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed)
+            || (finish.load(Ordering::Relaxed) && stream.between_calls())
+        {
             break End::Stopped;
         }
         if started.elapsed() >= limits.step {
@@ -1059,7 +1092,7 @@ pub fn run_step(
             .transpose()?;
         let mcp_path = mcp.as_ref().map(|f| f.path.as_path());
         let args = step_args(step, settings, &conversation, &rules, mcp_path);
-        let ran = follow(&prepared, &args, &text, limits, stop)
+        let ran = follow(&prepared, &args, &text, limits, stop, &step.finish)
             .map_err(|e| Error::Session(format!("cannot run Claude: {e}")));
         drop(file);
         ran
@@ -1087,6 +1120,27 @@ pub fn run_step(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stream_is_between_calls_once_every_call_has_its_result() {
+        let mut stream = super::Stream::default();
+        assert!(!stream.between_calls());
+        stream.feed(r#"{"type":"system","subtype":"init","permissionMode":"auto"}"#);
+        assert!(stream.between_calls());
+        let call = |id: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}"}}]}}}}"#
+            )
+        };
+        stream.feed(&call("a"));
+        stream.feed(&call("b"));
+        for (id, between) in [("a", false), ("b", true)] {
+            stream.feed(&format!(
+                r#"{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}"}}]}}}}"#
+            ));
+            assert_eq!(stream.between_calls(), between);
+        }
+    }
+
     #[test]
     fn descendants_are_found_through_the_parents() {
         let rows = [(1, 0, 1), (10, 1, 2), (11, 10, 3), (12, 11, 4), (13, 1, 5)];

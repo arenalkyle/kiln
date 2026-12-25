@@ -3,7 +3,7 @@
 //! The thread publishes a [`Snapshot`] that the area takes in on a timer.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -18,15 +18,18 @@ use kiln_core::ghost::director::{
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
+use kiln_core::ghost::take;
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::github::GhCli;
 use kiln_core::index::Index;
-use kiln_core::session::{SessionId, default_hook_path, is_ghost};
+use kiln_core::session::{Binding, SessionId, StartOptions, default_hook_path, is_ghost};
 use kiln_core::settings::{MergeRule, Settings};
+use kiln_core::terminal::TerminalId;
 use kiln_core::ticket::{State, resolve_repo};
 use kiln_core::ticket_usage::UsageCounter;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::{Tokens, UsageStore};
+use kiln_core::windows::WindowId;
 
 use super::TerminalArea;
 use crate::ghosts_model::{self, Facts, QueuedFacts, RunFacts, Snapshot};
@@ -337,6 +340,7 @@ impl Worker {
             runs,
             queued,
             stop: stop_requests(&self.dirs),
+            taken: take::taken(&self.dirs, &self.ws)?,
             log: read_ghost_log(&self.dirs),
             // In steps of 10 s, so that a waiting Ghost does not repaint the window each second.
             now: now.unix_timestamp() / 10 * 10,
@@ -358,7 +362,7 @@ fn to_be_merged(
         repos.any(|r| r.path == run.repo && r.merge == MergeRule::WhenGreen)
     };
     runs.values()
-        .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped)
+        .filter(|r| r.todo == Todo::Watch && !r.merged && !r.failed && !r.stopped && !r.taken)
         .filter(|r| r.cards.is_empty() && r.pr_card.is_none() && when_green(r))
         .filter(|r| !stop.contains("*") && !stop.contains(&r.ticket))
         .filter(|r| {
@@ -401,6 +405,83 @@ pub(crate) struct Ghosts {
     /// Asked to end after a Workspace switch, and perhaps still ending their steps.
     retiring: Vec<Host>,
     view: Snapshot,
+    /// Tickets being taken over, waiting for their step to end.
+    opening: BTreeSet<String>,
+    links: Links,
+}
+
+/// The Sessions that hold a Ticket taken over, as this process knows them.
+#[derive(Default)]
+struct Links {
+    /// The Workspace whose saved links are loaded.
+    root: Option<PathBuf>,
+    /// Ticket by Session: the saved link, and a pane it moved on from that is still open.
+    open: BTreeMap<String, String>,
+    /// The Sessions this process has had a pane, or a starting one, for.
+    live: BTreeSet<String>,
+    /// What `open` held for the Workspaces switched away from, by root.
+    kept: BTreeMap<PathBuf, BTreeMap<String, String>>,
+}
+
+impl Links {
+    /// Takes in the saved links of the Workspace at `root`, Session by Ticket.
+    fn load(&mut self, root: &Path, stored: BTreeMap<String, String>) {
+        if let Some(old) = self.root.replace(root.to_owned()) {
+            self.kept.insert(old, std::mem::take(&mut self.open));
+        }
+        self.open = self.kept.remove(root).unwrap_or_default();
+        self.open.extend(stored.into_iter().map(|(t, s)| (s, t)));
+    }
+
+    fn start(&mut self, session: &str, ticket: &str) {
+        self.open.retain(|_, t| t != ticket);
+        self.open.insert(session.to_owned(), ticket.to_owned());
+        self.live.insert(session.to_owned());
+    }
+
+    /// Moves the link of `old` to `new`; the Ticket, if `old` held one. A pane of `old` that is
+    /// there goes on holding it too.
+    fn relink(&mut self, old: &str, new: &str) -> Option<String> {
+        let ticket = self.open.get(old)?.clone();
+        if !self.live.contains(old) {
+            self.open.remove(old);
+        }
+        self.open.insert(new.to_owned(), ticket.clone());
+        self.live.insert(new.to_owned());
+        Some(ticket)
+    }
+
+    /// Drops the Sessions whose pane is gone; the Tickets no Session holds any more. A link
+    /// this process never had a pane for stays.
+    fn gone(&mut self, present: &BTreeSet<&str>) -> Vec<String> {
+        let here = self.open.keys().filter(|s| present.contains(s.as_str()));
+        self.live.extend(here.cloned());
+        let closed: Vec<String> = self
+            .open
+            .keys()
+            .filter(|s| self.live.contains(*s) && !present.contains(s.as_str()))
+            .cloned()
+            .collect();
+        let mut tickets: Vec<String> = closed.iter().filter_map(|s| self.open.remove(s)).collect();
+        tickets.retain(|t| !self.open.values().any(|held| held == t));
+        tickets.dedup();
+        tickets
+    }
+
+    /// Why a Ticket with no pane can be neither opened nor given back yet.
+    fn waits(
+        &self,
+        ticket: &str,
+        starting: bool,
+        restorable: impl Fn(&str) -> bool,
+    ) -> Option<&'static str> {
+        let mut sessions = self.open.iter().filter(|(_, t)| *t == ticket);
+        sessions.find_map(|(s, _)| match self.live.contains(s) {
+            true => starting.then_some("its Session is still starting"),
+            false => restorable(s)
+                .then_some("its Session waits to be restored: restore or dismiss that first"),
+        })
+    }
 }
 
 impl Ghosts {
@@ -456,12 +537,16 @@ impl TerminalArea {
             self.ghosts.retiring.push(host);
         }
         self.ghosts.view = Snapshot::default();
+        // Their holds stay, in the other Workspace.
+        self.ghosts.opening.clear();
         self.direct_ghosts();
         cx.notify();
     }
 
     fn take_ghosts(&mut self, cx: &mut Context<Self>) {
         self.follow_workspace(cx);
+        self.link_ghosts(cx);
+        self.give_back_closed(cx);
         if self.ghosts.host.is_none() && self.settings().is_some_and(|s| s.ghosts.on) {
             self.direct_ghosts();
         }
@@ -563,6 +648,224 @@ impl TerminalArea {
         request_stop(&self.dirs, ticket).map_err(|e| e.to_string())
     }
 
+    /// Takes `ticket` over (59.2): its step ends after the tool call it is in, and its
+    /// conversation is resumed in a new tab of `window`, in the Ghost's worktree.
+    pub fn open_ghost(&mut self, window: WindowId, ticket: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        if let Some(terminal) = self.ghost_terminal(ticket) {
+            self.show_numbered(window, terminal, cx);
+            return;
+        }
+        if self.ghost_waits(ticket, cx) {
+            return;
+        }
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let ticket = ticket.to_owned();
+        if !self.ghosts.opening.insert(ticket.clone()) {
+            return;
+        }
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let held = {
+                let (ws, dirs, ticket) = (ws.clone(), dirs.clone(), ticket.clone());
+                cx.background_executor()
+                    .spawn(async move { take::take_over(&dirs, &ws, &ticket) })
+                    .await
+            };
+            let ready = match held {
+                Err(e) => Err(e.to_string()),
+                Ok(()) => loop {
+                    cx.background_executor().timer(TAKE_EVERY).await;
+                    // Given back meanwhile, or another Workspace.
+                    let wanted = this.update(cx, |a, _| a.ghosts.opening.contains(&ticket));
+                    if !wanted.unwrap_or(false) {
+                        return;
+                    }
+                    let (ws, dirs, ticket) = (ws.clone(), dirs.clone(), ticket.clone());
+                    let found = cx.background_executor().spawn(async move {
+                        let Some(run) = take::ready(&dirs, &ws, &ticket)? else {
+                            return Ok(None);
+                        };
+                        match take::takeover_refusal(&dirs, &run.worktree)? {
+                            Some(why) => Err(kiln_core::Error::Session(why)),
+                            None => Ok(Some(run)),
+                        }
+                    });
+                    match found.await {
+                        Ok(None) => {}
+                        Ok(Some(run)) => break Ok(run),
+                        Err(e) => break Err(e.to_string()),
+                    }
+                },
+            };
+            let _ = this.update(cx, |a, cx| {
+                if a.ghosts.opening.remove(&ticket) {
+                    a.resume_ghost(window, ticket, ready, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn resume_ghost(
+        &mut self,
+        window: WindowId,
+        ticket: String,
+        ready: Result<Run, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let started = ready.and_then(|run| {
+            let (_, settings) = self.context.clone().ok_or("no Workspace is open")?;
+            let resume = match run.todo {
+                Todo::Review => run.review.or(run.conversation),
+                _ => run.conversation,
+            };
+            let opts = StartOptions {
+                shell: Some(self.new_shell()),
+                resume,
+                account: run.account,
+                ..StartOptions::default()
+            };
+            let binding = Binding::Ticket(ticket.clone());
+            self.launch_session(window, &settings, binding, run.worktree, opts, cx)
+        });
+        match started {
+            Ok(session) => {
+                let session = session.to_string();
+                self.ghosts.links.start(&session, &ticket);
+                self.save_link(ticket, session, cx);
+            }
+            Err(why) => {
+                self.set_notice(format!("Could not open the Ghost on {ticket}: {why}"), cx);
+                self.release_ghost(ticket, cx);
+            }
+        }
+    }
+
+    /// Gives `ticket` back: closes its Session, asking first if Claude is at work, and lets the
+    /// director go on from what is in the worktree.
+    pub fn give_back_ghost(&mut self, ticket: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        self.ghosts.opening.remove(ticket);
+        match self.ghost_terminal(ticket) {
+            // Given back once it is gone.
+            Some(terminal) => self.close_tab(terminal, cx),
+            None if self.ghost_waits(ticket, cx) => {}
+            None => {
+                self.ghosts.links.open.retain(|_, t| t != ticket);
+                self.release_ghost(ticket.to_owned(), cx);
+            }
+        }
+    }
+
+    /// Whether a pane of `ticket` is still to come, saying so if one is.
+    fn ghost_waits(&mut self, ticket: &str, cx: &mut Context<Self>) -> bool {
+        let restorable = |session: &str| {
+            self.restore_progress().is_some()
+                || self.restore_offer().is_some_and(|o| {
+                    let mut tabs = o.file.tabs().into_iter();
+                    tabs.any(|t| t.session.as_deref() == Some(session))
+                })
+        };
+        let why = self
+            .ghosts
+            .links
+            .waits(ticket, self.starting > 0, restorable);
+        if let Some(why) = why {
+            self.set_notice(format!("The Ghost on {ticket}: {why}"), cx);
+        }
+        why.is_some()
+    }
+
+    /// Loads the saved links of the open Workspace, once: after a start and a Workspace switch.
+    fn link_ghosts(&mut self, cx: &mut Context<Self>) {
+        let Some((ws, _)) = &self.context else {
+            return;
+        };
+        if self.ghosts.links.root.as_deref() == Some(ws.root()) {
+            return;
+        }
+        match take::links(&self.dirs, ws) {
+            Ok(stored) => {
+                let root = ws.root().to_owned();
+                self.ghosts.links.load(&root, stored);
+            }
+            Err(e) => self.set_notice(format!("Could not read what is taken over: {e}"), cx),
+        }
+    }
+
+    /// Moves a hold on to the Session that goes on for `old`.
+    pub(super) fn relink_ghost(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        self.link_ghosts(cx);
+        if let Some(ticket) = self.ghosts.links.relink(old, new) {
+            self.save_link(ticket, new.to_owned(), cx);
+        }
+    }
+
+    fn save_link(&mut self, ticket: String, session: String, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { take::link(&dirs, &ws, &ticket, &session) })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |a, cx| {
+                    a.set_notice(format!("Could not save what is taken over: {e}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The Ticket the Session in `terminal` took over.
+    pub(crate) fn ghost_of(&self, terminal: TerminalId) -> Option<&str> {
+        let (session, _) = self.restore.agents.get(&terminal)?;
+        self.ghosts.links.open.get(session).map(String::as_str)
+    }
+
+    fn ghost_terminal(&self, ticket: &str) -> Option<TerminalId> {
+        let mut terminals = self.restore.agents.keys().copied();
+        terminals.find(|id| self.ghost_of(*id) == Some(ticket))
+    }
+
+    /// A Session that is gone gives its Ticket back.
+    fn give_back_closed(&mut self, cx: &mut Context<Self>) {
+        // One that is still starting has no terminal yet.
+        if self.starting > 0 {
+            return;
+        }
+        let present = self.restore.agents.values();
+        let present: BTreeSet<&str> = present.map(|(s, _)| s.as_str()).collect();
+        for ticket in self.ghosts.links.gone(&present) {
+            self.release_ghost(ticket, cx);
+        }
+    }
+
+    fn release_ghost(&mut self, ticket: String, cx: &mut Context<Self>) {
+        let Some((ws, _)) = self.context.clone() else {
+            return;
+        };
+        let dirs = self.dirs.clone();
+        cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { take::give_back(&dirs, &ws, &ticket) })
+                .await;
+            if let Err(e) = done {
+                let _ = this.update(cx, |a, cx| {
+                    a.set_notice(format!("Could not give the Ticket back: {e}"), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     fn tell_ghosts(&mut self, command: Command) -> Result<(), String> {
         let host = self.ghosts.host.as_ref();
         host.and_then(|h| h.send.send(command).ok())
@@ -583,6 +886,55 @@ mod tests {
     use kiln_core::settings::Repo;
 
     use super::*;
+
+    fn loaded(session: &str, ticket: &str) -> Links {
+        let mut links = Links::default();
+        let stored = BTreeMap::from([(ticket.to_owned(), session.to_owned())]);
+        links.load(Path::new("ws"), stored);
+        links
+    }
+
+    #[test]
+    fn a_link_loaded_after_a_restart_holds_until_its_restored_pane_closes() {
+        let mut links = loaded("old", "k-1");
+        assert!(links.gone(&BTreeSet::new()).is_empty());
+        assert!(links.waits("k-1", false, |s| s == "old").is_some());
+        assert_eq!(links.relink("old", "new").as_deref(), Some("k-1"));
+        assert!(links.gone(&BTreeSet::from(["new"])).is_empty());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
+
+    #[test]
+    fn a_pane_still_starting_is_neither_opened_again_nor_given_back() {
+        let mut links = Links::default();
+        links.start("s", "k-1");
+        assert!(links.waits("k-1", true, |_| false).is_some());
+        assert!(links.waits("k-2", true, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_superseded_pane_still_holds_after_switching_away_and_back() {
+        let mut links = Links::default();
+        links.load(Path::new("ws"), BTreeMap::new());
+        links.start("old", "k-1");
+        links.relink("old", "new");
+        links.load(Path::new("other"), BTreeMap::new());
+        assert!(links.open.is_empty());
+        let stored = BTreeMap::from([("k-1".to_owned(), "new".to_owned())]);
+        links.load(Path::new("ws"), stored);
+        assert!(links.gone(&BTreeSet::from(["old"])).is_empty());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
+
+    #[test]
+    fn continuing_fresh_moves_the_link_and_keeps_the_hold_while_either_pane_is_open() {
+        let mut links = Links::default();
+        links.start("old", "k-1");
+        assert_eq!(links.relink("old", "new").as_deref(), Some("k-1"));
+        assert!(links.gone(&BTreeSet::from(["new"])).is_empty());
+        assert!(links.relink("old", "other").is_none());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
+    }
 
     #[test]
     fn the_thread_directs_while_on_and_lets_go_when_quitting() {

@@ -8,6 +8,7 @@ pub mod pr;
 pub mod queue;
 pub mod run;
 pub mod stage;
+pub mod take;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

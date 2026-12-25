@@ -351,6 +351,11 @@ impl TerminalArea {
                         Ok((id, spec)) => {
                             a.restore_place(step, Tab { terminal: id, spec }, full, &placed);
                             placed.insert(step.item, id);
+                            let old = offer.file.tabs()[step.item].session.clone();
+                            let new = a.restore.agents.get(&id).map(|(s, _)| s.clone());
+                            if let Some((old, new)) = old.zip(new) {
+                                a.relink_ghost(&old, &new, acx);
+                            }
                             a.after_change(acx);
                         }
                         Err(e) => {

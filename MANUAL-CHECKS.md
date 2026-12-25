@@ -895,3 +895,11 @@ On an iPhone and on an Android phone, each paired with this Kiln:
 - [ ] Merge a test pull request: the second press is asked for in the same place.
 - [ ] Turn on flight mode: the page greys and names the time; turn it off: it comes back by itself.
 - [ ] Light and dark follow the phone; VoiceOver or TalkBack reads the tabs, a card and its buttons.
+
+## 59.2 Settings and taking over
+
+Needs what 58.2 needs, in the app: a test repository on GitHub with CI.
+
+- [ ] In Settings, Ghosts, add the repository, pick merging, **Add it**, commit the line and bring it to the base branch: the page says the base branch has it.
+- [ ] A real Ticket goes from the `agent-ready` label to a merged pull request.
+- [ ] **Open** a working one: its step stops after the present tool call and the conversation resumes in a numbered pane in the worktree. Change a file, then **Give back** (and once by closing the Session): the Ghost commits it and goes on.

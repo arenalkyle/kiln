@@ -186,6 +186,7 @@ impl TerminalArea {
                             p.new = Some(id.to_string());
                             p.message = message;
                         }
+                        a.relink_ghost(&old, &id.to_string(), cx);
                     }
                     failed => {
                         a.fresh.pending.retain(|p| p.old != old);
@@ -756,7 +757,7 @@ impl TerminalArea {
     }
 
     /// Starts a Session in `cwd`; with a `shell`, the agent command is typed into it.
-    fn launch_session(
+    pub(super) fn launch_session(
         &mut self,
         window: WindowId,
         settings: &Settings,

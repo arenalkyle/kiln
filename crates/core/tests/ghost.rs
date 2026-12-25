@@ -80,6 +80,7 @@ impl Env {
             prompt,
             id: Some(SessionId::generate()),
             first_account: Some(First::named(self.tmp.path().join("first"))),
+            finish: Default::default(),
         }
     }
 

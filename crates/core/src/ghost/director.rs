@@ -34,6 +34,7 @@ use super::pr::{ask_every, listed, run_git};
 use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
+use super::take;
 use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
 
 const STATE_VERSION: u64 = 1;
@@ -64,6 +65,8 @@ pub struct Facts {
     pub live: BTreeSet<String>,
     /// Tickets the user asked to stop, or [`EVERY`].
     pub stop: BTreeSet<String>,
+    /// Tickets the user took over: nothing is done for them, or for work sharing their tree.
+    pub taken: BTreeSet<String>,
     /// Waiting Tickets whose cards are all answered.
     pub answers: BTreeMap<String, Answer>,
     /// The time, in seconds since 1970.
@@ -131,6 +134,7 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
         }
     }
     let mut due = Vec::new();
+    let held = take::held(state, &facts.taken);
     for (ticket, run) in &state.runs {
         if stop(ticket) {
             if !run.stopped && !run.failed && run.todo != Todo::Watch {
@@ -140,6 +144,8 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
             if !facts.live.contains(ticket) {
                 actions.push(Action::Lost(ticket.clone()));
             }
+        } else if held.contains(ticket) {
+            continue;
         } else if let Some(answer) = facts.answers.get(ticket).filter(|_| !run.cards.is_empty()) {
             actions.push(Action::Answer(ticket.clone(), answer.clone()));
         } else if run.todo == Todo::OpenPr && run.cards.is_empty() && !run.failed && !run.stopped {
@@ -170,7 +176,7 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
     let mut stepping: BTreeSet<&str> = state
         .runs
         .values()
-        .filter(|r| r.running)
+        .filter(|r| r.running || held.contains(&r.ticket))
         .filter_map(|r| r.group.as_deref())
         .collect();
     let mut working: BTreeSet<&str> = state
@@ -195,6 +201,7 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
         if !state.runs.contains_key(ticket)
             && !facts.live.contains(ticket)
             && !stop(ticket)
+            && !facts.taken.contains(ticket)
             && group.is_none_or(|g| !working.contains(g) && !stepping.contains(g))
             && slots.take(&candidate.account, true)
         {
@@ -458,6 +465,15 @@ fn save_state(dirs: &Dirs, state: &State) -> Result<()> {
     write_atomic(&state_file(dirs), format!("{doc:#}\n").as_bytes())
 }
 
+/// Whether nobody directs the Ghosts of this data folder right now.
+pub(super) fn undirected(dirs: &Dirs) -> bool {
+    OpenOptions::new()
+        .read(true)
+        .append(true)
+        .open(state_file(dirs).with_extension("lock"))
+        .map_or(true, |file| file.try_lock().is_ok())
+}
+
 /// The Tickets, or [`EVERY`], the user asked to stop.
 pub fn stop_requests(dirs: &Dirs) -> BTreeSet<String> {
     std::fs::read_to_string(stop_file(dirs))
@@ -567,6 +583,8 @@ enum Done {
 
 struct Live {
     stop: Arc<AtomicBool>,
+    /// Ends a Claude step after the tool call it is in.
+    finish: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
 
@@ -585,6 +603,8 @@ pub struct Director {
     /// Without it, finished work stays local: nothing is pushed.
     github: Option<Arc<dyn GitHub + Send + Sync>>,
     ahead: i64,
+    /// The Tickets the user holds, as read at the start of the tick.
+    pub(super) taken: BTreeSet<String>,
     _lock: File,
 }
 
@@ -621,6 +641,7 @@ impl Director {
             counter: UsageCounter::default(),
             github: None,
             ahead: 0,
+            taken: BTreeSet::new(),
             _lock: lock,
         })
     }
@@ -692,6 +713,7 @@ impl Director {
         while let Ok((ticket, done)) = self.receive.try_recv() {
             self.ended(&ticket, done, false)?;
         }
+        self.follow_holds()?;
         self.watch_stages()?;
         let facts = self.facts(settings)?;
         let actions = next(&self.state, &facts);
@@ -699,6 +721,52 @@ impl Director {
             self.perform(settings, action)?;
         }
         Ok(actions)
+    }
+
+    /// Reads what the user holds: marks what was taken over, goes on from the worktree of what
+    /// was given back, and tells the running steps of held work to finish.
+    fn follow_holds(&mut self) -> Result<()> {
+        self.taken = take::taken(&self.dirs, &self.ws)?;
+        for ticket in self.taken.clone() {
+            if let Some(run) = self.state.runs.get_mut(&ticket)
+                && !run.taken
+            {
+                run.taken = true;
+                self.save(&ticket, "taken over")?;
+            }
+        }
+        for ticket in take::released(&self.dirs, &self.ws)? {
+            let live = self.live.contains_key(&ticket);
+            if let Some(run) = self.state.runs.get_mut(&ticket) {
+                if run.running || live {
+                    continue;
+                }
+                run.taken = false;
+                if run.worktree.is_dir() {
+                    let head = run_git(&run.worktree, &["rev-parse", "HEAD"])?;
+                    let changes = run_git(&run.worktree, &["status", "--porcelain"])?;
+                    run.given_back(&head, !changes.is_empty());
+                }
+                self.save(&ticket, "given back")?;
+            }
+            take::gone_on(&self.dirs, &self.ws, &ticket)?;
+        }
+        let held = take::held(&self.state, &self.taken);
+        for (ticket, live) in &self.live {
+            let held = held.contains(ticket);
+            live.finish.store(held, Ordering::SeqCst);
+            // Check commands are no tool calls of a conversation: they end at once.
+            if held
+                && self
+                    .state
+                    .runs
+                    .get(ticket)
+                    .is_some_and(|r| r.todo == Todo::Check)
+            {
+                live.stop.store(true, Ordering::SeqCst);
+            }
+        }
+        Ok(())
     }
 
     /// Ends every running step, as when Kiln quits. The runs go on at the next start.
@@ -761,6 +829,7 @@ impl Director {
             },
             live: self.live.keys().cloned().collect(),
             stop: stop_requests(&self.dirs),
+            taken: self.taken.clone(),
             answers,
             now: self.now(),
         })
@@ -934,6 +1003,7 @@ impl Director {
             });
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let finish = Arc::new(AtomicBool::new(false));
         let runner = Arc::clone(&self.runner);
         let send = self.send.clone();
         let name = ticket.to_owned();
@@ -995,6 +1065,7 @@ impl Director {
                 prompt,
                 id: Some(id),
                 first_account: None,
+                finish: Arc::clone(&finish),
             };
             let settings = settings.clone();
             std::thread::spawn(move || {
@@ -1002,7 +1073,12 @@ impl Director {
                 let _ = send.send((name, done));
             })
         };
-        self.live.insert(ticket.to_owned(), Live { stop, thread });
+        let live = Live {
+            stop,
+            finish,
+            thread,
+        };
+        self.live.insert(ticket.to_owned(), live);
         Ok(())
     }
 

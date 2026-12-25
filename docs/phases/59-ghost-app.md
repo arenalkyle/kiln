@@ -28,3 +28,10 @@
 - Turning Ghosts off lets running steps end and starts no more.
 - By hand: a real Ticket from label to merged pull request in a test repository, and one taken over and given back.
 - Tests: take over in each stage; give back with uncommitted work; the sentence found, missing, or only on another branch.
+- Decisions:
+  - Taken Tickets are kept in `ghosts-taken.json`; the app resumes the conversation only once the director has set `taken` on the run, so two processes never work in one worktree.
+  - A step between two tool calls is stopped there; a running check command is stopped at once. Runs sharing the worktree or group are held too.
+  - The hold names its Session; a restore and Continue fresh move it, and it is released only when no pane of it is left. Without a pane it waits while its Session is starting or waits to be restored.
+  - Given back with uncommitted work, a fixing step commits it; a committed change is checked and reviewed again.
+  - **Add it** writes `CLAUDE.md`, or an existing `AGENTS.md`, for the repository's default branch.
+  - Repository rows are saved with the page's other fields; **Remove** takes effect on save.

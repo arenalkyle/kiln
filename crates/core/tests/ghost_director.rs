@@ -16,6 +16,7 @@ use kiln_core::ghost::director::{
 };
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
+use kiln_core::ghost::take::{give_back, link, links, take_over};
 use kiln_core::review::schema::Findings;
 use kiln_core::session::SessionId;
 use kiln_core::settings::{Repo, Settings};
@@ -34,6 +35,8 @@ struct Fake {
     hang_checks: AtomicBool,
     /// Fixing steps do not end until they are stopped.
     hang_fix: AtomicBool,
+    /// The same for reviewing steps.
+    hang_review: AtomicBool,
     /// What resumed conversations were told.
     resumed: Mutex<Vec<String>>,
 }
@@ -48,8 +51,11 @@ impl Runner for Fake {
         if self.broken.swap(false, Ordering::SeqCst) {
             return Err(Error::Session("no Claude".into()));
         }
-        let fixing = matches!(step.job, Job::Fix(_)) && self.hang_fix.load(Ordering::SeqCst);
-        while (fixing || self.hang.load(Ordering::SeqCst)) && !stop.load(Ordering::SeqCst) {
+        let fixing = matches!(step.job, Job::Fix(_)) && self.hang_fix.load(Ordering::SeqCst)
+            || step.job == Job::Review && self.hang_review.load(Ordering::SeqCst);
+        // As a real step: told to stop, or to finish after its tool call.
+        let ends = || stop.load(Ordering::SeqCst) || step.finish.load(Ordering::SeqCst);
+        while (fixing || self.hang.load(Ordering::SeqCst)) && !ends() {
             std::thread::sleep(Duration::from_millis(5));
         }
         if let Prompt::Resume { text, .. } = &step.prompt {
@@ -61,7 +67,7 @@ impl Runner for Fake {
             }
             Prompt::Task(_) => String::new(),
         };
-        let outcome = if stop.load(Ordering::SeqCst) {
+        let outcome = if ends() {
             Outcome::Stopped
         } else if step.job == Job::Review {
             Outcome::Reviewed(Findings {
@@ -365,4 +371,101 @@ fn a_check_command_that_fails_says_what_it_printed() {
         .unwrap()
         .unwrap();
     assert!(failed.contains("no-such-command"), "{failed}");
+}
+
+#[test]
+fn a_ticket_taken_over_in_any_stage_waits_until_it_is_given_back() {
+    for stage in [Todo::Build, Todo::Check, Todo::Review, Todo::Fix] {
+        let e = Env::new();
+        let id = e.ticket("One");
+        let fake = Arc::new(Fake::default());
+        match stage {
+            Todo::Build => fake.hang.store(true, Ordering::SeqCst),
+            Todo::Check => fake.hang_checks.store(true, Ordering::SeqCst),
+            Todo::Fix => {
+                fake.hang_fix.store(true, Ordering::SeqCst);
+                let failed = Some("`cargo test` failed".into());
+                fake.checks.lock().unwrap().push_back(failed);
+            }
+            _ => fake.hang_review.store(true, Ordering::SeqCst),
+        }
+        let mut director = e.director(&fake);
+        director.tick(&e.settings).unwrap();
+        e.until(&mut director, |d| d.state().runs[&id].todo == stage);
+        take_over(&e.dirs, &e.ws, &id).unwrap();
+        e.until(&mut director, |d| !d.busy() && d.state().runs[&id].taken);
+        fake.hang.store(false, Ordering::SeqCst);
+        fake.hang_fix.store(false, Ordering::SeqCst);
+        fake.hang_checks.store(false, Ordering::SeqCst);
+        fake.hang_review.store(false, Ordering::SeqCst);
+
+        let run = director.state().runs[&id].clone();
+        assert!(!run.stopped && !run.running, "{run:?}");
+        let jobs = fake.jobs.lock().unwrap().len();
+        for _ in 0..3 {
+            assert!(director.tick(&e.settings).unwrap().is_empty(), "{stage:?}");
+        }
+        assert_eq!(fake.jobs.lock().unwrap().len(), jobs);
+
+        give_back(&e.dirs, &e.ws, &id).unwrap();
+        e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+        assert!(!director.state().runs[&id].taken);
+    }
+}
+
+#[test]
+fn work_given_back_uncommitted_is_committed_by_a_fixing_step() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+
+    take_over(&e.dirs, &e.ws, &id).unwrap();
+    director.tick(&e.settings).unwrap();
+    let worktree = director.state().runs[&id].worktree.clone();
+    fs::write(worktree.join("mine.txt"), "by hand").unwrap();
+    give_back(&e.dirs, &e.ws, &id).unwrap();
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+
+    let fixed = fake.jobs.lock().unwrap().iter().any(|j| j.1 == Job::Fix(1));
+    assert!(fixed);
+}
+
+#[test]
+fn a_ticket_held_before_its_run_is_not_started() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    take_over(&e.dirs, &e.ws, &id).unwrap();
+    let mut director = e.director(&fake);
+    assert!(director.tick(&e.settings).unwrap().is_empty());
+}
+
+#[test]
+fn a_give_back_with_no_director_is_gone_on_from_by_the_next() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let worktree = director.state().runs[&id].worktree.clone();
+    drop(director);
+
+    take_over(&e.dirs, &e.ws, &id).unwrap();
+    link(&e.dirs, &e.ws, &id, "mine").unwrap();
+    assert_eq!(links(&e.dirs, &e.ws).unwrap()[&id], "mine");
+    fs::write(worktree.join("mine.txt"), "by hand").unwrap();
+    give_back(&e.dirs, &e.ws, &id).unwrap();
+    link(&e.dirs, &e.ws, &id, "late").unwrap();
+    assert!(links(&e.dirs, &e.ws).unwrap().is_empty());
+
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let jobs = fake.jobs.lock().unwrap();
+    assert_eq!(jobs.iter().filter(|j| j.1 == Job::Fix(1)).count(), 1);
 }

@@ -215,6 +215,7 @@ enum Popover {
 enum Action {
     Card,
     Browser,
+    GiveBack,
     Close,
 }
 
@@ -223,16 +224,19 @@ impl Action {
         match self {
             Self::Card => "Session card",
             Self::Browser => "Browser",
+            Self::GiveBack => "Give back",
             Self::Close => "Close",
         }
     }
 }
 
-/// The entry menu's items, in order: what the entry has, then Close.
-fn actions(card: bool, browser: bool) -> Vec<Action> {
+/// The entry menu's items, in order: what the entry has, then Close. `taken` is a Ticket taken
+/// over from its Ghost.
+fn actions(card: bool, browser: bool, taken: bool) -> Vec<Action> {
     [
         card.then_some(Action::Card),
         browser.then_some(Action::Browser),
+        taken.then_some(Action::GiveBack),
         Some(Action::Close),
     ]
     .into_iter()
@@ -429,7 +433,7 @@ pub struct SessionBar {
     /// Where Esc on an entry puts the keyboard back, after the shortcut brought it here.
     came_from: Option<FocusHandle>,
     /// The focus handles of the open menu's items.
-    item_focus: [FocusHandle; 3],
+    item_focus: [FocusHandle; 4],
     /// Where the keyboard was before a menu took it.
     return_to: Option<FocusHandle>,
     /// Around the open popover: the focus leaving it closes it.
@@ -607,6 +611,11 @@ impl SessionBar {
                 a.show_numbered(id, terminal, acx);
                 if !open || shown {
                     a.toggle_browser_panel(terminal, acx);
+                }
+            }),
+            Action::GiveBack => self.area.update(cx, |a, acx| {
+                if let Some(ticket) = a.ghost_of(terminal).map(str::to_owned) {
+                    a.give_back_ghost(&ticket, acx);
                 }
             }),
             Action::Close => self.area.update(cx, |a, acx| a.close_tab(terminal, acx)),
@@ -1222,7 +1231,8 @@ impl SessionBar {
         );
         let menu = match self.popover {
             Some(Popover::Entry(open, _)) if open == terminal => {
-                let actions = actions(card.is_some(), browser.is_some());
+                let taken = self.area.read(cx).ghost_of(terminal).is_some();
+                let actions = actions(card.is_some(), browser.is_some(), taken);
                 let items: Vec<AnyElement> = actions
                     .iter()
                     .enumerate()
@@ -1469,10 +1479,10 @@ mod tests {
 
     #[test]
     fn the_menu_offers_what_the_entry_has_and_close() {
-        use Action::{Browser, Card, Close};
-        assert_eq!(actions(true, true), [Card, Browser, Close]);
-        assert_eq!(actions(false, true), [Browser, Close]);
-        assert_eq!(actions(false, false), [Close]);
+        use Action::{Browser, Card, Close, GiveBack};
+        assert_eq!(actions(true, true, true), [Card, Browser, GiveBack, Close]);
+        assert_eq!(actions(false, true, false), [Browser, Close]);
+        assert_eq!(actions(false, false, false), [Close]);
     }
 
     #[test]
