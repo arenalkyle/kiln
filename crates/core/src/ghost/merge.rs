@@ -361,10 +361,25 @@ impl Director {
         if pushes {
             push(&work.repo, &work.branch, &commit, &run.head)?;
         }
-        let start = base.clone();
+        let unmerged = Worktrees::new(self.dirs())
+            .list()?
+            .into_iter()
+            .find(|w| w.branch == target && w.repo == work.repo);
+        let start = unmerged
+            .as_ref()
+            .map_or(&base, |w| w.start.as_ref().unwrap_or(&w.base))
+            .clone();
+        let below = unmerged.and_then(|w| {
+            self.state()
+                .runs
+                .values()
+                .filter(|r| r.worktree == w.path && r.ticket != ticket && !r.merged)
+                .min_by_key(|r| r.with.is_some())
+                .map(|r| r.ticket.clone())
+        });
         if let Some(run) = self.run_mut(ticket) {
             let own = std::mem::replace(&mut run.base, base);
-            run.below = None;
+            run.below = below;
             run.target.clone_from(&target);
             run.settled = false;
             if conflict {

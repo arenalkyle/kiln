@@ -808,7 +808,7 @@ Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on bra
 
 Removing a worktree keeps `{"path": "...", "repo": "..."}` for it in an optional `removed` list beside `worktrees`, one entry per path, so that the savings report still counts what ran there for its repository.
 
-A worktree stacked on another one's unmerged branch also has `start`, the commit where that chain of branches left what is merged: a Ghost's `.claude` files are compared against it instead of `base`. It moves to the new base once a branch below is merged. A file without it reads as before.
+A worktree stacked on another one's unmerged branch also has `start`, the commit where that chain of branches left what is merged: a Ghost's `.claude` files are compared against it instead of `base`. Once a branch below is merged it moves to the new base, or, when that base is itself an unmerged branch of Kiln's, to where that one's chain started. A file without it reads as before.
 
 Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
 
