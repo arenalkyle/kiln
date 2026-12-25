@@ -90,7 +90,7 @@ pub struct PhoneView {
     /// [`workspace_key_of`] `ws`.
     pub workspace: String,
     pub tickets: bool,
-    /// Sessions that wait on the user, longest wait first.
+    /// Sessions that wait on a permission or a question, longest wait first.
     pub waiting: Vec<NeedsRow>,
     /// [`account_limits`] of the last poll.
     pub limits: Vec<(Option<String>, Limits)>,
@@ -368,7 +368,7 @@ impl TerminalArea {
             dirs: self.dirs.clone(),
             workspace: self.workspace_key.clone(),
             tickets: self.tickets_enabled(),
-            waiting: self.needs_you(),
+            waiting: crate::ticker_model::without_decisions(self.needs_you()),
             limits: account_limits(&self.usage, &settings.accounts),
         })
     }

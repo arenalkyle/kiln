@@ -7,6 +7,8 @@ pub mod pair;
 mod redact;
 pub mod server;
 pub mod tailscale;
+#[cfg(test)]
+mod web_tests;
 
 use std::net::{Ipv4Addr, TcpListener};
 #[cfg(test)]

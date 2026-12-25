@@ -81,6 +81,7 @@ pub struct NeedsRow {
     pub message: String,
     /// Changes with each new wait of the same Session.
     key: String,
+    what: WaitingFor,
 }
 
 /// A Ticket that waits on you.
@@ -111,12 +112,20 @@ pub fn needs_you(input: &TickerInput<'_>) -> Vec<NeedsRow> {
                 label: c.label.clone(),
                 message,
                 key: format!("{} {mark}", c.session),
+                what,
             };
             Some((since, row))
         })
         .collect();
     rows.sort_by_key(|(since, _)| (since.is_none(), *since));
     rows.into_iter().map(|(_, row)| row).collect()
+}
+
+/// The waits that are answered at the terminal. A decision is its card, listed by itself.
+pub fn without_decisions(rows: Vec<NeedsRow>) -> Vec<NeedsRow> {
+    rows.into_iter()
+        .filter(|r| r.what != WaitingFor::Decision)
+        .collect()
 }
 
 /// When a wait began, what it says and what tells it from the next one.
@@ -552,6 +561,10 @@ mod tests {
         let attention = HashMap::new();
         let rows = needs_you(&input(&chips, &attention, &cards));
         assert_eq!(rows[0].message, "1");
+        assert!(without_decisions(rows).is_empty(), "its card stands for it");
+        let asked = HashMap::from([(id.clone(), tracked(&[(1, "Notification", QUESTION)]))]);
+        let rows = needs_you(&input(&chips, &asked, &[]));
+        assert_eq!(without_decisions(rows).len(), 1);
         let mut aside = cards;
         aside[0].put_aside = true;
         assert_eq!(needs_chips(SessionAttention::default(), &aside, &id), 0);

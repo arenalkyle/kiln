@@ -17,6 +17,10 @@ const LOOK_EVERY: Duration = Duration::from_millis(1000);
 /// After this long without an event, an empty line finds out whether the phone is still there.
 const BEAT: Duration = Duration::from_secs(15);
 
+/// Said when nothing else was for [`BEAT`], so that the page knows the stream is alive. A
+/// comment would not reach its script.
+pub(super) const BEAT_EVENT: &str = "event: beat\ndata: 1\n\n";
+
 /// One open stream's place; given back when dropped.
 pub struct Place(Arc<AtomicUsize>);
 
@@ -64,7 +68,10 @@ pub fn run(
     let mut sent: HashMap<&str, String> = HashMap::new();
     let mut last = Instant::now();
     while allowed(hub, token, stop) {
-        if let Ok(view) = api::view(hub) {
+        let view = api::view(hub);
+        // No beat while the app does not answer: the page is then not up to date.
+        let answers = view.is_ok();
+        if let Ok(view) = view {
             for (name, value) in api::sections(&view) {
                 // JSON has no line breaks here, so it is one `data` line.
                 let data = value.to_string();
@@ -79,11 +86,11 @@ pub fn run(
                 last = Instant::now();
             }
         }
-        if last.elapsed() >= BEAT {
+        if answers && last.elapsed() >= BEAT {
             if !allowed(hub, token, stop) {
                 break;
             }
-            to.write_all(b":\n\n")?;
+            to.write_all(BEAT_EVENT.as_bytes())?;
             last = Instant::now();
         }
         to.flush()?;

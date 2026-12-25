@@ -39,24 +39,68 @@ impl Default for Limits {
 const COOKIE: &str = "__Host-kiln";
 const HEADERS: usize = 64;
 
-const PAIR_PAGE: &str = r#"<!doctype html>
+/// What the browser may load and run for any answer: Kiln's own files and nothing else.
+pub(crate) const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+     img-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
+     form-action 'none'; frame-ancestors 'none'";
+
+/// The page of a paired phone (64.1); its files are built into the binary.
+pub(crate) const APP_PAGE: &str = include_str!("web/index.html");
+
+/// A file of the app: its content type, whether only a paired phone gets it, and its bytes.
+/// Those that a browser fetches without the cookie, or that the pairing page needs, hold
+/// nothing of the user's and are open.
+pub(crate) fn asset(path: &str) -> Option<(&'static str, bool, &'static [u8])> {
+    Some(match path {
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            true,
+            include_bytes!("web/app.js"),
+        ),
+        "/app.css" => (
+            "text/css; charset=utf-8",
+            false,
+            include_bytes!("web/app.css"),
+        ),
+        "/manifest.webmanifest" => (
+            "application/manifest+json",
+            false,
+            include_bytes!("web/manifest.webmanifest"),
+        ),
+        "/icon-256.png" => (
+            "image/png",
+            false,
+            include_bytes!("../../../../assets/icons/hicolor/256x256/apps/kiln.png"),
+        ),
+        "/icon-512.png" => (
+            "image/png",
+            false,
+            include_bytes!("../../../../assets/icons/hicolor/512x512/apps/kiln.png"),
+        ),
+        _ => return None,
+    })
+}
+
+pub(crate) const PAIR_PAGE: &str = r#"<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pair with Kiln</title>
-<style>body{font:16px system-ui;margin:24px}input,button{display:block;font:inherit;min-height:44px;margin:8px 0 16px;width:100%;box-sizing:border-box}</style>
-</head><body><h1>Pair with Kiln</h1>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-256.png">
+<link rel="stylesheet" href="/app.css">
+</head><body class="pair"><h1>Pair with Kiln</h1>
 <form id="pair">
 <label for="code">Code from Kiln's Settings</label>
 <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
 <label for="name">Name of this phone</label>
 <input id="name" maxlength="40" required>
-<button>Pair</button>
+<button class="primary">Pair</button>
 </form>
 <p id="said" role="status"></p>
 <script src="/pair.js"></script>
 </body></html>"#;
 
-const PAIR_SCRIPT: &str = r#"const code = document.getElementById("code");
+pub(crate) const PAIR_SCRIPT: &str = r#"const code = document.getElementById("code");
 const name = document.getElementById("name");
 const said = document.getElementById("said");
 code.value = location.hash.slice(1);
@@ -145,9 +189,7 @@ impl Response {
             "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{cookie}\
              Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
              Referrer-Policy: no-referrer\r\n\
-             Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self'; \
-             style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; \
-             frame-ancestors 'none'\r\n\
+             Content-Security-Policy: {POLICY}\r\n\
              Connection: close\r\n\r\n",
             self.status,
             self.content_type,
@@ -156,13 +198,6 @@ impl Response {
         to.write_all(&self.body)?;
         to.flush()
     }
-}
-
-fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 /// Whether `Host` and `Origin` are those of the address the phone uses. `Origin` may be left out
@@ -200,15 +235,30 @@ fn answer(request: &Request, hub: &Hub) -> Response {
             Response::new("200 OK", PAIR_SCRIPT).of("text/javascript; charset=utf-8")
         }
         ("POST", "/pair") => pair(request, hub),
-        _ => {
+        (method, path) => {
+            let file = asset(path).filter(|_| method == "GET");
+            if let Some((content_type, false, bytes)) = file {
+                return file_response(content_type, bytes);
+            }
             let phone = request
                 .token()
                 .and_then(|t| hub.pairing().authorise(t, SystemTime::now()));
             match phone {
                 Some(phone) => paired(request, hub, &phone),
+                // An app on the home screen may have no cookie yet: it can pair where it is.
+                None if method == "GET" && path == "/" => {
+                    Response::new("401 Unauthorized", PAIR_PAGE).of("text/html; charset=utf-8")
+                }
                 None => Response::new("401 Unauthorized", "This phone is not paired."),
             }
         }
+    }
+}
+
+fn file_response(content_type: &'static str, bytes: &[u8]) -> Response {
+    Response {
+        body: bytes.to_vec(),
+        ..Response::new("200 OK", "").of(content_type)
     }
 }
 
@@ -235,17 +285,11 @@ fn paired(request: &Request, hub: &Hub, phone: &Device) -> Response {
                 ..Response::new(reply.status, "")
             }
         }
-        ("GET", "/") => Response::new(
-            "200 OK",
-            format!(
-                "<!doctype html><meta charset=\"utf-8\">\
-                 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-                 <title>Kiln</title><p>Paired as {}.</p>",
-                escape(&phone.name)
-            ),
-        )
-        .of("text/html; charset=utf-8"),
-        _ => Response::new("404 Not Found", "Nothing here."),
+        ("GET", "/") => Response::new("200 OK", APP_PAGE).of("text/html; charset=utf-8"),
+        (method, path) => match asset(path).filter(|_| method == "GET") {
+            Some((content_type, _, bytes)) => file_response(content_type, bytes),
+            None => Response::new("404 Not Found", "Nothing here."),
+        },
     }
 }
 
@@ -589,7 +633,19 @@ mod tests {
         let phone = start(Limits::default());
         let token = phone.pair();
         let page = phone.get("/", &token);
-        assert!(page.contains("Paired as &lt;Pixel&gt;."), "{page}");
+        assert!(page.contains(APP_PAGE), "{page}");
+        assert!(page.contains(POLICY), "{page}");
+        let open = format!("Host: {HOST}\r\n");
+        for path in ["/app.css", "/manifest.webmanifest"] {
+            assert_eq!(status(&phone.request("GET", path, &open, "")), "200");
+        }
+        let script = phone.request("GET", "/app.js", &open, "");
+        assert_eq!(status(&script), "401");
+        let unpaired = phone.request("GET", "/", &open, "");
+        assert_eq!(status(&unpaired), "401");
+        assert!(unpaired.contains("Pair with Kiln"), "{unpaired}");
+        let script = phone.get("/app.js", &token);
+        assert!(!script.contains("innerHTML"), "agent text is set as text");
         assert_eq!(status(&phone.get("/anything", &token)), "404");
         let device = phone.hub.pairing().phones()[0].clone();
         assert_eq!(device.user.as_deref(), Some("someone@example.com"));
