@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-11]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The Ticket tree never moves under the user, does no needless work, and its buttons and chevrons are right.
