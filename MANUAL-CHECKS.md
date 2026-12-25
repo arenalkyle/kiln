@@ -910,3 +910,6 @@ On an iPhone (the app on the home screen) and on an Android phone, paired with t
 - [ ] A permission prompt, a question, a failed Ghost and a ready pull request each arrive once, naming only the kind and the Ticket ID.
 - [ ] Answer one on the PC: its notification goes when the next one arrives or the app is opened.
 - [ ] Nothing arrives while you type or move the mouse in Kiln, while Kiln is muted, or for a kind switched off in Settings.
+## Top bar
+
+- [ ] Drag a top bar button along the bar: the others make room without flickering, **Esc** puts them back, and letting go outside the window or switching windows mid-drag saves nothing. With a Ghost working, the dot on **Ghosts** reads as moving.

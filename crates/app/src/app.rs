@@ -129,7 +129,7 @@ pub struct AppView {
     /// Writes of the settings file from outside the Settings page.
     writes: Writes,
     _quit: Subscription,
-    _window_subs: [Subscription; 3],
+    _window_subs: [Subscription; 4],
     _subs: Vec<Subscription>,
     /// Shells are being looked at before the window closes.
     pub(crate) closing_window: bool,
@@ -199,6 +199,11 @@ impl AppView {
                 let changed = std::mem::replace(&mut seen, window.appearance()) != seen;
                 if changed && this.settings.theme == ThemeChoice::System {
                     Theme::sync_system_appearance(Some(window), cx);
+                }
+            }),
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    this.top_abandon(cx);
                 }
             }),
             cx.on_app_quit(|this: &mut Self, _| {
@@ -1262,6 +1267,12 @@ impl Render for AppView {
                 cx.listener(|this, _: &MouseUpEvent, window, cx| {
                     this.end_sidebar_drag(cx);
                     this.top_release(window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.top_release_outside(ev, window, cx);
                 }),
             )
             .size_full()

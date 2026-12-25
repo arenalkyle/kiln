@@ -10,7 +10,7 @@ use crate::panel_sides::Panel;
 use crate::settings_view::SettingsView;
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::tokens::{HIT_TARGET, space, text};
-use crate::top_bar::{TOP_ITEMS, TopItem, label_of, moved, name_of, ordered};
+use crate::top_bar::{TOP_ITEMS, TopItem, label_of, moved, name_of, ordered, saved_order};
 
 /// Every panel with its name, in the order of the rows.
 const PANELS: [(Panel, &str); 5] = [
@@ -93,19 +93,22 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 labelled: false,
                 draw: draw_top_bar,
                 store: |view, s, _, _| {
+                    if view.top_reset {
+                        s.top_bar.order.clear();
+                    }
                     if ordered(&s.top_bar.order) != view.top_order {
-                        s.top_bar.order = if view.top_order == ordered(&[]) {
-                            Vec::new()
-                        } else {
-                            view.top_order
-                                .iter()
-                                .map(|&item| name_of(item).to_string())
-                                .collect()
-                        };
+                        let names = saved_order(&s.top_bar.order, &view.top_order);
+                        s.top_bar.order =
+                            if view.top_order == ordered(&[]) && names.len() == TOP_ITEMS.len() {
+                                Vec::new()
+                            } else {
+                                names
+                            };
                     }
                     s.top_bar.hidden = view.top_hidden.clone();
                 },
                 reset: Some(|view, s, _, cx| {
+                    view.top_reset = true;
                     view.top_order = ordered(&s.top_bar.order);
                     view.top_hidden = in_top_order(s.top_bar.hidden.clone());
                     cx.notify();

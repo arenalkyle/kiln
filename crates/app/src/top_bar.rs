@@ -1,6 +1,6 @@
 use gpui::{
-    ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Subscription, Window,
-    div, prelude::*,
+    Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Point, Subscription, Window, div, prelude::*,
 };
 
 use crate::app::AppView;
@@ -95,8 +95,29 @@ pub fn ghosts_mark(running: usize, reduce_motion: bool) -> Option<Mark> {
     }
 }
 
-pub fn saved_order(_saved: &[String], order: &[TopItem]) -> Vec<String> {
-    order.iter().map(|&i| name_of(i).to_string()).collect()
+pub fn saved_order(saved: &[String], order: &[TopItem]) -> Vec<String> {
+    let known = |name: &String| TOP_ITEMS.iter().any(|(_, n, _)| n == name);
+    let mut front = Vec::new();
+    let mut after: Vec<(&str, &String)> = Vec::new();
+    let mut last = None;
+    for name in saved {
+        match last {
+            _ if known(name) => last = Some(name.as_str()),
+            Some(last) => after.push((last, name)),
+            None => front.push(name.clone()),
+        }
+    }
+    for &item in order {
+        let name = name_of(item);
+        front.push(name.to_string());
+        front.extend(
+            after
+                .iter()
+                .filter(|(last, _)| *last == name)
+                .map(|(_, unknown)| (*unknown).clone()),
+        );
+    }
+    front
 }
 
 pub struct Drag {
@@ -183,6 +204,32 @@ impl AppView {
         }
     }
 
+    pub(crate) fn top_abandon(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = &mut self.top_drag {
+            if drag.started {
+                drag.cancelled = true;
+                drag.order.clone_from(&drag.before);
+                drag.escape = None;
+            } else {
+                self.top_drag = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn top_release_outside(
+        &mut self,
+        ev: &MouseUpEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let inside = Bounds::new(Point::default(), window.viewport_size());
+        if self.top_drag.is_some() && !inside.contains(&ev.position) {
+            self.top_drag = None;
+            cx.notify();
+        }
+    }
+
     fn top_cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = &mut self.top_drag
             && drag.started
@@ -200,8 +247,11 @@ impl AppView {
             return;
         };
         if drag.started && drag.order != drag.before {
-            let names = drag.order.iter().map(|&i| name_of(i).to_string()).collect();
-            self.change_settings(|s| s.top_bar.order = names, window, cx);
+            self.change_settings(
+                move |s| s.top_bar.order = saved_order(&s.top_bar.order, &drag.order),
+                window,
+                cx,
+            );
         }
         cx.notify();
     }

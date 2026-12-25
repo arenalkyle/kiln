@@ -145,7 +145,7 @@ fn renders_in_a_second(h: &mut Harness, working: usize, reduce_motion: bool) -> 
     };
     h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(snapshot, cx)));
     h.settle();
-    frames(h, 60);
+    frames(h, 300);
     let before = h.view.read_with(&h.cx, |v, _| v.renders);
     frames(h, 60);
     h.view.read_with(&h.cx, |v, _| v.renders) - before
@@ -159,12 +159,9 @@ fn the_mark_redraws_the_window_only_a_few_times_a_second() {
     let still = renders_in_a_second(&mut h, 2, true);
     let moving = renders_in_a_second(&mut h, 2, false);
     eprintln!("e2e: renders in a second: idle {idle}, still {still}, moving {moving}");
-    assert!(idle <= 1, "{idle} renders in a second with no Ghost working");
-    assert_eq!(still, idle, "reduced motion");
-    assert!(
-        (5..=7).contains(&(moving - idle)),
-        "{moving} renders in a second"
-    );
+    assert_eq!(idle, 0, "no Ghost working");
+    assert_eq!(still, 0, "reduced motion");
+    assert!((5..=7).contains(&moving), "{moving} renders in a second");
 }
 
 #[test]

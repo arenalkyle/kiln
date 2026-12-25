@@ -106,7 +106,7 @@ pub fn working_dot(color: Hsla, moving: bool) -> AnyElement {
     }
     dot.with_animation(
         "working-dot",
-        Animation::new(PULSE * 4).repeat(),
+        Animation::new(PULSE * 4).repeat().with_steps(8),
         |dot, t| dot.opacity(0.35 + 0.65 * pulse_strength(t)),
     )
     .into_any_element()
