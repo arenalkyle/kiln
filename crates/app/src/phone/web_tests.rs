@@ -380,7 +380,9 @@ fn markup_is_text(page: &mut Page, view: &str) {
     assert_eq!(page.eval("window.pwned === undefined"), true);
 }
 
-fn paired_page() -> Option<(Arc<Browser>, Page, Arc<Mutex<Fake>>, tempfile::TempDir)> {
+type Paired = (Arc<Browser>, Page, Arc<Mutex<Fake>>, tempfile::TempDir);
+
+fn paired_page() -> Option<Paired> {
     let Some(exe) = browser::find_browser() else {
         eprintln!(
             "skipped: no Chrome, Edge or Chromium (set {})",
