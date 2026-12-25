@@ -332,8 +332,12 @@ fn a_page_that_never_rests_is_not_taken_until_it_does() {
         ..FAST
     };
     let (_tmp, _dirs, fake, _capture) = capture_page_at("http://h/", timing);
-    for n in 0..60 {
+    // By the clock: a count of sleeps runs several times as long where each one is stretched.
+    let start = Instant::now();
+    let mut n = 0;
+    while start.elapsed() < timing.quiet * 3 / 2 {
         fake.frame("a", n, &format!("frame{n}"));
+        n += 1;
         std::thread::sleep(Duration::from_millis(50));
     }
     let sent = fake.drain();

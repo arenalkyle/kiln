@@ -156,6 +156,8 @@ Each sub-phase records its before and after times in this file.
 - **66.1** Shard the macOS test job (change 4).
   - [ ] The shards together run the same test count as before.
   - [ ] Target: each macOS test job under 3.3.
+  - 3 shards with `--partition count:N/3`. Before (run 51707724041): one job 8.3, of which compile 2.4 and 1714 tests 4.6. Compile repeats per shard, so under 3.3 is not expected.
+  - No doctest exists (run 51707724041 ran 0), so the doctest step is gone; the lint job fails on a fenced block in a doc comment. An indented block would slip past it; local full checks still run doctests.
 - **66.2** Slow and flaky tests (change 5).
   - [ ] No retries added, no test removed or weakened without the user's agreement.
   - [ ] Each listed flaky test has a named cause and fix, or stays listed.
