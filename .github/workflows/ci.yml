@@ -49,7 +49,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
@@ -134,7 +134,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
@@ -251,7 +251,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
@@ -348,7 +348,7 @@ jobs:
         shell: bash
         run: |
           git reset --hard -q
-          git clean -ffdxq -e /target/
+          git clean -ffdxq -e target/
           rm -rf target/e2e
           # Caps target/ at 30 GB, as cargo never removes old artifacts.
           size=$(du -sk target 2>/dev/null | cut -f1) || true
