@@ -1,5 +1,7 @@
 //! "Continue fresh" on a Claude Session with a large context.
 
+use std::time::Duration;
+
 use gpui::{
     Entity, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, SharedString, point, px,
 };
@@ -89,12 +91,9 @@ fn offered(name: &str) -> (Harness, Entity<Ticker>, Entity<TerminalArea>, String
     (h, ticker, area, old)
 }
 
-/// The new Session's ID, once `old` is marked as continued in it.
 fn new_session(h: &mut Harness, area: &Entity<TerminalArea>, old: &str) -> String {
     h.wait_for("the new Session", |h| {
-        area.read_with(&h.cx, |a, _| {
-            a.chips().len() == 2 && a.continued_label(old).is_some()
-        })
+        area.read_with(&h.cx, |a, _| a.chips().len() == 2)
     });
     area.read_with(&h.cx, |a, _| {
         let chips = a.chips();
@@ -148,6 +147,50 @@ fn nothing_is_pasted_after_what_the_user_typed_in_the_new_session() {
         })
     });
     assert!(!holds_message(&terminal));
+}
+
+fn polls(h: &mut Harness) {
+    for _ in 0..2 {
+        h.cx.advance_clock(Duration::from_secs(2));
+        h.settle();
+    }
+}
+
+#[test]
+fn a_session_is_continued_only_once_its_message_is_pasted() {
+    let (mut h, _ticker, area, old) = offered("fresh-pasted");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.continue_fresh(MAIN_WINDOW, &old, cx));
+    });
+    let new = new_session(&mut h, &area, &old);
+    polls(&mut h);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.chips().len()), 2);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.continued_label(&old)), None);
+    let (_, terminal) = active(&mut h, &area);
+    started(&h, &new);
+    h.wait_for("the mark", |h| {
+        area.read_with(&h.cx, |a, _| a.continued_label(&old).is_some())
+    });
+    h.wait_for("the message in the prompt", |_| holds_message(&terminal));
+}
+
+#[test]
+fn a_typed_into_session_is_not_marked_continued() {
+    let (mut h, _ticker, area, old) = offered("fresh-unmarked");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.continue_fresh(MAIN_WINDOW, &old, cx));
+    });
+    let new = new_session(&mut h, &area, &old);
+    let (_, terminal) = active(&mut h, &area);
+    terminal.write_user(b"x");
+    started(&h, &new);
+    h.wait_for("the notice", |h| {
+        area.read_with(&h.cx, |a, _| {
+            a.notice().is_some_and(|n| n.contains("was not pasted"))
+        })
+    });
+    polls(&mut h);
+    assert_eq!(area.read_with(&h.cx, |a, _| a.continued_label(&old)), None);
 }
 
 #[test]
