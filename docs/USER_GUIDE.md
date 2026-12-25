@@ -12,7 +12,9 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 ## Title bar
 
-**Search**, **Diff**, **Tickets** (when on), **Todo** a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+**Search**, **Diff**, **Tickets** (when on), **Todo**, **Ghosts**, a bell and the Settings gear sit at the top right. A lit button means its panel is showing. In a narrow window they are icons only.
+
+Drag a button to move it; Esc while dragging puts it back. **Settings, Layout, Top bar** moves the buttons by keyboard and hides any but Settings. The Ghosts button is there whether Ghosts are on or off; while one works it shows their number and a small pulsing dot (still with reduced motion).
 
 The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 

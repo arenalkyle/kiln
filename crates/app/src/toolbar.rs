@@ -5,8 +5,9 @@ use gpui::{App, ClickEvent, IntoElement, RenderOnce, SharedString, Window, div, 
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_component::{ActiveTheme, Icon, IconNamed, Sizable};
 
-use crate::motion::IconSwap;
+use crate::motion::{IconSwap, working_dot};
 use crate::tokens::{HIT_TARGET, radius, space, text};
+use crate::top_bar::Mark;
 
 /// Below this window width the labels go.
 pub const COMPACT_BELOW: f32 = 820.0;
@@ -31,6 +32,7 @@ pub struct ToolbarButton {
     compact: bool,
     count: usize,
     crossfade: bool,
+    mark: Option<Mark>,
     tip: Option<SharedString>,
     on_click: Option<OnClick>,
 }
@@ -45,6 +47,7 @@ impl ToolbarButton {
             compact: false,
             count: 0,
             crossfade: false,
+            mark: None,
             tip: None,
             on_click: None,
         }
@@ -77,6 +80,11 @@ impl ToolbarButton {
     /// The icon crossfades when it changes.
     pub fn crossfade(mut self) -> Self {
         self.crossfade = true;
+        self
+    }
+
+    pub fn mark(mut self, mark: Option<Mark>) -> Self {
+        self.mark = mark;
         self
     }
 
@@ -113,42 +121,59 @@ impl RenderOnce for ToolbarButton {
             .foreground(theme.foreground)
             .hover(hover)
             .active(pressed);
-        let mut button = Button::new(self.id)
-            .custom(variant)
-            .small()
-            .h(HIT_TARGET)
-            .min_w(HIT_TARGET)
-            .rounded(radius::MD)
-            .border_1()
-            .border_color(border)
-            .bg(surface)
-            .accessibility_label(self.tip.clone().unwrap_or_else(|| self.label.clone()))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .map(|d| {
-                        if self.crossfade {
-                            let icon = IconPath(self.icon);
-                            d.child(IconSwap::new(self.id, icon).color(ink).size(px(14.0)))
-                        } else {
-                            d.child(Icon::empty().path(self.icon).text_color(ink).size(px(14.0)))
-                        }
-                    })
-                    .when(!self.compact, |d| d.child(self.label.clone()))
-                    .when(self.count > 0, |d| {
-                        d.child(
-                            div()
-                                .px(space::XS)
-                                .rounded(radius::SM)
-                                .bg(cx.theme().primary)
-                                .text_color(cx.theme().primary_foreground)
-                                .text_size(text::CAPTION)
-                                .child(self.count.to_string()),
-                        )
-                    }),
-            );
+        let mut button =
+            Button::new(self.id)
+                .custom(variant)
+                .small()
+                .h(HIT_TARGET)
+                .min_w(HIT_TARGET)
+                .rounded(radius::MD)
+                .border_1()
+                .border_color(border)
+                .bg(surface)
+                .accessibility_label(self.tip.clone().unwrap_or_else(|| self.label.clone()))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .map(|d| {
+                            let icon = if self.crossfade {
+                                let icon = IconPath(self.icon);
+                                IconSwap::new(self.id, icon)
+                                    .color(ink)
+                                    .size(px(14.0))
+                                    .into_any_element()
+                            } else {
+                                Icon::empty()
+                                    .path(self.icon)
+                                    .text_color(ink)
+                                    .size(px(14.0))
+                                    .into_any_element()
+                            };
+                            let Some(mark) = self.mark else {
+                                return d.child(icon);
+                            };
+                            let dot = working_dot(cx.theme().primary, mark == Mark::Moving);
+                            d.child(
+                                div().relative().flex().child(icon).child(
+                                    div().absolute().top(px(-2.0)).right(px(-3.0)).child(dot),
+                                ),
+                            )
+                        })
+                        .when(!self.compact, |d| d.child(self.label.clone()))
+                        .when(self.count > 0, |d| {
+                            d.child(
+                                div()
+                                    .px(space::XS)
+                                    .rounded(radius::SM)
+                                    .bg(cx.theme().primary)
+                                    .text_color(cx.theme().primary_foreground)
+                                    .text_size(text::CAPTION)
+                                    .child(self.count.to_string()),
+                            )
+                        }),
+                );
         if let Some(tip) = self.tip.or_else(|| self.compact.then_some(self.label)) {
             button = button.tooltip(tip);
         }

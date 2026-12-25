@@ -23,6 +23,7 @@ use kiln_core::{Dirs, ReviewerCli, Settings};
 use crate::background::QuitKiln;
 use crate::motion::wipe_in;
 use crate::tokens::{HIT_TARGET, space, text};
+use crate::top_bar::TopItem;
 use crate::ui::{error_text, paint_probe, screen};
 
 mod preview;
@@ -96,6 +97,9 @@ pub struct SettingsView {
     shells: Vec<&'static str>,
     /// The status bar items switched off, in the order of the page.
     status_hidden: Vec<String>,
+    top_order: Vec<TopItem>,
+    top_hidden: Vec<String>,
+    top_reset: bool,
     browser_command: Entity<InputState>,
     scratch_result_cards: bool,
     tickets_enabled: bool,
@@ -202,6 +206,9 @@ impl SettingsView {
             }),
             shells: crate::terminal_area::found_shells(),
             status_hidden: sections::status_bar::in_order(settings.status_bar_hidden.clone()),
+            top_order: crate::top_bar::ordered(&settings.top_bar.order),
+            top_hidden: sections::layout::in_top_order(settings.top_bar.hidden.clone()),
+            top_reset: false,
             browser_command: cx.new(|cx| {
                 InputState::new(window, cx)
                     .default_value(browser_value)

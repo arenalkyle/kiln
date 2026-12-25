@@ -1,13 +1,17 @@
 //! Root view: owns Settings and the open Workspace and switches between screens.
 
 use std::cell::Cell;
+#[cfg(test)]
+use std::cell::RefCell;
+#[cfg(test)]
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window,
-    actions, div, prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, Subscription, Task, Window, actions, div,
+    prelude::*, px,
 };
 use gpui_component::{ActiveTheme, Theme, TitleBar};
 use kiln_core::recent_folders::FolderChange;
@@ -23,7 +27,6 @@ use kiln_core::{Dirs, Settings, Workspace};
 use crate::background;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
-use crate::ghosts_model::working_tip;
 use crate::ghosts_panel::{self, GhostsEvent, GhostsPanel};
 use crate::motion::{rubber_clamp, settle};
 use crate::notifications::watch_input;
@@ -37,7 +40,8 @@ use crate::terminal_view::TerminalFontSize;
 use crate::terminal_window::TerminalWindow;
 use crate::todo_panel::{self, CloseTodo, TodoPanel};
 use crate::tokens::{space, text};
-use crate::toolbar::{COMPACT_BELOW, ToolbarButton, separator};
+use crate::toolbar::COMPACT_BELOW;
+use crate::top_bar;
 use crate::ui::{paint_probe, screen};
 use crate::window_state;
 use crate::writes::{QUIT_LIMIT, Writes};
@@ -69,18 +73,23 @@ pub enum ScreenKind {
 
 pub struct AppView {
     dirs: Dirs,
-    settings: Settings,
+    pub(crate) settings: Settings,
     workspace: Option<Workspace>,
     screen: ScreenKind,
     first_run: Entity<FirstRunView>,
     settings_view: Option<Entity<SettingsView>>,
-    terminals: Option<Entity<TerminalArea>>,
-    main_terminals: Option<Entity<TerminalWindow>>,
+    pub(crate) terminals: Option<Entity<TerminalArea>>,
+    pub(crate) main_terminals: Option<Entity<TerminalWindow>>,
+    pub(crate) top_drag: Option<top_bar::Drag>,
+    #[cfg(test)]
+    pub(crate) top_bounds: Rc<RefCell<HashMap<top_bar::TopItem, gpui::Bounds<gpui::Pixels>>>>,
+    #[cfg(test)]
+    pub(crate) renders: usize,
     session_bar: Option<Entity<SessionBar>>,
     restore_bar: Option<Entity<RestoreBar>>,
     /// Only while Settings has Tickets on.
     sidebar: Option<Entity<TicketsSidebar>>,
-    todo_panel: Option<Entity<TodoPanel>>,
+    pub(crate) todo_panel: Option<Entity<TodoPanel>>,
     todo_subs: Option<[Subscription; 2]>,
     /// Not remembered: the Todo panel starts closed.
     todo_open: bool,
@@ -120,7 +129,7 @@ pub struct AppView {
     /// Writes of the settings file from outside the Settings page.
     writes: Writes,
     _quit: Subscription,
-    _window_subs: [Subscription; 3],
+    _window_subs: [Subscription; 4],
     _subs: Vec<Subscription>,
     /// Shells are being looked at before the window closes.
     pub(crate) closing_window: bool,
@@ -192,6 +201,11 @@ impl AppView {
                     Theme::sync_system_appearance(Some(window), cx);
                 }
             }),
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                if !window.is_window_active() {
+                    this.top_abandon(cx);
+                }
+            }),
             cx.on_app_quit(|this: &mut Self, _| {
                 this.save_window_state();
                 std::future::ready(())
@@ -214,6 +228,11 @@ impl AppView {
             restore_bar: None,
             sidebar: None,
             todo_panel: None,
+            top_drag: None,
+            #[cfg(test)]
+            top_bounds: Default::default(),
+            #[cfg(test)]
+            renders: 0,
             todo_subs: None,
             todo_open: false,
             ghosts_panel: None,
@@ -509,7 +528,7 @@ impl AppView {
     }
 
     /// Whether `panel` is open and there is room for it.
-    fn shown(&self, panel: Panel) -> bool {
+    pub(crate) fn shown(&self, panel: Panel) -> bool {
         self.columns().contains(panel)
     }
 
@@ -999,6 +1018,31 @@ impl AppView {
         }
     }
 
+    pub(crate) fn change_settings(
+        &mut self,
+        f: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = Settings::load_from(&self.dirs).and_then(|mut settings| {
+            f(&mut settings);
+            settings.save_to(&self.dirs)?;
+            Ok(settings)
+        });
+        match saved {
+            Ok(settings) => {
+                let _ = kiln_core::savings::observe(&self.dirs, &settings);
+                self.settings_saved(settings, window, cx);
+            }
+            Err(e) => {
+                if let Some(area) = &self.terminals {
+                    let message = format!("Could not save settings: {e}");
+                    area.update(cx, |a, cx| a.set_notice(message, cx));
+                }
+            }
+        }
+    }
+
     /// The settings the app goes by.
     #[cfg(test)]
     pub fn settings_for_test(&self) -> &Settings {
@@ -1112,6 +1156,10 @@ impl Render for AppView {
     ///
     /// At `.on_close_window`: Linux draws this button itself and skips `on_window_should_close`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         if self.screen == ScreenKind::FirstRun && !self.focus.contains_focused(window, cx) {
             // Let first-run inputs take focus themselves; only claim it when nothing has it.
             if window.focused(cx).is_none() {
@@ -1162,12 +1210,6 @@ impl Render for AppView {
                     .as_ref()
                     .map_or(String::new(), |w| w.root().display().to_string());
                 let compact = window.viewport_size().width.as_f32() < COMPACT_BELOW;
-                let button = |id, icon, label| ToolbarButton::new(id, icon, label).compact(compact);
-                let tickets_button = self.settings.tickets_enabled.then(|| {
-                    button("toggle-sidebar", "icons/ticket.svg", "Tickets")
-                        .active(columns.contains(Panel::Tickets))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-                });
                 heading = heading.child(
                     div()
                         .flex_1()
@@ -1176,85 +1218,7 @@ impl Render for AppView {
                         .text_color(cx.theme().muted_foreground)
                         .child(path),
                 );
-                // There while Ghosts are on or one runs, and while its panel is open.
-                let running = self
-                    .terminals
-                    .as_ref()
-                    .map_or(0, |a| a.read(cx).ghosts().running);
-                let ghosts_button = (self.settings.ghosts.on || running > 0 || self.ghosts_open)
-                    .then(|| {
-                        button("toggle-ghosts", "icons/asterisk.svg", "Ghosts")
-                            .active(columns.contains(Panel::Ghosts))
-                            .count(running)
-                            .tip(working_tip(running))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let open = !this.shown(Panel::Ghosts);
-                                this.set_ghosts_open(open, window, cx);
-                            }))
-                    });
-                actions = Some(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .gap(space::XS)
-                        .pr(space::SM)
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(
-                            button("toggle-search", "icons/search.svg", "Search")
-                                .active(
-                                    self.main_terminals
-                                        .as_ref()
-                                        .is_some_and(|t| t.read(cx).search().is_some()),
-                                )
-                                .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                                    if let Some(t) = &this.main_terminals {
-                                        let at = ev.position();
-                                        t.update(cx, |t, cx| t.press_search(at, window, cx));
-                                    }
-                                })),
-                        )
-                        .child(
-                            button("toggle-diff-panel", "icons/file-diff.svg", "Diff")
-                                .active(columns.contains(Panel::Diff))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_diff_panel(cx))),
-                        )
-                        .children(tickets_button)
-                        .child(
-                            button("toggle-todo", "icons/list-todo.svg", "Todo")
-                                .active(columns.contains(Panel::Todo))
-                                .count(
-                                    self.todo_panel
-                                        .as_ref()
-                                        .map_or(0, |p| p.read(cx).open_count()),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let open = !this.shown(Panel::Todo);
-                                    this.set_todo_open(open, window, cx);
-                                })),
-                        )
-                        .children(ghosts_button)
-                        .child(separator(cx))
-                        .child({
-                            let (icon, label) = if self.settings.muted {
-                                ("icons/bell-off.svg", "Unmute")
-                            } else {
-                                ("icons/bell.svg", "Mute sounds and notifications")
-                            };
-                            ToolbarButton::new("toggle-mute", icon, label)
-                                .compact(true)
-                                .crossfade()
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)))
-                        })
-                        .child(
-                            ToolbarButton::new("open-settings", "icons/settings.svg", "Settings")
-                                .compact(true)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_settings(window, cx)
-                                })),
-                        ),
-                );
+                actions = Some(self.top_actions(&columns, compact, cx));
                 let mut body = screen(cx);
                 let mut main = div().flex().flex_1().min_h_0();
                 for &column in &columns.left {
@@ -1295,11 +1259,21 @@ impl Render for AppView {
                 this.focus_sidebar(FocusTarget::Filter, cx);
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                this.drag_sidebar(ev, window, cx)
+                this.drag_sidebar(ev, window, cx);
+                this.top_drag_move(ev, None, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_sidebar_drag(cx)),
+                cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                    this.end_sidebar_drag(cx);
+                    this.top_release(window, cx);
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                    this.top_release_outside(ev, window, cx);
+                }),
             )
             .size_full()
             .flex()

@@ -70,6 +70,7 @@ mod ticket_repo;
 mod ticket_usage;
 mod timeline;
 mod todo;
+mod top_bar;
 mod waiting;
 mod warnings;
 
