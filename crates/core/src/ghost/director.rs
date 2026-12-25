@@ -675,6 +675,16 @@ pub fn read_ghost_log(dirs: &Dirs) -> Vec<Value> {
         .collect()
 }
 
+pub(super) fn read_hook_change(dirs: &Dirs, run: &mut Run) {
+    match claude_files_changed(dirs, &run.worktree) {
+        Ok(ClaudeFiles::AsCommitted) => run.hook_change = None,
+        Ok(ClaudeFiles::Changed { hooks }) => {
+            run.hook_change = (!hooks.is_empty()).then(|| hooks.join(", "));
+        }
+        Ok(ClaudeFiles::Unsafe(_)) | Err(_) => {}
+    }
+}
+
 fn note(dirs: &Dirs, run: &Run, text: &str) {
     let line = json!({
         "ts": format_ts(OffsetDateTime::now_utc()),
@@ -1229,13 +1239,7 @@ impl Director {
         };
         let review = run.todo == Todo::Review;
         run.launching = None;
-        match claude_files_changed(&self.dirs, &run.worktree) {
-            Ok(ClaudeFiles::AsCommitted) => run.hook_change = None,
-            Ok(ClaudeFiles::Changed { hooks }) => {
-                run.hook_change = (!hooks.is_empty()).then(|| hooks.join(", "));
-            }
-            Ok(ClaudeFiles::Unsafe(_)) | Err(_) => {}
-        }
+        read_hook_change(&self.dirs, run);
         let ended = match done {
             Done::Checks(_) if stopped || run.stopped => Ended::Stopped,
             Done::Checks(Ok(failed)) => Ended::Checked(failed),

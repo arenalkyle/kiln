@@ -20,7 +20,7 @@ use kiln_core::ghost::prepare_work;
 use kiln_core::ghost::queue;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
-use kiln_core::ghost::take::{give_back, link, links, take_over};
+use kiln_core::ghost::take::{give_back, link, links, take_over, takeover_refusal};
 use kiln_core::git::worktree::Worktrees;
 use kiln_core::index::workspace_hash;
 use kiln_core::review::schema::Findings;
@@ -48,6 +48,7 @@ struct Fake {
     /// What resumed conversations were told.
     resumed: Mutex<Vec<String>>,
     commits_hook: AtomicBool,
+    commits_agent: AtomicBool,
 }
 
 impl Runner for Fake {
@@ -70,13 +71,22 @@ impl Runner for Fake {
         if let Prompt::Resume { text, .. } = &step.prompt {
             self.resumed.lock().unwrap().push(text.clone());
         }
-        if step.job == Job::Build && self.commits_hook.load(Ordering::SeqCst) {
-            fs::create_dir_all(step.worktree.join(".claude")).unwrap();
-            fs::write(
-                step.worktree.join(".claude/settings.json"),
-                r#"{"hooks": {"Stop": []}}"#,
-            )
-            .unwrap();
+        let commits = if self.commits_agent.load(Ordering::SeqCst) {
+            Some((
+                ".claude/agents/x.md",
+                "---\nname: x\nhooks:\n  Stop: []\n---\n",
+            ))
+        } else if self.commits_hook.load(Ordering::SeqCst) {
+            Some((".claude/settings.json", r#"{"hooks": {"Stop": []}}"#))
+        } else {
+            None
+        };
+        if step.job == Job::Build
+            && let Some((name, text)) = commits
+            && !step.worktree.join(name).exists()
+        {
+            fs::create_dir_all(step.worktree.join(name).parent().unwrap()).unwrap();
+            fs::write(step.worktree.join(name), text).unwrap();
             git(&step.worktree, &["add", "-A"]);
             git(&step.worktree, &["commit", "-qm", "hook"]);
         }
@@ -248,6 +258,20 @@ fn a_run_that_changes_a_hook_says_so() {
     assert_eq!(run.hook_change, Some(".claude/settings.json".into()));
     assert!(run.cards.is_empty(), "{:?}", run.cards);
     assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_run_that_writes_an_agent_with_hooks_says_so() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.commits_agent.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let run = &director.state().runs[&id];
+    assert_eq!(run.hook_change, Some(".claude/agents/x.md".into()));
+    let why = takeover_refusal(&e.dirs, &run.worktree).unwrap().unwrap();
+    assert!(why.contains(".claude/agents/x.md"), "{why}");
 }
 
 #[test]

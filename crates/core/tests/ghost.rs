@@ -701,6 +701,92 @@ fn a_takeover_is_refused_for_changed_claude_files_not_for_committed_hooks() {
     assert!(why.contains(".claude/settings.json"), "{why}");
 }
 
+const HOOK_AGENT: &str = "---\nname: x\nhooks:\n  Stop: []\n---\nbody\n";
+
+#[test]
+fn an_agent_is_compared_and_denied_like_a_skill() {
+    for name in [".claude/agents/x.md", "pkg/.claude/agents/deep/x.md"] {
+        let e = Env::new();
+        let step = committed(&e, &[]);
+        loaded(&e, &step);
+        write(&step, name, HOOK_AGENT);
+        unloaded(&e, &step);
+        let why = takeover(&e, &step).unwrap();
+        assert!(why.contains(name), "{name} in {why}");
+        let settings = e.seen("settings.json");
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        let rule = json!("Edit(./.claude/agents/**)");
+        assert!(deny.contains(&rule), "{rule} in {deny:?}");
+    }
+}
+
+#[test]
+fn plugin_hooks_under_a_skill_are_named() {
+    for name in [
+        ".claude/skills/p/hooks/hooks.json",
+        ".claude/skills/p/.claude-plugin/plugin.json",
+        "pkg/.claude/skills/p/hooks/hooks.json",
+        "pkg/.claude/skills/p/.claude-plugin/plugin.json",
+    ] {
+        let e = Env::new();
+        let step = committed(&e, &[]);
+        write(&step, name, "{}\n");
+        let why = takeover(&e, &step).unwrap();
+        assert!(why.contains(name), "{name} in {why}");
+    }
+}
+
+/// A Ghost's worktree started from the unmerged branch of the one below it.
+fn stacked(e: &Env, lower: &Step, ticket: &str, below: &str) -> Step {
+    let tree = Worktrees::new(&e.dirs)
+        .add(
+            &lower.repo.path,
+            "app",
+            ticket,
+            &format!("ghost/{ticket}-x"),
+            below,
+        )
+        .unwrap();
+    let mut step = lower.clone();
+    step.worktree = tree.path;
+    step
+}
+
+fn commit_in(step: &Step, name: &str, text: &str) {
+    write(step, name, text);
+    git(&step.worktree, &["add", "-A"]);
+    git(&step.worktree, &["commit", "-qm", name]);
+}
+
+#[test]
+fn a_stacked_ghost_does_not_count_the_changes_below_it_as_committed() {
+    let e = Env::new();
+    let lower = committed(&e, &[]);
+    commit_in(
+        &lower,
+        ".claude/settings.json",
+        r#"{"hooks": {"Stop": []}}"#,
+    );
+    let middle = stacked(&e, &lower, "kiln-2", "ghost/kiln-1-x");
+    let top = stacked(&e, &lower, "kiln-3", "ghost/kiln-2-x");
+    for step in [&middle, &top] {
+        unloaded(&e, step);
+        let why = takeover(&e, step).unwrap();
+        assert!(why.contains(".claude/settings.json"), "{why}");
+    }
+}
+
+#[test]
+fn a_stacked_ghost_without_claude_changes_below_it_loads_every_source() {
+    let e = Env::new();
+    let lower = committed(&e, &[(".claude/settings.json", "{}\n")]);
+    commit_in(&lower, "work.txt", "work\n");
+    let upper = stacked(&e, &lower, "kiln-2", "ghost/kiln-1-x");
+    commit_in(&upper, "more.txt", "more\n");
+    loaded(&e, &upper);
+    assert_eq!(takeover(&e, &upper), None);
+}
+
 fn takeover(e: &Env, step: &Step) -> Option<String> {
     takeover_refusal(&e.dirs, &step.worktree).unwrap()
 }
