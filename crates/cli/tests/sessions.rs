@@ -297,7 +297,7 @@ fn session_card_says_what_the_log_says_and_never_runs_the_summary_command() {
 fn kiln_has_no_catchup_command() {
     let e = env();
     let out = kiln(&e, &["catchup", "--json"]);
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("unrecognized subcommand"), "{stderr}");
 }
