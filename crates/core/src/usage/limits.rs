@@ -358,11 +358,10 @@ impl Reported {
             .map(String::as_str)
     }
 
-    /// `only` one account's, or all.
-    pub(super) fn cost(&self, now: i64, only: Option<&str>) -> Cost {
+    pub(super) fn cost(&self, now: i64, counts: &dyn Fn(&str) -> bool) -> Cost {
         let today_from = now - now.rem_euclid(DAY);
         let mut cost = Cost::default();
-        for i in self.increases(now, only) {
+        for i in self.increases(now, counts) {
             cost.week += i.micros;
             if i.ts >= today_from {
                 cost.today += i.micros;
@@ -376,11 +375,11 @@ impl Reported {
         &self,
         now: i64,
         window: Option<(i64, i64)>,
-        only: Option<&str>,
+        counts: &dyn Fn(&str) -> bool,
     ) -> BTreeMap<String, ModelCost> {
         let today_from = now - now.rem_euclid(DAY);
         let mut costs: BTreeMap<String, ModelCost> = BTreeMap::new();
-        for i in self.increases(now, only) {
+        for i in self.increases(now, counts) {
             let model = i.model.as_deref().unwrap_or(super::UNKNOWN_MODEL);
             let cost = costs.entry(model.to_owned()).or_default();
             cost.week += i.micros;
@@ -398,11 +397,11 @@ impl Reported {
     fn increases<'a>(
         &'a self,
         now: i64,
-        only: Option<&'a str>,
+        counts: &'a dyn Fn(&str) -> bool,
     ) -> impl Iterator<Item = &'a Increase> {
         self.costs
             .values()
-            .filter(move |s| only.is_none_or(|a| s.account == a))
+            .filter(move |s| counts(&s.account))
             .flat_map(|s| &s.samples)
             .filter(move |i| i.ts >= now - WEEK && i.ts <= now)
     }
