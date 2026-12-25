@@ -92,6 +92,7 @@ pub struct TermModel {
     pub(super) left: bool,
     /// The process list, not a marker, ended the run: it may have been wrong.
     pub(super) left_by_list: bool,
+    outputs: u64,
 }
 
 pub(super) fn new_term(size: GridSize, scrollback: usize, listener: Listener) -> Term<Listener> {
@@ -120,6 +121,7 @@ impl TermModel {
             epoch: 0,
             left: false,
             left_by_list: false,
+            outputs: 0,
         }
     }
 
@@ -137,6 +139,9 @@ impl TermModel {
         self.buffer_unconfirmed(bytes, now);
         self.parser.advance(&mut self.term, bytes);
         self.drop_stale_selection();
+        if !bytes.is_empty() {
+            self.outputs += 1;
+        }
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -180,6 +185,10 @@ impl TermModel {
     /// the shell (or an editor), even while the process list still shows Claude.
     pub fn claude_left(&self) -> bool {
         self.left
+    }
+
+    pub fn output_count(&self) -> u64 {
+        self.outputs
     }
 
     /// Lines of scrollback currently stored. A run's screen starts where the shell's cursor
@@ -257,6 +266,21 @@ mod tests {
             let now: usize = m.visible_top_line()[5..].trim().parse().unwrap();
             assert!(now.abs_diff(top) <= 8, "top line went from {top} to {now}");
         }
+    }
+
+    #[test]
+    fn output_is_counted() {
+        let mut m = TermModel::new(GridSize::DEFAULT, 100);
+        assert_eq!(m.output_count(), 0);
+        m.feed(b"a");
+        assert_eq!(m.output_count(), 1);
+        m.feed(b"");
+        assert_eq!(m.output_count(), 1);
+        m.resize(GridSize {
+            cols: 80,
+            lines: 24,
+        });
+        assert_eq!(m.output_count(), 1);
     }
 
     #[test]
