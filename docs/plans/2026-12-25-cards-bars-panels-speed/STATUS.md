@@ -2,16 +2,18 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** building
+- **Stage:** paused by the user. Agents already running finish; no new sub-plan starts until the user says to go on
+- **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context."
+- **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
+- **Still running:** SP-03 fix round 1 (lane-a), SP-13 review (lane-c), SP-19 build (lane-f, local/sp-19), SP-30 build (lane-d, local/sp-30), the check of `server` for Linux builds, and the landing of SP-08 and SP-11 (both merged; checks not yet run)
+- **Next when resumed:** review SP-03, SP-19 and SP-30; land SP-13 when its review is clean; build SP-12, then SP-07 and SP-04 after SP-03 lands; run the full suite with the next batch; then push and rewrite the body of #20
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db; draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (later merges are local only); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (10):** SP-01, SP-02, SP-06, SP-10, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
-- **Building:** SP-08 from ac558db (local/sp-08, lane-e); no report yet, check that worktree first if the report is lost
-- **In review:** SP-11, local/sp-11 9328b65 (lane-b)
-  - Box heads were never tab stops: gpui ignores tab_index on a tracked handle; fixed there
-  - Other track_focus + tab_index places not checked
+- **Landed (12):** SP-01, SP-02, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
+- **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
+- **Minors from SP-08 and SP-11:** in the handoff queue file
 - **In review:** SP-13, local/sp-13 5f982a1 (lane-c)
   - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
   - One test fixed with a `spaced_screen` helper, not followed by a full run
@@ -24,21 +26,23 @@ updated: 2026-12-25
   - Minor: FORMATS.md:895 misleads about start
   - Minor: cli ghost.rs:269,328 shows `\\?\` keys on Windows
   - Minor: ghost/pr.rs:593 ghost-ci files are keyed by Ticket ID only
-- **Free lanes:** lane-d, lane-f, lane-g, lane-h
+- **Free lanes:** lane-b, lane-e, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
-  - SP-07 after SP-03 and SP-08 land (shares phone/api.rs and e2e/phone.rs with SP-03, phone/mod.rs with SP-08)
-  - SP-16, SP-19, SP-21, SP-30
+  - SP-07 waits for SP-03 to land (shares phone/api.rs and e2e/phone.rs)
+  - SP-12, SP-16, SP-21
   - SP-31 after SP-13 lands (usage.rs)
   - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
-  - SP-28 (SP-27 landed)
+  - Not ready: SP-28 (depends on SP-04, SP-23, SP-25 and SP-27)
   - Any sub-plan that depended on SP-18 or SP-37: check depends_on
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
+- **Dispatch priority (longest chain first):** 03, 04, 05, 33, 38, 39, 42, 43, 44, 45, 47; shared .md files do not block running two sub-plans together, shared code files do
+- **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
 - **SP-15 open:** Windows CI path took 438 s against the 240 s target on one run that is not like for like
   - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
-- **Waiting on the user:** decision 037 (default is built); merging #20 at the end
+- **User decisions open:** decision 037 (default is built); merging #20 at the end
 - **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
   - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
   - Not covered: the PowerShell tool; the user was told

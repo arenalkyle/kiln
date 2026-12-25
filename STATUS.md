@@ -1,8 +1,10 @@
 # STATUS
 
-_Last updated: 2026-12-24_
+_Last updated: 2026-12-25_
 
 Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · CI: [docs/CI.md](docs/CI.md) · Speed: [docs/CI-SPEED.md](docs/CI-SPEED.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
+
+Current run (paused): [plan status](docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md).
 
 ## Done (on `main`)
 
