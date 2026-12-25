@@ -33,6 +33,7 @@ use crate::app::{AppView, ScreenKind};
 mod accounts;
 mod background;
 mod bar;
+mod card_text;
 mod cards;
 mod checks;
 mod clipboard;

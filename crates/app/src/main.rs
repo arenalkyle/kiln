@@ -44,6 +44,7 @@ mod quick_open;
 mod restore_bar;
 mod retro_view;
 mod search_panel;
+mod selectable;
 mod session_bar;
 mod settings_view;
 mod sidebar;

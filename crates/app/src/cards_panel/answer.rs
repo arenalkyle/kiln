@@ -12,6 +12,7 @@ use kiln_core::scripts::card as script;
 
 use super::{CardCmd, CardHandler};
 use crate::cards_model::{CardView, is_save};
+use crate::selectable;
 use crate::tokens::{HIT_TARGET, space, text};
 
 /// Adds to `card` what answers it.
@@ -65,7 +66,7 @@ pub(super) fn render_answer<V: 'static>(
                 div()
                     .text_size(text::CAPTION)
                     .text_color(muted)
-                    .child(effect),
+                    .child(selectable::text("card-effect", effect)),
             );
         }
     }

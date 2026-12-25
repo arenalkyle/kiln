@@ -9,6 +9,7 @@ use kiln_core::pr_card;
 use super::{CardCmd, CardHandler, image_width};
 use crate::cards_model::{CardView, PrLines, picture_width, pr_says};
 use crate::image_view::{MarkdownImage, card_image};
+use crate::selectable;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
 /// The word and the icon of a label.
@@ -119,25 +120,30 @@ pub(super) fn render_pr<V: 'static>(
     cx: &mut Context<V>,
     on: CardHandler<V>,
 ) -> Stateful<Div> {
-    let caption = |words: String, color| {
+    let caption = |id: &'static str, words: String, color| {
         div()
             .min_w_0()
             .text_size(text::CAPTION)
             .text_color(color)
-            .child(words)
+            .child(selectable::text(id, words))
     };
     let muted = theme.muted_foreground;
-    card = card
-        .children(pictures(v, pr, theme, cx, on))
-        .child(caption(pr.facts.clone(), muted));
+    card = card.children(pictures(v, pr, theme, cx, on)).child(caption(
+        "pr-facts",
+        pr.facts.clone(),
+        muted,
+    ));
     if let Some(why) = &pr.blocked {
-        card = card.child(caption(format!("Merge is off: {why}"), theme.warning));
+        let why = format!("Merge is off: {why}");
+        card = card.child(caption("pr-blocked", why, theme.warning));
     }
-    for said in [&pr.note, &pr.trouble].into_iter().flatten() {
-        card = card.child(caption(said.clone(), theme.warning));
+    for (id, said) in [("pr-note", &pr.note), ("pr-trouble", &pr.trouble)] {
+        if let Some(said) = said {
+            card = card.child(caption(id, said.clone(), theme.warning));
+        }
     }
     if let Some(says) = pr_says(pr, &v.options, v.chosen.as_deref()) {
-        card = card.child(caption(says, muted));
+        card = card.child(caption("pr-says", says, muted));
     }
 
     let button = |name: &str, label: &'static str, cmd: CardCmd, cx: &mut Context<V>| {

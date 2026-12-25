@@ -3,6 +3,7 @@
 //! checkboxes toggle and paragraphs, headings and list items start an in-place edit.
 
 use crate::image_view::{MarkdownImage, local_image};
+use crate::selectable::{self, Selectable};
 use crate::tokens::HIT_TARGET;
 use std::cell::Cell;
 use std::ops::Range;
@@ -15,7 +16,7 @@ use gpui::{
 };
 use gpui_component::button::Button;
 use gpui_component::{Sizable, Theme};
-use kiln_core::md::{Block, BlockKind, Doc, Item, Span};
+use kiln_core::md::{Block, BlockKind, Doc, Item, Span, plain};
 
 /// What the user is editing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +68,8 @@ pub struct DocRender<'a> {
     pub editing: Option<(Target, AnyElement)>,
     /// The document's folder, to show the images it names. `None` leaves them as links.
     pub dir: Option<&'a Path>,
+    /// The text can be selected with the mouse and copied.
+    pub selectable: bool,
 }
 
 /// Concatenated text, highlights and link ranges for one run of spans.
@@ -76,6 +79,7 @@ fn inline(
     theme: &Theme,
     flag: &Rc<Cell<bool>>,
     on_link: &Option<OnLink>,
+    selectable: bool,
 ) -> AnyElement {
     let mut text = String::new();
     let mut hl: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
@@ -108,26 +112,37 @@ fn inline(
             hl.push((start..text.len(), st));
         }
     }
-    let styled = StyledText::new(SharedString::from(text)).with_highlights(hl);
+    let text = SharedString::from(text);
+    if ranges.is_empty() && selectable {
+        return selectable::text(id, text).highlights(hl).into_any_element();
+    }
+    let styled = StyledText::new(text.clone()).with_highlights(hl);
     if ranges.is_empty() {
         return styled.into_any_element();
     }
+    let layout = styled.layout().clone();
     let flag = flag.clone();
     let on_link = on_link.clone();
-    InteractiveText::new(id, styled)
-        .on_click(ranges, move |ix, _, cx| {
-            flag.set(true);
-            match urls.get(ix) {
-                Some(url) if safe_url(url) => cx.open_url(url),
-                Some(url) => {
-                    if let Some(f) = &on_link {
-                        f(url, cx);
-                    }
+    let links = InteractiveText::new(id.clone(), styled).on_click(ranges, move |ix, window, cx| {
+        flag.set(true);
+        if selectable && selectable::selecting(window, cx) {
+            return;
+        }
+        match urls.get(ix) {
+            Some(url) if safe_url(url) => cx.open_url(url),
+            Some(url) => {
+                if let Some(f) = &on_link {
+                    f(url, cx);
                 }
-                None => {}
             }
-        })
-        .into_any_element()
+            None => {}
+        }
+    });
+    if selectable {
+        Selectable::new(id, text, layout, links).into_any_element()
+    } else {
+        links.into_any_element()
+    }
 }
 
 fn heading_size(level: u8) -> f32 {
@@ -137,6 +152,64 @@ fn heading_size(level: u8) -> f32 {
         3 => 16.0,
         _ => 14.0,
     }
+}
+
+/// The mark before each item of a list: its box, its number or a bullet.
+fn markers(start: Option<u64>, items: &[Item]) -> Vec<String> {
+    let mut number = start;
+    let mut last_depth = 0;
+    items
+        .iter()
+        .map(|item| {
+            if item.depth != last_depth {
+                number = None;
+                last_depth = item.depth;
+            }
+            match (item.checked, number) {
+                (Some(true), _) => "[x]".to_owned(),
+                (Some(false), _) => "[ ]".to_owned(),
+                (None, Some(n)) => {
+                    number = Some(n + 1);
+                    format!("{n}.")
+                }
+                (None, None) => BULLET.to_owned(),
+            }
+        })
+        .collect()
+}
+
+const BULLET: &str = "\u{2022}";
+
+/// The text of `doc` as [`render_doc`] draws it: no markdown syntax and no link addresses.
+pub fn drawn_text(doc: &Doc) -> String {
+    blocks_text(&doc.blocks)
+}
+
+fn blocks_text(blocks: &[Block]) -> String {
+    let texts = blocks.iter().map(|b| match &b.kind {
+        BlockKind::Heading { spans, .. } | BlockKind::Paragraph(spans) => plain(spans),
+        BlockKind::List { start, items } => markers(*start, items)
+            .into_iter()
+            .zip(items)
+            .map(|(mark, item)| {
+                let indent = "  ".repeat(item.depth);
+                format!("{indent}{mark} {}", plain(&item.spans))
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Code { text, .. } | BlockKind::Meta(text) => text.trim_end().to_owned(),
+        BlockKind::Quote(inner) => blocks_text(inner),
+        BlockKind::Table { head, rows } => std::iter::once(head)
+            .chain(rows)
+            .map(|row| row.iter().map(|c| plain(c)).collect::<Vec<_>>().join("\t"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        BlockKind::Rule => String::new(),
+    });
+    texts
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The source of an image that is all of its paragraph.
@@ -204,7 +277,14 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             let text = div()
                 .text_size(px(heading_size(*level)))
                 .font_weight(FontWeight::BOLD)
-                .child(inline(key.clone().into(), spans, theme, &flag, &r.on_link));
+                .child(inline(
+                    key.clone().into(),
+                    spans,
+                    theme,
+                    &flag,
+                    &r.on_link,
+                    r.selectable,
+                ));
             if top && b.editable {
                 editable(key.into(), r, Target::Block(ix), text)
             } else {
@@ -212,7 +292,8 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             }
         }
         BlockKind::Paragraph(spans) => {
-            let link = inline(key.clone().into(), spans, theme, &flag, &r.on_link);
+            let id = key.clone().into();
+            let link = inline(id, spans, theme, &flag, &r.on_link, r.selectable);
             let text = match lone_image(spans).zip(r.dir) {
                 Some((src, dir)) => match local_image(src, dir) {
                     Some(path) => div().child(MarkdownImage {
@@ -253,7 +334,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
                         )
                     }),
             )
-            .child(text.trim_end().to_owned())
+            .child(raw(&key, text, r.selectable))
             .into_any_element(),
         BlockKind::Quote(inner) => div()
             .pl_3()
@@ -263,6 +344,7 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             .child(render_blocks(inner, r, &format!("{path}-q{ix}"), false))
             .into_any_element(),
         BlockKind::Table { head, rows } => {
+            let selectable = r.selectable;
             let cell = |spans: &[Span], bold: bool, k: String| {
                 div()
                     .flex_1()
@@ -272,7 +354,14 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
                     .border_1()
                     .border_color(theme.border)
                     .when(bold, |d| d.font_weight(FontWeight::BOLD))
-                    .child(inline(k.into(), spans, theme, &flag, &r.on_link))
+                    .child(inline(
+                        k.into(),
+                        spans,
+                        theme,
+                        &flag,
+                        &r.on_link,
+                        selectable,
+                    ))
             };
             let mut t = div().flex().flex_col();
             t = t.child(
@@ -301,9 +390,19 @@ fn render_block(b: &Block, ix: usize, r: &mut DocRender<'_>, path: &str, top: bo
             .text_xs()
             .font_family(theme.mono_font_family.clone())
             .text_color(theme.muted_foreground)
-            .child(text.trim_end().to_owned())
+            .child(raw(&key, text, r.selectable))
             .into_any_element(),
         BlockKind::Rule => div().h(px(1.0)).bg(theme.border).into_any_element(),
+    }
+}
+
+/// The text of a block shown as written.
+fn raw(key: &str, text: &str, selectable: bool) -> AnyElement {
+    let text = text.trim_end().to_owned();
+    if selectable {
+        selectable::text(SharedString::from(format!("{key}-raw")), text).into_any_element()
+    } else {
+        text.into_any_element()
     }
 }
 
@@ -318,16 +417,10 @@ fn render_list(
 ) -> AnyElement {
     let theme = r.theme;
     let mut col = div().flex().flex_col().gap_1();
-    let mut number = start;
-    let mut last_depth = 0;
-    for (ix, item) in items.iter().enumerate() {
-        if item.depth != last_depth {
-            number = None;
-            last_depth = item.depth;
-        }
-        let marker = match (item.checked, number) {
-            (Some(done), _) => {
-                let label = if done { "[x]" } else { "[ ]" };
+    let marks = markers(start, items);
+    for (ix, (item, label)) in items.iter().zip(marks).enumerate() {
+        let marker = match item.checked {
+            Some(_) => {
                 let m = div()
                     .id(SharedString::from(format!("{key}-c{ix}")))
                     .min_w(px(26.0))
@@ -349,18 +442,10 @@ fn render_list(
                     None => m.into_any_element(),
                 }
             }
-            (None, Some(n)) => {
-                number = Some(n + 1);
-                div()
-                    .min_w(px(22.0))
-                    .text_color(theme.muted_foreground)
-                    .child(format!("{n}."))
-                    .into_any_element()
-            }
-            (None, None) => div()
-                .min_w(px(18.0))
+            None => div()
+                .min_w(px(if label == BULLET { 18.0 } else { 22.0 }))
                 .text_color(theme.muted_foreground)
-                .child("\u{2022}")
+                .child(label)
                 .into_any_element(),
         };
         let body: AnyElement = if top
@@ -375,6 +460,7 @@ fn render_list(
                 theme,
                 &r.link_clicked,
                 &r.on_link,
+                r.selectable,
             ));
             if top && item.edit.is_some() {
                 editable(
