@@ -1214,7 +1214,7 @@ impl Director {
 
     fn ended(&mut self, ticket: &str, done: Done, quitting: bool) -> Result<()> {
         // Checks that were told to stop say nothing: some did not run, or were killed.
-        let mut stopped = quitting;
+        let mut stopped = quitting || crate::process_trees::ending();
         if let Some(live) = self.live.remove(ticket) {
             stopped |= live.stop.load(Ordering::SeqCst);
             let _ = live.thread.join();

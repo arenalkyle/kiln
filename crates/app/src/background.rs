@@ -245,6 +245,7 @@ fn end_kiln(cx: &mut App) {
     {
         cx.default_global::<Background>().quit = true;
     }
+    kiln_core::process_trees::end_all();
     cx.quit();
 }
 
