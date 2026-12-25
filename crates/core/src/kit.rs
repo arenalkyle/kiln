@@ -217,6 +217,15 @@ fn raise(dirs: &Dirs, workspace: &str, file: &str, own: &str, copy: &str) -> Res
     store.append_created(&card)
 }
 
+pub(crate) fn built_version() -> String {
+    let all: String = FILES
+        .iter()
+        .flat_map(|(name, text)| [*name, *text])
+        .collect();
+    let hash = crate::proposals::sha(all.as_bytes());
+    format!("{}-{}", env!("CARGO_PKG_VERSION"), &hash[..12])
+}
+
 /// Writes the Kit for a Session and says where it is.
 pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
     let taken = taken_names(of);

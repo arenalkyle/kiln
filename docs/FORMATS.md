@@ -784,6 +784,8 @@ Worktrees Kiln makes are in `<local app data>/worktrees/<repo>/<ticket>`, on bra
 }
 ```
 
+Removing a worktree keeps `{"path": "...", "repo": "..."}` for it in an optional `removed` list beside `worktrees`, one entry per path, so that the savings report still counts what ran there for its repository.
+
 Unknown keys are kept. An unreadable file or another `v` is an error and the file is left as it is. `worktrees.lock` beside it is an empty lock file.
 
 ## Ghost step files
@@ -1010,8 +1012,8 @@ at = "2026-12-24T10:00:00Z"
 name = "models.build: haiku -> sonnet"
 ```
 
-- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none.
-- A saved proposal adds a mark, and so does `kiln usage mark`.
+- `seen` is the trimming switch (`trim_output`), each `[models]` value (`models.<job>`) and the Kit version (`kit`, Kiln's own: the package version, `-` and 12 hex digits of SHA-256 over the Kit's built-in file names and texts) as last seen. It is compared when the Settings page saves and when a Claude Session starts; each value that differs adds a mark. A value seen for the first time adds none, and neither does replacing a `kit` of exactly `0.0.0`, the older form. The Settings page first compares with the Settings on disk before the save, so that even its first change is marked.
+- A saved proposal adds a mark, and so do a saved Script card and `kiln usage mark`.
 - Unknown top-level keys are kept. A file that does not parse, or has another `v`, is left alone and no mark is added.
 
 ## Recovery copies

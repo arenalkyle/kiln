@@ -40,6 +40,16 @@ pub struct Worktree {
 struct List {
     v: u64,
     worktrees: Vec<Worktree>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<Removed>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Removed {
+    path: PathBuf,
+    repo: PathBuf,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -183,6 +193,7 @@ impl Worktrees {
                 return Ok(List {
                     v: WORKTREES_VERSION,
                     worktrees: Vec::new(),
+                    removed: Vec::new(),
                     extra: serde_json::Map::new(),
                 });
             }
@@ -345,7 +356,18 @@ impl Worktrees {
             drop_missing(&known)?;
         }
         list.worktrees.remove(i);
+        list.removed.retain(|r| !same(&r.path, &known.path));
+        list.removed.push(Removed {
+            path: known.path,
+            repo: known.repo,
+            extra: serde_json::Map::new(),
+        });
         self.save(&list)
+    }
+
+    pub fn removed_repo(&self, cwd: &Path) -> Result<Option<PathBuf>> {
+        let holds = |r: &Removed| cwd.ancestors().any(|folder| same(folder, &r.path));
+        Ok(self.load()?.removed.into_iter().find(holds).map(|r| r.repo))
     }
 }
 
