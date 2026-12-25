@@ -1,5 +1,3 @@
-//! Shells of a further Claude account: split, opened beside and restored, they stay under it.
-
 use std::fs;
 use std::path::PathBuf;
 
@@ -17,8 +15,6 @@ use super::sessions::{active, area};
 use crate::session_bar::Launch;
 use crate::terminal_area::TerminalArea;
 
-/// Gives the area Settings with or without the account `work`, and a stand-in for the user's own
-/// Claude folder.
 fn accounts_set(h: &mut Harness, area: &Entity<TerminalArea>, ws: &Workspace, work: bool) {
     let first = h.root.join("first");
     fs::create_dir_all(&first).expect("the first account");
@@ -60,7 +56,6 @@ fn terminals(h: &Harness, area: &Entity<TerminalArea>) -> usize {
     area.read_with(&h.cx, |a, _| a.summary().terminals)
 }
 
-/// Opens a shell of `account` as the start box does.
 fn open_shell(h: &mut Harness, area: &Entity<TerminalArea>, account: Option<&str>) -> TerminalId {
     let folder: PathBuf = h.neutral().to_path_buf();
     let account = account.map(str::to_owned);
@@ -73,7 +68,6 @@ fn open_shell(h: &mut Harness, area: &Entity<TerminalArea>, account: Option<&str
     active(h, area).0
 }
 
-/// The spec of the second terminal, once it is there and in front.
 fn second(h: &mut Harness, area: &Entity<TerminalArea>, first: TerminalId) -> SpawnSpec {
     h.wait_for("the second shell", |h| {
         terminals(h, area) == 2
@@ -126,7 +120,6 @@ fn a_split_of_your_own_shell_sets_no_account_folder() {
     assert_eq!(account_dir(&spec), None);
 }
 
-/// Opens a `work` shell, saves it, quits and starts the app again. The offer is up.
 fn restarted_with_a_work_shell(name: &str) -> (Harness, Workspace, Entity<TerminalArea>) {
     let (mut h, ws, first) = setup(name);
     open_shell(&mut h, &first, Some("work"));
@@ -180,4 +173,35 @@ fn a_shell_of_a_removed_account_stays_on_offer() {
             "{notice}"
         );
     });
+}
+
+fn new_tab_key(h: &mut Harness, area: &Entity<TerminalArea>) {
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| a.start(MAIN_WINDOW, Launch::Shell, None, cx));
+    });
+}
+
+#[test]
+fn the_new_tab_key_beside_an_account_shell_stays_under_the_account() {
+    let (mut h, _ws, area) = setup("account-key");
+    let first = open_shell(&mut h, &area, Some("work"));
+    new_tab_key(&mut h, &area);
+    let spec = second(&mut h, &area, first);
+    assert_under_work(&h, &spec);
+}
+
+#[test]
+fn the_new_tab_key_beside_a_shell_of_a_removed_account_opens_nothing() {
+    let (mut h, ws, area) = setup("account-key-removed");
+    open_shell(&mut h, &area, Some("work"));
+    accounts_set(&mut h, &area, &ws, false);
+    new_tab_key(&mut h, &area);
+    h.wait_for("an answer", |h| {
+        terminals(h, &area) == 2 || area.read_with(&h.cx, |a, _| a.notice().is_some())
+    });
+    assert_eq!(terminals(&h, &area), 1);
+    assert_eq!(
+        area.read_with(&h.cx, |a, _| a.notice().map(str::to_owned)),
+        Some("Could not start a shell: no such account".to_owned())
+    );
 }

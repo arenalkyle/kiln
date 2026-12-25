@@ -200,8 +200,7 @@ impl TerminalArea {
         .detach();
     }
 
-    /// Pastes each waiting message once its new Session can take it, and then marks the old
-    /// Session.
+    /// Pastes each waiting message once its new Session can take it, and marks the old Session.
     /// Gives up when the new one did not start or ended, or, with a notice, has been typed into.
     fn type_fresh_messages(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
@@ -459,7 +458,6 @@ impl TerminalArea {
         view
     }
 
-    /// A new shell tab, under the account of the focused terminal.
     pub fn new_tab(&mut self, window: WindowId, cx: &mut Context<Self>) {
         let Some(account) = self.account_in_front(window) else {
             let spec = self.default_spec();
@@ -506,6 +504,15 @@ impl TerminalArea {
             Launch::Shell => self.shell_starting,
         };
         if busy {
+            return;
+        }
+        if launch == Launch::Shell
+            && chosen.is_none()
+            && self
+                .account_in_front(window)
+                .is_some_and(|id| self.account_share(&id).is_err())
+        {
+            self.set_notice("Could not start a shell: no such account".into(), cx);
             return;
         }
         self.starting += 1;
@@ -594,7 +601,8 @@ impl TerminalArea {
         cx.notify();
     }
 
-    /// A shell in a further account, asked for by the bar or the start box.
+    /// A shell in a further account, so that `claude` typed in it uses that account. The
+    /// account's folder is brought up to date first, off the UI thread.
     fn open_account_shell(
         &mut self,
         window: WindowId,
@@ -626,9 +634,6 @@ impl TerminalArea {
         self.after_change(cx);
     }
 
-    /// A shell in a further account, so that `claude` typed in it uses that account, placed by
-    /// `then`. The account's folder is brought up to date first, off the UI thread. The task
-    /// ends once the shell is placed or has failed.
     fn account_shell(
         &mut self,
         folder: PathBuf,
@@ -666,8 +671,6 @@ impl TerminalArea {
         })
     }
 
-    /// What brings the folder of the account `id` up to date, to run off the UI thread: that
-    /// folder, and what to say about it.
     pub(super) fn account_share(
         &self,
         id: &str,
@@ -689,7 +692,6 @@ impl TerminalArea {
         })
     }
 
-    /// Starts a shell in `folder` under the account whose config folder is `own`.
     pub(super) fn spawn_account_shell(
         &mut self,
         folder: PathBuf,
@@ -997,7 +999,6 @@ impl TerminalArea {
         });
     }
 
-    /// The further account of the focused terminal of `window`; `None` is the user's own login.
     fn account_in_front(&self, window: WindowId) -> Option<String> {
         let front = self.active_terminal(window)?;
         self.terminal_accounts.get(&front).cloned()

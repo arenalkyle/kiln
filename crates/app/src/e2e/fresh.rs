@@ -91,7 +91,6 @@ fn offered(name: &str) -> (Harness, Entity<Ticker>, Entity<TerminalArea>, String
     (h, ticker, area, old)
 }
 
-/// The new Session's ID, once its chip is there. `old` is the one it takes over from.
 fn new_session(h: &mut Harness, area: &Entity<TerminalArea>, old: &str) -> String {
     h.wait_for("the new Session", |h| {
         area.read_with(&h.cx, |a, _| a.chips().len() == 2)
@@ -150,7 +149,6 @@ fn nothing_is_pasted_after_what_the_user_typed_in_the_new_session() {
     assert!(!holds_message(&terminal));
 }
 
-/// Lets the two-second poll run, more than once.
 fn polls(h: &mut Harness) {
     for _ in 0..2 {
         h.cx.advance_clock(Duration::from_secs(2));

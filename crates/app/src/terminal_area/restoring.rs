@@ -61,13 +61,11 @@ impl Restoring {
     }
 }
 
-/// Brings an account's folder up to date: that folder, and what to say about it.
 type Share = Box<dyn FnOnce() -> Result<(PathBuf, Vec<String>), String> + Send>;
 
 /// One terminal to bring back.
 enum Job {
     Shell(PathBuf),
-    /// A shell of a further Claude account: `share` brings the account's folder up to date.
     AccountShell {
         folder: PathBuf,
         id: String,
@@ -76,7 +74,6 @@ enum Job {
     Claude(Box<dyn FnOnce() -> Result<PreparedSession, String> + Send>),
 }
 
-/// A [`Job`] with its work off the UI thread done: what is left is to start the terminal.
 enum Ready {
     Shell(PathBuf),
     AccountShell {
@@ -448,8 +445,6 @@ impl TerminalArea {
         .detach();
     }
 
-    /// `tab` is what was saved of the terminal: a Session goes on in the account its Session
-    /// ran under, a shell under its own. A shell whose account is gone fails.
     fn restore_job(&mut self, item: &Item, tab: &SavedTab) -> Result<Job, String> {
         if item.kind == TabKind::Shell {
             let folder = item.cwd.clone();

@@ -54,7 +54,6 @@ pub struct SavedTab {
     /// The number the Session bar showed for it; absent in files of older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u32>,
-    /// The further Claude account of a shell, by its id; `None` is the user's own login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
 }
