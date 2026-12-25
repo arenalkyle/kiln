@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::phone::push::{Subscription, Vapid};
+
 /// Version of `phones.json`.
 const VERSION: u32 = 1;
 /// How long a pairing code is valid.
@@ -34,6 +36,9 @@ pub struct Device {
     /// The Tailscale user the pairing request named. Shown, never trusted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// How to notify it, once it asked for that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push: Option<Subscription>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -245,6 +250,7 @@ impl Pairing {
             paired_at: seconds(clock),
             last_seen: seconds(clock),
             user,
+            push: None,
             extra: Default::default(),
         });
         if self.save().is_err() {
@@ -274,6 +280,46 @@ impl Pairing {
     pub fn unpair(&mut self, id: &str) -> io::Result<()> {
         self.file.phones.retain(|p| p.id != id);
         self.save()
+    }
+
+    /// Each phone that asked for notifications, by its ID.
+    pub fn subscriptions(&self) -> Vec<(String, Subscription)> {
+        self.file
+            .phones
+            .iter()
+            .filter_map(|p| Some((p.id.clone(), p.push.clone()?)))
+            .collect()
+    }
+
+    /// Notifies the phone `id` at `to` from now on. Another phone with that address, the same
+    /// one paired before, loses it.
+    pub fn subscribe(&mut self, id: &str, to: Subscription) -> io::Result<()> {
+        let before = self.file.phones.clone();
+        for phone in &mut self.file.phones {
+            if phone.id == id {
+                phone.push = Some(to.clone());
+            } else if phone
+                .push
+                .as_ref()
+                .is_some_and(|p| p.endpoint == to.endpoint)
+            {
+                phone.push = None;
+            }
+        }
+        self.save().inspect_err(|_| self.file.phones = before)
+    }
+
+    /// Forgets the address `endpoint` of the phone `id`, which stays paired.
+    pub fn unsubscribe(&mut self, id: &str, endpoint: &str) -> io::Result<()> {
+        for phone in self.file.phones.iter_mut().filter(|p| p.id == id) {
+            phone.push.take_if(|p| p.endpoint == endpoint);
+        }
+        self.save()
+    }
+
+    /// The keys notifications are signed with, kept beside the phones in `push.json`.
+    pub fn vapid(&self) -> io::Result<Vapid> {
+        Vapid::load(&self.path.with_file_name("push.json"))
     }
 
     fn save(&self) -> io::Result<()> {

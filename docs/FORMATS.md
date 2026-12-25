@@ -862,11 +862,17 @@ A second start that finds the lock held sends `show <token>\n` to the port and w
 ] }
 ```
 
+A phone that asked for notifications also has `push`: `{"endpoint": "https://...", "p256dh": "...", "auth": "..."}`, as its browser gave them (keys in base64url). It is removed when the push service answers `404` or `410`, and when another paired phone gives the same `endpoint`. An older Kiln keeps it as an unknown key.
+
+`<local app data>/push.json`: the key pair by which push services know this Kiln, `{"version": 1, "key": "<the P-256 private key, base64url>"}`. Made at first use, written atomically, readable by its user only. A file that is damaged or has a newer `version` is not overwritten, and no phone is notified. Deleting it makes new keys; each phone's app then has to turn notifications on again.
+
+A message is encrypted per RFC 8291 and signed per RFC 8292. Its plain text is `{"title": "TIX-4 has a decision for you", "anchor": "card-<id>", "open": ["card-<id>", "session-<id>", "ghost-<ticket>"]}`: `anchor` is what a press opens, `open` what still waits (at most 60), so that the phone takes back the rest. It is sent with `https` to a public address only, without a proxy or a redirect.
+
 ## Phone server
 
 While `[phone] on` is set, Kiln serves HTTP on `127.0.0.1:<port>` only; `tailscale serve` adds HTTPS on the user's network. One request per connection; at most 8 connections, 64 KiB per request (head and body) 10 s for it to arrive and 3 s for its head. No `Transfer-Encoding`. No part of a request's path is used as a file name.
 
-A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`. So is everything while the address is unknown or `tailscale serve` does not lead to Kiln, while Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward), and any request with a `Tailscale-Funnel-Request` header. Open without a token: `GET /pair`, `GET /pair.js`, `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`) and the app's files that hold nothing of the user's, `GET /app.css`, `/manifest.webmanifest`, `/icon-256.png` and `/icon-512.png`. With a token `GET /` is the phone's app and `GET /app.js` its script; without one `GET /` is `401` with the pairing page. Answers carry a `Content-Security-Policy` that allows Kiln's own files only. Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A cookie is per host, not per port, so the browser sends it to every HTTPS port of the computer's name. A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
+A request is taken only when `Host` is the host of the address `tailscale serve` has for Kiln's port, and `Origin`, which only a `GET` may leave out, is that address; anything else is `403`. So is everything while the address is unknown or `tailscale serve` does not lead to Kiln, while Funnel is on for any serve port that leads to Kiln's (proxy or TCP forward), and any request with a `Tailscale-Funnel-Request` header. Open without a token: `GET /pair`, `GET /pair.js`, `POST /pair` (`{"code": "...", "name": "..."}`, `application/json`) and the app's files that hold nothing of the user's, `GET /app.css`, `/sw.js`, `/manifest.webmanifest`, `/icon-256.png` and `/icon-512.png`. With a token `GET /` is the phone's app and `GET /app.js` its script; without one `GET /` is `401` with the pairing page. Answers carry a `Content-Security-Policy` that allows Kiln's own files only. Every other route answers `401` without the token of a paired phone, sent in the cookie `__Host-kiln` (`HttpOnly`, `Secure`, `SameSite=Strict`). A cookie is per host, not per port, so the browser sends it to every HTTPS port of the computer's name. A code has 8 characters, works once, lasts 5 minutes, ends after 10 wrong tries, and is kept in memory only.
 
 With a token, a phone has these routes and no others. A `POST` body is a JSON object with `Content-Type: application/json`. A refusal is `{"error":"..."}`.
 
@@ -881,6 +887,8 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 | `POST /api/ghosts/stop` | `{"ticket":"..."}` |
 | `POST /api/todos` | `{"text":"..."}`, added as Medium |
 | `POST /api/todos/tick` | `{"text":"...","nth":0}`, as `todos` gave them |
+| `GET /api/push` | `{"key"}`: the public key to subscribe with |
+| `POST /api/push` | The browser's `PushSubscription` as JSON (`{"endpoint","keys":{"p256dh","auth"}}`); `400` when it is not an `https` address of the public internet |
 
 Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
 

@@ -84,6 +84,13 @@ pub struct NeedsRow {
     what: WaitingFor,
 }
 
+impl NeedsRow {
+    /// What it waits for, and what tells this wait from the next one.
+    pub fn wait(&self) -> (WaitingFor, &str) {
+        (self.what, &self.key)
+    }
+}
+
 /// A Ticket that waits on you.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketRow {

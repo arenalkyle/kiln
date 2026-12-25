@@ -32,6 +32,12 @@
 - Done when: a Ghost's question reaches the locked phone within 10 s, and its answer there lets the Ghost go on.
 
 ### Decisions (64.2)
-- Not done. Built: staying awake. Notifications are not built yet; approved 2026-12-24: `p256`, `aes-gcm`, `ureq` with rustls, each crate checked first.
-- A sign of the user is a Kiln window getting or losing the keyboard, or an action from a phone; Kiln's start counts as one. A window that only keeps the keyboard is not one.
+- Crate check (2026-12-24): `p256` 0.14, `aes-gcm` 0.11, `hkdf` 0.13 (RustCrypto, MIT or Apache-2.0, MSRV 1.85), `ureq` 3.6 (MIT or Apache-2.0, MSRV 1.85), `base64` (already in the tree). `rustls` with `ring`, not the default `aws-lc-rs`, which needs a C build; about 30 small crates added. `webpki-roots` is CDLA-Permissive-2.0. Good enough, so no ntfy fallback.
+- `ureq` is held at `~3.6`: the resolver that refuses local addresses is in its unversioned API.
+- Delivery to an iPhone's home screen app is not checked: it needs a real phone (MANUAL-CHECKS 64.2).
+- "On Kiln at the PC" is a Kiln window with the keyboard and a key or mouse event within 2 minutes. What is held back is not sent later.
+- Notifications are taken back by the phone when the next one arrives or the app is opened; a message that only takes back would have to show a notification itself.
+- A pull request counts when its card says it can be merged. A Scratch Session is named "Kiln".
+- The signature's contact is `mailto:kiln@example.com`, as nothing personal is in the source.
+- A sign of the user is a key or mouse event in a Kiln window, a window getting or losing the keyboard, or an action from a phone; Kiln's start counts as one. A window that only keeps the keyboard is not one.
 - Waiting is an open decision card that is not put aside, or a Session that waits, while Phone is on, a phone is paired and the last poll is fresh. `[phone] keep_awake` governs it, apart from the general setting.

@@ -1,7 +1,8 @@
 "use strict";
 
-// Everything from Kiln is set as text nodes; nothing here parses it as markup. Nothing is kept
-// on the phone, and a request is made only while the user presses: none is queued or repeated.
+// Everything from Kiln is set as text nodes; nothing here parses it as markup. Nothing of
+// Kiln's state is kept on the phone, and an action is sent only while the user presses: none is
+// queued or repeated. Only where to send notifications is told again when the page opens.
 
 const SECTIONS = ["cards", "ghosts", "sessions", "todos", "usage"];
 const LABELS = {
@@ -461,6 +462,86 @@ function render() {
   renderTodos();
   renderUsage();
   offs();
+  if (live) takeBack();
+  show();
+}
+
+/** The card, Session or Ghost a pressed notification is about, until it is on screen. */
+let wanted = location.hash.slice(1);
+
+function show() {
+  const found = wanted && document.querySelector(`[data-key="${CSS.escape(wanted)}"]`);
+  if (!found) return;
+  wanted = "";
+  history.replaceState(null, "", location.pathname);
+  const view = found.closest("#view-ghosts") ? "ghosts" : "needs";
+  document.querySelector(`nav button[data-view="${view}"]`).click();
+  found.scrollIntoView({ block: "start" });
+}
+
+/** The service worker, once this phone can be notified. */
+let worker = null;
+
+/** The sections Kiln has sent since the page opened. */
+const received = new Set();
+
+/** Takes back the notifications of what no longer waits, once all that is in. */
+async function takeBack() {
+  if (!worker || !["cards", "ghosts", "sessions"].every((name) => received.has(name))) return;
+  const waiting = new Set([
+    ...state.cards.map((c) => `card-${c.id}`),
+    ...state.sessions.map((s) => `session-${s.session}`),
+    ...state.ghosts.filter((g) => g.failed).map((g) => `ghost-${g.ticket}`),
+  ]);
+  for (const shown of await worker.getNotifications()) {
+    if (!waiting.has(shown.data)) shown.close();
+  }
+}
+
+/** Where the push service reaches this phone, told to Kiln. */
+async function tell(subscription) {
+  const answer = await fetch("/api/push", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(subscription),
+  });
+  if (!answer.ok) throw new Error();
+}
+
+/**
+ * Offers notifications where the browser has them: an iPhone only in the app added to the home
+ * screen. The key is fetched first, as an iPhone asks for permission only within a press.
+ */
+async function notifications() {
+  if (!("serviceWorker" in navigator && "PushManager" in window && "Notification" in window)) return;
+  const answer = await fetch("/api/push");
+  if (!answer.ok) return;
+  const { key } = await answer.json();
+  if (!key) return;
+  const bytes = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  await navigator.serviceWorker.register("/sw.js");
+  const registration = await navigator.serviceWorker.ready;
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    wanted = event.data;
+    show();
+  });
+  worker = registration;
+  const button = byId("notify");
+  button.addEventListener("click", async () => {
+    try {
+      await tell(await registration.pushManager.subscribe(
+        { userVisibleOnly: true, applicationServerKey: bytes }));
+      button.hidden = true;
+    } catch {
+      byId("said").textContent = "Notifications were not turned on. Check the phone's settings.";
+    }
+  });
+  const had = await registration.pushManager.getSubscription();
+  const same = had && new Uint8Array(had.options.applicationServerKey).join() === bytes.join();
+  // Made for keys Kiln no longer has: it has to be asked for anew.
+  if (had && !same) await had.unsubscribe();
+  if (same) await tell(had);
+  button.hidden = Boolean(same) && Notification.permission === "granted";
 }
 
 function connected(note = "") {
@@ -519,6 +600,7 @@ function connect() {
   for (const name of SECTIONS) {
     events.addEventListener(name, (event) => {
       state[name] = JSON.parse(event.data);
+      received.add(name);
       alive();
       render();
     });
@@ -543,7 +625,12 @@ async function ask(turn) {
     if (!answer.ok) throw new Error();
     const given = await answer.json();
     if (mine !== closes) return;
-    for (const name of SECTIONS) if (name in given) state[name] = given[name];
+    for (const name of SECTIONS) {
+      if (name in given) {
+        state[name] = given[name];
+        received.add(name);
+      }
+    }
     connected(`Live updates are busy. Refreshing every ${ASK_EVERY / 1000} s.`);
     render();
   } catch {
@@ -594,3 +681,5 @@ setInterval(() => {
 
 render();
 connect();
+// Without it the page works as before; the button stays away.
+notifications().catch(() => {});

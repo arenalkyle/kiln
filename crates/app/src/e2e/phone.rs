@@ -19,6 +19,7 @@ use kiln_core::session::{SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
 use kiln_core::todo;
+use kiln_core::windows::MAIN_WINDOW;
 use serde_json::{Value, json};
 
 use super::Harness;
@@ -713,6 +714,44 @@ fn no_path_of_this_computer_is_told_to_a_phone() {
     assert!(!all.contains(root.trim_matches('"')), "{all}");
     drop(phone);
     h.finish();
+}
+
+#[test]
+fn a_new_card_is_sent_to_a_phone_only_once_the_user_is_away() {
+    let mut h = Harness::new("phone-push");
+    let ws = h.open_workspace();
+    let card = |id: &str| agent_card(&ws, id, "Add the backoff now?", 9);
+    let fake = crate::phone::push::tests::Fake::new(201);
+    h.cx.update(|cx| crate::phone::set_push(fake.clone(), cx));
+    raise(&mut h, &[card("card-old")]);
+    let area = area(&mut h);
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            let ws = a.workspace().expect("a Workspace").clone();
+            let mut settings = a.settings().expect("Settings");
+            settings.phone.on = true;
+            crate::phone::test_pair(a.dirs(), &mut settings, cx);
+            crate::phone::test_subscribe("https://push.example.net/a", cx);
+            a.set_context(ws, settings);
+            a.set_window_active(MAIN_WINDOW, true);
+        });
+    });
+    let cards = CardStore::new(h.dirs.cards_file());
+    let raise_one = |h: &mut Harness, id: &str, count: usize| {
+        cards.append_created(&card(id)).expect("card");
+        h.wait_for("the card", |h| {
+            area.read_with(&h.cx, |a, _| a.cards().len() == count)
+        });
+    };
+    raise_one(&mut h, "card-seen", 2);
+    h.cx.update(|cx| area.update(cx, |a, _| a.set_window_active(MAIN_WINDOW, false)));
+    raise_one(&mut h, "card-away", 3);
+    h.wait_for("the notification", |_| {
+        !fake.sent.lock().unwrap().is_empty()
+    });
+    let sent = fake.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1, "only the card raised while away");
+    assert_eq!(sent[0].0, "https://push.example.net/a");
 }
 
 #[test]

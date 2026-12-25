@@ -57,6 +57,12 @@ pub(crate) fn asset(path: &str) -> Option<(&'static str, bool, &'static [u8])> {
             true,
             include_bytes!("web/app.js"),
         ),
+        // The service worker: it shows notifications and holds nothing of the user's.
+        "/sw.js" => (
+            "text/javascript; charset=utf-8",
+            false,
+            include_bytes!("web/sw.js"),
+        ),
         "/app.css" => (
             "text/css; charset=utf-8",
             false,

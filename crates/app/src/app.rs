@@ -27,6 +27,7 @@ use crate::first_run::{FirstRunView, Opened};
 use crate::ghosts_model::working_tip;
 use crate::ghosts_panel::{self, GhostsEvent, GhostsPanel};
 use crate::motion::{rubber_clamp, settle};
+use crate::notifications::watch_input;
 use crate::panel_sides::{Column, Columns, Panel, arrange, dragged_width, opening_order};
 use crate::restore_bar::RestoreBar;
 use crate::session_bar::SessionBar;
@@ -1288,7 +1289,7 @@ impl Render for AppView {
                 body.child(paint_probe("main"))
             }
         };
-        div()
+        let root = div()
             .id("kiln-root")
             .key_context("KilnApp")
             .track_focus(&self.focus)
@@ -1327,7 +1328,11 @@ impl Render for AppView {
                     .child(heading)
                     .children(actions),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex_1().min_h_0().child(body));
+        match &self.terminals {
+            Some(area) => watch_input(root, area),
+            None => root,
+        }
     }
 }
 
