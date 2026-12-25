@@ -99,7 +99,7 @@ Pictures: [1, the owner's card sketch](images/1-session-card-sketch.png), 2 and 
 - **R-V4** (019) If a target is missed, the page says which levers were tried, their measured gain and what is left. `verify: review`.
 
 ### Ghosts, trees and agents
-- **R-G6** (023) With a parent allowed, a Ready Ticket anywhere below it starts, also one an agent added in that tree. One outside, or moved in by an agent, does not start and asks. Label off: nothing new starts. `verify: test`: child, grandchild, added by an agent, moved in, label off while one runs.
+- **R-G6** (023) With a parent allowed, a Ready Ticket anywhere below it starts, also one an agent added in that tree. One outside, or moved in by an agent, does not start and asks. Label off: nothing new starts. Switching a covered sub-Ticket off keeps Ghosts away from it and everything below it, until the user switches it on again (038). `verify: test`: child, grandchild, added by an agent, moved in, label off while one runs, sub-Ticket switched off and on again.
 - **R-G7** (025) With an own agent named `builder`, it is used in a Session and in a Ghost, and Settings says so. `verify: test`.
 
 ## Reality check

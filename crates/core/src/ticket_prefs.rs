@@ -79,6 +79,24 @@ impl TicketPrefs {
         }
     }
 
+    pub(crate) fn ghost_off(&self, ws: &Workspace) -> Vec<String> {
+        self.doc
+            .get("workspaces")
+            .and_then(|w| w.get(workspace_hash(ws)))
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(_, pref)| pref.get("ghost_off").and_then(Value::as_bool) == Some(true))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(crate) fn set_ghost_off(&mut self, ws: &Workspace, id: &str, off: bool) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref["ghost_off"] = json!(off);
+        }
+    }
+
     /// Sets the toggle in memory.
     pub fn set_result_cards(&mut self, ws: &Workspace, id: &str, on: bool) {
         if let Some(pref) = self.entry(ws, id) {

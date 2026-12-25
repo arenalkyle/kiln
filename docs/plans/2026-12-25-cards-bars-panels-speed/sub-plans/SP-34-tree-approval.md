@@ -72,6 +72,7 @@ In `agent_ready.rs` unless said.
 - [ ] `queue::read`: replace the own-label condition with `allowed_by`. A Ticket with sub-Tickets is still no unit of work; change the module comment to say each sub-Ticket is covered by a yes above.
 - [ ] `kiln update --parent` that changes the parent to a tree with a yes: outside a Session call `cover_moved`; inside one, if not covered, `request_agent_ready`.
 - [ ] `kiln show` names the Ticket whose yes counts ("allowed by kiln-1", `--json` `allowed_by`); the sidebar shows "Allowed by kiln-1" beside the Ghost toggle for a covered Ticket, muted.
+- [ ] Decision 038: `switch_agent_ready` (the sidebar switch) keeps a switched-off covered Ticket and its tree away through `ghost_off` in `ticket_prefs.json`; only the user's yes on that Ticket clears it. Tests: `a_sub_ticket_switched_off_keeps_its_tree_away_until_it_is_switched_on`, `only_the_users_yes_lifts_a_switched_off_sub_ticket`, `a_ticket_moved_into_a_tree_and_out_of_a_switched_off_part_is_not_covered`, `a_sub_ticket_switched_off_while_running_starts_no_further_step` (director), the app test in `e2e/ticket_repo.rs`.
 - [ ] Update the docs.
 - [ ] Last: the sub-plan's tests and the PLAN.md gates that cover them pass.
 

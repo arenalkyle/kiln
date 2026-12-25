@@ -31,7 +31,7 @@ use kiln_core::settings::{Repo, Settings};
 use kiln_core::ticket::{
     AGENT_READY_LABEL, Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with,
     edit_ticket, forget_unlabelled, ghost_state, is_agent_ready_label, now_utc, resolve_repo,
-    revoke_agent_ready,
+    switch_agent_ready,
 };
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workdoc::{self, DocKind, WorkingDoc};
@@ -878,13 +878,7 @@ impl TicketsSidebar {
                 }
                 Ok(())
             },
-            move |dirs, ws, t| {
-                if on {
-                    allow_agent_ready(dirs, ws, t)
-                } else {
-                    revoke_agent_ready(dirs, ws, &t.id.to_string())
-                }
-            },
+            move |dirs, ws, t| switch_agent_ready(dirs, ws, t, on),
             |_, _| {},
         );
     }

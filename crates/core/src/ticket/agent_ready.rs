@@ -227,6 +227,27 @@ fn covering(top: &TicketId, tickets: &[Ticket]) -> BTreeMap<String, String> {
         .collect()
 }
 
+fn switched_off(off: &[String], index: &Index, ticket: &Ticket) -> bool {
+    if off.is_empty() {
+        return false;
+    }
+    let chain = above(index, ticket);
+    off.iter().any(|o| {
+        ticket.id.to_string().eq_ignore_ascii_case(o)
+            || TicketId::parse(o).is_ok_and(|top| continues(&ticket.id, &top))
+            || chain
+                .iter()
+                .any(|t| t.id.to_string().eq_ignore_ascii_case(o))
+    })
+}
+
+fn on_below(dirs: &Dirs, ws: &Workspace, index: &Index, id: &TicketId) -> Result<Vec<Ticket>> {
+    let off = TicketPrefs::load(dirs).ghost_off(ws);
+    let mut found = below(index, id)?;
+    found.retain(|t| !switched_off(&off, index, t));
+    Ok(found)
+}
+
 pub(crate) fn allowed_by(
     dirs: &Dirs,
     ws: &Workspace,
@@ -234,6 +255,9 @@ pub(crate) fn allowed_by(
     ticket: &Ticket,
     repos: &[Repo],
 ) -> Option<TicketId> {
+    if switched_off(&TicketPrefs::load(dirs).ghost_off(ws), index, ticket) {
+        return None;
+    }
     let now = meant(index, ticket, repos)?;
     if stored(dirs, ws, ticket).is_some_and(|yes| yes == now) {
         return Some(ticket.id.clone());
@@ -269,7 +293,7 @@ pub fn cover_moved(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
         return Ok(());
     }
     let mut moved = vec![ticket.clone()];
-    moved.extend(below(&index, &ticket.id)?);
+    moved.extend(on_below(dirs, ws, &index, &ticket.id)?);
     let added = covering(&top, &moved);
     if added.is_empty() {
         return Ok(());
@@ -326,10 +350,67 @@ fn record_locked(dirs: &Dirs, ws: &Workspace, id: &str, grant: Option<&Grant>) -
     record(dirs, ws, id, grant)
 }
 
+fn lift(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bool> {
+    let id = ticket.id.to_string();
+    {
+        let _lock = ws.lock(LOCK_TIMEOUT)?;
+        let mut prefs = TicketPrefs::load(dirs);
+        if !prefs
+            .ghost_off(ws)
+            .iter()
+            .any(|o| o.eq_ignore_ascii_case(&id))
+        {
+            return Ok(false);
+        }
+        prefs.set_ghost_off(ws, &id, false);
+        prefs.save(dirs)?;
+    }
+    cover_moved(dirs, ws, ticket)?;
+    Ok(true)
+}
+
+fn switch_off(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
+    let id = ticket.id.to_string();
+    if !is_below_a_yes(dirs, ws, ticket)? {
+        return revoke_agent_ready(dirs, ws, &id);
+    }
+    let index = synced(dirs, ws)?;
+    let mut gone = BTreeSet::from([id.clone()]);
+    gone.extend(below(&index, &ticket.id)?.iter().map(|t| t.id.to_string()));
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let mut prefs = TicketPrefs::load(dirs);
+    prefs.set_ghost_off(ws, &id, true);
+    prefs.set_agent_ready(ws, &id, None);
+    for parent in above(&index, ticket) {
+        let key = parent.id.to_string();
+        let kept = prefs
+            .agent_ready(ws, &key)
+            .and_then(|value| Grant::deserialize(value).ok());
+        if let Some(mut grant) = kept {
+            grant.covers.retain(|covered, _| !gone.contains(covered));
+            prefs.set_agent_ready(ws, &key, Some(json!(grant)));
+        }
+    }
+    prefs.save(dirs)
+}
+
+/// The user's own switch. Call only for something the user did.
+pub fn switch_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket, on: bool) -> Result<()> {
+    if !on {
+        return switch_off(dirs, ws, ticket);
+    }
+    if lift(dirs, ws, ticket)? && is_agent_ready(dirs, ws, ticket) {
+        return Ok(());
+    }
+    allow_agent_ready(dirs, ws, ticket)
+}
+
 /// Records the user's yes. Call only for something the user did.
 pub fn allow_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
+    lift(dirs, ws, ticket)?;
     let mut grant = grant_now(dirs, ws, ticket)?;
-    grant.covers = covering(&ticket.id, &below(&synced(dirs, ws)?, &ticket.id)?);
+    let index = synced(dirs, ws)?;
+    grant.covers = covering(&ticket.id, &on_below(dirs, ws, &index, &ticket.id)?);
     record_locked(dirs, ws, &ticket.id.to_string(), Some(&grant))
 }
 
@@ -461,7 +542,8 @@ pub(crate) fn answer_agent_ready(
             Ok(())
         })?;
     }
-    now.covers = covering(&ticket.id, &below(&index, &ticket.id)?);
+    lift(dirs, ws, &ticket)?;
+    now.covers = covering(&ticket.id, &on_below(dirs, ws, &index, &ticket.id)?);
     record_locked(dirs, ws, &ticket.id.to_string(), Some(&now))
 }
 
@@ -722,6 +804,90 @@ mod tests {
         cover_moved(&dirs, &ws, &other).unwrap();
         let other = set_repo(&ws, &other, "web");
         assert_eq!(by(&dirs, &ws, &other), None, "not recorded by the move");
+    }
+
+    fn off_tree(ws: &Workspace, dirs: &Dirs) -> [Ticket; 4] {
+        let top = labelled(ws);
+        allow_agent_ready(dirs, ws, &top).unwrap();
+        let middle = create_ticket(ws, "middle", Some(&top.id)).unwrap();
+        let leaf = create_ticket(ws, "leaf", Some(&middle.id)).unwrap();
+        let sibling = create_ticket(ws, "sibling", Some(&top.id)).unwrap();
+        switch_agent_ready(dirs, ws, &middle, false).unwrap();
+        [top, middle, leaf, sibling]
+    }
+
+    #[test]
+    fn a_sub_ticket_switched_off_keeps_its_tree_away_until_it_is_switched_on() {
+        let (_t, ws, dirs) = env();
+        let [top, middle, leaf, sibling] = off_tree(&ws, &dirs);
+        let later = create_ticket(&ws, "later", Some(&middle.id)).unwrap();
+        for t in [&middle, &leaf, &later] {
+            assert_eq!(by(&dirs, &ws, t), None, "{}", t.id);
+            assert!(!is_agent_ready(&dirs, &ws, t), "{}", t.id);
+            assert!(!ghost_state(&dirs, &ws, t).allowed, "{}", t.id);
+        }
+        for t in [&top, &sibling] {
+            assert_eq!(by(&dirs, &ws, t).as_deref(), Some("kiln-1"), "{}", t.id);
+        }
+        let mut index = Index::open(&ws, &dirs).unwrap();
+        index.rebuild().unwrap();
+        drop(index);
+        std::fs::remove_file(crate::index::index_path(&ws, &dirs)).unwrap();
+        assert!(!is_agent_ready(&dirs, &ws, &leaf));
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        assert!(
+            !is_agent_ready(&dirs, &ws, &leaf),
+            "a new yes on the parent"
+        );
+
+        let mut middle = middle.clone();
+        middle.labels = vec![AGENT_READY_LABEL.into()];
+        middle.save(&file(&ws, &middle)).unwrap();
+        switch_agent_ready(&dirs, &ws, &middle, true).unwrap();
+        for t in [&middle, &leaf, &later] {
+            assert_eq!(by(&dirs, &ws, t).as_deref(), Some("kiln-1"), "{}", t.id);
+        }
+    }
+
+    #[test]
+    fn only_the_users_yes_lifts_a_switched_off_sub_ticket() {
+        let (_t, ws, dirs) = env();
+        let [top, middle, leaf, _] = off_tree(&ws, &dirs);
+        let away = create_ticket(&ws, "away", None).unwrap();
+        let away = set_parent(&ws, &away, &top);
+        let moved = set_parent(&ws, &middle, &away);
+        assert!(!is_agent_ready(&dirs, &ws, &moved));
+        let back = set_parent(&ws, &moved, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &back));
+        cover_moved(&dirs, &ws, &back).unwrap();
+        assert!(!is_agent_ready(&dirs, &ws, &back), "a move is no switch");
+        let out = set_parent(&ws, &leaf, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &out), "moved out by the file");
+        revoke_agent_ready(&dirs, &ws, &back.id.to_string()).unwrap();
+        assert!(!is_agent_ready(&dirs, &ws, &back));
+
+        let card = request_agent_ready(&dirs, &ws, &back, None).unwrap();
+        answer_agent_ready(&ws, &dirs, &card, AGENT_READY_YES, true).unwrap_err();
+        assert!(!is_agent_ready(&dirs, &ws, &back));
+        answer_agent_ready(&ws, &dirs, &card, AGENT_READY_YES, false).unwrap();
+        let read = Ticket::read(&file(&ws, &back)).unwrap();
+        assert!(is_agent_ready(&dirs, &ws, &read));
+        assert!(is_agent_ready(&dirs, &ws, &out));
+    }
+
+    #[test]
+    fn a_ticket_moved_into_a_tree_and_out_of_a_switched_off_part_is_not_covered() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        let middle = create_ticket(&ws, "middle", Some(&top.id)).unwrap();
+        let other = create_ticket(&ws, "other", None).unwrap();
+        let other = set_parent(&ws, &other, &middle);
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        assert!(is_agent_ready(&dirs, &ws, &other));
+        switch_agent_ready(&dirs, &ws, &middle, false).unwrap();
+        assert!(!is_agent_ready(&dirs, &ws, &other));
+        let out = set_parent(&ws, &other, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &out));
     }
 
     #[test]
