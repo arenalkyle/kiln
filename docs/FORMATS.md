@@ -871,8 +871,8 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 
 | Route | Body, or what it gives |
 | --- | --- |
-| `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on the user), `todos` (open ones) and `usage` (a list of limits: the first account's, with `account` `null`, then each further account that has one, `account` being its name) |
-| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes. At most 4 streams. Token and Funnel are checked before each event |
+| `GET /api/state` | `cards`, `ghosts`, `sessions` (those that wait on a permission or a question; a decision is only its card), `todos` (open ones) and `usage` (a list of limits: the first account's, with `account` `null`, then each further account that has one, `account` being its name) |
+| `GET /api/events` | Server-sent events, one per section of `state`, named after it: all at first, then each as it changes, and a `beat` after 15 s without one. At most 4 streams. Token and Funnel are checked before each event |
 | `GET /api/cards/<id>/picture/<image\|before\|after>` | The card's picture: PNG, JPEG, GIF or WebP, at most 4 MiB |
 | `POST /api/cards/<id>/answer` | `{"option","text"?,"head"?,"base"?,"confirm"?}`. `head` and `base` are what a pull request card showed |
 | `POST /api/cards/<id>/aside` | `{"on":true}` |

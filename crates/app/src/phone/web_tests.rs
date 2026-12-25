@@ -11,6 +11,7 @@ use kiln_core::browser::{self, Browser};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
+use crate::phone::events::BEAT_EVENT;
 use crate::phone::server::{APP_PAGE, PAIR_PAGE, PAIR_SCRIPT, POLICY, asset};
 
 const MARKUP: &str = "<img src=x onerror=\"window.pwned=1\"><b>bold</b>";
@@ -21,6 +22,12 @@ struct Fake {
     down: bool,
     /// All event streams are taken.
     full: bool,
+    /// Streams open and say nothing.
+    silent: bool,
+    /// How many event streams were opened.
+    streams: usize,
+    /// The decision card was answered and is no longer listed.
+    answered: bool,
     /// Every `POST`, as path and body.
     posts: Vec<(String, Value)>,
 }
@@ -62,7 +69,7 @@ fn sections() -> Vec<(&'static str, Value)> {
             option("merge", "Merge", true),
             option("discard", "Discard", true),
         ],
-        json!({ "answer": "The status bar shows how long the build took.", "pr": {
+        json!({ "answer": "The status bar shows how long the build took.", "body": "Why.", "pr": {
             "repo": "example/repo", "number": 7, "head": "abc", "base": "main", "added": 40,
             "removed": 3, "files": 2, "checks": { "passed": 3, "failed": 0, "pending": 0 },
             "note": null, "merge_blocked": null, "before": false, "after": false,
@@ -139,7 +146,15 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
         } else {
             json!({ "resolved": true, "note": null })
         };
-        fake.lock().unwrap().posts.push((path.to_owned(), body));
+        {
+            let mut fake = fake.lock().unwrap();
+            fake.posts.push((path.to_owned(), body));
+            fake.answered |= path.ends_with("/c1/answer");
+        }
+        if path.ends_with("/c1/answer") {
+            // The stream drops the card before the answer to the press arrives.
+            std::thread::sleep(Duration::from_millis(500));
+        }
         let set = if path == "/pair" {
             "Set-Cookie: t=1; Path=/\r\n"
         } else {
@@ -175,18 +190,35 @@ fn serve(stream: TcpStream, fake: &Mutex<Fake>) -> std::io::Result<()> {
         }
         "/api/events" if full => respond(&stream, "503 Service Unavailable", "text/plain", "", b""),
         "/api/events" => {
+            fake.lock().unwrap().streams += 1;
             let mut to = &stream;
             write!(
                 to,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
                  retry: 200\n\n"
             )?;
-            for (name, value) in sections() {
-                write!(to, "event: {name}\ndata: {value}\n\n")?;
-            }
-            while !fake.lock().unwrap().down {
-                std::thread::sleep(Duration::from_millis(20));
-                to.write_all(b":\n\n")?;
+            let mut told = None;
+            loop {
+                let (down, silent, answered) = {
+                    let fake = fake.lock().unwrap();
+                    (fake.down, fake.silent, fake.answered)
+                };
+                if down {
+                    break;
+                }
+                if !silent {
+                    if told != Some(answered) {
+                        for (name, mut value) in sections() {
+                            if answered && name == "cards" {
+                                value.as_array_mut().unwrap().remove(0);
+                            }
+                            write!(to, "event: {name}\ndata: {value}\n\n")?;
+                        }
+                        told = Some(answered);
+                    }
+                    to.write_all(BEAT_EVENT.as_bytes())?;
+                }
+                std::thread::sleep(Duration::from_millis(50));
             }
         }
         path => match asset(path) {
@@ -404,13 +436,24 @@ fn the_page_in_a_browser() {
     page.shot("pull-request");
     page.eval("window.scrollTo(0, 0)");
 
-    // Merge asks once more in the same place.
+    // Merge asks once more in the same place, with what was opened still open.
+    let place = "JSON.stringify([...document.querySelectorAll('[data-key=card-c2] \
+                 button[data-confirm]')].map(b => { const r = b.getBoundingClientRect(); \
+                 return [r.x, r.y, r.width, r.height]; }))";
+    page.eval("document.querySelector('[data-key=card-c2] details').open = true");
+    let before = page.eval(place);
     page.press("Merge");
     page.wait("document.querySelector('button.armed')?.textContent === 'Confirm: Merge'");
     assert_eq!(
         posts()[1].1,
         json!({ "option": "merge", "head": "abc", "base": "main" })
     );
+    assert_eq!(page.eval(place), before, "no button moved");
+    assert_eq!(
+        page.eval("document.querySelector('[data-key=card-c2] details').open"),
+        true
+    );
+    page.wait("Date.now() >= armed.from");
     page.press("Confirm: Merge");
     page.wait("document.getElementById('needs').textContent.includes('Answered: Merge')");
     assert_eq!(posts()[2].1["confirm"], "again");
@@ -427,6 +470,11 @@ fn the_page_in_a_browser() {
     assert_eq!(
         posts()[3].1,
         json!({ "option": "a", "text": "Keep it small" })
+    );
+    assert_eq!(
+        page.eval("document.body.textContent.includes('elsewhere')"),
+        false,
+        "the note sent with the answer is not lost"
     );
 
     page.press("Ghosts");
@@ -456,6 +504,29 @@ fn the_page_in_a_browser() {
     page.wait("document.getElementById('usage').textContent.includes('42% used')");
     page.fits();
     page.shot("usage");
+
+    // A stream that goes silent greys the page, and one that only opens keeps it grey.
+    page.eval("quietAfter = 600");
+    page.wait("!document.body.classList.contains('stale')");
+    std::thread::sleep(Duration::from_millis(300));
+    let opened = {
+        let mut fake = fake.lock().unwrap();
+        fake.silent = true;
+        fake.streams
+    };
+    page.wait("document.body.classList.contains('stale')");
+    let start = Instant::now();
+    while fake.lock().unwrap().streams < opened + 2 {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "not opened again"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(page.eval("document.body.classList.contains('stale')"), true);
+    page.eval("quietAfter = 35000");
+    fake.lock().unwrap().silent = false;
+    page.wait("!document.body.classList.contains('stale')");
 
     // Kiln goes away: the last state stays, greyed, with its time, and nothing can be sent.
     page.press("Todo");

@@ -10,6 +10,10 @@ const LABELS = {
 };
 /** Every how often the state is asked while all event streams are taken. */
 const ASK_EVERY = 5000;
+/** A stream that said nothing for this long, two beats and some slack, is dead. */
+let quietAfter = 35000;
+/** How soon a second press counts, so that a double tap is not two presses. */
+const PRESS_AGAIN_AFTER = 500;
 
 const state = { cards: [], ghosts: [], sessions: [], todos: [], usage: [] };
 /** By card ID. */
@@ -22,7 +26,7 @@ const done = new Map();
 const lost = new Map();
 /** What is being sent, so a second press does nothing. */
 const busy = new Set();
-/** The second press being waited for: `{of, confirm, body, timer}`. */
+/** The second press being waited for: `{of, confirm, body, from, timer}`. */
 let armed = null;
 let live = false;
 let seen = null;
@@ -71,6 +75,13 @@ function sync(box, items) {
       const active = was.contains(document.activeElement) ? document.activeElement : null;
       const range = active && active.tagName === "TEXTAREA"
         ? [active.selectionStart, active.selectionEnd] : null;
+      // Pictures and opened details stay as they are, so that nothing under them moves.
+      for (const part of was.querySelectorAll("[data-keep]")) {
+        const fresh = element.querySelector(`[data-keep="${part.dataset.keep}"]`);
+        if (!fresh) continue;
+        if (fresh.dataset.sign === part.dataset.sign) fresh.replaceWith(part);
+        else fresh.open = part.open;
+      }
       was.replaceWith(element);
       const again = active && element.querySelector(`[data-f="${active.dataset.f}"]`);
       if (again) {
@@ -117,11 +128,13 @@ async function post(path, body) {
   }
 }
 
-async function sending(of, path, body) {
+/** `settle` takes in the answer while `of` still counts as being sent. */
+async function sending(of, path, body, settle) {
   if (busy.has(of)) return null;
   busy.add(of);
   render();
   const given = await post(path, body);
+  if (settle) settle(given);
   busy.delete(of);
   render();
   return given;
@@ -138,29 +151,39 @@ async function answer(card, option, text) {
   if (text) body.text = text;
   if (card.pr) Object.assign(body, { head: card.pr.head, base: card.pr.base });
   const of = `${card.id}/${option.key}`;
-  if (armed && armed.of === of && armed.body === JSON.stringify(body)) body.confirm = armed.confirm;
+  if (armed && armed.of === of && armed.body === JSON.stringify(body)) {
+    if (Date.now() < armed.from) return;
+    body.confirm = armed.confirm;
+  }
   disarm();
   said.delete(card.id);
-  const given = await sending(card.id, `/api/cards/${encodeURIComponent(card.id)}/answer`, body);
+  const path = `/api/cards/${encodeURIComponent(card.id)}/answer`;
+  await sending(card.id, path, body, (given) => settle(card, option, body, given));
+}
+
+function settle(card, option, body, given) {
   if (!given) return;
+  const of = `${card.id}/${option.key}`;
   if (given.confirm) {
     delete body.confirm;
     armed = {
       of,
       confirm: given.confirm,
       body: JSON.stringify(body),
+      from: Date.now() + PRESS_AGAIN_AFTER,
       timer: setTimeout(() => (disarm(), render()), given.within * 1000),
     };
   } else if (given.answered) {
     const { by, option: label } = given.answered;
     done.set(card.id, { card, line: `Already answered by ${by}: ${label}` });
+    if ((drafts.get(card.id) || "").trim()) lost.set(card.id, drafts.get(card.id));
+    drafts.delete(card.id);
   } else if (given.resolved) {
     done.set(card.id, { card, line: `Answered: ${option.label}` });
     drafts.delete(card.id);
   } else {
     said.set(card.id, given.note || "Not done yet.");
   }
-  render();
 }
 
 const isArmed = (card, option) => armed !== null && armed.of === `${card.id}/${option.key}`;
@@ -172,6 +195,8 @@ function answerButton(card, option, label, text, attrs = {}) {
     ...attrs,
     class: again ? "armed" : attrs.class,
     "data-f": `go-${option.key}`,
+    // Keeps the button as wide as its second press needs.
+    "data-confirm": option.confirm && `Confirm: ${option.label}`,
   });
 }
 
@@ -193,7 +218,7 @@ function picture(card, slot, name) {
 function evidence(card) {
   const { files, diff, image, script } = card.evidence;
   if (!card.body && !files.length && !diff && !image && !script) return null;
-  return h("details", {},
+  return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([card.body, card.evidence]) },
     h("summary", { "data-f": "evidence" }, "Details"),
     card.body && h("p", { class: "text" }, card.body),
     files.length > 0 && h("pre", {}, files.join("\n")),
@@ -206,7 +231,8 @@ function pullRequest(card) {
   const pr = card.pr;
   const { passed, failed, pending } = pr.checks;
   return [
-    (pr.before || pr.after) && h("div", { class: "pictures" },
+    (pr.before || pr.after) && h("div",
+      { class: "pictures", "data-keep": "pictures", "data-sign": `${pr.head} ${pr.before} ${pr.after}` },
       pr.before && picture(card, "before", "Before"),
       pr.after && picture(card, "after", "After")),
     h("p", { class: "quiet" },
@@ -460,9 +486,27 @@ let again = null;
 /** Counts the closes, so that an answer that was asked for before one is dropped. */
 let closes = 0;
 
+let quiet = null;
+
+/** Gives the stream up when it says nothing for too long. */
+function watch() {
+  clearTimeout(quiet);
+  quiet = setTimeout(() => {
+    disconnected();
+    connect();
+  }, quietAfter);
+}
+
+/** Only what arrives shows the state is current; an opened stream alone does not. */
+function alive() {
+  connected();
+  watch();
+}
+
 function close() {
   closes += 1;
   clearTimeout(again);
+  clearTimeout(quiet);
   if (stream) stream.close();
   stream = null;
 }
@@ -471,11 +515,12 @@ function connect() {
   close();
   const events = new EventSource("/api/events");
   stream = events;
-  events.onopen = () => connected();
+  watch();
+  events.addEventListener("beat", alive);
   for (const name of SECTIONS) {
     events.addEventListener(name, (event) => {
       state[name] = JSON.parse(event.data);
-      connected();
+      alive();
       render();
     });
   }
