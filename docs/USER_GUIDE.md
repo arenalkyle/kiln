@@ -223,7 +223,7 @@ Switching Phone off stops the server and, when Kiln's entry is all there is on i
 
 The phone's cookie belongs to the computer's Tailscale name, not to one port: the phone's browser also sends it to anything else you serve under that name (8443, 10000). Serve only programs you trust there, or unpair.
 
-All the phone can do so far is pair.
+There is no phone app page yet: in its browser a paired phone only sees that it is paired. Behind that, Kiln already serves a paired phone the open cards, Ghosts, waiting Sessions, todos and usage, and lets it answer or put aside cards, start or stop Ghosts, and add or tick todos. A waiting Session's permission prompt or question is answered on the computer.
 
 ## Claude accounts
 

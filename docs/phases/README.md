@@ -75,7 +75,7 @@ On the dev PC (16 threads) at most 4 builders run at once, and at most 4 cargo r
 - "Files" is what the parallel steps rest on. A builder that needs another source file says so before touching it. Free for all: one-line `mod` additions, icons in `crates/app/src/assets.rs`, one-line registrations in `crates/cli/src/main.rs`, each phase's own section of the docs, `GLOSSARY.md` and `MANUAL-CHECKS.md`.
 - 44.2 adds every new settings key of this round, so no later sub-phase changes `crates/core/src/settings.rs`.
 - Agents: `builder` (Sonnet) builds, `reviewer` (Sonnet) checks, `runner` (Haiku) runs the checks and reads CI, `finder` (Haiku) searches. "(haiku)" after a sub-phase means a builder on Haiku.
-- Every sub-phase ends with build, nextest, doctests, clippy and fmt green, docs updated and a local commit. New window tests go into the sub-phase's own `crates/app/src/e2e/` file; screenshot baselines come from CI.
+- Every sub-phase ends with fmt, and clippy and nextest for the crates it touched, green, docs updated and a local commit. The reviewer runs the targeted tests; the merger runs nextest `--workspace`, doctests, clippy `--workspace` and fmt once per merge batch. New window tests go into the sub-phase's own `crates/app/src/e2e/` file; screenshot baselines come from CI.
 - No ordinary comments in new code, only doc comments. Nothing personal in source or tests.
 - "Check first" items are done before building. If one fails, use the fallback named there; without one, stop and raise it.
 - No test calls a model, GitHub, Tailscale or the network. Fakes stand in, on `PATH` or behind a trait. Real runs are opt-in by an environment variable, or by hand in `MANUAL-CHECKS.md`.
