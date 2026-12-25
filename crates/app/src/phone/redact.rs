@@ -234,7 +234,6 @@ fn path_start(chars: &[char], at: usize) -> Option<Start> {
             .iter()
             .take_while(|c| !is_separator(**c) && !ends_path(**c))
             .collect();
-        // `/c/` and `/mnt/c/` are a drive as a Unix shell writes it; `://c/` is a web address.
         if folder == "mnt" {
             let below = name + folder.len() + run(name + folder.len(), is_separator);
             if chars.get(below).is_some_and(char::is_ascii_alphabetic) && separator(below + 1) {
@@ -277,8 +276,6 @@ fn unknown_path(chars: &[char], at: usize) -> Option<(usize, String)> {
         let rest = chars[from..].iter().take_while(|c| !ends_path(**c));
         from + rest.count()
     };
-    // Where the path goes on to: the end of a word on the same line that has a separator, with
-    // no web address and no other path before it.
     let goes_on = |mut last: usize| {
         for _ in 0..REACH {
             let next = last + chars[last..].iter().take_while(|c| **c == ' ').count();
