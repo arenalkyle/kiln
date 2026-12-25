@@ -141,8 +141,8 @@ Each sub-phase records its before and after times in this file.
 ### 65: stop the waste
 
 - **65.1** Change the exclude in all clean steps (change 1).
-  - [ ] Two consecutive runs on the same Windows runner: the second compiles fewer than 50 crates.
-  - [ ] Target: Windows test under 3.0, lint under 1.0, smoke build under 1.5.
+  - [x] Two consecutive runs on the same Windows runner: the second compiles fewer than 50 crates (runs 51710275450 and 51711905776: the second compiled 4 in test, 0 in lint, 3 in smoke build).
+  - [ ] Target: Windows test under 3.0, lint under 1.0, smoke build under 1.5. After (run 51711905776) [M]: test 3.3 (not met), lint 0.7, smoke build 1.1.
   - First run with the new exclude (51706046333): Windows test compiled 596 crates, lint 59, smoke build 62. The last job on the test job's runner was a `spike` job with the old exclude, which had removed `target/`. Each clean step now logs the size of `target/`.
 - **65.2** Screenshot baselines refreshed and Unix-only failures fixed (change 2); targeted-check script, slot log, brief rules (changes 3 and 6).
   - [x] One green `ci` run on all three systems (run 51706046333).
@@ -154,9 +154,13 @@ Each sub-phase records its before and after times in this file.
 ### 66: the test tail
 
 - **66.1** Shard the macOS test job (change 4).
-  - [ ] The shards together run the same test count as before.
-  - [ ] Target: each macOS test job under 3.3.
-  - 3 shards with `--partition count:N/3`. Before (run 51707724041): one job 8.3, of which compile 2.4 and 1714 tests 4.6. Compile repeats per shard, so under 3.3 is not expected.
+  - [x] The shards together run the same test count as before (589 + 573 + 552 = 1714).
+  - [ ] Target: each macOS test job under 3.3. Not met.
+  - 3 shards with `--partition count:N/3`. Before (run 51707724041): one job 8.3, of which compile 2.4 and 1714 tests 4.6; run wall 8.4.
+  - After [M]: run 51710275450 shard jobs 5.3, 5.0, 5.6, run wall 5.7; run 51711905776 shard jobs 5.0, 5.7, 4.3, run wall 5.8. Compile per shard 97 to 151 s, tests 68 to 118 s.
+  - The rust cache key only partly matched (65 crates compiled on `main` run 51708893305), as a failed job saves no cache. The compile should drop once a green `main` run saves one [E].
+  - Build once and share (`cargo nextest archive`): not done. The shards already compile at the same time, so one build job in front of them adds its upload, their start and their download to the wall: about 6.6 against 5.7 for the slowest path [E]. It would cut macOS runner time from about 15 to 11 minutes a run [E].
+  - A macOS screenshot failure on `main` (51708893305) came from the e2e shell keeping the spawn width of 100 columns in a 94-column terminal: its line editor overwrote six characters of the echoed launch line. The Session shell of the e2e tests now runs without a line editor.
   - No doctest exists (run 51707724041 ran 0), so the doctest step is gone; the lint job fails on a fenced block in a doc comment. An indented block would slip past it; local full checks still run doctests.
 - **66.2** Slow and flaky tests (change 5).
   - [ ] No retries added, no test removed or weakened without the user's agreement.
