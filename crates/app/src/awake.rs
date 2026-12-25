@@ -138,7 +138,8 @@ impl TerminalArea {
             || !crate::ticker_model::without_decisions(self.needs_you()).is_empty()
     }
 
-    /// Holds or releases the computer's sleep as of `now`.
+    /// Holds or releases the computer's sleep as of `now`. A stale poll says nothing about
+    /// what still waits.
     pub(crate) fn check_awake(&mut self, now: Instant, cx: &App) {
         let fresh = now.duration_since(self.polled_at) <= STALE;
         let settings = self.settings();
@@ -154,7 +155,6 @@ impl TerminalArea {
                     .ids()
                     .into_iter()
                     .any(|id| self.work(id, fresh) == Work::Working));
-        // A stale poll says nothing about what still waits.
         let waiting = self
             .awake
             .counts(for_phone && fresh && self.awaits_answer(), now);

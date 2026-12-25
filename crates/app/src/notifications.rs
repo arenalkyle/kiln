@@ -50,9 +50,9 @@ fn instant_of(at: OffsetDateTime) -> Option<Instant> {
 }
 
 impl TerminalArea {
-    /// A Kiln window got or lost the keyboard.
+    /// A Kiln window got or lost the keyboard. Only a change shows the user: a window can keep
+    /// the keyboard of an empty room.
     pub fn set_window_active(&mut self, window: WindowId, active: bool) {
-        // Only a change shows the user: a window can keep the keyboard of an empty room.
         if active != (self.notifications.active == Some(window)) {
             self.awake.seen(Instant::now());
         }
