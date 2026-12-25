@@ -16,7 +16,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
 use crate::result_record::ResultRecord;
-use crate::session::SessionId;
+use crate::session::{SessionId, SessionRecord, SessionState};
 
 /// Card line format version this build writes and reads.
 pub const CARDS_VERSION: u64 = 1;
@@ -109,6 +109,59 @@ pub fn set_answered_from(card: &mut Card, phone: &str) {
 /// Answer keys every agent Decision card takes besides its own options.
 pub const OTHER: &str = "other";
 pub const DECLINE: &str = "decline";
+pub const PASSED: &str = "passed";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PassedReason {
+    SessionEnded,
+    TicketClosed,
+}
+
+impl PassedReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionEnded => "session_ended",
+            Self::TicketClosed => "ticket_closed",
+        }
+    }
+}
+
+pub fn pass_old(
+    store: &CardStore,
+    sessions: &[SessionRecord],
+    closed: &dyn Fn(&str) -> bool,
+    restorable: &dyn Fn(&str) -> bool,
+    now: OffsetDateTime,
+) -> Result<usize> {
+    if !store.path().exists() {
+        return Ok(0);
+    }
+    let _lock = crate::decide::lock(store)?;
+    let mut passed = 0;
+    for card in store.load()?.open() {
+        let kind = card.meta["type"].as_str();
+        if kind != Some(DECISION_META) && kind != Some(crate::drift::META_TYPE) {
+            continue;
+        }
+        let Some(session) = card
+            .session
+            .as_ref()
+            .and_then(|id| sessions.iter().find(|s| s.id == id.as_str()))
+        else {
+            continue;
+        };
+        let reason = if card.ticket.as_deref().is_some_and(closed) {
+            PassedReason::TicketClosed
+        } else if session.state == SessionState::Ended && !restorable(&session.id) {
+            PassedReason::SessionEnded
+        } else {
+            continue;
+        };
+        store.append_passed(&card.id, card.answer.as_deref(), reason, now)?;
+        passed += 1;
+    }
+    Ok(passed)
+}
 
 /// Longest note or own answer of a resolution, in characters.
 pub const ANSWER_TEXT_CHARS: usize = 1000;
@@ -489,6 +542,20 @@ impl CardStore {
         append_line(&self.path, &Self::line("card_resolved", at, fields))
     }
 
+    pub fn append_passed(
+        &self,
+        id: &str,
+        answer: Option<&str>,
+        reason: PassedReason,
+        at: OffsetDateTime,
+    ) -> Result<()> {
+        let mut fields = json!({"id": id, "option": PASSED, "reason": reason.as_str()});
+        if let Some(answer) = answer {
+            fields["text"] = json!(answer);
+        }
+        append_line(&self.path, &Self::line("card_resolved", at, fields))
+    }
+
     /// Replaces the title and `meta` of the open card `id`: the thing it is about has changed.
     pub fn append_updated(&self, id: &str, title: &str, meta: &Value) -> Result<()> {
         let fields = json!({"id": id, "title": title, "meta": meta});
@@ -593,6 +660,12 @@ impl CardLog {
                         at,
                         text: v.get("text").and_then(Value::as_str).map(str::to_owned),
                     });
+                    if option == PASSED
+                        && let Some(reason) = v.get("reason").and_then(Value::as_str)
+                        && let Some(meta) = card.meta.as_object_mut()
+                    {
+                        meta.insert("passed_reason".to_owned(), json!(reason));
+                    }
                 }
                 true
             }
@@ -676,6 +749,8 @@ pub fn visible_cards(mut cards: Vec<Card>, tickets: bool) -> Vec<Card> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::events::{KilnEvent, kiln_line, parse_line};
+    use crate::session::Binding;
 
     fn store() -> (tempfile::TempDir, CardStore) {
         let dir = tempfile::tempdir().unwrap();
@@ -970,5 +1045,104 @@ mod tests {
                 ..Default::default()
             }]
         );
+    }
+
+    fn session(id: &str, state: SessionState) -> SessionRecord {
+        let event = KilnEvent::SessionStarted {
+            binding: Binding::Scratch,
+            workspace: "/w".into(),
+            cwd: "/w".into(),
+            agent: "claude".into(),
+            branch: None,
+            pid: None,
+            resumed_from: None,
+        };
+        let line = kiln_line(id, OffsetDateTime::UNIX_EPOCH, &event);
+        let record = parse_line(line.trim_end()).unwrap();
+        let mut session = SessionRecord::from_started(&record).unwrap();
+        session.state = state;
+        session
+    }
+
+    fn question(session: &str) -> Card {
+        let mut card = Card::new(CardKind::Decision, "Go on?", "/w");
+        card.answer = Some("yes".into());
+        card.session = Some(SessionId::parse(session).unwrap());
+        card.ticket = Some("kiln-3".into());
+        card.meta = json!({"type": DECISION_META});
+        card
+    }
+
+    fn pass(
+        store: &CardStore,
+        sessions: &[SessionRecord],
+        closed: bool,
+        restorable: bool,
+    ) -> usize {
+        pass_old(
+            store,
+            sessions,
+            &|_| closed,
+            &|_| restorable,
+            OffsetDateTime::now_utc(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_ended_sessions_question_passes() {
+        let (_dir, store) = store();
+        store.append_created(&question("s-1")).unwrap();
+        let ended = [session("s-1", SessionState::Ended)];
+        assert_eq!(pass(&store, &ended, false, false), 1);
+        let card = store.load().unwrap().cards.remove(0);
+        let resolved = card.resolved.unwrap();
+        assert_eq!(resolved.option_key, "passed");
+        assert_eq!(resolved.text.as_deref(), Some("yes"));
+        assert_eq!(card.meta["passed_reason"], "session_ended");
+    }
+
+    #[test]
+    fn a_closed_ticket_passes_a_live_sessions_question() {
+        let (_dir, store) = store();
+        store.append_created(&question("s-1")).unwrap();
+        let running = [session("s-1", SessionState::Running)];
+        assert_eq!(pass(&store, &running, true, true), 1);
+        let card = store.load().unwrap().cards.remove(0);
+        assert_eq!(card.meta["passed_reason"], "ticket_closed");
+    }
+
+    #[test]
+    fn a_restorable_or_waited_on_card_stays() {
+        let (_dir, store) = store();
+        store.append_created(&question("s-1")).unwrap();
+        let ended = [session("s-1", SessionState::Ended)];
+        assert_eq!(pass(&store, &ended, false, true), 0);
+        assert!(store.load().unwrap().cards[0].is_open());
+    }
+
+    #[test]
+    fn other_cards_stay() {
+        let (_dir, store) = store();
+        for kind in ["review_finding", "script"] {
+            let mut card = question("s-1");
+            card.meta = json!({"type": kind});
+            store.append_created(&card).unwrap();
+        }
+        store.append_created(&question("s-2")).unwrap();
+        let ended = [session("s-1", SessionState::Ended)];
+        assert_eq!(pass(&store, &ended, true, false), 0);
+        assert_eq!(store.load().unwrap().open().count(), 3);
+    }
+
+    #[test]
+    fn a_second_pass_changes_nothing() {
+        let (_dir, store) = store();
+        store.append_created(&question("s-1")).unwrap();
+        let ended = [session("s-1", SessionState::Ended)];
+        assert_eq!(pass(&store, &ended, false, false), 1);
+        let length = fs::metadata(store.path()).unwrap().len();
+        assert_eq!(pass(&store, &ended, false, false), 0);
+        assert_eq!(fs::metadata(store.path()).unwrap().len(), length);
     }
 }

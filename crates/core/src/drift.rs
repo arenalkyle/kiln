@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 use crate::cards::{
     ANSWER_TEXT_CHARS, Card, CardKind, CardLog, CardOption, CardStore, DECISION_META, DECLINE,
-    OTHER, Resolution,
+    OTHER, PASSED, Resolution,
 };
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
@@ -306,13 +306,15 @@ fn other_of(card: &Card) -> Option<Binding> {
     Binding::from_json(card.meta.get("other")?)
 }
 
-/// True when a drift card for `session` and `other` is open, or was resolved with `keep`.
+/// True when a drift card for `session` and `other` is open, was resolved with `keep`, or passed.
 pub fn suppressed(log: &CardLog, session: &str, other: &Binding) -> bool {
     log.cards.iter().any(|c| {
         is_drift(c)
             && c.session.as_ref().is_some_and(|s| s.as_str() == session)
             && other_of(c).is_some_and(|o| same(&o, other))
-            && c.resolved.as_ref().is_none_or(|r| r.option_key == "keep")
+            && c.resolved
+                .as_ref()
+                .is_none_or(|r| r.option_key == "keep" || r.option_key == PASSED)
     })
 }
 

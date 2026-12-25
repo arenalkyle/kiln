@@ -1,6 +1,7 @@
 //! Sessions in the index: derived from the spool files in `<data>/events/`, tailed by byte
 //! offset, rebuildable at any time.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -11,16 +12,19 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::Index;
-use crate::cards::{Card, CardStore};
+use crate::cards::{self, Card, CardStore};
 use crate::dirs::Dirs;
 use crate::drift::{self, Drift, DriftEnv};
 use crate::error::{Error, Result};
 use crate::events::{Entry, HookKind, KilnEvent, append_line, kiln_line, read_from};
+use crate::ghost::director::load_runs;
 use crate::proc;
+use crate::restore;
 use crate::session::{
     Binding, Detector, SessionRecord, SessionState, current_branch, workspace_key_of,
 };
 use crate::settings::ExternalPrefix;
+use crate::ticket::State;
 
 /// What a Session sync did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -273,6 +277,7 @@ impl Index {
         }
         if opts.results {
             cards.extend(crate::result::raise(self, dirs, opts.now)?);
+            self.pass_old_cards(dirs, opts.now)?;
         }
         if opts.scripts {
             cards.extend(
@@ -282,6 +287,37 @@ impl Index {
         }
         self.ensure_stubs(&report.externals);
         Ok((report, cards))
+    }
+
+    fn pass_old_cards(&self, dirs: &Dirs, now: OffsetDateTime) -> Result<()> {
+        let Ok(runs) = load_runs(dirs) else {
+            return Ok(());
+        };
+        let store = CardStore::new(dirs.cards_file());
+        let mut waiting_sessions = HashSet::new();
+        let mut waiting_tickets = HashSet::new();
+        let waited: Vec<&String> = runs.iter().flat_map(|r| &r.cards).collect();
+        if !waited.is_empty() {
+            let log = store.load()?;
+            for card in waited.into_iter().filter_map(|id| log.find(id).ok()) {
+                waiting_sessions.extend(card.session.as_ref().map(|s| s.as_str().to_owned()));
+                waiting_tickets.extend(card.ticket.clone());
+            }
+        }
+        let kept = LazyCell::new(|| restore::restorable(dirs, now));
+        cards::pass_old(
+            &store,
+            &self.sessions()?,
+            &|ticket| {
+                !waiting_tickets.contains(ticket)
+                    && self
+                        .resolve(ticket)
+                        .is_ok_and(|t| t.id.to_string() == ticket && t.state == State::Done)
+            },
+            &|session| waiting_sessions.contains(session) || kept.contains(session),
+            now,
+        )?;
+        Ok(())
     }
 
     /// At `let tx = self`: The write lock is taken first, so two processes syncing at once (app and
