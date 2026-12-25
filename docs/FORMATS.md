@@ -926,8 +926,10 @@ Merge, Discard and allowing a refused command first give `{"confirm":"...","with
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "split_diff": false,
+  "diff_wrap": false,
+  "panel_widths": { "tickets": [300.0, 300.0], "diff": [480.0, 960.0], "todo": [320.0, 320.0], "ghosts": [320.0, 320.0] },
   "window": { "x": 410.0, "y": 140.0, "width": 1100.0, "height": 760.0, "maximized": false, "display": "1f0c…" },
   "sidebar": { "collapsed": false, "width": 300.0 },
   "diff_sidebar": { "collapsed": true, "width": 360.0 },
@@ -940,12 +942,14 @@ Merge, Discard and allowing a refused command first give `{"confirm":"...","with
 }
 ```
 
-- `version`: format version, currently `5` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`). Version `1` to `4` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `5` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
+- `version`: format version, currently `6` (7.2 added `diff_panel`, 14.1 `tabs`, 18.1 File tabs, 15.2 `window` and renamed `diff_panel` to `diff_sidebar`; SP-27 added `panel_widths` and `diff_wrap`). Version `1` to `5` files are still read (missing entries have their defaults, `diff_panel` is read as `diff_sidebar`) and are written back as version `6` on the next save. A file with another version, or one that does not parse, is ignored (defaults apply). It is replaced on the next save, except one with a newer version, which is never overwritten. A new optional key does not change the version.
 - `window`: the main window when last moved or resized: its restored (not maximised) bounds in logical pixels, whether it was maximised, and the stable ID of its display (`null` where there is none). Absent: 1100 by 760, centred. At start it is kept to its display (else the one showing most of it): no larger than it, wholly inside it, at least 480 by 320; a window that would barely show anywhere is centred on the primary display. Full screen is not restored, and Wayland ignores the position. On macOS the position is relative to the top left of the window's own display (as GPUI 0.3.0 reports it), so it is applied to that display only, or to the primary one when that display is gone.
 - `split_diff`: whether diff tabs show two columns. Default `false`.
 - `sidebar.collapsed`: whether the ticket sidebar is hidden. Default `false`.
-- `sidebar.width`: sidebar width in logical pixels, clamped to 200 to 640 on read and write. Default `300`.
-- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same clamp. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
+- `sidebar.width`: sidebar width in logical pixels, at least 200 on read and write, with no upper limit in the file. Default `300`.
+- `diff_sidebar.collapsed` and `diff_sidebar.width`: the same for the right-hand diff sidebar. Defaults `true` and `360`; the same lower limit. A width belongs to its panel, whichever side `[panel_sides]` puts it on.
+- `panel_widths`: per panel `name -> [width, had]` in logical pixels: its width and the width it had before sharing. Both at least 200, no upper limit. `tickets`, `diff`, `todo` and `ghosts` are always there after loading; a missing or unusable entry is `[w, w]` with `w` from `sidebar.width`, `diff_sidebar.width`, `320` and `320`.
+- `diff_wrap`: whether the Diff wraps long lines. Default `false`.
 - `panel_order`: `tickets`, `diff`, `todo` and `ghosts`, the one opened longest ago first; in a window too narrow for all, that decides which gives way. Absent or unknown names: those count as the oldest, in the order above.
 - `tabs`: the document, diff, File and graph tabs open in any window, in order; reopened in the main window at start. A `doc` or `file` tab whose file is gone is skipped; with Tickets off, `doc` and `graph` tabs are not opened but stay listed. Terminals are never listed. `title` and exactly one of `doc` (the file the viewer shows), `file` (the text file a File tab edits; unsaved edits are never stored), `graph` (the ID of the Ticket whose graph the tab draws; zoom and position are not stored) or `diff`: `{ "session", "file" }` for one Session's diff, or `{ "ticket", "repo", "file" }` for the whole-Ticket diff (`repo` only when needed, `ticket` ignored when `session` is present), or `{ "repo", "file", "from", "to" }` for a diff sidebar range (`from` and `to` are commit or tree IDs; no `to` means the working tree). A diff whose snapshot or repository is gone shows the reason in the tab. Entries that do not parse are skipped.
 
