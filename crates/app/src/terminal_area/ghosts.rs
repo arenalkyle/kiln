@@ -403,13 +403,18 @@ struct Links {
     open: BTreeMap<String, String>,
     /// The Sessions this process has had a pane, or a starting one, for.
     live: BTreeSet<String>,
+    /// What `open` held for the Workspaces switched away from, by root.
+    kept: BTreeMap<PathBuf, BTreeMap<String, String>>,
 }
 
 impl Links {
     /// Takes in the saved links of the Workspace at `root`, Session by Ticket.
     fn load(&mut self, root: &Path, stored: BTreeMap<String, String>) {
-        self.root = Some(root.to_owned());
-        self.open = stored.into_iter().map(|(t, s)| (s, t)).collect();
+        if let Some(old) = self.root.replace(root.to_owned()) {
+            self.kept.insert(old, std::mem::take(&mut self.open));
+        }
+        self.open = self.kept.remove(root).unwrap_or_default();
+        self.open.extend(stored.into_iter().map(|(t, s)| (s, t)));
     }
 
     fn start(&mut self, session: &str, ticket: &str) {
@@ -841,6 +846,20 @@ mod tests {
         links.start("s", "k-1");
         assert!(links.waits("k-1", true, |_| false).is_some());
         assert!(links.waits("k-2", true, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_superseded_pane_still_holds_after_switching_away_and_back() {
+        let mut links = Links::default();
+        links.load(Path::new("ws"), BTreeMap::new());
+        links.start("old", "k-1");
+        links.relink("old", "new");
+        links.load(Path::new("other"), BTreeMap::new());
+        assert!(links.open.is_empty());
+        let stored = BTreeMap::from([("k-1".to_owned(), "new".to_owned())]);
+        links.load(Path::new("ws"), stored);
+        assert!(links.gone(&BTreeSet::from(["old"])).is_empty());
+        assert_eq!(links.gone(&BTreeSet::new()), ["k-1"]);
     }
 
     #[test]
