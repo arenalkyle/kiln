@@ -23,11 +23,12 @@ use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees, ghost_branch};
-use crate::index::Index;
+use crate::index::{Index, workspace_hash};
 use crate::session::{SessionId, agent_settings_json, workspace_key_of};
 use crate::settings::{Repo, Settings, write_atomic};
 use crate::ticket::{Ticket, is_agent_ready_with, resolve_repo};
 use crate::workspace::Workspace;
+use director::load_state_of;
 
 /// `meta.type` of the card that asks whether a Ghost may run what auto mode refused.
 pub const PERMISSION_META: &str = "ghost_permission";
@@ -175,12 +176,25 @@ pub(crate) fn prepare_shared(
         (Some(group), Some(p)) => (group.to_owned(), p.title.clone()),
         _ => (ticket_id.clone(), ticket.title.clone()),
     };
-    let branch = ghost_branch(&key, &title);
+    let trees = Worktrees::new(dirs);
+    let held: Vec<PathBuf> = load_state_of(dirs, ws)?
+        .1
+        .into_iter()
+        .map(|r| r.worktree)
+        .collect();
+    let (path, branch) = trees.place(
+        &found.path,
+        &found.name,
+        &key,
+        ghost_branch(&key, &title),
+        &workspace_hash(ws)[..8],
+        &held,
+    )?;
     let base = match base {
         Some(base) => base.to_owned(),
         None => default_base(&found.path, &branch)?,
     };
-    let worktree = Worktrees::new(dirs).add(&found.path, &found.name, &key, &branch, &base)?;
+    let worktree = trees.add_at(path, &found.path, &key, &branch, &base)?;
     let rules: Vec<&str> = RULE_FILES
         .into_iter()
         .filter(|f| worktree.path.join(f).is_file())

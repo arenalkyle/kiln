@@ -100,7 +100,7 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
                 .flat_map(|state| {
                     state.runs.values().map(move |r| {
                         json!({
-                            "workspace": r.workspace,
+                            "workspace": shown(&r.workspace),
                             "ticket": r.ticket,
                             "stage": r.stage().name(),
                             "label": r.stage().label(),
@@ -152,6 +152,13 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
     Ok(())
 }
 
+fn shown(key: &str) -> String {
+    match key.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => key.strip_prefix(r"\\?\").unwrap_or(key).to_owned(),
+    }
+}
+
 fn stop_one(workspace: Option<PathBuf>, dirs: &Dirs, ticket: &str) -> Result<()> {
     let ws = resolve_workspace(workspace, &Settings::load_from(dirs)?)?;
     let (own, elsewhere) = load_state_of(dirs, &ws)?;
@@ -168,7 +175,11 @@ fn stop_one(workspace: Option<PathBuf>, dirs: &Dirs, ticket: &str) -> Result<()>
         [other] => request_stop(dirs, Some(&Workspace::open(other)?), ticket)?,
         _ => bail!(
             "{ticket:?} has Ghost runs in several Workspaces: {}",
-            others.join(", ")
+            others
+                .iter()
+                .map(|key| shown(key))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
     }
     Ok(())
@@ -284,6 +295,13 @@ mod tests {
         ) -> kiln_core::Result<Option<String>> {
             Ok(None)
         }
+    }
+
+    #[test]
+    fn a_workspace_key_is_shown_without_its_windows_prefix() {
+        assert_eq!(shown(r"\\?\C:\work\ws"), r"C:\work\ws");
+        assert_eq!(shown(r"\\?\UNC\host\ws"), r"\\host\ws");
+        assert_eq!(shown("/home/a/ws"), "/home/a/ws");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees};
 use crate::git::{LONG, git};
 use crate::github::{NewPr, PrRef, PrState};
-use crate::index::{Index, IndexedTicket};
+use crate::index::{Index, IndexedTicket, workspace_hash};
 use crate::session::SessionId;
 use crate::settings::{MergeMethod, Settings, write_atomic};
 use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
@@ -590,7 +590,8 @@ impl Director {
             }
             let dir = self.dirs().data_dir().join("output").join("ghost-ci");
             std::fs::create_dir_all(&dir).map_err(|e| Error::io("create", &dir, e))?;
-            let path = dir.join(format!("{ticket}-{n}.txt"));
+            let ws = &workspace_hash(self.ws())[..8];
+            let path = dir.join(format!("{ticket}-{ws}-{n}.txt"));
             write_atomic(&path, log.as_bytes())?;
             let shown = path.display().to_string();
             text.push_str(&failures_and_edges(log, budget, &shown));

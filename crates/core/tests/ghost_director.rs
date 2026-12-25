@@ -15,9 +15,12 @@ use kiln_core::ghost::director::{
     Director, EVERY, Programs, Runner, State, load_runs, load_state_of, request_stop,
     stop_requests, take_back_stop,
 };
+use kiln_core::ghost::prepare_work;
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
 use kiln_core::ghost::take::{give_back, link, links, take_over};
+use kiln_core::git::worktree::Worktrees;
+use kiln_core::index::workspace_hash;
 use kiln_core::review::schema::Findings;
 use kiln_core::session::{SessionId, workspace_key_of};
 use kiln_core::settings::{Repo, Settings};
@@ -559,4 +562,66 @@ fn taking_one_ticket_out_of_a_stop_of_all_keeps_other_workspaces_stopped() {
     take_back_stop(&a.ws, &a.dirs, &a.settings, Some(&id)).unwrap();
     assert!(stop_requests(&a.dirs, &b.ws).contains(&id));
     assert!(!stop_requests(&a.dirs, &a.ws).contains(&id));
+}
+
+fn started(e: &Env, id: &str, fake: &Arc<Fake>) -> (std::path::PathBuf, String) {
+    let mut director = e.director(fake);
+    director.tick(&e.settings).unwrap();
+    drop(director);
+    let tree = e.state().runs[id].worktree.clone();
+    let branch = Worktrees::new(&e.dirs)
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|w| w.path == tree)
+        .unwrap()
+        .branch;
+    (tree, branch)
+}
+
+#[test]
+fn two_workspaces_with_the_same_ticket_id_get_their_own_worktrees() {
+    let a = Env::new();
+    let id = a.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let first = started(&a, &id, &fake);
+    let b = a.other();
+    assert_eq!(b.ticket("One"), id);
+    let second = started(&b, &id, &fake);
+
+    let plain = Worktrees::new(&a.dirs).path_for("app", &id);
+    assert_eq!(first.0, plain);
+    assert_ne!(second.0, first.0);
+    assert_ne!(second.1, first.1);
+    let suffix = &workspace_hash(&b.ws)[..8];
+    assert_eq!(second.1, format!("{}-{suffix}", first.1));
+    assert_eq!(second.0, plain.with_file_name(format!("{id}-{suffix}")));
+
+    for (e, (tree, branch)) in [(&a, &first), (&b, &second)] {
+        let work = prepare_work(&e.ws, &e.dirs, &e.settings, &id, None).unwrap();
+        assert_eq!((&work.worktree.path, &work.worktree.branch), (tree, branch));
+    }
+}
+
+#[test]
+fn a_branch_another_workspace_holds_gets_a_suffix_under_another_repository_name() {
+    let a = Env::new();
+    let id = a.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let first = started(&a, &id, &fake);
+    let mut b = a.other();
+    b.settings.repos[0].name = "renamed".into();
+    assert_eq!(b.ticket("One"), id);
+    let path = b.ws.tickets_dir().join(format!("{id}.md"));
+    let mut ticket = Ticket::read(&path).unwrap();
+    b.settings.save_to(&b.dirs).unwrap();
+    ticket.repo = Some("renamed".into());
+    ticket.save(&path).unwrap();
+    allow_agent_ready(&b.dirs, &b.ws, &ticket).unwrap();
+
+    let second = started(&b, &id, &fake);
+    let suffix = &workspace_hash(&b.ws)[..8];
+    assert_eq!(second.1, format!("{}-{suffix}", first.1));
 }

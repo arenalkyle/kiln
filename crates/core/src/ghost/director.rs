@@ -708,6 +708,10 @@ impl Director {
         &self.state
     }
 
+    pub(super) fn elsewhere(&self) -> &[Run] {
+        &self.elsewhere
+    }
+
     pub(super) fn github(&self) -> Option<Arc<dyn GitHub + Send + Sync>> {
         self.github.clone()
     }
