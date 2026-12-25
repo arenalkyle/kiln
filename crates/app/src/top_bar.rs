@@ -95,6 +95,10 @@ pub fn ghosts_mark(running: usize, reduce_motion: bool) -> Option<Mark> {
     }
 }
 
+pub fn saved_order(_saved: &[String], order: &[TopItem]) -> Vec<String> {
+    order.iter().map(|&i| name_of(i).to_string()).collect()
+}
+
 pub struct Drag {
     item: TopItem,
     from: f32,
@@ -372,6 +376,21 @@ mod tests {
             [Ghosts, Search, Diff, Tickets, Todo, Mute, Settings]
         );
         assert_eq!(ordered(&[]), DEFAULT);
+    }
+
+    #[test]
+    fn an_unknown_name_is_saved_after_the_button_it_followed() {
+        let saved = ["early", "search", "bogus", "other", "diff"].map(String::from);
+        assert_eq!(
+            saved_order(
+                &saved,
+                &[Diff, Search, Tickets, Todo, Ghosts, Mute, Settings]
+            ),
+            [
+                "early", "diff", "search", "bogus", "other", "tickets", "todo", "ghosts", "mute",
+                "settings"
+            ]
+        );
     }
 
     #[test]

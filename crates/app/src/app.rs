@@ -83,6 +83,8 @@ pub struct AppView {
     pub(crate) top_drag: Option<top_bar::Drag>,
     #[cfg(test)]
     pub(crate) top_bounds: Rc<RefCell<HashMap<top_bar::TopItem, gpui::Bounds<gpui::Pixels>>>>,
+    #[cfg(test)]
+    pub(crate) renders: usize,
     session_bar: Option<Entity<SessionBar>>,
     restore_bar: Option<Entity<RestoreBar>>,
     /// Only while Settings has Tickets on.
@@ -224,6 +226,8 @@ impl AppView {
             top_drag: None,
             #[cfg(test)]
             top_bounds: Default::default(),
+            #[cfg(test)]
+            renders: 0,
             todo_subs: None,
             todo_open: false,
             ghosts_panel: None,
@@ -1147,6 +1151,10 @@ impl Render for AppView {
     ///
     /// At `.on_close_window`: Linux draws this button itself and skips `on_window_should_close`.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         if self.screen == ScreenKind::FirstRun && !self.focus.contains_focused(window, cx) {
             // Let first-run inputs take focus themselves; only claim it when nothing has it.
             if window.focused(cx).is_none() {
