@@ -6,9 +6,10 @@
 | --- | --- | --- |
 | lint, test, package, spike (Windows, Linux) | self-hosted (`kiln-windows`, `kiln-linux`) | GitHub-hosted |
 | smoke (Linux) | self-hosted | GitHub-hosted |
-| smoke build (Windows) | self-hosted | GitHub-hosted |
 | smoke (Windows) | GitHub-hosted: runs the built binaries, compiles nothing | GitHub-hosted |
 | everything on macOS | GitHub-hosted | GitHub-hosted |
+
+The `test (windows-latest)` job builds the binaries for Windows smoke after its tests, from the same `target/`. Windows smoke runs even after a failed test.
 
 Windows smoke cannot run on a self-hosted runner: a Windows service has no desktop, so GPUI starts headless and opens no window.
 

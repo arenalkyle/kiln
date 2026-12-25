@@ -51,6 +51,9 @@ jobs:
         run: |
           git reset --hard -q
           git clean -ffdxq -e target/
+          size=$(du -sk spike/target 2>/dev/null | cut -f1) || true
+          echo "spike/target before build: ${size:-0} KiB"
+          if [ "${size:-0}" -gt 10485760 ]; then echo "spike/target is over the cap: wiping"; rm -rf spike/target; fi
 
       - name: Linux system dependencies (gpui and wry)
         if: runner.os == 'Linux' && runner.environment == 'github-hosted'

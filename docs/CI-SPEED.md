@@ -81,7 +81,7 @@ All six pushes of the run branch before the pause failed, mostly screenshot base
 
 ### 4. macOS shards
 
-`cargo nextest run --partition count:N/M` in a macOS matrix; doctests and the screenshot upload once per shard or in the first. Each shard repeats about 1.9 of setup and compile, so more than 3 shards gain little. A second option, more test threads on the 3-core runner, is not proposed: it risks timing failures.
+`cargo nextest run --partition hash:N/M` in a macOS matrix (first `count`, which shards inside each test binary; on run 51721934667's test times the slowest of three shards sums to 311 s of test time with `count`, 286 s with `slice` and 268 s with `hash` [E]); doctests and the screenshot upload once per shard or in the first. Each shard repeats about 1.9 of setup and compile, so more than 3 shards gain little. A second option, more test threads on the 3-core runner, is not proposed: it risks timing failures.
 
 ### 5. Flaky and slow tests
 
@@ -92,6 +92,10 @@ Known, unfixed or unconfirmed: the live card session and shell test (also failed
 `debug = "line-tables-only"` for dev and test (clean build 369 to 239 s, target 12.5 to 6.1 GB [M]); CI only on pull requests, `main` and by hand; newer runs cancel older ones; documents-only changes skip `ci`; `spike` runs only for `spike/`; `rust-cache` on hosted runners; sccache locally (73% hits).
 
 Draft pull requests skip the macOS test shards (about 3 min of wall time per draft push). They run when the pull request is marked ready, on pushes to `main` and by hand. The trade-off: a break only on macOS shows later. macOS lint and smoke still run on drafts.
+
+Windows builds once: the `test (windows-latest)` job builds the smoke binaries after its tests, from the same `target/`, and no separate build job runs beside it. Its effect on wall time is not measured yet.
+
+The `spike` clean step on self-hosted runners wipes `spike/target` when it is over 10 GiB.
 
 ## Looked at and not proposed
 
