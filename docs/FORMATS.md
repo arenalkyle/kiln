@@ -890,6 +890,8 @@ With a token, a phone has these routes and no others. A `POST` body is a JSON ob
 | `GET /api/push` | `{"key"}`: the public key to subscribe with |
 | `POST /api/push` | The browser's `PushSubscription` as JSON (`{"endpoint","keys":{"p256dh","auth"}}`); `400` when it is not an `https` address of the public internet |
 
+Text is sent with the folders of this computer and of network shares taken out. A folder Kiln knows leaves what is below it (the home folder reads `~`); any other absolute path (a drive, a `\\server\share`, or a Unix path under a usual top folder such as `/home`, `/Users`, `/tmp` or `/srv`) leaves its last name, and a bare home folder reads `~`. A command waiting for approval stays exactly as written, and so does a todo's text, by which it is ticked. A card's picture on a network share or device, or a link to one, is not read (`404`). `ghosts` holds the runs of the open Workspace only, and a start or stop of another Workspace's run is `404`.
+
 Merge, Discard and allowing a refused command first give `{"confirm":"...","within":30}`; the same request with that `confirm`, from the same phone within 30 s, does it, once. An answered card gives `409` with `answered` `{"by","option","text"}`. A phone can save no Skill, hook or Script and has no way to a terminal, a prompt, files or settings.
 
 `<local app data>/phone.jsonl` gets a line for each thing done from a phone: `{"v":1,"ts":"...","phone":"Pixel","what":"answer","target":"<card ID, Ticket or todo text>",...}`, with `option` and `session` for an answer and `on` for put aside. `what` is `answer`, `put aside`, `stop ghost`, `add todo` or `tick todo`.
