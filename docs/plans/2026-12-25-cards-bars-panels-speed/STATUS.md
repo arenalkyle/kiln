@@ -3,12 +3,12 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
-- **Running now:** nothing; no agent is running. This file is the handoff to the next General
+- **Running now:** the SP-09 review only (reviewer, read only, folder lane-e); full checks on the merged head after the SP-20 and SP-05 merges
+- **User message:** 2026-12-25 "So, pick up where it left off from."
+- **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
-- **SP-20:** local/sp-20 at d60f0e9 (lane-b), re-reviewed clean; full remote checks pass (1835 tests, smoke), 115 Windows tests pass. Reviewed, not landed: ready to land
-- **SP-05:** local/sp-05 at db7c9f8 (lane-d); reviewed, all sub-plan items pass, and the three must-fix findings (a wish in the CLI director's last tick lost; a settings or sync failure in `used` losing a step result and running the step again; new or detached doc comments) are fixed and re-reviewed clean; full remote checks pass (1835 tests, smoke), 60 Windows tests pass. Reviewed, not landed: ready to land
 - **SP-41:** built, local/sp-41 at a5289c7 (lane-c), rebased on c165aca. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Remote build, clippy, fmt and smoke pass; 1834 of 1835 tests pass, the one failure being e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press (the shared e2e folder that local/fix-phone-e2e fixes; it passed alone). Full review not started. For the reviewer to judge:
   - the new fake-agent mode `--smoke-stay <scenario pid> <marker>` in the smoke scenarios `drift` and `results` must always end with its scenario
   - an unreadable Ghost runs file skips passing instead of failing the sync
@@ -27,7 +27,7 @@ updated: 2026-12-25
   - `end_all` is process-wide, so its tests need nextest
 - **CI fix:** done, local/fix-phone-e2e at ce6f059 (lane-g). CI failed on e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which both used the folder `phone-allow`; the newer one now uses `phone-allow-ghost` (one line). The two together failed 5 of 5 runs before and passed 5 of 5 after; full remote checks pass (1827 tests, smoke). One-line review still to do
 - **Next, in order:**
-  1. All at once: review SP-09, local/sp-04-kill, SP-41 and the one-line local/fix-phone-e2e; and land the reviewed SP-20 and SP-05 as `--no-ff` merges
+  1. All at once, not started: review local/sp-04-kill, SP-41 and the one-line local/fix-phone-e2e
   2. When local/fix-phone-e2e is reviewed, land it too, run the full checks on `server` and the Windows suite on this PC, push the run branch (head commit without `[skip ci]`), rewrite the body of #20 and watch CI, which is red until then
   3. Build what the landings open: SP-23, SP-24, one of SP-16 or SP-21 (both change terminal_area.rs: one after the other), and SP-33 if its `depends_on` are done
   4. Record the macOS baselines through CI once the screen changes have landed
@@ -36,12 +36,12 @@ updated: 2026-12-25
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 at 77ec26f (`ci` run 51847254245) is red on the Ubuntu and Windows test jobs; lint, smoke on all three systems and spike pass (macOS tests skipped on a draft)- **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (20):** SP-01, SP-02, SP-03, SP-04, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-31, SP-37
+- **Landed (22):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-20, SP-27, SP-30, SP-31, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-04, SP-07, SP-08, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-f (local/sp-19 at 138f9bb, landed), lane-h (local/sp-18 at 34c2613, landed; lane-h is used on `server` only)
+- **Free lanes:** lane-b (local/sp-20, landed), lane-d (local/sp-05, landed), lane-f (local/sp-19 at 138f9bb, landed), lane-h (local/sp-18 at 34c2613, landed; lane-h is used on `server` only)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
