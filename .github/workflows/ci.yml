@@ -104,6 +104,16 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      # CI runs no doctests (nextest skips them) because there are none. The first one fails here:
+      # add `cargo test --workspace --doc` to the test job then, and drop this step.
+      - name: no doctests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if git grep -nE '^[[:space:]]*//[/!].*```|doc *= *include_str' -- 'crates/*.rs'; then
+            echo "a doctest may have appeared: CI does not run them"; exit 1
+          fi
+
       - name: fmt
         run: cargo fmt --all --check
 
@@ -111,7 +121,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
-    name: test (${{ matrix.os }})
+    name: test (${{ matrix.os }}${{ matrix.shard && format(', {0}/3', matrix.shard) || '' }})
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.
     # This only routes: the gate on each runner (setup-*-runners) is what keeps other people's jobs off it.
     runs-on: >-
@@ -122,7 +132,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
+        # The hosted macOS runner has 3 cores, so its tests run in thirds. With lint and smoke that is
+        # the 5 macOS jobs GitHub runs at once.
+        include:
+          - { os: macos-latest, shard: 1 }
+          - { os: macos-latest, shard: 2 }
+          - { os: macos-latest, shard: 3 }
     steps:
       # checkout's own clean deletes ignored files, target/ included, so self-hosted runners clean here instead.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -211,22 +227,18 @@ jobs:
         env:
           # The Linux runners restrict the user namespaces the browser sandbox needs.
           KILN_CHROME_NO_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace ${{ matrix.shard && format('--partition count:{0}/3', matrix.shard) || '' }}
 
       # To review screenshots, or to add them as baselines in crates/app/e2e/<os>/.
       - name: e2e screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: e2e-${{ runner.os }}
+          name: e2e-${{ runner.os }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
           path: target/e2e/out
           if-no-files-found: ignore
           # The repo is public and a screenshot can show a runner's user, host and paths.
           retention-days: 7
-
-      # nextest does not run doctests.
-      - name: doctests
-        run: cargo test --workspace --doc
 
   smoke:
     name: smoke (${{ matrix.os }})

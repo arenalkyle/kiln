@@ -98,12 +98,19 @@ pub(crate) fn neutral_shell() -> ShellSpec {
 }
 
 /// Fixed prompt, user, host and home for everything a test's terminal runs.
+///
+/// At `spec.args.insert(0, …`: A Session's shell has its launch line typed into it. A line editor
+/// that missed the view's size wraps that line at the spawn width and overwrites part of it, which
+/// changes the screenshot. Without one the terminal wraps the echo itself.
 pub(crate) fn neutral_spawn(spec: &mut SpawnSpec) {
     if spec.program.is_none() {
         let shell = neutral_shell();
         (spec.program, spec.args) = (Some(shell.program), shell.args);
     }
     if cfg!(unix) {
+        if spec.env.iter().any(|(k, _)| k == "KILN_SESSION") {
+            spec.args.insert(0, "--noediting".to_owned());
+        }
         let vars = [
             ("PS1", "$ "),
             ("ENV", ""),

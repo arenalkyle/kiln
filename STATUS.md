@@ -10,15 +10,14 @@ Plan: [docs/PLAN.md](docs/PLAN.md) Â· Phases: [docs/PHASES.md](docs/PHASES.md) Â
 - Phases 27 to 42, all sub-phases: [PHASES.md](docs/PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round). Includes PR #14 (build output capped, `cargo clean` after local builds).
 - Part 4 (P4.1 to P4.6): [ADR-0013](docs/adr/0013-todo-medium-priority.md), [ADR-0014](docs/adr/0014-agents-raise-decision-cards.md).
 - Self-hosted CI for Windows and Linux; macOS hosted ([CI.md](docs/CI.md)).
+- Phases 44 to 64 (PR #16, squash `f70b977`): all 42 sub-phases, phone notifications (64.2), selecting and copying Card text, flaky test fixes, 58.2 live trial.
 
-Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
+Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features, phone notifications (64.2), graph view.
 
-## In progress (Phases 44 to 64)
+## In progress
 
-- Run branch `ci/phases-44-64`: all 42 sub-phases built. 64.2 phone notifications are not tried on a real phone. Also merged: selecting and copying Card text, flaky test fixes. Pull request #16 to `main`, not merged.
-- Speed work started: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed; Windows runners now keep `target/`, saving not yet measured.
-- Last CI result: run 51706046333 on 5f47075 passed on all three systems.
-- 58.2: merged. Live trial in the private repo passed (PRs 1 and 2 left open). Open minors: `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
+- CI and rebuild speed: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed. Windows runners keep `target/`. PR #17 (draft): merge-batch script, macOS tests in three shards, fix for the macOS `page_shots` screenshot failure.
+- Open minors (58.2): `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
 
 ## Blocked
 
@@ -27,8 +26,8 @@ Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features.
 
 ## Next
 
-1. Look at CI on `ci/phases-44-64`; README pictures; package workflow.
-2. CI and rebuild speed ([CI-SPEED.md](docs/CI-SPEED.md)).
+1. CI and rebuild speed ([CI-SPEED.md](docs/CI-SPEED.md)): one new PR, never merged by agents.
+2. README pictures; package workflow.
 
 ## User to do
 

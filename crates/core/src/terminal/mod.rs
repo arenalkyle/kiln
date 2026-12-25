@@ -154,7 +154,8 @@ pub fn default_shell() -> ShellSpec {
 
 /// Whether `program` with `args` is a shell that only waits for commands.
 fn is_plain_shell(program: &str, args: &[String]) -> bool {
-    const FLAGS: [&str; 7] = [
+    const FLAGS: [&str; 8] = [
+        "--noediting",
         "-l",
         "-i",
         "-NoLogo",
