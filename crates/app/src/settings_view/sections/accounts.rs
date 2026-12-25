@@ -168,6 +168,10 @@ impl SettingsView {
     pub fn watch_sessions(&mut self, area: &Entity<TerminalArea>, cx: &mut Context<Self>) {
         self.accounts.area = Some(area.downgrade());
         cx.observe(area, |_, _, cx| cx.notify()).detach();
+        if self.accounts.first.is_none() {
+            self.accounts.first = area.read(cx).first_account();
+        }
+        self.find_agents(area, cx);
     }
 
     fn name_input(
@@ -197,7 +201,7 @@ impl SettingsView {
         self.accounts.names.insert(id, input);
     }
 
-    fn first_account(&mut self) -> Option<First> {
+    pub(in crate::settings_view) fn first_account(&mut self) -> Option<First> {
         if self.accounts.first.is_none() {
             self.accounts.first = First::from_env(|k| std::env::var_os(k));
         }

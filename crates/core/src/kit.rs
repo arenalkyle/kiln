@@ -83,8 +83,34 @@ pub struct AgentUse {
 }
 
 pub fn agents_in_use(of: &KitFor<'_>) -> Vec<AgentUse> {
-    let _ = of;
-    Vec::new()
+    let taken = taken_names(of);
+    FILES
+        .iter()
+        .filter_map(|(file, _)| Some((*file, agent_of(file)?)))
+        .map(|(file, name)| {
+            if let Some((_, whose, path)) = taken.iter().find(|(t, ..)| t == name) {
+                return AgentUse {
+                    name,
+                    whose: *whose,
+                    path: Some(path.clone()),
+                };
+            }
+            let copied = matches!(user_copy(of.root, file, name), Ok(Some(_)));
+            let path = copied.then(|| {
+                let kit = of.root.join(".kiln").join("kit");
+                kit.join("agents").join(format!("{name}.md"))
+            });
+            AgentUse {
+                name,
+                whose: Whose::Kiln,
+                path,
+            }
+        })
+        .collect()
+}
+
+fn agent_of(file: &str) -> Option<&str> {
+    file.strip_prefix("agents/")?.strip_suffix(".md")
 }
 
 fn model_of<'a>(models: &'a Models, agent: &str) -> Option<&'a str> {
@@ -113,7 +139,7 @@ fn with_model(text: &str, model: &str) -> String {
         .collect()
 }
 
-fn agent_names(dir: &Path, depth: usize, out: &mut Vec<String>) {
+fn agent_names(dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     let Ok(read) = fs::read_dir(dir) else {
         return;
     };
@@ -127,27 +153,34 @@ fn agent_names(dir: &Path, depth: usize, out: &mut Vec<String>) {
             && let Ok(text) = fs::read_to_string(&path)
             && let Some(name) = frontmatter_value(&text, "name")
         {
-            out.push(name);
+            out.push((name, path));
         }
     }
 }
 
 /// The names of the agents the user (in `claude_dir`) and the project around `cwd` have.
-fn taken_names(of: &KitFor<'_>) -> Vec<String> {
-    let mut names = Vec::new();
-    if let Some(dir) = of.claude_dir {
-        agent_names(&dir.join("agents"), AGENT_DEPTH, &mut names);
-    }
+fn taken_names(of: &KitFor<'_>) -> Vec<(String, Whose, PathBuf)> {
+    let mut project = Vec::new();
     for dir in of.cwd.ancestors() {
         if Some(dir) == of.home {
             break;
         }
-        agent_names(&dir.join(".claude").join("agents"), AGENT_DEPTH, &mut names);
+        agent_names(
+            &dir.join(".claude").join("agents"),
+            AGENT_DEPTH,
+            &mut project,
+        );
         if dir.join(".git").exists() {
             break;
         }
     }
-    names
+    let mut yours = Vec::new();
+    if let Some(dir) = of.claude_dir {
+        agent_names(&dir.join("agents"), AGENT_DEPTH, &mut yours);
+    }
+    let project = project.into_iter().map(|(n, p)| (n, Whose::Project, p));
+    let yours = yours.into_iter().map(|(n, p)| (n, Whose::Yours, p));
+    project.chain(yours).collect()
 }
 
 fn check_agent(text: &str, name: &str) -> std::result::Result<(), &'static str> {
@@ -254,10 +287,7 @@ pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
     let mut copies = Vec::new();
     let mut as_built = true;
     for (file, own) in FILES {
-        let Some(name) = file
-            .strip_prefix("agents/")
-            .and_then(|f| f.strip_suffix(".md"))
-        else {
+        let Some(name) = agent_of(file) else {
             files.push((file, own.to_owned()));
             continue;
         };
@@ -268,7 +298,7 @@ pub fn write(dirs: &Dirs, settings: &Settings, of: &KitFor<'_>) -> Result<Kit> {
         if let Some(copy) = &copy {
             copies.push((file, own, copy.clone()));
         }
-        if taken.iter().any(|t| t == name) {
+        if taken.iter().any(|(t, ..)| t == name) {
             agents.push(name.to_owned());
             as_built = false;
             continue;

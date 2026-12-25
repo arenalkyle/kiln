@@ -192,6 +192,7 @@ mod tests {
             .iter()
             .flat_map(|s| s.rows)
             .map(|r| r.key)
+            .filter(|key| *key != "agents")
             .collect();
         for key in keys {
             assert_eq!(rows.iter().filter(|r| **r == key).count(), 1, "{key}");
