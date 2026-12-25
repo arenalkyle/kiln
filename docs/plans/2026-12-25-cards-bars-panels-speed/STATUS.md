@@ -4,11 +4,53 @@ updated: 2026-12-25
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** building
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; one draft pull request to main; only the owner merges
-- **Sub-plans:** 47 written; done SP-01, SP-02, SP-06, SP-10, SP-14, SP-15, SP-17, SP-18, SP-37
-- **Building:** SP-03 (lane-a), SP-11 (lane-b), SP-13 (lane-c), SP-27 (lane-d)
-- **Waiting on first push:** SP-15's CI-run check and wall-time acceptance
-- **Next:** SP-07 (after SP-03), then PLAN.md order
-- **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually." (answer to SP-17's recommendation); rtk hook change done and checked outside the repo (Bash only; the PowerShell tool is not covered)
-- **Limits:** one draft pull request to main, merged only by the owner; never push main; no GUI smoke on this PC; cargo at BelowNormal with -j 4
-- **Blocked / owner needed:** owner merges the draft pull request; decision 037 still waits for the owner (default is built)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db; draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **PR body:** rewrite after every push
+- **Sub-plans:** 47 written
+- **Landed (9):** SP-01, SP-02, SP-06, SP-10, SP-14, SP-15, SP-17, SP-18, SP-37
+- **Building:** SP-08 from ac558db (local/sp-08, lane-e); no report yet, check that worktree first if the report is lost
+- **Reviewed clean, land next:** SP-27, local/sp-27 52cf462 (lane-d)
+  - `ui_state.rs`: the UI_STATE_VERSION history comment stops at 5; add version 6 when landing
+  - `docs/FORMATS.md`: says "SP-27 added" where other entries use phases; fix the wording
+- **Built, needs review:** SP-11, local/sp-11 9328b65 (lane-b)
+  - Box heads were never tab stops: gpui ignores tab_index on a tracked handle; fixed there
+  - Other track_focus + tab_index places not checked
+- **Built, needs review:** SP-13, local/sp-13 5f982a1 (lane-c)
+  - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
+  - One test fixed with a `spaced_screen` helper, not followed by a full run
+  - Reviewer runs the full suite with few other lanes
+- **Fix round 1 needed:** SP-03, local/sp-03 984f34d (lane-a)
+  - Must fix: crates/core/src/git/worktree.rs:254-267 (called from ghost/mod.rs:183) builds data/worktrees/<repo>/<ticket> without the Workspace; with the same repo and Ticket ID, a second Workspace's Ghost gets the first one's worktree and branch
+  - Must fix: ghost/merge.rs:500-507 checks sharing only in its own Workspace, so clean-up can remove a worktree still in use
+  - Recommendation: add those files to SP-03's Files list; when another Workspace's run already holds the path or branch, give the new run its own path and branch with a short Workspace suffix; leave existing worktrees where they are; make the shared check look at runs of all Workspaces; test both
+  - Minor: FORMATS.md:805 should say an older Kiln reads a stop file with scoped entries as no stops
+  - Minor: FORMATS.md:895 misleads about start
+  - Minor: cli ghost.rs:269,328 shows `\\?\` keys on Windows
+  - Minor: ghost/pr.rs:593 ghost-ci files are keyed by Ticket ID only
+- **Free lanes:** lane-f, lane-g, lane-h
+- **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
+- **Ready to start (dependencies done):**
+  - SP-07 after SP-03 and SP-08 land (shares phone/api.rs and e2e/phone.rs with SP-03, phone/mod.rs with SP-08)
+  - SP-16, SP-19, SP-21, SP-30
+  - SP-31 after SP-13 lands (usage.rs)
+  - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
+  - SP-28 after SP-27
+  - Any sub-plan that depended on SP-18 or SP-37: check depends_on
+- **Before each build:** grep callers of every changed signature and add missing files to the brief
+- **SP-15 open:** Windows CI path took 438 s against the 240 s target on one run that is not like for like
+  - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
+  - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
+  - macOS test count waits for the pull request to leave draft or a manual run
+- **Waiting on the user:** decision 037 (default is built); merging #20 at the end
+- **User instruction:** 2026-12-25 "yes. make sure it's enforced that agents do use rtk manually."
+  - Done and checked: rewrite hook removed; a check refuses Bash commands typed without rtk
+  - Not covered: the PowerShell tool; the user was told
+  - Every agent brief must say: type `rtk` before git, cargo, gh, ls, find, grep in Bash
+- **Limits:** one draft pull request to main, merged only by the owner; never push main; no GUI smoke on this PC; cargo at BelowNormal with -j 4; no code comments in new code, including `///`
+- **Known load-only failures (passed alone):**
+  - e2e::warnings::two_sessions_on_one_file_name_each_other
+  - e2e::waiting::a_session_that_waits_is_marked_until_it_is_answered
+  - phone::server::tests::a_foreign_host_or_origin_is_refused_even_with_the_token
+  - phone::server::tests::slow_clients_are_dropped_and_no_more_than_eight_are_held
+  - e2e::find::find_steps_through_matches_and_closes
+  - e2e::fresh::a_cards_button_continues_in_the_window_of_its_panel
