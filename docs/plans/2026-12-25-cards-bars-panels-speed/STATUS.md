@@ -2,30 +2,29 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** paused by the user. Agents already running finish; no new sub-plan starts until the user says to go on
+- **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context."
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Still running:** SP-03 fix round 1 (lane-a), SP-13 review (lane-c), SP-19 build (lane-f, local/sp-19), SP-30 build (lane-d, local/sp-30), the check of `server` for Linux builds, and the landing of SP-08 and SP-11 (both merged; checks not yet run)
-- **Next when resumed:** review SP-03, SP-19 and SP-30; land SP-13 when its review is clean; build SP-12, then SP-07 and SP-04 after SP-03 lands; run the full suite with the next batch; then push and rewrite the body of #20
+- **Merged, not checked:** SP-08 and SP-11 are merged locally; full build and tests not yet run, to be run with the next batch
+- **Next:** SP-12, then SP-07 and SP-04 after SP-03 lands
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (later merges are local only); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 11 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (12):** SP-01, SP-02, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-08 and SP-11:** in the handoff queue file
-- **In review:** SP-13, local/sp-13 5f982a1 (lane-c)
-  - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
-  - One test fixed with a `spaced_screen` helper, not followed by a full run
-  - Reviewer runs the full suite with few other lanes
-- **In fix round 1:** SP-03, local/sp-03 984f34d (lane-a)
-  - Must fix: crates/core/src/git/worktree.rs:254-267 (called from ghost/mod.rs:183) builds data/worktrees/<repo>/<ticket> without the Workspace; with the same repo and Ticket ID, a second Workspace's Ghost gets the first one's worktree and branch
-  - Must fix: ghost/merge.rs:500-507 checks sharing only in its own Workspace, so clean-up can remove a worktree still in use
-  - Recommendation: add those files to SP-03's Files list; when another Workspace's run already holds the path or branch, give the new run its own path and branch with a short Workspace suffix; leave existing worktrees where they are; make the shared check look at runs of all Workspaces; test both
+- **Minors from SP-08 and SP-11:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **Re-review running:** SP-03, local/sp-03 40bcbf7 (lane-a), fix round 1 committed
+  - Minors from the first review, not checked against round 1:
   - Minor: FORMATS.md:805 should say an older Kiln reads a stop file with scoped entries as no stops
   - Minor: FORMATS.md:895 misleads about start
   - Minor: cli ghost.rs:269,328 shows `\\?\` keys on Windows
   - Minor: ghost/pr.rs:593 ghost-ci files are keyed by Ticket ID only
+- **Review restarted:** SP-13, local/sp-13 5f982a1 (lane-c)
+  - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
+  - One test fixed with a `spaced_screen` helper, not followed by a full run
+  - Reviewer runs the full suite with few other lanes
+- **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19) and SP-30 (lane-d, local/sp-30)
 - **Free lanes:** lane-b, lane-e, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
@@ -50,7 +49,9 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "why are more things not in parallel?"
   - Answered: go back to about four cargo lanes
 - **User message:** 2026-12-25 "can we run some or any of the builds off `server`? that's a PC where the linux runners are on. we should be able to run rust builds and tests on there too. i suggest we start running off there as well."
-  - Access, tools and a trial build are being checked; installing anything there needs the user's approval first
+  - Trial at 8113742: Linux build, clippy and GUI smoke pass, nothing installed; installing anything there needs the user's approval first
+  - nextest passes (1777) only with a private /tmp: without it 63 e2e tests fail on the shared /tmp/kiln-shots path (e2e/shots.rs). Never run nextest or smoke there without it
+  - Cold build 107 s, clippy 61 s, nextest 126 s; Windows-only code and macOS are not covered
 - **Limits:** one draft pull request to main, merged only by the owner; never push main; no GUI smoke on this PC; cargo at BelowNormal with -j 4; no code comments in new code, including `///`
 - **Known load-only failures (passed alone):**
   - e2e::warnings::two_sessions_on_one_file_name_each_other
