@@ -22,6 +22,7 @@ REFUSALS = [
     "Permission to use",
     "requires approval",
     "The user doesn't want to proceed with this tool use",
+    "a hook changed this call's input after auto mode reviewed it",
     "auto mode classifier gave no verdict",
 ]
 VARIANTS = ["raw", "rtk", "kiln", "both"]
