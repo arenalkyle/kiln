@@ -473,6 +473,35 @@ fn checks_stopped_by_quitting_neither_pass_nor_start_a_fixing_round() {
 }
 
 #[test]
+fn checks_killed_with_kiln_start_no_fixing_round() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang_checks.store(true, Ordering::SeqCst);
+    let said = Some("`cargo test` was killed".to_owned());
+    fake.checks.lock().unwrap().push_back(said);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| {
+        d.busy() && d.state().runs[&id].todo == Todo::Check
+    });
+
+    kiln_core::process_trees::end_all();
+    fake.hang_checks.store(false, Ordering::SeqCst);
+    let mut full = e.settings.clone();
+    full.ghosts.max_running = 0;
+    let end = Instant::now() + Duration::from_secs(60);
+    while director.busy() {
+        assert!(Instant::now() < end, "{:#?}", director.state());
+        director.tick(&full).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let run = &director.state().runs[&id];
+    assert_eq!((run.todo, run.round), (Todo::Check, 0), "{run:?}");
+    assert!(run.failures.is_none(), "{run:?}");
+}
+
+#[test]
 fn a_fixing_step_that_was_lost_once_is_still_told_what_failed() {
     let e = Env::new();
     let id = e.ticket("One");

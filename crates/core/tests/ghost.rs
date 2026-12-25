@@ -424,6 +424,30 @@ fn without_auto_mode_the_step_ends_with_a_card() {
 }
 
 #[test]
+fn a_step_ended_with_kiln_is_stopped_without_a_card() {
+    let e = Env::new();
+    e.plays(&[init("auto")]);
+    fs::write(e.bin("hang"), "").unwrap();
+    fs::write(e.bin("child"), "").unwrap();
+    let beat = e.bin("beat.txt");
+    let quitter = std::thread::spawn(move || {
+        let since = Instant::now();
+        while !beat.exists() && since.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        kiln_core::process_trees::end_all();
+    });
+
+    let ran = e.task();
+    quitter.join().unwrap();
+
+    assert_eq!(ran.outcome, Outcome::Stopped);
+    assert!(e.child_is_dead());
+    assert_eq!(e.task().outcome, Outcome::Stopped);
+    assert!(e.cards().is_empty(), "{:?}", e.cards());
+}
+
+#[test]
 fn stop_and_the_time_limit_kill_the_process_and_its_children() {
     let e = Env::new();
     e.plays(&[init("auto")]);
