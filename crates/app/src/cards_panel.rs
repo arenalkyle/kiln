@@ -356,21 +356,6 @@ impl CardsPanel {
         self.area.update(cx, |a, acx| a.open_cards_in(window, acx));
     }
 
-    /// A click on the element that opens `target`: opens it, or collapses it back.
-    pub fn toggle(
-        &mut self,
-        target: PanelTarget,
-        origin: Option<&'static str>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_open(cx) && self.view == target && self.origin == origin {
-            self.dismiss(window, cx);
-        } else {
-            self.show(target, origin, cx);
-        }
-    }
-
     /// At `if target == PanelTarget::Retro && …`: The facts are read each time the view comes up,
     /// not while it stays.
     fn switch(&mut self, target: PanelTarget, cx: &mut Context<Self>) {
@@ -463,6 +448,19 @@ impl CardsPanel {
 
     fn close(&mut self, cx: &mut Context<Self>) {
         self.area.update(cx, |a, acx| a.set_cards_open(false, acx));
+    }
+
+    pub fn close_from(
+        &mut self,
+        origin: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = self.is_open(cx) && self.origin == Some(origin);
+        if open {
+            self.dismiss(window, cx);
+        }
+        open
     }
 
     /// Closes on the user's own request: the keyboard goes back where it was.

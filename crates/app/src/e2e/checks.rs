@@ -95,10 +95,10 @@ fn a_run_appears_goes_out_of_date_and_opens_its_log() {
     let painted = |h: &Harness, key: &str| ticker.read_with(&h.cx, |t, _| t.painted(key));
     let button = painted(&h, "checks").expect("the button");
     let strip = painted(&h, "strip").expect("the strip");
-    let chips = painted(&h, "chips").expect("the chips");
+    let cards = painted(&h, "cards").expect("the card button");
     assert!(
-        button.left() >= strip.left() && button.right() <= chips.left(),
-        "button {button:?}, chips {chips:?} in {strip:?}"
+        button.left() >= strip.left() && button.right() <= cards.left(),
+        "button {button:?}, cards {cards:?} in {strip:?}"
     );
 
     let panel = ticker.read_with(&h.cx, |t, _| t.checks_panel().clone());

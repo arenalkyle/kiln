@@ -11,11 +11,11 @@ use kiln_core::windows::MAIN_WINDOW;
 
 use super::Harness;
 use super::scroll::{down, up};
-use crate::cards_model::{CardFilter, PanelTarget};
 use super::sessions::{
     active, area, fake_claude, hook_beside_this_test, wait_agent, wait_greeting,
 };
 use super::settings::resize;
+use crate::cards_model::{CardFilter, PanelTarget};
 use crate::live_card::vitals_of;
 use crate::session_bar::Launch;
 use crate::terminal_header::{PLACE_LINE, place_line};
@@ -103,7 +103,7 @@ pub(super) fn claude_with_usage(
 }
 
 /// At `let binding = Binding::External`: Bound, so that the bar has its place buttons, and with a
-/// card, so that it has a chip.
+/// card, so that the card button has text.
 ///
 /// At `h.settle();`: What fits is decided from the last paint.
 #[test]
@@ -130,23 +130,18 @@ fn a_900_px_window_has_no_overlap() {
             .read_with(&h.cx, |t, _| t.painted(key))
             .unwrap_or_else(|| panic!("{key} is not painted"))
     };
-    let chip_id = ticker.read_with(&h.cx, |t, cx| t.items(cx)[0].id.clone());
     let (strip, places) = (painted("strip"), painted("places"));
-    let (chips, usage) = (painted("chips"), painted("usage"));
-    let chip = painted(&chip_id);
+    let (cards, usage) = (painted("cards"), painted("usage"));
     assert!(strip.right() <= px(900.0), "strip {strip:?}");
     assert!(
-        places.left() >= strip.left() && places.right() <= chips.left(),
-        "places {places:?}, chips {chips:?}"
+        places.left() >= strip.left() && places.right() <= cards.left(),
+        "places {places:?}, cards {cards:?}"
     );
     assert!(
-        chips.right() <= usage.left() && usage.right() <= strip.right(),
-        "chips {chips:?}, usage {usage:?} in {strip:?}"
+        cards.right() <= usage.left() && usage.right() <= strip.right(),
+        "cards {cards:?}, usage {usage:?} in {strip:?}"
     );
-    assert!(
-        chip.left() >= chips.left() && chip.right() <= chips.right(),
-        "chip {chip:?} in {chips:?}"
-    );
+    assert!(cards.size.width > px(28.0), "cards {cards:?}");
     h.screenshot_pending("status-bar-narrow");
     h.finish();
 }

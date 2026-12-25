@@ -1,12 +1,11 @@
 //! The status bar (8.2, 19.1): the one strip along the bottom of a window's terminal area. From
-//! the left: the focused terminal's folder, branch and Working Doc; chips for the Sessions that
-//! need you, open cards and Tickets awaiting you ([`crate::ticker_model`]); and usage
-//! ([`crate::status_bar_model`]), in groups with a rule between them. A click on the tokens or
-//! models grows the usage table ([`crate::usage_panel`]). After the terminal's buttons, the check
-//! button says how the Session's last test run went and grows its log ([`crate::checks_panel`]). A chip grows the card panel out of itself; a chip with
-//! something new pulses. The bar is there while the window has a terminal or anything to say.
-//! The chips scroll horizontally when they overflow (wheel, trackpad, drag), never on their own;
-//! when the bar is narrow the least important parts drop.
+//! the left: the focused terminal's folder, branch and Working Doc; the card button, which names
+//! what needs you most ([`crate::ticker_model`]); and usage ([`crate::status_bar_model`]), in
+//! groups with a rule between them. A click on the tokens or models grows the usage table
+//! ([`crate::usage_panel`]). After the terminal's buttons, the check button says how the Session's
+//! last test run went and grows its log ([`crate::checks_panel`]). The card button grows the card
+//! panel out of itself and pulses when something new arrives. The bar is there while the window
+//! has a terminal or anything to say. When the bar is narrow the least important parts drop.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,9 +13,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle, SharedString, Window, canvas,
-    deferred, div, point, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Entity, IntoElement, Pixels, Render, SharedString,
+    Window, canvas, deferred, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::{ActiveTheme, Icon, IconNamed, Selectable as _, Sizable as _};
@@ -27,11 +25,10 @@ use kiln_core::windows::WindowId;
 
 use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
-use crate::cards_model::{CardFilter, PanelTarget};
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::live_card::{FRESH_LABEL, fresh_suggestion};
-use crate::motion::{IconSwap, grow, pulse, rubber_band, settle};
+use crate::motion::{IconSwap, grow, pulse};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::start_box::account_label;
 use crate::status_bar_model::{
@@ -39,19 +36,15 @@ use crate::status_bar_model::{
 };
 use crate::terminal_area::{TerminalArea, doc_target};
 use crate::terminal_header::Header;
-use crate::ticker_model::{self, Arrivals, TickerAction, TickerItem, TickerKind};
+use crate::ticker_model::{Arrivals, CardButton, TickerAction, TickerItem, card_button};
 use crate::tokens::{self, HIT_TARGET, radius, space, text};
 use crate::ui::{Pulses, paint_probe};
 use crate::usage_panel::{USAGE_WIDTH, UsagePanel};
 
-/// Height of the strip: a row of chips as tall as the hit target, and its border.
+/// Height of the strip: a row of buttons as tall as the hit target, and its border.
 pub const STRIP_HEIGHT: f32 = 32.0;
-/// The chip ID of the "Session" button.
-const STATUS_SESSION: &str = "status-session";
 /// Least room between the card panel and the ends of the strip.
 const PANEL_MARGIN: f32 = 8.0;
-/// A drag that moves further than this is a scroll, not a click.
-const DRAG_SLOP: f32 = 4.0;
 /// How often the time until a limit resets is redrawn.
 const COUNTDOWN_EVERY: Duration = Duration::from_secs(30);
 /// Estimated width of one character of the bar's text, for deciding what fits.
@@ -59,8 +52,6 @@ const CHAR_WIDTH: f32 = 6.2;
 const METER_WIDTH: f32 = 36.0;
 const METER_HEIGHT: f32 = 6.0;
 const BOX_HEIGHT: f32 = 22.0;
-/// Room the chips keep when the rest of the bar would push them out; past it they scroll.
-const CHIPS_KEEP: f32 = 200.0;
 /// The check button goes after the usage figures and before the Ticket buttons.
 const CHECKS_PRIORITY: u8 = 150;
 /// The Activity button drops just before the check button.
@@ -70,11 +61,6 @@ const SCOPE_PRIORITY: u8 = RESET_PRIORITY - 2;
 const CHANGED_PRIORITY: u8 = RESET_PRIORITY - 1;
 const ICON_WIDTH: f32 = 16.0;
 
-struct Drag {
-    start_x: f32,
-    start_offset: f32,
-}
-
 /// The focused terminal's buttons at the left of the bar, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -82,20 +68,16 @@ enum Place {
     Link,
     DocSource,
     Doc,
-    /// The live card of the focused Claude Session.
-    Session,
     /// What all Sessions left running; not about the focused terminal.
     Running,
 }
 
 impl Place {
     /// See [`status_bar_model::SegmentKey::priority`]. The buttons are the only way to their
-    /// actions, so they outlast the usage figures. "Session" does not: the Session bar has the
-    /// same button, so it drops before the models.
+    /// actions, so they outlast the usage figures.
     fn priority(self) -> u8 {
         match self {
             Self::Doc => 210,
-            Self::Session => 25,
             Self::Running => 207,
             Self::Ticket => 206,
             Self::DocSource => 205,
@@ -117,13 +99,7 @@ pub struct Ticker {
     area: Entity<TerminalArea>,
     window: WindowId,
     cards_panel: Entity<CardsPanel>,
-    scroll: ScrollHandle,
-    drag: Option<Drag>,
-    /// The last drag moved the strip: the click that ends it is not a click on an item.
-    moved: bool,
-    /// How far a drag is stretched past an end; springs back to 0 on release.
-    over: f32,
-    /// Where the strip and its chips were last painted, so the panel can grow out of one.
+    /// Where the strip and its buttons were last painted, so the panel can grow out of one.
     bounds: Rc<RefCell<HashMap<SharedString, Bounds<Pixels>>>>,
     arrivals: Arrivals,
     pulses: Pulses,
@@ -244,21 +220,10 @@ impl Ticker {
             area,
             window,
             cards_panel,
-            scroll: ScrollHandle::new(),
-            drag: None,
-            moved: false,
-            over: 0.0,
             bounds,
             arrivals: Arrivals::default(),
             pulses: Pulses::default(),
         }
-    }
-
-    /// The focused terminal has a "Session" button (tests).
-    #[cfg(test)]
-    pub fn has_session_button(&self, cx: &gpui::App) -> bool {
-        self.focused(cx)
-            .is_some_and(|f| place_label(Place::Session, &f).is_some())
     }
 
     /// Where the panel grown from chip `id` starts, from the strip's left edge.
@@ -371,15 +336,16 @@ impl Ticker {
         }
         let segments =
             status_bar_model::segments(&report, status.as_ref(), OffsetDateTime::now_utc());
-        let mut segments = status_bar_model::visible(segments, area.status_bar_hidden());
         let further = area.settings().map(|s| s.accounts.clone());
-        if let Some(further) = further.filter(|a| !a.is_empty())
-            && !segments.is_empty()
-        {
-            let (name, colour) = account_label(area.account_names(), &further, account.as_deref());
-            segments.insert(0, Segment::account(name, colour));
-        }
-        segments
+        let Some(further) = further.filter(|a| !a.is_empty()) else {
+            return status_bar_model::visible(segments, area.status_bar_hidden());
+        };
+        let (name, colour) = account_label(area.account_names(), &further, account.as_deref());
+        status_bar_model::with_account(
+            segments,
+            area.status_bar_hidden(),
+            Segment::account(name, colour),
+        )
     }
 
     /// Whether the status bar item `name` is switched on.
@@ -402,124 +368,24 @@ impl Ticker {
         self.area.read(cx).ticker_items()
     }
 
-    /// What a chip's action opens.
+    /// What an item's action opens.
     pub fn perform(&mut self, action: TickerAction, cx: &mut Context<Self>) {
-        if let TickerAction::Open(target) = action {
-            let origin = self
-                .items(cx)
-                .into_iter()
-                .find(|i| i.action == action)
-                .and_then(|i| chip_id(i.kind));
-            self.cards_panel
-                .update(cx, |p, pcx| p.show(target, origin, pcx));
-        }
-    }
-
-    /// A click on a chip: the panel grows out of it, or collapses back into it.
-    fn click(
-        &mut self,
-        kind: TickerKind,
-        action: TickerAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let TickerAction::Open(target) = action {
-            self.cards_panel
-                .update(cx, |p, pcx| p.toggle(target, chip_id(kind), window, pcx));
-        }
-    }
-
-    fn drag_to(&mut self, x: f32, cx: &mut Context<Self>) {
-        let Some(d) = &self.drag else { return };
-        let dx = x - d.start_x;
-        if dx.abs() > DRAG_SLOP {
-            self.moved = true;
-        }
-        let max = self.scroll.max_offset().x.as_f32().abs();
-        let wanted = d.start_offset + dx;
-        let target = wanted.clamp(-max, 0.0);
-        let width = self.scroll.bounds().size.width.as_f32();
-        self.over = rubber_band(wanted - target, width.min(96.0));
-        self.scroll.set_offset(point(px(target), px(0.0)));
-        cx.notify();
-    }
-
-    fn drag_end(&mut self, cx: &mut Context<Self>) {
-        self.drag = None;
-        if self.over != 0.0 {
-            self.over = 0.0;
-            cx.notify();
-        }
-    }
-
-    fn render_item(&self, item: &TickerItem, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let clickable = item.action != TickerAction::None;
-        let (kind, action) = (item.kind, item.action);
-        let open = chip_id(kind).is_some_and(|id| {
-            let panel = self.cards_panel.read(cx);
-            panel.is_open(cx) && panel.origin() == Some(id)
-        });
-        let id = SharedString::from(item.id.clone());
-        let mut el = div()
-            .id(SharedString::from(format!("ticker-{}", item.id)))
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .h(HIT_TARGET)
-            .px(space::SM)
-            .rounded(radius::MD)
-            .whitespace_nowrap()
-            .text_size(text::SMALL)
-            .when(clickable, |d| {
-                d.border_1()
-                    .border_color(if open || item.emphasis {
-                        theme.primary
-                    } else {
-                        theme.border
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if !this.moved {
-                            this.click(kind, action, window, cx);
-                        }
-                    }))
-            })
-            .when(!item.emphasis, |d| {
-                d.text_color(tokens::status_bar(Tone::Status, &theme))
-            })
-            .when(item.emphasis, |d| {
-                d.bg(theme.primary).text_color(theme.primary_foreground)
-            })
-            .when(clickable && !item.emphasis, |d| {
-                let hover = theme.border;
-                d.bg(theme.popover).hover(move |d| d.bg(hover))
-            });
-        if item.dot.is_some() {
-            el = el.child(
-                div()
-                    .flex_none()
-                    .size(space::SM)
-                    .rounded_full()
-                    .bg(theme.primary_foreground),
-            );
-        }
-        el.child(item.text.clone())
-            .child(measure(&self.bounds, id))
-            .children(pulse(
-                "chip-pulse",
-                self.pulses.count(&item.id),
-                theme.primary,
-            ))
-            .into_any_element()
+        let TickerAction::Open(target) = action;
+        self.cards_panel
+            .update(cx, |p, pcx| p.show(target, Some(CARDS), pcx));
     }
 }
 
 fn fit_fresh(widths: &[(u8, f32)], compact: f32, available: f32) -> (bool, Vec<bool>) {
-    let _ = (widths, compact, available);
-    (false, Vec::new())
+    let full = fit(widths, available);
+    if full.iter().all(|shown| *shown) {
+        return (false, full);
+    }
+    let mut widths = widths.to_vec();
+    if let Some(last) = widths.last_mut() {
+        last.1 = compact;
+    }
+    (true, fit(&widths, available))
 }
 
 /// The text of one of the focused terminal's buttons, `None` when it is not there.
@@ -530,7 +396,6 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
         .as_ref()
         .filter(|(_, binding, _)| doc_target(binding).is_some());
     match place {
-        Place::Session => f.session.as_ref().map(|_| "Session".to_owned()),
         Place::Running => None,
         Place::Ticket => bound.map(|(.., name)| name.clone()),
         Place::Link => bound.and_then(|(_, binding, _)| match binding {
@@ -578,26 +443,6 @@ impl Ticker {
         let html = f.header.html_doc.clone();
         let window_id = self.window;
         let area = self.area.clone();
-        if place == Place::Session {
-            let Some((session, ..)) = f.session.clone() else {
-                return div().into_any_element();
-            };
-            let panel = self.cards_panel.clone();
-            let button = button
-                .label(label)
-                .tooltip("Show what this Session is doing");
-            let button = button.on_click(move |_: &ClickEvent, window, cx| {
-                panel.update(cx, |p, pcx| {
-                    p.toggle_session(session.clone(), STATUS_SESSION, None, window, pcx);
-                });
-            });
-            return div()
-                .relative()
-                .flex_none()
-                .child(button)
-                .child(measure(&self.bounds, STATUS_SESSION.into()))
-                .into_any_element();
-        }
         button
             .label(label)
             .on_click(move |_: &ClickEvent, _, cx| {
@@ -632,7 +477,7 @@ impl Ticker {
                             a.set_notice(format!("Working Doc: {e}"), acx);
                         }
                     }
-                    Place::Link | Place::Session | Place::Running => {}
+                    Place::Link | Place::Running => {}
                 });
             })
             .into_any_element()
@@ -919,34 +764,57 @@ impl Ticker {
 }
 
 impl Ticker {
-    /// The card button, always there: it opens the card panel on every card, and closes it.
-    fn render_cards_button(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The one card button, always there: it opens the card panel on what is most urgent, and
+    /// closes it.
+    fn render_cards_button(&self, card: CardButton, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let panel = self.cards_panel.read(cx);
         let open = panel.is_open(cx) && panel.origin() == Some(CARDS);
+        let CardButton {
+            text,
+            name,
+            emphasis,
+            target,
+        } = card;
         let button = Button::new(CARDS)
-            .ghost()
             .small()
-            .w(HIT_TARGET)
             .h(HIT_TARGET)
             .icon(Icon::empty().path("icons/inbox.svg"))
             .selected(open)
-            .tooltip("Cards")
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            .tooltip(name.clone())
+            .accessibility_label(name)
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.cards_panel.update(cx, |p, pcx| {
-                    p.toggle(
-                        PanelTarget::Cards(CardFilter::All),
-                        Some(CARDS),
-                        window,
-                        pcx,
-                    );
+                    if !p.close_from(CARDS, window, pcx) {
+                        p.show(target, Some(CARDS), pcx);
+                    }
                 });
             }));
+        let button = if emphasis {
+            button.primary()
+        } else {
+            button.outline()
+        };
+        let button = match text {
+            Some(text) => button.label(text).when(!emphasis, |b| {
+                b.text_color(tokens::status_bar(Tone::Status, &theme))
+            }),
+            None => button.w(HIT_TARGET),
+        };
         div()
-            .relative()
             .flex_none()
             .pl(space::SM)
-            .child(button)
-            .child(measure(&self.bounds, CARDS.into()))
+            .child(
+                div()
+                    .relative()
+                    .child(button)
+                    .child(measure(&self.bounds, CARDS.into()))
+                    .children(pulse(
+                        "cards-pulse",
+                        self.pulses.count(CARDS),
+                        theme.primary,
+                    )),
+            )
             .into_any_element()
     }
 
@@ -1029,20 +897,9 @@ impl IconNamed for SharedIcon {
     }
 }
 
-/// The chip ID of the kinds that open the panel.
-fn chip_id(kind: TickerKind) -> Option<&'static str> {
-    match kind {
-        TickerKind::NeedsYou => Some(ticker_model::NEEDS),
-        TickerKind::Decisions => Some(ticker_model::DECISIONS),
-        TickerKind::Info => Some(ticker_model::INFO),
-        TickerKind::PutAside => Some(ticker_model::PUT_ASIDE),
-        TickerKind::Tickets => Some(ticker_model::TICKETS),
-    }
-}
-
 impl Render for Ticker {
-    /// At `let mut places: Vec<(Place, String)> = …`: What fits beside the chips, from the width
-    /// the bar had when last painted.
+    /// At `let mut places: Vec<(Place, String)> = …`: What fits beside the card button, from the
+    /// width the bar had when last painted.
     ///
     /// At `let log_left = self.anchor_of(CHECKS, …`: Where the log hangs, from the last paint.
     ///
@@ -1055,15 +912,15 @@ impl Render for Ticker {
     /// At `if old.is_none_or(|o| o.size.width != …`: What fits was decided with the old width: draw
     /// again.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(keys) = self.area.read(cx).chip_keys() {
-            for chip in self.arrivals.update(keys) {
-                self.pulses.fire(chip);
-            }
+        if let Some(keys) = self.area.read(cx).chip_keys()
+            && !self.arrivals.update(keys).is_empty()
+        {
+            self.pulses.fire(CARDS);
         }
         for session in self.run_ends.update(self.area.read(cx).digests()) {
             self.pulses.fire(format!("{CHECKS}:{session}"));
         }
-        let items = self.items(cx);
+        let card = card_button(&self.items(cx));
         let focused = self.focused(cx);
         let check = self.check_label(cx).zip(
             focused
@@ -1085,63 +942,12 @@ impl Render for Ticker {
             .filter(|_| self.shows("running", cx));
         let list_open = self.processes.read(cx).is_open();
         let theme = cx.theme().clone();
-        let over = settle("ticker-stretch", self.over, window, cx);
-        let mut row = div()
-            .id("ticker-scroll")
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .px(space::SM)
-            .relative()
-            .left(px(over))
-            .overflow_x_scroll()
-            .track_scroll(&self.scroll)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                    this.moved = false;
-                    this.drag = Some(Drag {
-                        start_x: ev.position.x.as_f32(),
-                        start_offset: this.scroll.offset().x.as_f32(),
-                    });
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if ev.pressed_button == Some(MouseButton::Left) {
-                    this.drag_to(ev.position.x.as_f32(), cx);
-                } else {
-                    this.drag_end(cx);
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| this.drag_end(cx)),
-            );
-        for item in &items {
-            row = row.child(self.render_item(item, cx));
-        }
-        #[cfg(test)]
-        let row = row.child(measure(&self.bounds, "chips".into()));
 
         let mut places: Vec<(Place, String)> = focused.as_ref().map_or_else(Vec::new, |f| {
-            [
-                Place::Session,
-                Place::Ticket,
-                Place::Link,
-                Place::DocSource,
-                Place::Doc,
-            ]
-            .into_iter()
-            .filter_map(|p| Some((p, place_label(p, f)?)))
-            .collect()
+            [Place::Ticket, Place::Link, Place::DocSource, Place::Doc]
+                .into_iter()
+                .filter_map(|p| Some((p, place_label(p, f)?)))
+                .collect()
         });
         places.extend(running.map(|label| (Place::Running, label)));
         let gap = space::SM.as_f32();
@@ -1183,17 +989,20 @@ impl Render for Ticker {
         groups.dedup();
         #[allow(clippy::cast_precision_loss)]
         let rules = groups.len().saturating_sub(1) as f32 * (gap + 1.0);
-        let chips: f32 = items.iter().map(|i| text_width(&i.text) + 3.0 * gap).sum();
         let width = self
             .bounds
             .borrow()
             .get(STRIP)
             .map_or(f32::MAX, |b| b.size.width.as_f32());
-        let card_button = HIT_TARGET.as_f32() + gap;
-        let shown = fit(
-            &widths,
-            width - chips.min(CHIPS_KEEP) - card_button - 3.0 * gap - rules,
-        );
+        let button_width = card.text.as_ref().map_or(HIT_TARGET.as_f32(), |t| {
+            text_width(t) + ICON_WIDTH + 4.0 * gap
+        });
+        let available = width - (button_width + gap) - 3.0 * gap - rules;
+        let (compact, shown) = if fresh.is_some() {
+            fit_fresh(&widths, 2.0 * HIT_TARGET.as_f32() + gap, available)
+        } else {
+            (false, fit(&widths, available))
+        };
         let (place_shown, shown) = shown.split_at(places.len());
         let (segment_shown, shown) = shown.split_at(segments.len());
         let (reset_shown, shown) = shown.split_at(segments.len());
@@ -1202,7 +1011,8 @@ impl Render for Ticker {
         let fresh = fresh
             .filter(|_| fresh_shown == [true])
             .map(|(offer, session)| {
-                fresh_suggestion("bar", &session, offer, &self.area, self.window).into_any_element()
+                fresh_suggestion("bar", &session, offer, &self.area, self.window, compact)
+                    .into_any_element()
             });
 
         let cluster = || {
@@ -1325,8 +1135,8 @@ impl Render for Ticker {
                 let places = places.child(measure(&self.bounds, "places".into()));
                 places
             }))
-            .child(self.render_cards_button(cx))
-            .child(row)
+            .child(self.render_cards_button(card, cx))
+            .child(div().flex_1().min_w_0())
             .children((!right.is_empty()).then(|| {
                 cluster()
                     .relative()

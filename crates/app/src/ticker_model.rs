@@ -31,9 +31,8 @@ pub enum Dot {
 /// What a click on an item does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickerAction {
-    /// Grow the card panel out of the chip, showing this.
+    /// Grow the card panel out of the card button, showing this.
     Open(PanelTarget),
-    None,
 }
 
 /// Item kinds in display order.
@@ -294,12 +293,20 @@ pub struct CardButton {
 }
 
 pub fn card_button(items: &[TickerItem]) -> CardButton {
-    let _ = items;
+    let first = items.first();
+    let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
     CardButton {
-        text: None,
-        name: String::new(),
-        emphasis: false,
-        target: PanelTarget::Tickets,
+        text: first.map(|i| i.text.clone()),
+        name: if texts.is_empty() {
+            "Cards".to_owned()
+        } else {
+            format!("Cards: {}", texts.join(", "))
+        },
+        emphasis: first.is_some_and(|i| i.emphasis),
+        target: first.map_or(PanelTarget::Cards(CardFilter::All), |i| {
+            let TickerAction::Open(target) = i.action;
+            target
+        }),
     }
 }
 

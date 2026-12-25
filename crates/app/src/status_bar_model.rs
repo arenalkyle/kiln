@@ -113,8 +113,16 @@ pub fn visible(mut segments: Vec<Segment>, hidden: &[String]) -> Vec<Segment> {
 }
 
 pub fn with_account(segments: Vec<Segment>, hidden: &[String], account: Segment) -> Vec<Segment> {
-    let _ = (hidden, account);
-    segments
+    let figures = segments
+        .iter()
+        .any(|s| matches!(s.key.group(), Group::Limits | Group::Spend | Group::Tokens));
+    let mut out = visible(segments, hidden);
+    if !figures {
+        let none = part("no figures yet");
+        out.insert(0, Segment::new(SegmentKey::NoFigures, vec![none]));
+    }
+    out.insert(0, account);
+    out
 }
 
 /// The groups of the bar, a rule between those that show anything.
