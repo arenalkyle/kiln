@@ -2,6 +2,8 @@
 
 Status: proposed
 
+Put off on 2026-12-25: about 6% of the app and no CI gain. Still proposed.
+
 ## Context
 
 `app` is one binary crate of about 72k lines, so an edit anywhere in it rebuilds it. ADR-0001 sets the crates `core`, `app`, `cli` and `hook`. Some `app` modules only shape data for a view and never use `gpui`. Most of the rest refer to each other: 37 modules form one dependency cycle. Measurements are in `docs/CI-SPEED.md`.

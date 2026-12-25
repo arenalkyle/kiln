@@ -28,3 +28,4 @@ Decisions:
 
 - Kiln has to run for Ghosts to go on; without a window is enough ([ADR-0016](0016-closing-the-window-keeps-sessions.md)).
 - It depends on the `gh` command and on Claude Code's stream format, which can change. What cannot be read becomes a card, not a guess.
+- Known limit of hooks under Ghosts: see [ADR-0028](0028-ghosts-like-sessions.md).

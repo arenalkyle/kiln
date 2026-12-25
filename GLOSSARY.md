@@ -12,6 +12,12 @@ _Avoid_: Vault
 One unit of work, stored as a markdown file, in one of three states: Not Started, In Progress, Done.
 _Avoid_: Issue, task
 
+**Phase**:
+A parent Ticket.
+
+**Sub-phase**:
+A child Ticket of a Phase.
+
 **Todo**:
 One line of the user's own quick list, `todo.md` in the Workspace, ordered by priority (High, Medium, Low). Not a Ticket: no ID, no state machine, no Session.
 _Avoid_: Task, to-do ticket
@@ -47,7 +53,7 @@ _Avoid_: Cost, spend
 
 **Session card**:
 The live view of one agent Session in the card panel: what was asked, what it is doing, what it changed and what it waits for. Derived from the event log and transcript, never stored, and not a Card: it is not in the card log or any count.
-_Avoid_: Status card, live card
+_Avoid_: Status card, live card, result card
 
 **Primer**:
 The short context a Session's agent receives at start: its Ticket, Working Doc and Scripts.
@@ -71,6 +77,9 @@ _Avoid_: Recipe, macro
 
 **Decision card**:
 A card that needs your call, one decision per card.
+
+**Result card**:
+A card for finished work with structured content and Kiln's facts ([ADR-0027](docs/adr/0027-result-cards.md)).
 
 **Catch-up brief**:
 A capped set of cards covering everything since you last looked, grouped by theme rather than by Ticket.

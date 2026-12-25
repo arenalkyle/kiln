@@ -95,6 +95,13 @@ Paths are under `crates/` unless they start with `docs/` or `.`.
 - Keep awake: `Awake::update` (`app/src/awake.rs`).
 - Notifications: `session_signals`, `decision_signals`, `send_notice` (`app/src/notifications.rs`); when and what: `core/src/notify.rs`; platform: `app/src/notifier.rs`.
 
+### Panels, start box, Session bar
+
+- Panel widths: `AppView::columns` (`app/src/app.rs`), `arrange` (`app/src/panel_sides.rs`), `panel_order` (`core/src/ui_state.rs`).
+- Start box: `StartBox` (`app/src/start_box.rs`); its events are handled by `SessionBar`.
+- Session bar: `SessionBar` (`app/src/session_bar.rs`).
+- Ghosts button: id `toggle-ghosts` (`app/src/app.rs`), `set_ghosts_open`.
+
 ## Tests
 
 Commands are in [CLAUDE.md](../CLAUDE.md#commands-workspace-root-workspace-created-in-21). Narrow them with `-p <package>`, e.g. `cargo nextest run -p kiln-app e2e`. CI settings: `.config/nextest.toml`, `.github/workflows/ci.yml`, [CI.md](CI.md).
