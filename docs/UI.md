@@ -152,6 +152,8 @@ A pull request card has, top to bottom: the tag, Session, Ticket and age; the ti
 
 Order: open, then put aside, then resolved; Decisions before Info; urgent first, then the oldest. While a card has the focus the list keeps its order and new cards go to the end. A card written before these fields draws its old text where the answer would be.
 
+An open question whose Session ended or whose Ticket is done is Passed: it leaves the open count, folds like an answered card and is listed with "Show resolved", saying `Passed: <answer>. Session ended` (or `Ticket closed`), without the answer when the card had none.
+
 ## Phone page
 
 Order under "Needs you": notes typed on a card that went away, urgent open cards, waiting Sessions, then the other open cards and the answered folds together, in the Decision cards' order. While the keyboard is in the list, the card holding it stays where it is on screen and new cards go to their place around it; an urgent one that lands above says "New urgent card above." While all live streams are busy the state is asked for and the page is not greyed. A picture is a button: it opens on the whole screen, a tap on it switches between fitted and actual size (scrolls), and Close, Escape or a tap beside it go back to it. It opens without animation.

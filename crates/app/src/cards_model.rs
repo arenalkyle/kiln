@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kiln_core::cards::{
     ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
+    PASSED,
 };
 use kiln_core::decide::REPLACED;
 use kiln_core::drift::short_id;
@@ -327,6 +328,16 @@ fn answer_given(card: &Card) -> Option<String> {
 fn answer_said(card: &Card) -> Option<String> {
     let r = card.resolved.as_ref()?;
     let note = r.text.as_deref();
+    if r.option_key == PASSED {
+        let why = match card.meta["passed_reason"].as_str() {
+            Some("ticket_closed") => "Ticket closed",
+            _ => "Session ended",
+        };
+        return Some(match note {
+            Some(answer) => format!("Passed: {answer}. {why}"),
+            None => format!("Passed. {why}"),
+        });
+    }
     if pr_card::is_pr(card) {
         return Some(match note {
             Some(pr_card::MERGED) => "Merged".to_owned(),
@@ -1486,5 +1497,27 @@ mod tests {
         let cards = [old.clone(), other, new];
         assert_eq!(successor(&old, &cards).map(|c| c.id.as_str()), Some("new"));
         assert!(successor(&cards[1], &cards).is_none());
+    }
+
+    #[test]
+    fn a_passed_card_shows_the_answer_and_why() {
+        let mut c = card(CardKind::Decision, "p", 0, None);
+        c.meta = serde_json::json!({"passed_reason": "session_ended"});
+        c.resolved = Some(Resolution {
+            option_key: "passed".into(),
+            text: Some("yes".into()),
+            at: at(1),
+        });
+        assert_eq!(
+            answer_given(&c).as_deref(),
+            Some("Passed: yes. Session ended")
+        );
+        c.meta = serde_json::json!({"type": "drift", "passed_reason": "ticket_closed"});
+        c.resolved = Some(Resolution {
+            option_key: "passed".into(),
+            text: None,
+            at: at(1),
+        });
+        assert_eq!(answer_given(&c).as_deref(), Some("Passed. Ticket closed"));
     }
 }
