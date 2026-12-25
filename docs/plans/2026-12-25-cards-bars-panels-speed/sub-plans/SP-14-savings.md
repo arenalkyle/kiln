@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The savings report marks every real change and keeps recorded costs, other computers' work on a Ticket and removed Ghost worktrees.

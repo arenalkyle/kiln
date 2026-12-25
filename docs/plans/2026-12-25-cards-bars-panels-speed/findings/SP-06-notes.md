@@ -7,3 +7,4 @@
 - A drive or `/Users` path takes up to 5 words on its line into itself when one has a separator (`and/or` after it too); a URL stops it.
 - Minor: `read_picture` checks one level of symbolic link and no mapped drive; a linked parent folder is still read.
 - Untested: waiting label, Ghost title and pr, card files and script scrubbing, the stop/start 404, the `read_picture` call.
+- Minor: the 5-word lookahead after an unknown path can eat words (`C:\logs\x.txt shows 3/4 tests fail` gives `4 tests fail`) and a sixth word still leaks; globs (`src/*/data/x.json`) are mangled; paths right after an en dash, `«`, `…` or `~~` stay whole.

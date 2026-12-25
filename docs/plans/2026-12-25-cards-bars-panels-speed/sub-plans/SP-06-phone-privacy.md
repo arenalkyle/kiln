@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Nothing a paired phone reads names a folder of this computer or of a network share, reads a network picture, or shows another Workspace's Ghosts, while a command waiting for approval stays exactly as written.
