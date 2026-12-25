@@ -7,30 +7,30 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Build running:** SP-12, local/sp-12 (lane-b)
 - **SP-03 landed:** merged locally, `cargo check` passes; full checks come with the next batch
 - **Builds running:** SP-04 (lane-a, local/sp-04) and SP-07 (lane-e, local/sp-07)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 20 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 21 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (14):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-13, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-08, SP-11 and SP-13:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **SP-13 landed:** merged locally, `cargo check` passes; 1756 passed and 0 failed on its branch
-- **Next:** SP-31 (lane-g, local/sp-31)
+- **Build running:** SP-31 (lane-g, local/sp-31)
+- **Review running:** SP-12, local/sp-12 3cffc42 (lane-b), built; full Linux suite 1794 passed
 - **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19)
 - **Review running:** SP-30, local/sp-30 4f2f967 (lane-d), built
   - Open minor: the button blocks a wheel turn over its 28 px
 - **Free lanes:** lane-c, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
-- **Ready to start (dependencies done):**
-  - SP-16, SP-21
-  - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
-  - Not ready: SP-28 (depends on SP-04, SP-23, SP-25 and SP-27)
-  - Any sub-plan that depended on SP-18 or SP-37: check depends_on
+- **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
+- **Ready, but sharing files with work in progress:**
+  - SP-16 waits for SP-19 and SP-30; SP-21 waits for SP-19
+  - SP-16 and SP-21 both change terminal_area.rs: one after the other
+- **Then:** after SP-19: SP-20, SP-41; after SP-20: SP-23, SP-24; after SP-07: SP-09; after SP-04: SP-05
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
-- **Dispatch priority (longest chain first):** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47; shared .md files do not block running two sub-plans together, shared code files do
+- **Parallel work:** shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
 - **SP-15 open:** Windows CI path took 438 s against the 240 s target on one run that is not like for like
   - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
