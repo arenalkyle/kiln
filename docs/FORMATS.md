@@ -49,7 +49,7 @@ All optional. A key at its default is not written; this includes `merge`, `metho
 | `trim_output` | boolean | `true` | Shorten long command output before Claude reads it. |
 | `trim_output_chars` | integer | `8000` | 1000 to 1000000. |
 | `fresh_suggest_tokens` | integer | `200000` | 10000 to 10000000. Context size from which Kiln suggests a fresh Session. |
-| `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. |
+| `[fresh_suggest_models]` | model name = integer | empty | The same limit for one model, same range. A model name without a suffix also covers its `[1m]` and dated forms; an exact name wins. |
 | `[models]` `search`, `run`, `build`, `review`, `hard`, `retro` | string, not blank | `"haiku"`, `"haiku"`, `"sonnet"`, `"sonnet"`, `"opus"`, `"haiku"` | Claude model for each job. `hard` is not used yet. |
 | `[ghosts]` `on` | boolean | `false` | |
 | `[ghosts]` `max_running` | integer | `2` | 1 to 8. |

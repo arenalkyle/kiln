@@ -15,7 +15,7 @@ use crate::live::{ChangedCache, ChangedFile, PlanItem, PlanState, is_own_prompt}
 use crate::session::{Binding, SessionRecord};
 use crate::settings::write_atomic;
 use crate::ticket::Ticket;
-use crate::usage::format_tokens;
+use crate::usage::{format_tokens, model_id};
 use crate::workspace::Workspace;
 use crate::{Dirs, Result, Settings, workdoc};
 
@@ -23,6 +23,7 @@ use crate::{Dirs, Result, Settings, workdoc};
 pub const EXPIRED_TOKENS: u64 = 100_000;
 /// The most characters of the first message.
 pub const MESSAGE_CHARS: usize = 6000;
+pub const CONTINUES: &str = "This continues an earlier Session whose context grew large.";
 /// The version of `fresh.json`.
 const VERSION: u64 = 1;
 /// The most Sessions remembered.
@@ -57,9 +58,10 @@ pub fn reasons(settings: &Settings, s: &State<'_>) -> Vec<Reason> {
     let Some(tokens) = s.tokens.filter(|_| s.idle) else {
         return Vec::new();
     };
+    let models = &settings.fresh_suggest_models;
     let limit = s
         .model
-        .and_then(|m| settings.fresh_suggest_models.get(m))
+        .and_then(|m| models.get(m).or_else(|| models.get(&model_id(Some(m))?)))
         .copied()
         .unwrap_or(settings.fresh_suggest_tokens);
     let size = (tokens > limit).then_some(Reason::Size);
@@ -323,11 +325,7 @@ fn list(lines: impl ExactSizeIterator<Item = String>, max: usize) -> String {
 
 /// The first message of the new Session, at most [`MESSAGE_CHARS`] characters.
 pub fn message(f: &Facts) -> String {
-    let mut parts = vec![
-        "This continues an earlier Session whose context grew large. What Kiln knows about it \
-         is below."
-            .to_owned(),
-    ];
+    let mut parts = vec![format!("{CONTINUES} What Kiln knows about it is below.")];
     let log = f.log.as_deref().map(|l| cut(l, 200));
     let rest = |what: &str| {
         log.as_deref()
@@ -355,13 +353,7 @@ pub fn message(f: &Facts) -> String {
             rest("Full text")
         ));
     }
-    if let Some(m) = &f.last_message {
-        parts.push(format!(
-            "Claude's last message:\n{}{}",
-            cut(m, 1600),
-            rest("Full text")
-        ));
-    }
+    let last_at = parts.len();
     let open: Vec<String> = f
         .tasks
         .iter()
@@ -408,6 +400,14 @@ pub fn message(f: &Facts) -> String {
             "Open cards:{}\nThe cards: kiln cards list",
             list(f.cards.iter().cloned(), 450)
         ));
+    }
+    if let Some(m) = &f.last_message {
+        let head = "Claude's last message:\n";
+        let tail = rest("Full text");
+        let others =
+            parts.join("\n\n").chars().count() + "\n\n".len() + head.len() + tail.chars().count();
+        let room = MESSAGE_CHARS.saturating_sub(others).min(1600);
+        parts.insert(last_at, format!("{head}{}{tail}", cut(m, room)));
     }
     cut(&parts.join("\n\n"), MESSAGE_CHARS)
 }
@@ -592,5 +592,63 @@ mod tests {
         let (asked, last) = read_log(&log);
         assert_eq!(asked, ["two", "three", "four"]);
         assert_eq!(last.as_deref(), Some("All done."));
+    }
+
+    #[test]
+    fn a_model_limit_without_the_suffix_covers_the_long_context_model() {
+        let mut settings = Settings::default();
+        settings
+            .fresh_suggest_models
+            .insert("claude-opus-5-6".into(), 500_000);
+        let long = State {
+            model: Some("claude-opus-5-6[1m]"),
+            ..state(240_000, None)
+        };
+        assert_eq!(reasons(&settings, &long), []);
+        settings
+            .fresh_suggest_models
+            .insert("claude-opus-5-6".into(), 100);
+        settings
+            .fresh_suggest_models
+            .insert("claude-opus-5-6[1m]".into(), 500_000);
+        assert_eq!(reasons(&settings, &long), []);
+    }
+
+    #[test]
+    fn the_message_at_its_fullest_keeps_the_cards() {
+        let long = |n: usize| "x".repeat(n);
+        let facts = Facts {
+            ticket: Some(TicketFact {
+                id: "KLN-1".into(),
+                title: Some(long(300)),
+                file: Some(long(300)),
+                working_doc: Some(long(300)),
+            }),
+            asked: vec![long(400), long(400), long(400)],
+            last_message: Some(long(2000)),
+            tasks: (0..10)
+                .map(|_| PlanItem {
+                    text: long(200),
+                    state: PlanState::Pending,
+                })
+                .collect(),
+            files: (0..30)
+                .map(|i| ChangedFile {
+                    path: format!("src/{}/{i}.rs", long(120)),
+                    added: Some(3),
+                    removed: Some(1),
+                    others: Vec::new(),
+                })
+                .collect(),
+            check: Some(CheckRun {
+                command: long(300),
+                ..full(1).check.unwrap()
+            }),
+            cards: (0..10).map(|_| long(200)).collect(),
+            log: Some(long(300)),
+        };
+        let text = message(&facts);
+        assert!(text.chars().count() <= 6000, "{}", text.chars().count());
+        assert!(text.ends_with("The cards: kiln cards list"), "{text}");
     }
 }
