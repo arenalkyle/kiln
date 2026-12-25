@@ -627,3 +627,73 @@ impl Index {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::cards::{CardKind, DECISION_META, PASSED};
+    use crate::session::SessionId;
+    use crate::workspace::Workspace;
+
+    #[test]
+    fn a_sync_passes_an_ended_sessions_question_unless_a_ghost_waits_on_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+        let ws = Workspace::init(&root, "kiln").unwrap();
+        let dirs = Dirs::new(dir.path().join("cfg"), dir.path().join("app"));
+        let mut index = Index::open(&ws, &dirs).unwrap();
+        fs::create_dir_all(dirs.events_dir()).unwrap();
+        let store = CardStore::new(dirs.cards_file());
+        let now = OffsetDateTime::now_utc();
+        let ask = || {
+            let id = SessionId::generate();
+            let log = dirs.events_dir().join(format!("{id}.jsonl"));
+            let started = KilnEvent::SessionStarted {
+                binding: Binding::Scratch,
+                workspace: workspace_key_of(&ws),
+                cwd: root.to_string_lossy().into_owned(),
+                agent: "claude".into(),
+                branch: None,
+                pid: None,
+                resumed_from: None,
+            };
+            let ended = KilnEvent::SessionEnded {
+                reason: "exit".into(),
+            };
+            append_line(&log, &kiln_line(id.as_str(), now, &started)).unwrap();
+            append_line(&log, &kiln_line(id.as_str(), now, &ended)).unwrap();
+            let mut card = Card::new(CardKind::Decision, "Go on?", workspace_key_of(&ws));
+            card.session = Some(id);
+            card.meta = json!({"type": DECISION_META});
+            store.append_created(&card).unwrap();
+            card.id
+        };
+        let left = ask();
+        let waited = ask();
+        let mut run = crate::ghost::stage::Run::new("kiln-1");
+        run.cards = vec![waited.clone()];
+        let state = json!({"v": 2, "runs": [run]});
+        let file = dirs.usage_file().with_file_name("ghosts.json");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, state.to_string()).unwrap();
+
+        let mut sync = || {
+            index
+                .sync_sessions_and_cards(&dirs, &[], &SyncOptions::default())
+                .unwrap()
+        };
+        sync();
+        let log = store.load().unwrap();
+        let passed = log.find(&left).unwrap().resolved.as_ref();
+        assert_eq!(passed.map(|r| r.option_key.as_str()), Some(PASSED));
+        assert!(log.find(&waited).unwrap().is_open());
+
+        let length = fs::metadata(store.path()).unwrap().len();
+        sync();
+        assert_eq!(fs::metadata(store.path()).unwrap().len(), length);
+    }
+}

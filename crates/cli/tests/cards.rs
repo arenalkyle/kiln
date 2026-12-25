@@ -210,7 +210,15 @@ fn result_cards_toggle_list_filters_result_and_attach() {
         &e,
         &["cards", "list", "--kind", "decision", "--json"],
     ));
-    assert_eq!(decisions["cards"].as_array().unwrap().len(), 1);
+    assert!(decisions["cards"].as_array().unwrap().is_empty());
+    let passed = json(&kiln(
+        &e,
+        &["cards", "list", "--all", "--kind", "decision", "--json"],
+    ));
+    let passed = passed["cards"].as_array().unwrap();
+    assert_eq!(passed.len(), 1);
+    assert_eq!(passed[0]["meta"]["type"], "drift");
+    assert_eq!(passed[0]["resolved"]["option"], "passed");
     let none = json(&kiln(
         &e,
         &["cards", "list", "--ticket", "kiln-2", "--json"],

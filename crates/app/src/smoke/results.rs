@@ -69,9 +69,8 @@ pub(super) async fn result_cards(
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
     settings.agent_command = format!(
-        "\"{}\" --smoke-agent {} --smoke-edit --smoke-result",
-        exe.display(),
-        other.id
+        "\"{}\" --smoke-agent --smoke-edit --smoke-result",
+        exe.display()
     );
     area.update(cx, |a, _| a.set_cwd(repo.clone()));
     let id = area
@@ -80,17 +79,33 @@ pub(super) async fn result_cards(
         })
         .unwrap_or_else(|e| fail(&format!("could not start the result Session: {e}")));
     let id = id.as_str().to_owned();
+    settings.agent_command = format!(
+        "\"{}\" --smoke-agent {} --smoke-stay {} \"{}\"",
+        exe.display(),
+        other.id,
+        std::process::id(),
+        env.root.join("smoke-result-agent.done").display()
+    );
+    area.update(cx, |a, _| a.set_cwd(ws_root.to_path_buf()));
+    let live = area
+        .update(cx, |a, acx| {
+            a.start_session_with(MAIN_WINDOW, &settings, Binding::Ticket(tid.clone()), acx)
+        })
+        .unwrap_or_else(|e| fail(&format!("could not start the drift Session: {e}")));
+    let live = live.as_str().to_owned();
 
     wait_for(cx, "the result and drift cards in the app", |cx| {
         area.read_with(cx, |a, _| {
-            let mine = |c: &&kiln_core::cards::Card| {
-                c.workspace == key && c.session.as_ref().is_some_and(|s| s.as_str() == id)
-            };
-            a.cards().iter().filter(mine).any(is_result)
-                && a.cards()
+            let of = |id: &str| {
+                a.cards()
                     .iter()
-                    .filter(mine)
-                    .any(|c| c.kind == CardKind::Decision)
+                    .filter(|c| {
+                        c.workspace == key && c.session.as_ref().is_some_and(|s| s.as_str() == id)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            of(&id).into_iter().any(is_result)
+                && of(&live).iter().any(|c| c.kind == CardKind::Decision)
         })
     })
     .await;

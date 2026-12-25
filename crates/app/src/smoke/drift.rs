@@ -3,7 +3,7 @@ use super::*;
 /// Step 8, Primer and drift: a Ticket Session's agent gets the Primer at `SessionStart`, then
 /// prompts about another Ticket: one open drift card, and resolving `rebind` rebinds the Session.
 ///
-/// At `if s.exit_code != Some(0)`: Exit code 3: the hook did not print the Primer with the Ticket
+/// At `if let Some(s) = ended`: Exit code 3: the hook did not print the Primer with the Ticket
 /// ID; 4: it printed too much.
 pub(super) async fn drift(
     cx: &mut AsyncWindowContext,
@@ -16,7 +16,14 @@ pub(super) async fn drift(
     let second = create_ticket(&ws, "Smoke second", None).unwrap_or_else(|e| fail(&e.to_string()));
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
     let mut settings = Settings::load_from(&env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
-    settings.agent_command = format!("\"{}\" --smoke-agent {}", exe.display(), second.id);
+    let marker = env.root.join("smoke-drift-agent.done");
+    settings.agent_command = format!(
+        "\"{}\" --smoke-agent {} --smoke-stay {} \"{}\"",
+        exe.display(),
+        second.id,
+        std::process::id(),
+        marker.display()
+    );
     let id = area
         .update(cx, |a, acx| {
             a.start_session_with(
@@ -28,25 +35,25 @@ pub(super) async fn drift(
         })
         .unwrap_or_else(|e| fail(&format!("could not start the Ticket Session: {e}")));
     let mut index = Index::open(&ws, &env.dirs).unwrap_or_else(|e| fail(&e.to_string()));
-    wait_for(cx, "the Ticket Session to end", |_| {
+    let mut ended = None;
+    wait_for(cx, "the Ticket Session's prompt", |_| {
         let _ = index.sync_sessions(&env.dirs, &settings.external_prefixes);
-        index
+        ended = index
             .session(id.as_str())
-            .is_ok_and(|s| s.state == SessionState::Ended && s.exit_code.is_some())
+            .ok()
+            .filter(|s| s.state == SessionState::Ended);
+        marker.is_file() || ended.is_some()
     })
     .await;
-    let primer = env.dirs.primers_dir().join(format!("{id}.md"));
-    if !fs::read_to_string(&primer).is_ok_and(|t| t.contains(&first.id.to_string())) {
-        fail("the Primer file lacks the Ticket ID");
-    }
-    let s = index
-        .session(id.as_str())
-        .unwrap_or_else(|e| fail(&e.to_string()));
-    if s.exit_code != Some(0) {
+    if let Some(s) = ended {
         fail(&format!(
             "the fake agent saw a bad Primer (exit {:?})",
             s.exit_code
         ));
+    }
+    let primer = env.dirs.primers_dir().join(format!("{id}.md"));
+    if !fs::read_to_string(&primer).is_ok_and(|t| t.contains(&first.id.to_string())) {
+        fail("the Primer file lacks the Ticket ID");
     }
     let key = workspace_key_of(&ws);
     let store = CardStore::new(env.dirs.cards_file());
