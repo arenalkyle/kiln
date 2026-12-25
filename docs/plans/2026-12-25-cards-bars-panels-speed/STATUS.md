@@ -5,10 +5,11 @@ updated: 2026-12-25
 - **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context."
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Merged, not checked:** SP-08 and SP-11 are merged locally; full build and tests not yet run, to be run with the next batch
-- **Next:** SP-12, then SP-07 and SP-04 after SP-03 lands
+- **Merged, not checked:** SP-08 and SP-11 are merged locally; the run branch's full checks for them are running now on `server`, through `.claude/worktrees/remote-check.sh` (runs a lane's checks there; not tracked, still being written)
+- **Build running:** SP-12, local/sp-12 (lane-b)
+- **Next:** SP-07 and SP-04 after SP-03 lands
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 11 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 12 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (12):** SP-01, SP-02, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
@@ -24,12 +25,14 @@ updated: 2026-12-25
   - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
   - One test fixed with a `spaced_screen` helper, not followed by a full run
   - Reviewer runs the full suite with few other lanes
-- **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19) and SP-30 (lane-d, local/sp-30)
-- **Free lanes:** lane-b, lane-e, lane-g, lane-h
+- **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19)
+- **Review running:** SP-30, local/sp-30 4f2f967 (lane-d), built
+  - Open minor: the button blocks a wheel turn over its 28 px
+- **Free lanes:** lane-e, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
   - SP-07 waits for SP-03 to land (shares phone/api.rs and e2e/phone.rs)
-  - SP-12, SP-16, SP-21
+  - SP-16, SP-21
   - SP-31 after SP-13 lands (usage.rs)
   - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
   - Not ready: SP-28 (depends on SP-04, SP-23, SP-25 and SP-27)
