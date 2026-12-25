@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kiln_core::cards::{Card, CardStore, FileRef};
 use kiln_core::ghost;
-use kiln_core::ghost::director::{Director, Runner, request_stop, stop_requests};
+use kiln_core::ghost::director::{Director, Runner, load_state, request_stop, stop_requests};
 use kiln_core::ghost::run::{Outcome, Step, StepResult};
 use kiln_core::github::Checks;
 use kiln_core::pr_card::{self, PrFacts};
@@ -550,36 +550,96 @@ fn a_phone_stops_a_running_ghost() {
 
 #[test]
 fn a_phone_starts_a_stopped_ghost_only_with_ghosts_on() {
-    let mut h = Harness::new("phone-start");
+    let mut h = Harness::absolute("phone-start");
     let ws = h.open_workspace();
-    let id = create_ticket(&ws, "One", None)
+    let repo = tempfile::tempdir().expect("folder");
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["commit", "-qm", "start", "--allow-empty"]);
+    let mut settings = Settings::load_from(&h.dirs).expect("settings");
+    settings.repos = vec![Repo {
+        name: "app".into(),
+        path: repo.path().to_owned(),
+        ..Repo::default()
+    }];
+    settings.save_to(&h.dirs).expect("settings");
+    let ids = ["One", "Two"].map(|title| {
+        let id = create_ticket(&ws, title, None).expect("Ticket").id;
+        let path = ws.tickets_dir().join(format!("{id}.md"));
+        let mut ticket = Ticket::read(&path).expect("Ticket");
+        ticket.repo = Some("app".into());
+        ticket.labels = vec![AGENT_READY_LABEL.into()];
+        ticket.save(&path).expect("Ticket");
+        allow_agent_ready(&h.dirs, &ws, &ticket).expect("allowed");
+        id.to_string()
+    });
+    let [one, two] = &ids;
+    let other = create_ticket(&ws, "Not allowed", None)
         .expect("Ticket")
         .id
         .to_string();
-    request_stop(&h.dirs, &id).expect("stopped");
     let phone = pair(&mut h);
-    let body = json!({ "ticket": id });
+    let body = json!({ "ticket": one });
+    let noted = h.dirs.data_dir().join("phone.jsonl");
+    let started = || {
+        let log = std::fs::read_to_string(&noted).unwrap_or_default();
+        log.contains("start ghost")
+    };
 
     let (status, _) = phone.post(&mut h, "/api/ghosts/start", json!({ "ticket": "nope" }));
     assert_eq!(status, 404);
     let (status, said) = phone.post(&mut h, "/api/ghosts/start", body.clone());
     assert_eq!((status, &said["error"]), (409, &json!("Ghosts are off")));
-    assert!(stop_requests(&h.dirs).contains(&id));
 
-    // Not allowed for a Ghost, so no agent starts: only the stop is taken back.
     let area = area(&mut h);
-    let mut settings = area.read_with(&h.cx, |a, _| a.settings().expect("Settings"));
+    area.update(&mut h.cx, |a, _| {
+        a.set_context(ws.clone(), settings.clone())
+    });
+    area.update(&mut h.cx, |a, _| a.direct_ghosts_with(Arc::new(Hangs)));
+    // Another director holds the lock, as `kiln ghost` does.
+    let held = Director::new(ws.clone(), h.dirs.clone(), Arc::new(Hangs)).expect("director");
     settings.ghosts.on = true;
     settings.save_to(&h.dirs).expect("settings");
-    area.update(&mut h.cx, |a, _| a.set_context(ws.clone(), settings));
-    h.cx.advance_clock(Duration::from_secs(1));
-    h.cx.run_until_parked();
+    area.update(&mut h.cx, |a, _| {
+        a.set_context(ws.clone(), settings.clone())
+    });
+    let (status, said) = phone.post(&mut h, "/api/ghosts/start", body.clone());
+    assert_eq!(
+        (status, &said["error"]),
+        (
+            409,
+            &json!("session error: Ghosts are already being directed")
+        )
+    );
+    assert!(!started());
+    drop(held);
+
+    let runs = |h: &Harness| load_state(&h.dirs).expect("state").runs;
+    let running = |h: &Harness, id: &str| runs(h).get(id).is_some_and(|r| r.running);
+    // With no known limit only one Ghost runs at a time.
+    h.wait_for("the first Ghost", |h| running(h, one));
+    request_stop(&h.dirs, one).expect("stopped");
+    h.wait_for("the second Ghost", |h| running(h, two));
+    request_stop(&h.dirs, "*").expect("stopped");
+    h.wait_for("the stop of all", |h| {
+        runs(h).values().all(|r| r.stopped && !r.running)
+    });
+
+    let (status, said) = phone.post(&mut h, "/api/ghosts/start", json!({ "ticket": other }));
+    assert_eq!(status, 409, "{said}");
+    assert!(stop_requests(&h.dirs).contains("*"));
 
     let (status, said) = phone.post(&mut h, "/api/ghosts/start", body);
     assert_eq!(status, 200, "{said}");
-    h.wait_for("the stop taken back", |h| {
-        !stop_requests(&h.dirs).contains(&id)
-    });
+    assert!(started());
+    h.wait_for("the Ghost again", |h| runs(h)[one].running);
+    let stops = stop_requests(&h.dirs);
+    assert!(
+        stops.contains(two) && !stops.contains(one) && !stops.contains("*"),
+        "{stops:?}"
+    );
+    let still = &runs(&h)[two];
+    assert!(still.stopped && !still.running, "{still:?}");
+    area.update(&mut h.cx, |a, _| a.end_ghosts());
     drop(phone);
     h.finish();
 }
