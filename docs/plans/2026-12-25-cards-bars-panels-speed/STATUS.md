@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running, resumed 2026-12-25
-- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill, local/sp-41 and local/fix-phone-e2e; finder mapping the remaining sub-plans
+- **Running now:** SP-09 fix (lane-e); reviews of local/sp-04-kill (lane-a), local/sp-41 (lane-c) and local/fix-phone-e2e (lane-g); builds SP-33 (lane-b, local/sp-33, on top of local/sp-04-kill), SP-23 (lane-d, local/sp-23) and SP-24 (lane-f, local/sp-24)
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -26,9 +26,9 @@ updated: 2026-12-25
   - `end_all` is process-wide, so its tests need nextest
 - **CI fix:** done, local/fix-phone-e2e at ce6f059 (lane-g). CI failed on e2e::phone::a_phone_allows_a_ghosts_ticket_on_the_second_press and e2e::phone::allowing_a_refused_command_takes_a_second_request, which both used the folder `phone-allow`; the newer one now uses `phone-allow-ghost` (one line). The two together failed 5 of 5 runs before and passed 5 of 5 after; full remote checks pass (1827 tests, smoke). Review not started
 - **Next, in order:**
-  1. At once: fix SP-09; the three reviews not started (local/sp-04-kill, SP-41, local/fix-phone-e2e); a finder that maps the `depends_on` and shared files of the remaining sub-plans
+  1. At once: fix SP-09; the three reviews not started (local/sp-04-kill, SP-41, local/fix-phone-e2e). Map of the remaining sub-plans: Can start: 16, 21, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   2. Land what is clean, starting with local/fix-phone-e2e; run the full checks on `server` and the full Windows suite; push the run branch (head commit without `[skip ci]`); rewrite the body of #20; watch CI, which is red until then
-  3. Build what the landings open: SP-23, SP-24, SP-33 if its `depends_on` are done, one of SP-16 or SP-21 (both change terminal_area.rs: one after the other)
+  3. Map of the remaining sub-plans: Can start: 16, 21, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   4. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
@@ -41,7 +41,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-b (local/sp-20, landed), lane-d (local/sp-05, landed), lane-f (local/sp-19 at 138f9bb, landed), lane-h (local/sp-18 at 34c2613, landed; lane-h is used on `server` only)
+- **Free lanes:** lane-h (local/sp-18 at 34c2613, landed; lane-h is used on `server` only)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Working notes for agents:**
