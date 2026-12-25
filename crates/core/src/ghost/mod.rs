@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use crate::accounts;
-use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE, OTHER};
+use crate::cards::{Card, CardKind, CardOption, CardStore, DECISION_META, DECLINE, OTHER, PASSED};
 use crate::dirs::Dirs;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees, ghost_branch};
@@ -1027,6 +1027,9 @@ fn raise(
 pub fn answer_prompt(card: &Card) -> Option<(String, Vec<String>)> {
     let answer = card.resolved.as_ref()?;
     let key = answer.option_key.as_str();
+    if key == PASSED {
+        return None;
+    }
     let note = answer
         .text
         .as_deref()
