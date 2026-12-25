@@ -2,8 +2,8 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** running, resumed 2026-12-25
-- **Running now:** bless script (lane-h)
+- **Stage:** running, handed to the next General
+- **Running now:** none
 - **User message:** 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
@@ -12,7 +12,7 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** run head 34eedca (SP-23 and SP-33 landed, 27 of 47): Linux on `server` build, clippy, fmt, 1901 tests (5 skipped), smoke all pass; Windows on this PC only the 96 core tests of ghost, ghost_director and ghost_pr, and the 73 phone tests single-threaded (run at 3e21488, same phone files). Commits after 34eedca are docs only. macOS is not checked. The run branch was last pushed at 77ec26f; everything since is local only
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
+- **Prompt for the next General:** read this file, never redo landed work (27 of 47); start at once, in parallel: review of SP-21 (lane-g), merge of the run branch into local/sp-34 and its review (lane-e; the question to the user on exceptions is still open and only blocks that part), builds of SP-25, SP-32, SP-35 and SP-38 (SP-25 and SP-32 share e2e/status_bar.rs: one after the other; SP-38 first, as it is on the critical chain). About four builders keep both server slots full. One status writer can be resumed for every update
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
 - **SP-21:** built, review not started; local/sp-21 at 52c2b76 (lane-g), from local/fix-phone-e2e with the run branch merged at 7d033a5. Full remote checks pass (1848 tests, smoke), Windows clippy passes. 27 Linux baselines re-recorded (differences only inside the bar), the same macOS ones stale; they overlap with SP-23 and SP-24, so re-record after merging instead of picking a side. For the owner's look: a File tab's icon sits at the left place. Ctrl+Shift+K with a real Claude Code is a manual check.
@@ -25,7 +25,7 @@ updated: 2026-12-25
   4. Map of the remaining sub-plans: Can start: 16, 32, 34. Then 22 (10,20,21), 25 (23,24), 35 (19,33), 38 (33,37); 26 (23,25), 28 (04,23,25,27), 39 (18,38); 29 (28), 36 (18,28), 40 (34,39), 42 (39,41); 43 (42), 46 (09,42); 44 (18,40,43); 45 (44); 47 (all). Not together, same code file: 16 and 21 (terminal_area.rs), 21 and 34 (sidebar.rs), 24 and 32 (e2e/status_bar.rs), 33 and 34 (tests/ghost_director.rs), 25 with 16, 21 or 32, 26 and 28 (app.rs), 40 and 42 (cards_model.rs)
   5. Record the macOS baselines through CI once the screen changes have landed
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
-- **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
+- **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 77ec26f; draft pull request #20 to main; CI on #20 at 77ec26f (`ci` run 51847254245) is red on the Ubuntu and Windows test jobs; lint, smoke on all three systems and spike pass (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
