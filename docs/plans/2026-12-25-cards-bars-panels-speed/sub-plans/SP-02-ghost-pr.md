@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A Ghost's pull request is opened or a card says why not, and it lists only its own commits and its URL shows for every Ticket in it.

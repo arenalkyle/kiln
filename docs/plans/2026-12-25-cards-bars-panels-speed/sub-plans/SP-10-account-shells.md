@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A shell of an added account stays under that account when split, opened beside or restored, and a continued Session is marked so only once its message is pasted.
