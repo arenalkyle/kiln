@@ -6,19 +6,22 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Checked:** the run branch passes the full checks at 1fb7d95 (with the SP-04, SP-31 and SP-07 batch): Linux on `server` build, clippy, fmt, 1827 tests, smoke; Windows on this PC 1825 tests and clippy. Nothing landed is left unchecked except macOS
-- **SP-20:** local/sp-20 at e094c3a (lane-b); full remote checks pass at 16a0ccd (1834 tests, smoke). Reviewed, two must-fix findings: `kiln usage` in a further account's terminal shows the first account under the other's name (crates/cli/src/usage.rs:304), and new code comments. The builder is fixing them; then the same review re-checks only those
+- **SP-20:** local/sp-20 (lane-b), reviewed with two must-fix findings, both fixed at d60f0e9; full remote checks pass (1835 tests, smoke), 115 Windows tests pass; the same reviewer is re-checking only the fix
 - **SP-05:** local/sp-05 (lane-d), reviewed at d2a19f5 (full remote checks pass, 1833 tests): all sub-plan items pass, three must-fix findings: a wish in the CLI director's last tick is lost; a settings or sync failure in `used` can lose a step result and run the step again; new or detached doc comments. The builder is fixing them; then a re-check of only those
 - **SP-41:** local/sp-41 (lane-c), was fd67372 with 1813 of 1815 tests passing. Settled: the code stays as built, as decisions 005 and 035 say a drift card passes when its Session ends and cannot be restored. Its builder is rebasing it onto the run branch (the scrollbar.png failure was only the older base, fixed by 60c05fe) and changing the tests (cli tests/cards.rs:213, smoke `drift` and `results`, a new sync-level test); then a full review
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Being built:** SP-09 (lane-e, local/sp-09)
+- **SP-09:** built, local/sp-09 at fc0a6b1 (lane-e); full remote checks pass, but `server` has no browser, so the phone browser tests run only on this PC, where 72 phone tests pass with them run; review not started. For the reviewer to judge:
+  - the size toggle is a button named "Actual size: <alt>" with `aria-pressed`, and the dialog is named "Picture"
+  - with `overflow-anchor: none`, typing in "Put aside" can still be pushed down by cards arriving above it
+  - fitted and actual size were tried only with a 1x1 picture, and nothing on a real phone
 - **Exit fix after SP-04** (after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive): built, local/sp-04-kill at 5967d53 (lane-a); full remote checks pass (1829 tests, smoke), 35 Windows core tests pass; not tried live, app not compiled on Windows; review not started. For the reviewer to judge:
   - the registry does not refuse trees started after `end_all` (it relies on the director's stop flags)
   - a check's setsid descendants, or children left after its root exits, are not killed, as before
   - a killed step's thread could still record a result in the moment before exit
   - `end_all` is process-wide, so its tests need nextest
 - **Next:**
-  - Review SP-09 and local/sp-04-kill; land clean ones in a batch
+  - First: review SP-09 and local/sp-04-kill; land clean ones in a batch
   - After SP-20 lands: SP-23, SP-24, and SP-16 or SP-21, one after the other as both change terminal_area.rs
   - After SP-05 lands: SP-33 on the critical chain, if its depends_on are done
   - Record the macOS baselines
@@ -43,6 +46,7 @@ updated: 2026-12-25
   - rtk cuts `git diff` at 80 lines; use `rtk proxy git diff`
   - ssh output through `rtk` corrupts binary files; copy PNGs with `rtk proxy`
   - The scratchpad is shared between agents: give log files names of their own
+  - Phone browser tests are skipped on `server`: run `-p kiln-app phone` on this PC for them
   - A new icon must be listed in app/src/assets.rs
   - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
   - Branch new lanes from the current run branch head; an older base has a stale scrollbar.png
