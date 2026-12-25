@@ -233,12 +233,49 @@ impl Worktrees {
             .join(component(ticket))
     }
 
+    pub(crate) fn place(
+        &self,
+        repo: &Path,
+        name: &str,
+        ticket: &str,
+        branch: String,
+        suffix: &str,
+        held: &[PathBuf],
+    ) -> Result<(PathBuf, String)> {
+        let info = repo_info(repo)?.ok_or_else(|| refused(repo, "is not a git repository"))?;
+        let main = info.main_checkout();
+        let path = self.path_for(name, ticket);
+        let own = self.path_for(name, &format!("{ticket}-{suffix}"));
+        let known = self.list()?;
+        let holds = |tree: &Path| held.iter().any(|h| same(h, tree));
+        let taken = holds(&path)
+            || known
+                .iter()
+                .any(|w| w.branch == branch && same(&w.repo, &main) && holds(&w.path));
+        Ok(if taken || known.iter().any(|w| same(&w.path, &own)) {
+            (own, format!("{branch}-{suffix}"))
+        } else {
+            (path, branch)
+        })
+    }
+
     /// A worktree of `repo` on `branch`, started at `base`. A branch that exists is checked out
     /// as it is. The worktree Kiln already has for this Ticket and branch is returned again.
     pub fn add(
         &self,
         repo: &Path,
         name: &str,
+        ticket: &str,
+        branch: &str,
+        base: &str,
+    ) -> Result<Worktree> {
+        self.add_at(self.path_for(name, ticket), repo, ticket, branch, base)
+    }
+
+    pub(crate) fn add_at(
+        &self,
+        path: PathBuf,
+        repo: &Path,
         ticket: &str,
         branch: &str,
         base: &str,
@@ -251,7 +288,6 @@ impl Worktrees {
         let base_id = commit_of(&main, base)
             .ok_or_else(|| refused(repo, &format!("has no commit {base:?}")))?;
         text(&main, &["check-ref-format", "--branch", branch])?;
-        let path = self.path_for(name, ticket);
 
         let _lock = self.lock()?;
         let mut list = self.load()?;

@@ -497,9 +497,14 @@ impl Director {
     /// Removes the worktree and the remote branch, unless another run or an open pull request
     /// still uses them.
     fn clean_up(&self, run: &Run) -> Result<()> {
-        let shared = self.state().runs.values().any(|r| {
-            r.ticket != run.ticket && r.worktree == run.worktree && !r.merged && !r.failed
-        });
+        let others = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| r.ticket != run.ticket);
+        let shared = others
+            .chain(self.elsewhere())
+            .any(|r| r.worktree == run.worktree && !r.merged && !r.failed);
         if shared {
             return Ok(());
         }

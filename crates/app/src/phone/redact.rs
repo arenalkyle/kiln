@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kiln_core::ghost::director::load_state;
+use kiln_core::ghost::director::load_runs;
 use kiln_core::settings::Settings;
 use serde_json::Value;
 
@@ -24,8 +24,8 @@ impl Roots {
             folders.extend(settings.repos.into_iter().map(|r| r.path));
             folders.extend(settings.no_comment_repos);
         }
-        if let Ok(state) = load_state(&view.dirs) {
-            folders.extend(state.runs.into_values().map(|r| r.worktree));
+        if let Ok(runs) = load_runs(&view.dirs) {
+            folders.extend(runs.into_iter().map(|r| r.worktree));
         }
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
         Self::new(folders, home.map(PathBuf::from))

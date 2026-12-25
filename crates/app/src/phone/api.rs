@@ -14,7 +14,7 @@ use kiln_core::cards::{
     visible_cards,
 };
 use kiln_core::events::{append_line, format_ts};
-use kiln_core::ghost::director::{load_state, request_stop};
+use kiln_core::ghost::director::{load_runs, request_stop};
 use kiln_core::ghost::{self, is_permission_request};
 use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::ticket::{Ticket, is_agent_ready};
@@ -351,12 +351,14 @@ fn stop_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> {
         .get("ticket")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let state = load_state(&view.dirs).map_err(|_| unavailable())?;
-    let run = state.runs.get(ticket);
-    if !run.is_some_and(|r| of_workspace(&r.workspace, &view.workspace)) {
+    let runs = load_runs(&view.dirs).map_err(|_| unavailable())?;
+    if !runs
+        .iter()
+        .any(|r| r.ticket == ticket && of_workspace(&r.workspace, &view.workspace))
+    {
         return Err(missing());
     }
-    request_stop(&view.dirs, ticket).map_err(|_| unavailable())?;
+    request_stop(&view.dirs, Some(&view.ws), ticket).map_err(|_| unavailable())?;
     record(&view, phone, "stop ghost", ticket, json!({}));
     Ok(ok(&json!({})))
 }
@@ -372,11 +374,6 @@ fn start_ghost(hub: &Hub, phone: &Device, body: &Value) -> Result<Reply, Reply> 
         .to_owned();
     let file = view.ws.tickets_dir().join(format!("{ticket}.md"));
     if ticket.contains(['/', '\\']) || !file.is_file() {
-        return Err(missing());
-    }
-    let state = load_state(&view.dirs).map_err(|_| unavailable())?;
-    let run = state.runs.get(&ticket);
-    if run.is_some_and(|r| !of_workspace(&r.workspace, &view.workspace)) {
         return Err(missing());
     }
     // Starting one that is not allowed would turn a stop of all into stops of each run.
@@ -566,10 +563,9 @@ pub fn sections(view: &PhoneView) -> Vec<(&'static str, Value)> {
             .collect();
         all.push(("cards", Value::from(cards)));
     }
-    if let Ok(state) = load_state(&view.dirs) {
-        let ghosts: Vec<Value> = state
-            .runs
-            .values()
+    if let Ok(runs) = load_runs(&view.dirs) {
+        let ghosts: Vec<Value> = runs
+            .iter()
             .filter(|r| of_workspace(&r.workspace, &view.workspace))
             .map(|r| {
                 let pr = r.pr.as_deref().map(|pr| {

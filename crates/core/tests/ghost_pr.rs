@@ -19,6 +19,7 @@ use kiln_core::ghost::stage::{Run, Todo};
 use kiln_core::github::{
     Checks, GhError, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView,
 };
+use kiln_core::index::workspace_hash;
 use kiln_core::review::schema::Findings;
 use kiln_core::session::SessionId;
 use kiln_core::settings::{self, MergeRule, Repo, Settings};
@@ -182,6 +183,7 @@ struct Hub {
     /// No pull request has any check.
     none: AtomicBool,
     refuses: AtomicBool,
+    long: AtomicBool,
     /// The number whose check fails.
     failing: AtomicU64,
     /// The number whose check has not ended.
@@ -322,7 +324,12 @@ impl GitHub for Hub {
     }
 
     fn failures(&self, _: &PrRef) -> GhResult<Vec<(String, String)>> {
-        Ok(vec![("build".into(), "error: it broke\n".into())])
+        let lines = if self.long.load(Ordering::SeqCst) {
+            20_000
+        } else {
+            1
+        };
+        Ok(vec![("build".into(), "error: it broke\n".repeat(lines))])
     }
 }
 
@@ -376,6 +383,7 @@ impl Env {
             hold: AtomicBool::new(true),
             none: AtomicBool::new(false),
             refuses: AtomicBool::new(false),
+            long: AtomicBool::new(false),
             failing: AtomicU64::new(0),
             running: AtomicU64::new(0),
         });
@@ -851,7 +859,7 @@ fn stopped_sibling() -> (Env, Vec<String>, Director) {
         d.state().runs.get(&t[1]).is_some_and(|r| r.running)
             && env.builder.stalls.lock().unwrap().is_none()
     });
-    request_stop(&env.dirs, &t[1]).unwrap();
+    request_stop(&env.dirs, None, &t[1]).unwrap();
     env.until(&mut director, |d| run(d, &t[1]).stopped && !d.busy());
     for _ in 0..3 {
         director.tick(&env.settings).unwrap();
@@ -917,7 +925,7 @@ fn going_on_with_a_stopped_sibling_lets_both_into_one_pull_request() {
     env.until(&mut director, |d| {
         t.iter().all(|t| run(d, t).todo == Todo::Watch)
     });
-    assert!(!stop_requests(&env.dirs).contains(&t[1]));
+    assert!(!stop_requests(&env.dirs, &env.ws).contains(&t[1]));
     assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
     let with = t.iter().filter(|t| run(&director, t).with.is_some());
     assert_eq!(with.count(), 1);
@@ -1110,10 +1118,50 @@ fn an_answer_to_an_older_card_does_not_start_a_stopped_ghost_again() {
             .get(&t[0])
             .is_some_and(|r| !r.cards.is_empty())
     });
-    request_stop(&env.dirs, &t[0]).unwrap();
+    request_stop(&env.dirs, None, &t[0]).unwrap();
     env.until(&mut director, |d| run(d, &t[0]).stopped);
     answer(&env, &director, &t[0], "yes");
     env.until(&mut director, |d| run(d, &t[0]).cards.is_empty());
     assert!(run(&director, &t[0]).stopped);
-    assert!(stop_requests(&env.dirs).contains(&t[0]));
+    assert!(stop_requests(&env.dirs, &env.ws).contains(&t[0]));
+}
+
+#[test]
+fn clean_up_leaves_a_worktree_another_workspaces_run_uses() {
+    let env = Env::may_merge(MergeRule::WhenGreen);
+    let t = env.stack(1);
+    drop(env.opened(&t));
+    let path = env.dirs.usage_file().with_file_name("ghosts.json");
+    let mut doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let mut other = doc["runs"][0].clone();
+    other["workspace"] = "another".into();
+    doc["runs"].as_array_mut().unwrap().push(other);
+    fs::write(&path, doc.to_string()).unwrap();
+
+    let mut director = env.director();
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[0]).merged);
+    assert!(run(&director, &t[0]).worktree.exists());
+}
+
+#[test]
+fn a_shortened_ci_log_is_kept_per_workspace() {
+    let env = Env::may_merge(MergeRule::default());
+    let t = env.stack(1);
+    let mut director = env.opened(&t);
+    env.hub.long.store(true, Ordering::SeqCst);
+    env.hub
+        .failing
+        .store(run(&director, &t[0]).number, Ordering::SeqCst);
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(&mut director, |d| run(d, &t[0]).failures.is_some());
+    let name = format!("{}-{}-0.txt", t[0], &workspace_hash(&env.ws)[..8]);
+    let kept = env
+        .dirs
+        .data_dir()
+        .join("output")
+        .join("ghost-ci")
+        .join(&name);
+    assert!(kept.is_file(), "{name}");
 }

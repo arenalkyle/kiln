@@ -1,5 +1,6 @@
 //! `kiln ghost` and `kiln stage` (ADR-0021).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,15 +8,16 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use clap::{Subcommand, ValueEnum};
-use kiln_core::Dirs;
 use kiln_core::events::{KilnEvent, append_line, kiln_line};
 use kiln_core::ghost::director::{
-    Action, Director, Programs, load_state, read_ghost_log, request_stop, take_back_stop,
+    Action, Director, Programs, State, load_runs, load_state_of, read_ghost_log, request_stop,
+    take_back_stop,
 };
 use kiln_core::ghost::pr_of;
 use kiln_core::github::GhCli;
 use kiln_core::session::default_hook_path;
 use kiln_core::settings::Settings;
+use kiln_core::{Dirs, Workspace};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
@@ -88,24 +90,35 @@ fn print_rows(rows: &[Value], json: bool, keys: &[&str]) {
 pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result<()> {
     match command {
         GhostCmd::List { json } => {
-            let state = load_state(dirs)?;
-            let rows: Vec<Value> = state
-                .runs
+            let mut by_workspace = BTreeMap::<String, State>::new();
+            for run in load_runs(dirs)? {
+                let state = by_workspace.entry(run.workspace.clone()).or_default();
+                state.runs.insert(run.ticket.clone(), run);
+            }
+            let rows: Vec<Value> = by_workspace
                 .values()
-                .map(|r| {
-                    json!({
-                        "ticket": r.ticket,
-                        "stage": r.stage().name(),
-                        "label": r.stage().label(),
-                        "running": r.running,
-                        "stopped": r.stopped,
-                        "cards": r.cards,
-                        "pr": pr_of(&state, r).map(|(_, url)| url),
-                        "tokens": r.tokens,
+                .flat_map(|state| {
+                    state.runs.values().map(move |r| {
+                        json!({
+                            "workspace": shown(&r.workspace),
+                            "ticket": r.ticket,
+                            "stage": r.stage().name(),
+                            "label": r.stage().label(),
+                            "running": r.running,
+                            "stopped": r.stopped,
+                            "cards": r.cards,
+                            "pr": pr_of(state, r).map(|(_, url)| url),
+                            "tokens": r.tokens,
+                        })
                     })
                 })
                 .collect();
-            print_rows(&rows, json, &["ticket", "label", "pr"]);
+            let keys: &[&str] = if by_workspace.len() > 1 {
+                &["ticket", "label", "pr", "workspace"]
+            } else {
+                &["ticket", "label", "pr"]
+            };
+            print_rows(&rows, json, keys);
         }
         GhostCmd::Start { ticket, json } => {
             if session().is_some() {
@@ -117,13 +130,11 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
             if session().is_some() {
                 bail!("only the user stops Ghosts, not an agent in a Session");
             }
-            if let Some(t) = &ticket
-                && !load_state(dirs)?.runs.contains_key(t)
-            {
-                bail!("there is no Ghost run for {t:?}");
-            }
             let what = ticket.as_deref().unwrap_or("*");
-            request_stop(dirs, what)?;
+            match &ticket {
+                Some(t) => stop_one(workspace, dirs, t)?,
+                None => request_stop(dirs, None, what)?,
+            }
             if json {
                 println!("{}", json!({ "stop": what }));
             } else {
@@ -137,6 +148,39 @@ pub fn run(workspace: Option<PathBuf>, dirs: &Dirs, command: GhostCmd) -> Result
                 .collect();
             print_rows(&rows, json, &["ts", "ticket", "stage", "note"]);
         }
+    }
+    Ok(())
+}
+
+fn shown(key: &str) -> String {
+    match key.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => key.strip_prefix(r"\\?\").unwrap_or(key).to_owned(),
+    }
+}
+
+fn stop_one(workspace: Option<PathBuf>, dirs: &Dirs, ticket: &str) -> Result<()> {
+    let ws = resolve_workspace(workspace, &Settings::load_from(dirs)?)?;
+    let (own, elsewhere) = load_state_of(dirs, &ws)?;
+    if own.runs.contains_key(ticket) {
+        return Ok(request_stop(dirs, Some(&ws), ticket)?);
+    }
+    let others: Vec<&str> = elsewhere
+        .iter()
+        .filter(|r| r.ticket == ticket)
+        .map(|r| r.workspace.as_str())
+        .collect();
+    match others[..] {
+        [] => bail!("there is no Ghost run for {ticket:?}"),
+        [other] => request_stop(dirs, Some(&Workspace::open(other)?), ticket)?,
+        _ => bail!(
+            "{ticket:?} has Ghost runs in several Workspaces: {}",
+            others
+                .iter()
+                .map(|key| shown(key))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
     }
     Ok(())
 }
@@ -254,6 +298,13 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_key_is_shown_without_its_windows_prefix() {
+        assert_eq!(shown(r"\\?\C:\work\ws"), r"C:\work\ws");
+        assert_eq!(shown(r"\\?\UNC\host\ws"), r"\\host\ws");
+        assert_eq!(shown("/home/a/ws"), "/home/a/ws");
+    }
+
+    #[test]
     fn being_asked_to_end_stops_the_running_step_and_keeps_the_run() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = Workspace::init(tmp.path().join("ws"), "kiln").unwrap();
@@ -293,10 +344,10 @@ mod tests {
 
         let end = Arc::new(AtomicBool::new(false));
         let runner = Arc::new(Interrupted(Arc::clone(&end)));
-        let mut director = Director::new(ws, dirs.clone(), runner).unwrap();
+        let mut director = Director::new(ws.clone(), dirs.clone(), runner).unwrap();
         assert!(drive(&mut director, &dirs, &end, true).is_err());
         assert!(!director.busy());
-        let run = load_state(&dirs).unwrap().runs[&ticket.id.to_string()].clone();
+        let run = load_state_of(&dirs, &ws).unwrap().0.runs[&ticket.id.to_string()].clone();
         assert!(!run.running && !run.stopped && !run.failed, "{run:?}");
 
         let stop = GhostCmd::Stop {
