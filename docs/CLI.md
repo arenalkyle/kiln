@@ -337,6 +337,23 @@ Every entry has `ts`, `session`, `terminal` (or `null`) and `kind`, plus by `kin
 
 `session result --json` prints `{"session": "<id>", "text": "final message | null", "source": "stop_payload | transcript | null", "facts": "Duration 5m 03s, 1 file changed (+2 -0), exit 0"}`. `session attach --json` prints `{"path": "/ws/tickets/kiln-3/doc.md", "created": false, "redirected": false, "already": false}` (`redirected`: the Working Doc is HTML or a URL, so `path` is `results.md`; `already`: the section was there). `ticket prefs --json` prints `{"id": "kiln-3", "result_cards": true}`; exit 2 when the ID is neither a Ticket nor an External ticket stub. Result cards are `kind: "info"` cards with `meta.type` `session_result` (docs/FORMATS.md, "Cards").
 
+`kiln result --file <FILE|-> [--check] [--json]` hands in what a Session did. It works only inside a Session (`KILN_SESSION`). The file, or stdin with `-`, is one JSON object; only `headline` is required and other keys are refused. Every text is one line.
+
+| Key | Value and limit |
+| --- | --- |
+| `headline` | at most 80 characters |
+| `outcome` | `done` (also when left out), `partial` or `failed` |
+| `ticket` | a Ticket of the Workspace; the Session's when left out |
+| `added`, `removed`, `changed` | at most 8 items each, 120 characters an item |
+| `notes` | at most 5 items, 200 characters each |
+| `numbers` | at most 3 of `{"label", "before", "after"}`: label 24 characters, `before` (optional) and `after` 16 |
+| `pictures` | `{"path", "caption"}` or `{"before", "after", "caption"}`; caption at most 80 characters |
+| `parts` | at most 20, each with these keys (no `parts`) and a `ticket` or a `label` of at most 80 characters |
+
+Pictures are PNG or JPEG files of at most 5 MB each, at most 12 files and 20 MB per card, inside the repository or the Workspace; relative paths start at the current folder. They are copied to `<Workspace>/.kiln/cards/<card id>/`.
+
+`--check` writes nothing and prints `the result is valid` (`--json`: `{"valid":true}`). A hand-in prints `handed in: card <id>` per card (`--json`: `{"cards": [<card>]}`, as `cards show --json`). Handing in again replaces the Session's open handed-in card. A refused result prints `error: the result was not handed in:` and one `- rule` line each on stderr, writes nothing and exits with code 2; other errors exit 1.
+
 ## Cards
 
 `cards list --json` prints `{"cards": [<card>, ...]}`; `cards show --json` and `cards resolve --json` print one `<card>` (as resolved, for `resolve`):

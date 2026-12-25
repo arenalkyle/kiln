@@ -12,15 +12,18 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::cards::{Card, CardKind, CardLog, CardOption, CardStore};
+use crate::decide;
 use crate::dirs::Dirs;
 use crate::drift::short_id;
 use crate::error::Result;
 use crate::events::{Entry, HookKind, SnapKind, format_ts, parse_line};
 use crate::git::diff;
 use crate::index::Index;
+use crate::result_record::{ResultDraft, check, copy_pictures, plain_text, prune_pictures};
 use crate::session::{Binding, SessionId, SessionRecord, SessionState};
 use crate::settings::Settings;
 use crate::ticket_prefs::TicketPrefs;
+use crate::workspace::Workspace;
 
 /// `meta.type` of result cards.
 pub const META_TYPE: &str = "session_result";
@@ -314,6 +317,93 @@ pub fn result_card(s: &SessionRecord, result: Option<&ResultText>, facts: &str) 
         "exit_code": s.exit_code,
     });
     card
+}
+
+#[derive(Debug)]
+pub enum HandIn {
+    Refused(Vec<String>),
+    Valid,
+    Written(Vec<Card>),
+}
+
+pub fn hand_in(
+    store: &CardStore,
+    ws: &Workspace,
+    index: &Index,
+    session: &SessionRecord,
+    draft: &ResultDraft,
+    base: &Path,
+    write: bool,
+) -> Result<HandIn> {
+    let bound = session.binding.id();
+    let known = |id: &str| bound == Some(id) || index.resolve(id).is_ok();
+    let checked = match check(draft, base, &decide::roots(session)?, &known) {
+        Ok(checked) => checked,
+        Err(rules) => return Ok(HandIn::Refused(rules)),
+    };
+    if !write {
+        return Ok(HandIn::Valid);
+    }
+    let ticket = checked
+        .ticket()
+        .or(bound)
+        .map(|t| match index.resolve(t) {
+            Ok(found)
+                if !matches!(&session.binding, Binding::External { id, .. } if id == t) =>
+            {
+                found.id.to_string()
+            }
+            _ => t.to_owned(),
+        });
+
+    let _lock = decide::lock(store)?;
+    let log = store.load()?;
+    let open = log.open().find(|c| {
+        c.meta["handed"] == true
+            && c.result
+                .as_ref()
+                .is_some_and(|r| r.facts.sessions.contains(&session.id))
+    });
+    let replacing = open.is_some();
+    let mut card = open
+        .cloned()
+        .unwrap_or_else(|| Card::new(CardKind::Info, "", session.workspace.clone()));
+    let mut record = copy_pictures(ws, &card.id, &checked)?;
+    record.facts.tickets = ticket.iter().cloned().collect();
+    record.facts.sessions = vec![session.id.clone()];
+    card.title = record.content.headline.clone();
+    card.body_md = plain_text(&record.content, &record.parts);
+    card.ticket = ticket;
+    card.meta = json!({
+        "type": META_TYPE,
+        "binding": session.binding.to_json(),
+        "handed": true,
+        "has_text": true,
+    });
+    if !replacing {
+        card.session = SessionId::parse(&session.id).ok();
+        let attach = (session.binding != Binding::Scratch).then(|| CardOption {
+            key: "attach".into(),
+            label: "Attach to Working Doc".into(),
+            ..Default::default()
+        });
+        let dismiss = CardOption {
+            key: "dismiss".into(),
+            label: "Got it".into(),
+            ..Default::default()
+        };
+        card.options = attach.into_iter().chain([dismiss]).collect();
+    }
+    card.result = Some(record);
+    if replacing {
+        store.append_result(&card)?;
+    } else {
+        store.append_created(&card)?;
+    }
+    if let Some(record) = &card.result {
+        prune_pictures(ws, &card.id, record);
+    }
+    Ok(HandIn::Written(vec![store.load()?.find(&card.id)?.clone()]))
 }
 
 /// True when the log already holds a result card for `session` (open or resolved).

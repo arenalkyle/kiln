@@ -11,6 +11,7 @@ Output only:
 - code, and commits (follow the repository's rules; commit all your work);
 - `kiln stage implementing` when you start changing code, `kiln propose` for a follow-up you will not do (skip either if `kiln` does not have it);
 - `kiln decide` when you are blocked;
+- one `kiln result --file -` just before the final JSON, not in a review step (`kiln result --help`; skip it if `kiln` does not have it);
 - at the very end, one JSON object.
 
 Write no other text: no plan, no progress, no summary, no explanation.

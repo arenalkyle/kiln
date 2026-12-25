@@ -6,6 +6,7 @@ mod decide;
 mod ghost;
 mod git;
 mod propose;
+mod result;
 mod retro;
 mod review;
 mod scripts;
@@ -96,6 +97,8 @@ enum Command {
     },
     /// Ask the user to decide something: raises a Decision card and returns without waiting.
     Decide(Box<decide::DecideArgs>),
+    #[command(about = "Hand in what this Session did, on a result card.")]
+    Result(result::ResultArgs),
     /// Propose a Skill, a hook or a Script on a card; only the user saves it.
     Propose(propose::ProposeArgs),
     /// What a Session (or a whole Ticket) changed, from its git snapshots.
@@ -245,6 +248,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let mut session = tickets::Session::open(cli.workspace, &dirs)?;
             return decide::run(&mut session, &dirs, *args);
         }
+        Command::Result(args) => {
+            let mut session = tickets::Session::open(cli.workspace, &dirs)?;
+            return result::run(&mut session, &dirs, args);
+        }
         Command::Ghost { command } => ghost::run(cli.workspace, &dirs, command)?,
         Command::Stage { stage } => ghost::stage(&dirs, stage)?,
         Command::Propose(args) => {
@@ -302,7 +309,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
 /// and the fake reviewer that tests and smoke runs point `reviewer_command` at.
 ///
 /// At `let cli = match Cli::try_parse()`: Exit codes: 0 ok, 1 error (including bad usage), 2 not
-/// found or a refused `decide`.
+/// found, or a refused `decide` or `result`.
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {

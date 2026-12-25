@@ -89,7 +89,7 @@ fn decode(bytes: &[u8]) -> Result<String> {
     }
 }
 
-fn read_input(source: &str) -> Result<String> {
+pub(crate) fn read_input(source: &str) -> Result<String> {
     let bytes = if source == "-" {
         let mut bytes = Vec::new();
         std::io::stdin().read_to_end(&mut bytes)?;

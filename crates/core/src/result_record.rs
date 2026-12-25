@@ -174,6 +174,12 @@ pub struct CheckedResult {
     sources: Vec<PathBuf>,
 }
 
+impl CheckedResult {
+    pub(crate) fn ticket(&self) -> Option<&str> {
+        self.draft.ticket.as_deref().filter(|t| !t.is_empty())
+    }
+}
+
 const HEADLINE_CHARS: usize = 80;
 const ITEM_CHARS: usize = 120;
 const MAX_ITEMS: usize = 8;
@@ -555,7 +561,6 @@ pub fn plain_text(content: &Content, parts: &[Part]) -> String {
     text
 }
 
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn prune_pictures(ws: &Workspace, card: &str, record: &ResultRecord) {
     let contents = std::iter::once(&record.content).chain(record.parts.iter().map(|p| &p.content));
     let named: HashSet<&str> = contents

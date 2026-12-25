@@ -204,6 +204,8 @@ const ASKING: &str = r#"
 - `kiln decide --question "Keep the old API?" --answer "Yes, until the next major version." --option "Keep it|a smaller codebase|no breakage|I keep both." --option "Drop it|old callers|less code|I delete it." --recommend 1`
 "#;
 
+const HAND_IN: &str = "\n- Hand in what you did before you end: `kiln result --file -` with JSON {\"headline\", \"added\", \"removed\", \"changed\", \"notes\"}; only \"headline\" is required (`kiln result --help`).\n";
+
 /// Most bytes the Code comments section may take; folders past it are counted, not listed.
 const COMMENTS_BUDGET: usize = 1024;
 
@@ -259,7 +261,7 @@ fn build_with(
 ) -> String {
     let steps = [(BODY_CHARS, MAX_SCRIPTS), (512, 10), (256, 5), (0, 0)];
     let mut last = String::new();
-    let comments = kit_section(agents) + &comments_section(repos);
+    let comments = HAND_IN.to_owned() + &kit_section(agents) + &comments_section(repos);
     let cap = PRIMER_CAP
         .saturating_sub(ASKING.len())
         .saturating_sub(comments.len());
