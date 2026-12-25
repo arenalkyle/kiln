@@ -13,7 +13,7 @@
 - `result::session_facts(index, dirs, s)`, `result::add_facts(total, one, first)` and `result_record::copy_pairs(ws, card, pairs)` are `pub(crate)`.
 - `card.result.facts.sessions` lists every Session of a card; `facts.tickets` lists its Tickets.
 - Cards raised before this have no `result` record: they count as covering their Session but are never settled or joined.
-- Changed outside the listed files: `cards.rs` (options on `card_result`), the CLI card tests, the git result card test and the Linux baselines of the settings previews and the Ticket timeline.
+- Changed outside the listed files: `cards.rs` (options on `card_result`), the CLI card tests, the git result card test, the result cards smoke scenario and the Linux baselines of the settings previews and the Ticket timeline.
 
 ## Open
 

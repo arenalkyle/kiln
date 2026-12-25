@@ -5,7 +5,7 @@ use super::*;
 /// body, resolving the Decision works from the panel, and attaching the result appends a section
 /// to the Working Doc without touching the bytes before it.
 ///
-/// At `let sidebar = view`: The toggle in the Ticket detail writes the preference file (off by
+/// At `let sidebar = view`: The toggle in the Ticket detail writes the preference file (on by
 /// default).
 ///
 /// At `wait_for(cx, "the result and drift cards in the …`: The poll raises the Info card and the
@@ -54,16 +54,18 @@ pub(super) async fn result_cards(
         sidebar.read_with(cx, |s, _| s.detail_id().as_deref() == Some(tid.as_str()))
     })
     .await;
-    if sidebar.read_with(cx, |s, _| s.result_cards()) {
-        fail("result cards must be off by default");
+    if !sidebar.read_with(cx, |s, _| s.result_cards()) {
+        fail("result cards must be on by default");
     }
-    sidebar.update(cx, |s, scx| s.set_result_cards(true, scx));
-    wait_for(cx, "the Result cards toggle to be saved", |cx| {
-        sidebar.read_with(cx, |s, _| !s.saving())
-    })
-    .await;
-    if !kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) {
-        fail("the Result cards toggle was not saved");
+    for on in [false, true] {
+        sidebar.update(cx, |s, scx| s.set_result_cards(on, scx));
+        wait_for(cx, "the Result cards toggle to be saved", |cx| {
+            sidebar.read_with(cx, |s, _| !s.saving())
+        })
+        .await;
+        if kiln_core::ticket_prefs::TicketPrefs::load(&env.dirs).result_cards(&ws, &tid) != on {
+            fail("the Result cards toggle was not saved");
+        }
     }
 
     let exe = std::env::current_exe().unwrap_or_else(|e| fail(&e.to_string()));
