@@ -22,6 +22,7 @@ pub mod ghost;
 pub mod git;
 pub mod github;
 pub mod gitinfo;
+pub mod graph;
 pub mod idle;
 pub mod index;
 pub mod instance;

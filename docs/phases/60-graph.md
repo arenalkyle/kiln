@@ -20,6 +20,18 @@ The first that fits counts, from the bottom of this list: done, failed, blue, or
 - A press grows the node in place: repository, pull request and checks, cost per stage, before and after pictures small, **Open Session**, **Pull request**, **Ticket**.
 - Tests: each status and the order between them; a deep tree; a blocker in another tree; a cycle.
 
+Decisions:
+- `graph.rs` takes its own small inputs for Sessions, Ghosts and pull requests; the app maps what it has onto them.
+- A Session counts while it has not ended. A pull request closed without a merge changes nothing.
+- A cycle is cut per kind of edge: a parent blocked by its own child is not a cycle.
+- A blocker that is not among the Tickets holds nothing back, as for Ready.
+- Blue counts before orange, as the sentence under the table orders them.
+- A Ghost queued or stopped between two steps has no agent on its Ticket.
+- A pull request card outweighs the run's own word on the same pull request.
+- "Cost" per stage is tokens, as in the Ghosts panel; only Ghosts have stages.
+- Indentation stops growing at ten levels, so that a deep line keeps room for its title.
+- The tree is read again at most every 3 s, and only while it is drawn.
+
 ## 60.2 The full graph in a tab (builder)
 - Files: new `crates/app/src/graph_view.rs`, new `crates/core/src/graph/layout.rs`, `crates/core/src/layout.rs`, `crates/core/src/ui_state.rs`, `crates/app/src/terminal_window.rs`, `e2e/graph.rs`, `docs/UI.md`.
 - **Open as graph** on a parent opens a tab: the parent on top, a row of boxes per level, lines from parent to child, dashed lines with an arrow from a blocker to what it blocks. A badge on the corner shows the icon.

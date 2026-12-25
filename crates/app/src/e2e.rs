@@ -42,6 +42,7 @@ mod files;
 mod find;
 mod fresh;
 mod ghosts;
+mod graph;
 mod keys;
 mod live_card;
 mod maximise;
