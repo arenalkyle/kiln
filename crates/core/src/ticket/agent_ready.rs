@@ -5,6 +5,7 @@
 //! and folder the Ticket meant. Reading those takes Settings, the index and Ticket files, so call
 //! this off the UI thread.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -41,13 +42,33 @@ fn has_label(labels: &[String]) -> bool {
 }
 
 /// What a yes covers. The body and the other fields of the Ticket are not part of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Grant {
     created: String,
     /// The `repo` that counts, the Ticket's own or a parent's.
     repo: Option<String>,
     /// The folder `repo` means in Settings; `None` also when Settings does not know it.
     path: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    covers: BTreeMap<String, String>,
+}
+
+impl PartialEq for Grant {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.created, &self.repo, &self.path) == (&other.created, &other.repo, &other.path)
+    }
+}
+
+impl Eq for Grant {}
+
+fn repo_in(index: &Index, ticket: &Ticket) -> Result<Option<(String, TicketId)>> {
+    if let Some(own) = &ticket.repo {
+        return Ok(Some((own.clone(), ticket.id.clone())));
+    }
+    match &ticket.parent {
+        Some(parent) => index.repo_of(parent),
+        None => Ok(None),
+    }
 }
 
 /// The `repo` that counts for `ticket` and the Ticket that names it.
@@ -59,12 +80,16 @@ fn effective_repo(
     if let Some(own) = &ticket.repo {
         return Ok(Some((own.clone(), ticket.id.clone())));
     }
-    let Some(parent) = &ticket.parent else {
+    if ticket.parent.is_none() {
         return Ok(None);
-    };
+    }
+    repo_in(&synced(dirs, ws)?, ticket)
+}
+
+fn synced(dirs: &Dirs, ws: &Workspace) -> Result<Index> {
     let mut index = Index::open(ws, dirs)?;
     index.sync()?;
-    index.repo_of(parent)
+    Ok(index)
 }
 
 fn grant_for(dirs: &Dirs, ticket: &Ticket, repo: Option<&str>) -> Result<Grant> {
@@ -86,6 +111,7 @@ fn grant_in(repos: &[Repo], ticket: &Ticket, repo: Option<&str>) -> Grant {
         created: format_ts(ticket.created),
         repo: repo.map(str::to_owned),
         path,
+        covers: BTreeMap::new(),
     }
 }
 
@@ -107,11 +133,10 @@ fn stored(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Option<Grant> {
         .filter(|g| g.created == format_ts(ticket.created))
 }
 
-/// Whether a Ghost may work on `ticket`: it has the label, and the user said yes on this PC to
-/// the repository and folder it means now.
+/// Whether a Ghost may work on `ticket`: the user said yes on this PC to it, or to a Ticket
+/// above it, for the repository and folder it means now (see [`allowed_by`]).
 pub fn is_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> bool {
-    stored(dirs, ws, ticket)
-        .is_some_and(|yes| grant_now(dirs, ws, ticket).is_ok_and(|now| now == yes))
+    Settings::load_from(dirs).is_ok_and(|s| is_agent_ready_with(dirs, ws, ticket, &s.repos))
 }
 
 /// [`is_agent_ready`] against the `[[repos]]` the caller takes the folder from.
@@ -121,11 +146,144 @@ pub(crate) fn is_agent_ready_with(
     ticket: &Ticket,
     repos: &[Repo],
 ) -> bool {
-    stored(dirs, ws, ticket).is_some_and(|yes| {
-        effective_repo(dirs, ws, ticket).is_ok_and(|repo| {
-            grant_in(repos, ticket, repo.as_ref().map(|(v, _)| v.as_str())) == yes
-        })
+    allowing(dirs, ws, ticket, repos).is_some()
+}
+
+fn allowing(dirs: &Dirs, ws: &Workspace, ticket: &Ticket, repos: &[Repo]) -> Option<TicketId> {
+    if ticket.parent.is_none() && stored(dirs, ws, ticket).is_none() {
+        return None;
+    }
+    allowed_by(dirs, ws, &synced(dirs, ws).ok()?, ticket, repos)
+}
+
+fn meant(index: &Index, ticket: &Ticket, repos: &[Repo]) -> Option<Grant> {
+    let repo = repo_in(index, ticket).ok()?;
+    let value = repo.as_ref().map(|(value, _)| value.as_str());
+    Some(grant_in(repos, ticket, value))
+}
+
+fn above(index: &Index, ticket: &Ticket) -> Vec<Ticket> {
+    let mut chain: Vec<Ticket> = Vec::new();
+    let mut next = ticket.parent.clone();
+    while let Some(id) = next {
+        if id == ticket.id || chain.iter().any(|t| t.id == id) {
+            break;
+        }
+        let found = index.resolve(&id.to_string()).ok();
+        let Some(parent) = found
+            .filter(|f| f.id == id)
+            .and_then(|f| Ticket::read(&f.path).ok())
+        else {
+            break;
+        };
+        next = parent.parent.clone();
+        chain.push(parent);
+    }
+    chain
+}
+
+fn below(index: &Index, id: &TicketId) -> Result<Vec<Ticket>> {
+    let mut seen = BTreeSet::from([id.to_string()]);
+    let mut open = vec![id.clone()];
+    let mut found = Vec::new();
+    while let Some(next) = open.pop() {
+        for child in index.children(&next)? {
+            if !seen.insert(child.id.to_string()) {
+                continue;
+            }
+            if let Ok(ticket) = Ticket::read(&child.path) {
+                found.push(ticket);
+            }
+            open.push(child.id);
+        }
+    }
+    Ok(found)
+}
+
+fn yeses_above<'a>(
+    dirs: &'a Dirs,
+    ws: &'a Workspace,
+    index: &'a Index,
+    ticket: &Ticket,
+    repos: &'a [Repo],
+) -> impl Iterator<Item = (TicketId, Grant)> + 'a {
+    above(index, ticket).into_iter().filter_map(move |parent| {
+        let yes = stored(dirs, ws, &parent)?;
+        (meant(index, &parent, repos)? == yes).then_some((parent.id, yes))
     })
+}
+
+fn continues(id: &TicketId, top: &TicketId) -> bool {
+    id.prefix().eq_ignore_ascii_case(top.prefix())
+        && id.numbers().len() > top.numbers().len()
+        && id.numbers().starts_with(top.numbers())
+}
+
+fn covering(top: &TicketId, tickets: &[Ticket]) -> BTreeMap<String, String> {
+    tickets
+        .iter()
+        .filter(|t| t.id != *top && !continues(&t.id, top))
+        .map(|t| (t.id.to_string(), format_ts(t.created)))
+        .collect()
+}
+
+pub(crate) fn allowed_by(
+    dirs: &Dirs,
+    ws: &Workspace,
+    index: &Index,
+    ticket: &Ticket,
+    repos: &[Repo],
+) -> Option<TicketId> {
+    let now = meant(index, ticket, repos)?;
+    if stored(dirs, ws, ticket).is_some_and(|yes| yes == now) {
+        return Some(ticket.id.clone());
+    }
+    let id = ticket.id.to_string();
+    let (top, yes) = yeses_above(dirs, ws, index, ticket, repos).find(|(top, yes)| {
+        continues(&ticket.id, top) || yes.covers.get(&id) == Some(&now.created)
+    })?;
+    ((&yes.repo, &yes.path) == (&now.repo, &now.path)).then_some(top)
+}
+
+/// Whether a Ticket above `ticket` has a yes of its own.
+pub fn is_below_a_yes(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bool> {
+    let repos = Settings::load_from(dirs)?.repos;
+    let index = synced(dirs, ws)?;
+    Ok(yeses_above(dirs, ws, &index, ticket, &repos)
+        .next()
+        .is_some())
+}
+
+/// Lets the yes of the nearest Ticket above cover `ticket`, which was moved there, and what is
+/// below it. Call only for something the user did.
+pub fn cover_moved(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
+    let repos = Settings::load_from(dirs)?.repos;
+    let index = synced(dirs, ws)?;
+    let Some((top, yes)) = yeses_above(dirs, ws, &index, ticket, &repos).next() else {
+        return Ok(());
+    };
+    let Some(now) = meant(&index, ticket, &repos) else {
+        return Ok(());
+    };
+    if (&now.repo, &now.path) != (&yes.repo, &yes.path) {
+        return Ok(());
+    }
+    let mut moved = vec![ticket.clone()];
+    moved.extend(below(&index, &ticket.id)?);
+    let added = covering(&top, &moved);
+    if added.is_empty() {
+        return Ok(());
+    }
+    let id = top.to_string();
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let kept = TicketPrefs::load(dirs)
+        .agent_ready(ws, &id)
+        .and_then(|value| Grant::deserialize(value).ok());
+    let Some(mut grant) = kept.filter(|kept| *kept == yes) else {
+        return Ok(());
+    };
+    grant.covers.extend(added);
+    record(dirs, ws, &id, Some(&grant))
 }
 
 /// The repository and the approval of a Ticket, for a view.
@@ -135,6 +293,7 @@ pub struct GhostState {
     pub repo: Option<(String, TicketId)>,
     /// [`is_agent_ready`].
     pub allowed: bool,
+    pub by: Option<TicketId>,
 }
 
 /// [`GhostState`] of `ticket`. A repository that cannot be read counts as none, and allows
@@ -143,10 +302,14 @@ pub fn ghost_state(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> GhostState {
     let Ok(repo) = effective_repo(dirs, ws, ticket) else {
         return GhostState::default();
     };
-    let allowed = stored(dirs, ws, ticket).is_some_and(|yes| {
-        grant_for(dirs, ticket, repo.as_ref().map(|(v, _)| v.as_str())).is_ok_and(|now| now == yes)
-    });
-    GhostState { repo, allowed }
+    let by = Settings::load_from(dirs)
+        .ok()
+        .and_then(|s| allowing(dirs, ws, ticket, &s.repos));
+    GhostState {
+        repo,
+        allowed: by.is_some(),
+        by,
+    }
 }
 
 fn record(dirs: &Dirs, ws: &Workspace, id: &str, grant: Option<&Grant>) -> Result<()> {
@@ -165,7 +328,8 @@ fn record_locked(dirs: &Dirs, ws: &Workspace, id: &str, grant: Option<&Grant>) -
 
 /// Records the user's yes. Call only for something the user did.
 pub fn allow_agent_ready(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
-    let grant = grant_now(dirs, ws, ticket)?;
+    let mut grant = grant_now(dirs, ws, ticket)?;
+    grant.covers = covering(&ticket.id, &below(&synced(dirs, ws)?, &ticket.id)?);
     record_locked(dirs, ws, &ticket.id.to_string(), Some(&grant))
 }
 
@@ -284,7 +448,7 @@ pub(crate) fn answer_agent_ready(
             card.id
         )));
     }
-    let now = grant_now(dirs, ws, &ticket)?;
+    let mut now = grant_now(dirs, ws, &ticket)?;
     if !Grant::deserialize(&card.meta).is_ok_and(|asked| asked == now) {
         return Err(Error::Card(format!(
             "card {}: {id} means another repository or folder than the card names; ask again",
@@ -297,6 +461,7 @@ pub(crate) fn answer_agent_ready(
             Ok(())
         })?;
     }
+    now.covers = covering(&ticket.id, &below(&index, &ticket.id)?);
     record_locked(dirs, ws, &ticket.id.to_string(), Some(&now))
 }
 
@@ -473,5 +638,103 @@ mod tests {
         let read = Ticket::read(&file(&ws, &t)).unwrap();
         assert_eq!(read.labels, [AGENT_READY_LABEL]);
         assert!(is_agent_ready(&dirs, &ws, &read));
+    }
+
+    fn labelled(ws: &Workspace) -> Ticket {
+        create_ticket_with(ws, "top", None, |t| {
+            t.labels = vec![AGENT_READY_LABEL.into()]
+        })
+        .unwrap()
+    }
+
+    fn by(dirs: &Dirs, ws: &Workspace, t: &Ticket) -> Option<String> {
+        let mut index = Index::open(ws, dirs).unwrap();
+        index.sync().unwrap();
+        let repos = Settings::load_from(dirs).unwrap().repos;
+        allowed_by(dirs, ws, &index, t, &repos).map(|id| id.to_string())
+    }
+
+    fn set_parent(ws: &Workspace, t: &Ticket, parent: &Ticket) -> Ticket {
+        edit_ticket(ws, &file(ws, t), |t| {
+            t.parent = Some(parent.id.clone());
+            Ok(())
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_yes_on_a_parent_covers_child_and_grandchild_also_added_later() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        let child = create_ticket(&ws, "child", Some(&top.id)).unwrap();
+        let grandchild = create_ticket(&ws, "grandchild", Some(&child.id)).unwrap();
+        assert_eq!(by(&dirs, &ws, &child).as_deref(), Some("kiln-1"));
+        assert_eq!(by(&dirs, &ws, &grandchild).as_deref(), Some("kiln-1"));
+        assert_eq!(by(&dirs, &ws, &top).as_deref(), Some("kiln-1"));
+        assert!(is_agent_ready(&dirs, &ws, &grandchild));
+        let state = ghost_state(&dirs, &ws, &grandchild);
+        assert!(state.allowed);
+        assert_eq!(state.by, Some(top.id.clone()));
+    }
+
+    #[test]
+    fn a_new_yes_covers_tickets_that_were_already_below() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        let early = create_ticket(&ws, "early", None).unwrap();
+        let early = set_parent(&ws, &early, &top);
+        let own_child = create_ticket(&ws, "of early", Some(&early.id)).unwrap();
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        assert_eq!(by(&dirs, &ws, &early).as_deref(), Some("kiln-1"));
+        assert_eq!(by(&dirs, &ws, &own_child).as_deref(), Some("kiln-1"));
+        let late = create_ticket(&ws, "late", None).unwrap();
+        let late = set_parent(&ws, &late, &top);
+        assert_eq!(by(&dirs, &ws, &late), None);
+        assert!(!is_agent_ready(&dirs, &ws, &late));
+        cover_moved(&dirs, &ws, &late).unwrap();
+        assert_eq!(by(&dirs, &ws, &late).as_deref(), Some("kiln-1"));
+    }
+
+    #[test]
+    fn a_ticket_below_with_another_repository_is_not_covered() {
+        let (tmp, ws, dirs) = env();
+        let mut s = Settings::load_from(&dirs).unwrap();
+        s.repos = ["web", "api"]
+            .map(|name| Repo {
+                name: name.into(),
+                path: tmp.path().join(name),
+                ..Repo::default()
+            })
+            .to_vec();
+        s.save_to(&dirs).unwrap();
+        let top = labelled(&ws);
+        let top = set_repo(&ws, &top, "web");
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        let child = create_ticket(&ws, "child", Some(&top.id)).unwrap();
+        assert_eq!(by(&dirs, &ws, &child).as_deref(), Some("kiln-1"));
+        let child = set_repo(&ws, &child, "api");
+        assert_eq!(by(&dirs, &ws, &child), None);
+        assert!(!is_agent_ready(&dirs, &ws, &child));
+        let other = create_ticket(&ws, "other", None).unwrap();
+        let other = set_repo(&ws, &other, "api");
+        let other = set_parent(&ws, &other, &top);
+        cover_moved(&dirs, &ws, &other).unwrap();
+        let other = set_repo(&ws, &other, "web");
+        assert_eq!(by(&dirs, &ws, &other), None, "not recorded by the move");
+    }
+
+    #[test]
+    fn an_old_yes_counts_for_the_tree() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        let old = json!({"created": format_ts(top.created), "repo": null, "path": null});
+        let mut prefs = TicketPrefs::load(&dirs);
+        prefs.set_agent_ready(&ws, "kiln-1", Some(old));
+        prefs.save(&dirs).unwrap();
+        let child = create_ticket(&ws, "child", Some(&top.id)).unwrap();
+        assert_eq!(by(&dirs, &ws, &child).as_deref(), Some("kiln-1"));
+        revoke_agent_ready(&dirs, &ws, "kiln-1").unwrap();
+        assert_eq!(by(&dirs, &ws, &child), None);
     }
 }

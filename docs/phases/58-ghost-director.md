@@ -4,7 +4,7 @@ Kiln's code decides what happens next. No model does, so waiting, choosing and m
 
 ## 58.1 Queue and stages (builder)
 - Files: new `crates/core/src/ghost/queue.rs`, `ghost/stage.rs`, `ghost/director.rs`, `crates/core/src/events.rs`, new `crates/cli/src/ghost.rs`, `docs/FORMATS.md`, `docs/CLI.md`.
-- **What may start:** `agent-ready` and allowed by the user, Ready (nothing blocks it), with a known repository, not already running. By priority, then age. A parent stands for its sub-Tickets; a Ticket without any is one unit.
+- **What may start:** `agent-ready` and allowed by the user, Ready (nothing blocks it), with a known repository, not already running. By priority, then age. A parent stands for its sub-Tickets, and its yes covers them ([ADR-0021](../adr/0021-ghost-sessions.md)); a Ticket without any is one unit.
 - **When:** Ghosts are on, fewer than `max_running` run, and the account is under `stop_at_percent` of its 5-hour limit. An unknown limit starts only one. Running Ghosts are not stopped at the limit; no new step starts.
 - **Stages:** Investigating, Implementing, Testing, Reviewing, Fixing, PR open, Merged; and Waiting for you, Failed.
   - The director sets those it knows: Testing (it runs the repository's own check commands itself), Reviewing (a new run with a fresh context), PR open, Merged.
@@ -33,7 +33,7 @@ Left over from the 57.2 review, to do in 58.1:
 
 Decisions (58.1):
 - The director is hosted by whoever makes a `Director`: `kiln ghost start` now, the app in 59.1.
-- A sub-Ticket needs the user's own `agent-ready`; a parent's label does not cover it, and a parent with sub-Tickets is never a unit of work itself.
+- A yes on a parent covers its sub-Tickets (changed later, [ADR-0021](../adr/0021-ghost-sessions.md)), and a parent with sub-Tickets is never a unit of work itself.
 - Check commands are `[[repos]]` `checks`, split into words and run without a shell, 30 minutes each; the fixing step gets the last 4,000 characters of the one that failed.
 - Every review finding, of any severity, goes to fixing.
 - The 5-hour limit is known for the first account only; for another, one Claude step at a time.

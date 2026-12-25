@@ -7,9 +7,9 @@ use clap::{Args, Subcommand};
 use kiln_core::index::{Index, IndexedTicket, ListQuery};
 use kiln_core::session::SessionId;
 use kiln_core::ticket::{
-    Priority, State, Ticket, TicketId, allow_agent_ready, create_ticket_with, edit_ticket,
-    is_agent_ready, is_agent_ready_label, now_utc, request_agent_ready, resolve_repo,
-    revoke_agent_ready,
+    Priority, State, Ticket, TicketId, allow_agent_ready, cover_moved, create_ticket_with,
+    edit_ticket, ghost_state, is_agent_ready, is_agent_ready_label, is_below_a_yes, now_utc,
+    request_agent_ready, resolve_repo, revoke_agent_ready,
 };
 use kiln_core::{Dirs, Error, Settings, Workspace};
 use serde_json::{Value, json};
@@ -157,6 +157,7 @@ fn show_json(s: &Session, t: &IndexedTicket) -> Result<Value> {
         .map(|c| Ok(json!({"at": stamp(c.at)?, "author": c.author, "text": c.text})))
         .collect::<Result<Vec<Value>>>()?;
     let repo = repo_of(s, t);
+    let ghost = ghost_state(&s.dirs, &s.ws, &file);
     let repo_path = repo
         .as_ref()
         .and_then(|(value, _)| resolve_repo(&s.settings.repos, value).ok())
@@ -165,7 +166,8 @@ fn show_json(s: &Session, t: &IndexedTicket) -> Result<Value> {
         "repo": repo.as_ref().map(|(value, _)| value),
         "repo_from": repo.as_ref().map(|(_, from)| from.to_string()),
         "repo_path": repo_path,
-        "agent_ready": is_agent_ready(&s.dirs, &s.ws, &file),
+        "agent_ready": ghost.allowed,
+        "allowed_by": ghost.by.as_ref().map(ToString::to_string),
         "blocks": file.blocks.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "blocked_by": ids_json(&s.index.blockers(&t.id)?),
         "children": ids_json(&s.index.children(&t.id)?),
@@ -239,10 +241,14 @@ fn print_show(s: &Session, t: &IndexedTicket, json: bool) -> Result<()> {
         };
         println!("repo:     {value}{from}{unknown}");
     }
-    if t.labels.iter().any(|l| is_agent_ready_label(l)) {
-        let allowed = is_agent_ready(&s.dirs, &s.ws, &file);
-        let allowed = if allowed { "yes" } else { "not allowed by you" };
-        println!("ghost:    {allowed}");
+    let labelled = t.labels.iter().any(|l| is_agent_ready_label(l));
+    let ghost = match ghost_state(&s.dirs, &s.ws, &file).by {
+        Some(by) if by != t.id => Some(format!("allowed by {by}")),
+        Some(_) => Some("yes".to_owned()),
+        None => labelled.then(|| "not allowed by you".to_owned()),
+    };
+    if let Some(ghost) = ghost {
+        println!("ghost:    {ghost}");
     }
     let list = |label: &str, ids: Vec<String>| {
         if !ids.is_empty() {
@@ -443,6 +449,7 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
     }
     let session = agent_session();
     let asked = a.add_label.iter().any(|l| is_agent_ready_label(l));
+    let moves = parent.is_some();
     let edited = edit_ticket(&s.ws, &target.path, |t| {
         if let Some(title) = &a.title {
             t.title = title.trim().to_owned();
@@ -489,6 +496,15 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
         match &session {
             Some(session) => ask_agent_ready(s, &edited, session)?,
             None => allow_agent_ready(&s.dirs, &s.ws, &edited)?,
+        }
+    }
+    if moves && edited.parent != target.parent {
+        match &session {
+            Some(session) if is_below_a_yes(&s.dirs, &s.ws, &edited)? => {
+                ask_agent_ready(s, &edited, session)?;
+            }
+            Some(_) => {}
+            None => cover_moved(&s.dirs, &s.ws, &edited)?,
         }
     }
     s.index.sync()?;

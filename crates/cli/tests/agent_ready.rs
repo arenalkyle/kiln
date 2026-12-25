@@ -127,6 +127,48 @@ fn a_label_written_into_the_file_allows_nothing() {
     assert_eq!(e.cards().len(), 1);
 }
 
+fn open_cards(e: &Env, id: &str) -> usize {
+    e.cards()
+        .iter()
+        .filter(|c| c.meta["type"] == "agent_ready" && c.ticket.as_deref() == Some(id))
+        .filter(|c| c.resolved.is_none())
+        .count()
+}
+
+#[test]
+fn an_agent_moving_a_ticket_in_raises_one_card() {
+    let e = env();
+    e.ok(None, &["create", "one", "--label", "agent-ready"]);
+    e.ok(None, &["create", "two"]);
+    let into = ["update", "kiln-2", "--parent", "kiln-1"];
+    e.ok(Some(SESSION), &into);
+    e.ok(Some(SESSION), &into);
+    assert_eq!(open_cards(&e, "kiln-2"), 1);
+    assert!(!e.ready("kiln-2"));
+    assert!(e.ticket("kiln-2").labels.is_empty());
+    e.ok(None, &["update", "kiln-2", "--title", "other"]);
+    e.ok(None, &into);
+    assert!(!e.ready("kiln-2"), "the parent did not change");
+}
+
+#[test]
+fn the_user_moving_a_ticket_in_covers_it_at_once() {
+    let e = env();
+    e.ok(None, &["create", "one", "--label", "agent-ready"]);
+    e.ok(None, &["create", "two"]);
+    let labels = e.ticket("kiln-2").labels;
+    e.ok(None, &["update", "kiln-2", "--parent", "kiln-1"]);
+    assert!(e.ready("kiln-2"));
+    assert_eq!(e.ticket("kiln-2").labels, labels);
+    assert!(e.cards().is_empty());
+    let shown = e.ok(None, &["show", "kiln-2"]);
+    assert!(shown.contains("allowed by kiln-1"), "{shown}");
+    let json: Value = serde_json::from_str(&e.ok(None, &["show", "kiln-2", "--json"])).unwrap();
+    assert_eq!(json["allowed_by"], "kiln-1");
+    assert_eq!(json["agent_ready"], true);
+    assert!(e.ok(None, &["show", "kiln-1"]).contains("ghost:    yes"));
+}
+
 #[test]
 fn show_names_the_repo_and_the_parent_it_came_from() {
     let e = env();

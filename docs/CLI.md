@@ -53,9 +53,11 @@
 
 ## Repository and agent-ready
 
-`show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
+`show` prints `repo` with the Ticket it comes from when a parent names it (`--json`: `repo`, `repo_from`, `repo_path`, `agent_ready`, `allowed_by`), and says why when Settings does not know the value. `repo` is set in the Ticket detail or in the file; there is no flag for it.
 
 `agent-ready` is the user's to set. Outside a Session, `create --label agent-ready` and `update --add-label agent-ready` allow a Ghost to work on the Ticket. In a Session (`KILN_SESSION` set) the label is not added; a card asks "Let a Ghost work on <ID>?" instead and stderr says so. The rest of the command still happens. The approval covers the repository and folder the Ticket meant when it was given: a change of its `repo`, of a parent's, or of the folder in Settings ends it, a change of the body does not. The card names both, and its `yes` is refused once they differ. Removing the label takes the approval back. A label written into the file allows nothing (`show` prints `ghost: not allowed by you`).
+
+A yes on a parent Ticket covers the Tickets below it, with or without the label: those whose ID continues the parent's (`kiln-7.2.1` below `kiln-7`), also added later, and others that were below it when the yes was given. They need the same repository and folder. `show` names the Ticket whose yes counts (`ghost: allowed by kiln-1`, `--json` `allowed_by`, the Ticket itself for its own yes, `null` when not allowed). Outside a Session, `update --parent` into such a tree covers the moved Ticket and what is below it; in a Session it raises the card instead. Removing the parent's label ends the cover.
 
 ## Decide
 
