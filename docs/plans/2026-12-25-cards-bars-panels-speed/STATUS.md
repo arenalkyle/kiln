@@ -8,40 +8,23 @@ updated: 2026-12-25
 - **Checked:** the run branch passes the full checks on `server` at 60c05fe (with SP-03, SP-12, SP-13, SP-19 and SP-30): build, clippy, fmt, nextest 1808 passed, 0 failed, 5 skipped, smoke OK
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); re-check of SP-07 (lane-e)
-- **Full checks not yet run:** none of the landed sub-plans
-- **Built, review not started:**
-  - SP-04, local/sp-04 f6b7407 (lane-a), all remote checks pass (1805 tests, smoke). Reviewer judges against the sub-plan:
-    - a tick "that acted" means a successful Start/Stop or a director tick that returned actions
-    - with Ghosts off, a failure to make the director is not shown
-    - closing the window while ending keeps it open where Kiln can run without a window, else ends at once
-    - row 69 "advance now only while a row has a since" has no code
-    - no test for the close button of the panel error, "Ending Ghosts..." or a second Quit
-    - director.rs and terminal_area.rs changed outside the Files list
-  - SP-07, local/sp-07 02ce6ff (lane-e), 1804 tests pass on Linux, phone tests pass on Windows. To judge:
-    - with Tickets off, `allow` returns a card the phone does not list
-    - `allow` answers 503 "Kiln is not ready." for an unreadable Ticket or a failed request, 404 for a missing one
-  - SP-31, local/sp-31 935e0c6 (lane-g), full Linux suite 1812 passed. To judge:
-    - a listed Ticket with no `parent` falls back to the ID parent
-    - a binding that does not parse is in no Ticket row
-    - two checkouts with equal folder and parent names get the same label
-    - `UsageStore::load` does not filter removed accounts, only `open`
+- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41)
+- **Full checks not yet run:** the batch SP-04, SP-31 and SP-07, merged locally at 2f4b49f with `cargo check --workspace --all-targets` passing
 - **Next, in order:**
-  1. In parallel: review SP-04 (critical chain), SP-07 and SP-31; and re-record Linux scrollbar.png on the run branch, then run the full checks there on `server`
-  2. Land each clean one locally with a `--no-ff` merge; run the Windows suite on this PC
-  3. Push the run branch and rewrite the body of #20; record the macOS baselines
-  4. SP-20, SP-41, and SP-16 or SP-21, can be built now; SP-05 after SP-04, SP-09 after SP-07
+  1. Run the full checks of the run branch on `server`; run the Windows suite on this PC
+  2. Push the run branch and rewrite the body of #20; record the macOS baselines
+  3. SP-05 and SP-09 are ready; SP-16 and SP-21 after SP-20, one after the other
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
 - **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 39 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (17):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-37
+- **Landed (20):** SP-01, SP-02, SP-03, SP-04, SP-06, SP-07, SP-08, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-17, SP-18, SP-19, SP-27, SP-30, SP-31, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-08, SP-11, SP-13 and SP-30:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **Minors from SP-03, SP-04, SP-07, SP-08, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-b, lane-c, lane-d, lane-f, lane-h
+- **Free lanes:** lane-a, lane-d, lane-e, lane-f, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
