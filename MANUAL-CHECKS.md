@@ -895,3 +895,9 @@ On an iPhone and on an Android phone, each paired with this Kiln:
 - [ ] Merge a test pull request: the second press is asked for in the same place.
 - [ ] Turn on flight mode: the page greys and names the time; turn it off: it comes back by itself.
 - [ ] Light and dark follow the phone; VoiceOver or TalkBack reads the tabs, a card and its buttons.
+
+## 64.2 Staying awake
+
+- [ ] With a paired phone and a card open, no agent working: after an hour away the screen may be off and the phone still reaches Kiln. `powercfg /requests` (or the macOS and Linux lists of 31.1) names the request.
+- [ ] Answer the card: within a minute the request is gone.
+- [ ] With "Keep the computer awake while something waits" off, or the phone unpaired, an open card does not hold the PC.

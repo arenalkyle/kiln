@@ -129,6 +129,7 @@ fn act<T: Send + 'static>(
             let done: Done<T> = Box::new(move |result| {
                 let _ = tell.send(result);
             });
+            a.awake.seen(std::time::Instant::now());
             write(a, done, cx);
         }),
     )?;

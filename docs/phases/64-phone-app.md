@@ -30,3 +30,8 @@
 - Tests: the encrypted message against the published test vectors; an address that is gone unpairs its notifications; who gets what and when; the 12 hours.
 - By hand: both phones, locked; the PC still reachable after an hour with a card open.
 - Done when: a Ghost's question reaches the locked phone within 10 s, and its answer there lets the Ghost go on.
+
+### Decisions (64.2)
+- Built: staying awake. Notifications are blocked: the tree has no P-256, AES-GCM or TLS client for Web Push or ntfy.
+- A sign of the user is a Kiln window getting or losing the keyboard, or an action from a phone; Kiln's start counts as one. A window that only keeps the keyboard is not one.
+- Waiting is an open decision card that is not put aside, or a Session that waits, while Phone is on, a phone is paired and the last poll is fresh. `[phone] keep_awake` governs it, apart from the general setting.

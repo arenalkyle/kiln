@@ -535,6 +535,15 @@ fn the_page_in_a_browser() {
     page.wait(
         "/Not connected. Last state from \\d/.test(document.getElementById('status').textContent)",
     );
+    // The time is that of the last data, not of when the page noticed.
+    assert_eq!(
+        page.eval(
+            "live = true; seen = Date.now() - 3600000; disconnected(); \
+             document.getElementById('status').textContent.includes(clock(seen)) \
+             && Date.now() - seen >= 3600000"
+        ),
+        true
+    );
     assert_eq!(
         page.eval("[...document.querySelectorAll('[data-act]')].every(b => b.disabled)"),
         true

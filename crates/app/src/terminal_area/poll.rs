@@ -344,7 +344,7 @@ impl TerminalArea {
             loop {
                 cx.background_executor().timer(POLL_EVERY).await;
                 let Ok(job) = this.update(cx, |a, acx| {
-                    a.check_awake(Instant::now());
+                    a.check_awake(Instant::now(), acx);
                     a.check_closing(acx);
                     a.check_background(acx);
                     a.poll_job()

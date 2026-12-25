@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kiln_core::cards::{Card, CardStore, FileRef};
 use kiln_core::ghost;
@@ -713,4 +713,35 @@ fn no_path_of_this_computer_is_told_to_a_phone() {
     assert!(!all.contains(root.trim_matches('"')), "{all}");
     drop(phone);
     h.finish();
+}
+
+#[test]
+fn a_card_keeps_the_computer_awake_only_with_a_paired_phone() {
+    let mut h = Harness::new("phone-awake");
+    let ws = h.open_workspace();
+    let cards = [agent_card(&ws, "card-awake", "Add the backoff now?", 9)];
+    raise(&mut h, &cards);
+    let area = area(&mut h);
+    let held = |h: &mut Harness| {
+        area.update(&mut h.cx, |a, cx| {
+            a.check_awake(Instant::now(), cx);
+            a.awake.held()
+        })
+    };
+    assert!(!held(&mut h), "no phone is paired");
+    h.cx.update(|cx| {
+        area.update(cx, |a, cx| {
+            let ws = a.workspace().expect("a Workspace").clone();
+            let mut settings = a.settings().expect("Settings");
+            settings.phone.on = true;
+            crate::phone::test_pair(a.dirs(), &mut settings, cx);
+            a.set_context(ws, settings);
+        });
+    });
+    h.wait_for("the card to be held for", |h| {
+        area.update(&mut h.cx, |a, cx| {
+            a.check_awake(Instant::now(), cx);
+            a.awake.held()
+        })
+    });
 }

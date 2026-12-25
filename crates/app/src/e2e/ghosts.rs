@@ -89,9 +89,9 @@ fn a_pull_request_to_be_merged_is_asked_about_on_quit() {
         ..Snapshot::default()
     };
     h.update(|_, cx| area.update(cx, |a, cx| a.set_ghosts(view, cx)));
-    area.update(&mut h.cx, |a, _| {
+    area.update(&mut h.cx, |a, cx| {
         assert_eq!(a.kept_count(), 1);
-        a.check_awake(Instant::now());
+        a.check_awake(Instant::now(), cx);
         assert!(
             !a.awake.held(),
             "waiting on checks does not hold the computer"
@@ -143,9 +143,9 @@ fn a_ghost_at_work_outlives_the_window_and_is_asked_about_on_quit() {
     h.open_workspace();
     let area = area(&mut h);
     publish(&mut h, &area, 1, 1);
-    area.update(&mut h.cx, |a, _| {
+    area.update(&mut h.cx, |a, cx| {
         assert_eq!(a.kept_count(), 1);
-        a.check_awake(Instant::now());
+        a.check_awake(Instant::now(), cx);
         assert!(a.awake.held(), "a Ghost keeps the computer awake");
     });
 
