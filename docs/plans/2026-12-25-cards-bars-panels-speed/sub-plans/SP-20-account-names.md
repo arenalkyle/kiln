@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-18, SP-19]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 One function names every Claude account, so the box, Settings, tooltips, usage, status bar and `kiln usage` say the same name.
