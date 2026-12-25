@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A graph tab never hides what it calls open, scales it, keeps keyboard focus in view and draws blocker lines around boxes.

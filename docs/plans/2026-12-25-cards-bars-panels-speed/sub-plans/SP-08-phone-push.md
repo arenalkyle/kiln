@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Push reaches every phone without waiting on the others, says when it fails, never reads or half-writes its key on the wrong path, and Funnel and reachability are taken into account quickly.
