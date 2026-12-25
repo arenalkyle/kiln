@@ -2,16 +2,22 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, Div, PathPromptOptions, SharedString, Window, div, prelude::*};
-use gpui_component::Disableable;
+use gpui::{
+    Context, Div, Entity, HighlightStyle, PathPromptOptions, SharedString, StyledText, Window, div,
+    prelude::*,
+};
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::Input;
+use gpui_component::{ActiveTheme, Disableable};
+use kiln_core::accounts;
 use kiln_core::git::repo_info;
+use kiln_core::kit::{AgentUse, KitFor, Whose, agents_in_use};
 use kiln_core::primer::comment_repos_left_out;
 use kiln_core::validate::MAX_NO_COMMENT_REPOS;
 
 use crate::settings_view::registry::{Control, Part, Section, Setting};
 use crate::settings_view::{SettingsView, switch};
+use crate::terminal_area::TerminalArea;
 use crate::tokens::space;
 use crate::ui::{error_text, value_box};
 
@@ -30,7 +36,77 @@ fn main_checkout_of(folder: &Path) -> Result<PathBuf, String> {
     }
 }
 
+fn agent_line(agent: &AgentUse) -> (String, usize) {
+    let whose = match agent.whose {
+        Whose::Yours => "yours",
+        Whose::Project => "this project's",
+        Whose::Kiln => "Kiln's",
+    };
+    let mut line = format!("{}: {whose} ", agent.name);
+    let path_at = line.len();
+    match &agent.path {
+        Some(path) => line.push_str(&path.display().to_string()),
+        None => line.push_str("built in"),
+    }
+    (line, path_at)
+}
+
 impl SettingsView {
+    pub(in crate::settings_view) fn find_agents(
+        &mut self,
+        area: &Entity<TerminalArea>,
+        cx: &mut Context<Self>,
+    ) {
+        let area = area.read(cx);
+        let Some(root) = area.workspace().map(|ws| ws.root().to_path_buf()) else {
+            return;
+        };
+        let session = area.focused_tab().and_then(|t| area.session_in(t.terminal));
+        let cwd = session.map_or_else(|| root.clone(), |s| PathBuf::from(&s.cwd));
+        let account = session.and_then(|s| s.account.as_deref());
+        let own = account.and_then(|id| {
+            let account = self.settings.accounts.iter().find(|a| a.id == id)?;
+            accounts::folder(&self.dirs, account).ok()
+        });
+        let claude_dir = own.or_else(|| self.first_account().map(|first| first.dir));
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let folder = cwd.clone();
+        let found = cx.background_spawn(async move {
+            agents_in_use(&KitFor {
+                root: &root,
+                workspace: "",
+                claude_dir: claude_dir.as_deref(),
+                cwd: &cwd,
+                home: home.as_deref().map(Path::new),
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, cx| {
+                this.agents_in_use = Some((folder, found));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn agents_list(&self, cx: &mut Context<Self>) -> Div {
+        let list = div().flex().flex_col().gap(space::XS).min_w_0();
+        let Some((folder, agents)) = &self.agents_in_use else {
+            return list;
+        };
+        let muted = HighlightStyle {
+            color: Some(cx.theme().muted_foreground),
+            ..Default::default()
+        };
+        list.child(div().child(format!("In {}", folder.display())))
+            .children(agents.iter().map(|agent| {
+                let (line, path_at) = agent_line(agent);
+                let end = line.len();
+                div().child(StyledText::new(line).with_highlights([(path_at..end, muted)]))
+            }))
+    }
+
     pub fn set_claude_scrollback(&mut self, on: bool, cx: &mut Context<Self>) {
         self.claude_scrollback = on;
         cx.notify();
@@ -108,6 +184,12 @@ impl SettingsView {
         }
         self.errors.remove(REPOS);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn agent_lines(&self) -> Vec<String> {
+        let found = self.agents_in_use.iter().flat_map(|(_, agents)| agents);
+        found.map(|agent| agent_line(agent).0).collect()
     }
 
     #[cfg(test)]
@@ -246,6 +328,20 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                     view.browser_command
                         .update(cx, |i, cx| i.set_value(value, window, cx));
                 }),
+            }),
+        },
+        Setting {
+            key: "agents",
+            name: "Agents",
+            description: "Whose finder, runner, builder and reviewer a Session and a Ghost use. \
+                          Your own of the same name wins.",
+            default: "Kiln's",
+            changes: Part::Terminal,
+            control: Some(Control {
+                labelled: false,
+                draw: |view, _, cx| view.agents_list(cx),
+                store: |_, _, _, _| {},
+                reset: None,
             }),
         },
     ],

@@ -15,6 +15,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{Escape, Input, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, Disableable, Selectable};
+use kiln_core::kit::AgentUse;
 use kiln_core::settings::PanelSides;
 use kiln_core::settings::ThemeChoice;
 use kiln_core::validate::validate_settings;
@@ -129,6 +130,7 @@ pub struct SettingsView {
     query: SharedString,
     preview: Previews,
     accounts: sections::accounts::Accounts,
+    agents_in_use: Option<(PathBuf, Vec<AgentUse>)>,
     retro: sections::retro::State,
     ghosts: sections::ghosts::State,
     tokens: sections::tokens::State,
@@ -242,6 +244,7 @@ impl SettingsView {
             ghosts: sections::ghosts::State::new(&settings, window, cx),
             tokens: sections::tokens::State::new(&settings, window, cx),
             accounts: Default::default(),
+            agents_in_use: None,
             scroll: ScrollHandle::new(),
             reveal: None,
             asking: false,
