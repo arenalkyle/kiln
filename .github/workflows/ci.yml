@@ -333,8 +333,9 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: |
+          rm -rf target/smoke
           cargo build --workspace
-          rm -rf target/smoke && mkdir -p target/smoke
+          mkdir -p target/smoke
           cp target/debug/{kiln-desktop.exe,kiln.exe,kiln-hook.exe,conpty.dll,OpenConsole.exe} target/smoke/
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

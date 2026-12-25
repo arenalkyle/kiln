@@ -7,3 +7,4 @@
 - Accept: warm after wall below warm before; start of `test (windows-latest)` to end of `smoke (windows-latest)` 240 s or less.
 - Counts (nextest Summary): Windows and Ubuntu not below before; macOS shard sum at least 1714 and at least the before sum.
 - If the Windows path is longer than before or over 240 s: restore the separate build job, keep `hash` and the cap, report the figures.
+- Minor: the Windows branch in the `test` job's `runs-on` is unreachable. Fork Windows runs start once with a cold rust-cache, as the job id changed.
