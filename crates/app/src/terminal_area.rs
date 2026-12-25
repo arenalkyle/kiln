@@ -141,7 +141,8 @@ actions!(
         DetachTab,
         RedockTab,
         MaximisePane,
-        FocusSessionBar
+        FocusSessionBar,
+        OpenStartBox
     ]
 );
 
@@ -160,6 +161,7 @@ pub enum AreaEvent {
     AskingToQuit,
     /// The shortcut asked for the Session bar of this window.
     FocusSessionBar(WindowId),
+    OpenStartBox(WindowId),
     /// The usage lines have new numbers.
     UsageRead,
     /// Open the card panel on this card.
@@ -938,6 +940,17 @@ impl TerminalArea {
 
     pub fn numbers(&self) -> &Numbers {
         &self.numbers
+    }
+
+    #[cfg(test)]
+    pub(crate) fn renumber(&mut self, terminals: &[(TerminalId, u32)]) {
+        for &(terminal, _) in terminals {
+            self.numbers.remove(terminal);
+        }
+        for &(terminal, number) in terminals {
+            self.numbers.assign(terminal);
+            self.numbers.restore(&[(terminal, Some(number))]);
+        }
     }
 
     /// Whether a terminal is Claude or a shell now.

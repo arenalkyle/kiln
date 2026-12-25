@@ -216,6 +216,7 @@ impl TicketsSidebar {
                 | AreaEvent::ShowCard(_)
                 | AreaEvent::ShowSessionCard(_)
                 | AreaEvent::FocusSessionBar(_)
+                | AreaEvent::OpenStartBox(_)
                 | AreaEvent::Folders(_) => {}
             },
         ));

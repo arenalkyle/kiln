@@ -38,8 +38,8 @@ use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar, side_of};
 use crate::terminal_area::{
     AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
-    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, PaneBounds, PrevTab,
-    RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
+    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, OpenStartBox, PaneBounds,
+    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
@@ -1125,6 +1125,9 @@ impl Render for TerminalWindow {
             }))
             .on_action(cx.listener(|this, _: &FocusSessionBar, _, cx| {
                 this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::FocusSessionBar(w)));
+            }))
+            .on_action(cx.listener(|this, _: &OpenStartBox, _, cx| {
+                this.with_area(cx, |_, w, acx| acx.emit(AreaEvent::OpenStartBox(w)));
             }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| this.drag_move(ev, cx)))
             .on_mouse_up(

@@ -178,6 +178,11 @@ impl StartBox {
         .detach();
     }
 
+    #[cfg(test)]
+    pub(crate) fn launch(&self) -> Launch {
+        self.launch
+    }
+
     pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
         self.filter.read(cx).focus_handle(cx).is_focused(window)
             || self.path.read(cx).focus_handle(cx).is_focused(window)
