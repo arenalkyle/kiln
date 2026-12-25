@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::{
-    Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, PathPromptOptions,
-    Render, ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, IntoElement, KeyBinding,
+    KeyDownEvent, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, Subscription,
+    Task, Window, actions, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -18,13 +19,19 @@ use kiln_core::settings::Account;
 
 use crate::accounts_model::{Login, colour, program};
 use crate::session_bar::{Launch, typed_folder};
-use crate::status_bar_model::Level;
+use crate::status_bar_model::{Level, level};
 use crate::terminal_area::TerminalArea;
 use crate::terminal_header::short_folder;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 
-const WIDTH: f32 = 340.0;
+const NARROW: f32 = 360.0;
+const WIDE: f32 = 580.0;
+const TWO_COLUMNS_FROM: f32 = 660.0;
+const LIST_HEIGHT: f32 = 280.0;
+const ACCOUNT_LINE_HEIGHT: f32 = 14.0;
 const SIGN_IN_POLL: Duration = Duration::from_millis(200);
+
+actions!(start_box, [NextField, PreviousField]);
 
 /// The name and colour name shown for the account `id` among the `further` accounts of Settings;
 /// `None` is the first account, which has no colour.
@@ -74,7 +81,33 @@ fn part(name: &'static str) -> gpui::Div {
 }
 
 fn account_line(plan: Option<&str>, used: Option<u32>) -> (String, Level) {
-    (String::new(), Level::Normal)
+    let left = used.map(|used| format!("{}% left", 100u32.saturating_sub(used)));
+    let line: Vec<_> = plan.map(str::to_owned).into_iter().chain(left).collect();
+    (line.join(" · "), used.map_or(Level::Normal, level))
+}
+
+fn focus_ring(wrap: gpui::Div, focused: bool, colour: Hsla) -> gpui::Div {
+    wrap.when(focused, |d| {
+        d.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .rounded(radius::SM)
+                .border_1()
+                .border_color(colour),
+        )
+    })
+}
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    for context in ["StartBox", "StartBox > Input"] {
+        cx.bind_keys([
+            KeyBinding::new("tab", NextField, Some(context)),
+            KeyBinding::new("shift-tab", PreviousField, Some(context)),
+        ]);
+    }
 }
 
 pub enum StartBoxEvent {
@@ -104,12 +137,16 @@ pub struct StartBox {
     rows: Vec<Row>,
     /// Into [`Self::visible`].
     selected: usize,
-    /// The account picked in the dropdown; `None` takes the folder's.
+    /// The account picked in the list; `None` takes the folder's.
     picked: Option<Option<String>>,
-    accounts_open: bool,
     logins: HashMap<Option<String>, Login>,
     signing: Option<(Option<String>, SignIn)>,
     folders_scroll: ScrollHandle,
+    accounts_scroll: ScrollHandle,
+    folders_focus: FocusHandle,
+    browse_focus: FocusHandle,
+    accounts_focus: FocusHandle,
+    go_focus: FocusHandle,
     _poll: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -127,10 +164,7 @@ impl StartBox {
                 |this, _, ev: &InputEvent, _, cx| match ev {
                     InputEvent::PressEnter { .. } => this.start(cx),
                     InputEvent::Change => {
-                        this.selected = 0;
-                        this.picked = None;
-                        this.check_login(cx);
-                        cx.notify();
+                        this.select(0, cx);
                     }
                     _ => {}
                 },
@@ -150,10 +184,14 @@ impl StartBox {
             rows: Vec::new(),
             selected: 0,
             picked: None,
-            accounts_open: false,
             logins: HashMap::new(),
             signing: None,
             folders_scroll: ScrollHandle::new(),
+            accounts_scroll: ScrollHandle::new(),
+            folders_focus: cx.focus_handle(),
+            browse_focus: cx.focus_handle(),
+            accounts_focus: cx.focus_handle(),
+            go_focus: cx.focus_handle(),
             _poll: None,
             _subs: subs,
         }
@@ -165,14 +203,16 @@ impl StartBox {
         self.rows.clear();
         self.selected = 0;
         self.picked = None;
-        self.accounts_open = false;
         self.path_error = None;
         self.logins.clear();
+        self.folders_scroll.scroll_to_item(0);
+        self.accounts_scroll.scroll_to_item(0);
         self.filter.update(cx, |input, cx| {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
         self.load(cx);
+        self.check_logins(cx);
         cx.notify();
     }
 
@@ -210,7 +250,6 @@ impl StartBox {
             let rows = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.rows = rows;
-                this.check_login(cx);
                 cx.notify();
             });
         })
@@ -220,6 +259,12 @@ impl StartBox {
     #[cfg(test)]
     pub(crate) fn launch(&self) -> Launch {
         self.launch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn signed_in(&self, cx: &gpui::App) -> bool {
+        let login = self.logins.get(&self.account(cx));
+        matches!(login, Some(Login::In { .. }))
     }
 
     #[cfg(test)]
@@ -234,18 +279,19 @@ impl StartBox {
 
     #[cfg(test)]
     pub(crate) fn focused(&self, window: &Window, cx: &gpui::App) -> Option<&'static str> {
-        self.filter_focus(cx).is_focused(window).then_some("search")
+        let ring = self.ring(cx);
+        let found = ring.into_iter().find(|(_, f)| f.is_focused(window));
+        found.map(|(name, _)| name)
     }
 
     pub(crate) fn pick(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.picked = Some(id);
-        self.check_login(cx);
         cx.notify();
     }
 
     pub fn has_focus(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.filter.read(cx).focus_handle(cx).is_focused(window)
-            || self.path.read(cx).focus_handle(cx).is_focused(window)
+        self.path.read(cx).focus_handle(cx).is_focused(window)
+            || self.ring(cx).iter().any(|(_, f)| f.is_focused(window))
     }
 
     fn filter_focus(&self, cx: &gpui::App) -> FocusHandle {
@@ -293,9 +339,15 @@ impl StartBox {
             .map(str::to_owned)
     }
 
-    /// Asks `claude` whether the account shown is signed in.
-    fn check_login(&mut self, cx: &mut Context<Self>) {
-        let account = self.account(cx);
+    fn check_logins(&mut self, cx: &mut Context<Self>) {
+        self.check_login(None, cx);
+        for account in self.accounts(cx) {
+            self.check_login(Some(account.id), cx);
+        }
+    }
+
+    /// Asks `claude` whether the account is signed in.
+    fn check_login(&mut self, account: Option<String>, cx: &mut Context<Self>) {
         if self.logins.contains_key(&account) {
             return;
         }
@@ -381,8 +433,8 @@ impl StartBox {
         }
         if let Some((account, _)) = self.signing.take() {
             self.logins.remove(&account);
+            self.check_login(account, cx);
         }
-        self.check_login(cx);
         cx.notify();
         false
     }
@@ -398,12 +450,78 @@ impl StartBox {
 
     fn select(&mut self, at: usize, cx: &mut Context<Self>) {
         self.selected = at;
-        self.picked = None;
-        self.check_login(cx);
+        self.folders_scroll.scroll_to_item(at);
         cx.notify();
     }
 
+    fn step_account(&mut self, by: isize, cx: &mut Context<Self>) {
+        let names = self.area.read(cx).account_names();
+        let ids: Vec<_> = names.iter().map(|n| n.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let chosen = self.account(cx);
+        let at = ids.iter().position(|id| *id == chosen).unwrap_or(0);
+        let next = (at as isize + by).rem_euclid(ids.len() as isize) as usize;
+        self.accounts_scroll.scroll_to_item(next);
+        self.pick(ids[next].clone(), cx);
+    }
+
+    fn list_key(
+        &mut self,
+        step: fn(&mut Self, isize, &mut Context<Self>),
+        ev: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if ev.keystroke.modifiers.modified() {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "up" => step(self, -1, cx),
+            "down" => step(self, 1, cx),
+            "enter" => self.start(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn ring(&self, cx: &gpui::App) -> Vec<(&'static str, FocusHandle)> {
+        let mut ring = vec![
+            ("search", self.filter_focus(cx)),
+            ("folders", self.folders_focus.clone()),
+            ("browse", self.browse_focus.clone()),
+        ];
+        if self.path_error.is_some() {
+            ring.push(("path", self.path.read(cx).focus_handle(cx)));
+        }
+        if !self.accounts(cx).is_empty() {
+            ring.push(("accounts", self.accounts_focus.clone()));
+        }
+        ring.push(("go", self.go_focus.clone()));
+        ring
+    }
+
+    fn travel(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ring = self.ring(cx);
+        let at = ring.iter().position(|(_, f)| f.is_focused(window));
+        let next = at.map_or(0, |at| {
+            (at as isize + by).rem_euclid(ring.len() as isize) as usize
+        });
+        window.focus(&ring[next].1, cx);
+        cx.notify();
+    }
+
+    fn needs_sign_in(&self, cx: &gpui::App) -> bool {
+        self.launch == Launch::Claude && self.signed_out(cx)
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
+        if self.needs_sign_in(cx) {
+            if self.signing.is_none() {
+                self.sign_in(cx);
+            }
+            return;
+        }
         let Some(folder) = self.folder(cx).filter(|f| f.is_dir()) else {
             return;
         };
@@ -568,75 +686,108 @@ impl StartBox {
             )
     }
 
-    /// The account dropdown: the one Start uses and, once opened, all of them.
-    fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let dark = cx.theme().mode.is_dark();
+    fn render_accounts(&self, height: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
         let chosen = self.account(cx);
         let accounts = self.accounts(cx);
-        let all: Vec<(Option<String>, String, Option<Hsla>)> = self
-            .area
-            .read(cx)
+        let area = self.area.read(cx);
+        let all: Vec<_> = area
             .account_names()
             .iter()
             .map(|n| {
                 let further = accounts.iter().find(|a| Some(&a.id) == n.id.as_ref());
-                let c = further.and_then(|a| colour(&a.colour, dark));
-                (n.id.clone(), n.name.clone(), c)
+                let dot = further.and_then(|a| colour(&a.colour, dark));
+                let plan = self.logins.get(&n.id).and_then(Login::plan_words);
+                let limits = area.usage().of(n.id.as_deref()).limits;
+                let used = limits.five_hour.map(|l| l.used_percentage);
+                let (line, level) = account_line(plan.as_deref(), used);
+                (n.id.clone(), n.name.clone(), dot, line, level)
             })
             .collect();
-        let dot = |c: Option<Hsla>| {
-            div()
-                .flex_none()
-                .size(px(8.0))
-                .rounded_full()
-                .when_some(c, |d, c| d.bg(c))
-        };
-        let current = all.iter().find(|a| a.0 == chosen).unwrap_or(&all[0]);
-        let toggle = Button::new("start-account")
-            .outline()
-            .small()
-            .h(HIT_TARGET)
-            .w_full()
-            .accessibility_label(SharedString::from(format!("Account: {}", current.1)))
-            .child(dot(current.2))
-            .child(current.1.clone())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.accounts_open = !this.accounts_open;
-                cx.notify();
-            }));
-        let options =
-            all.iter()
-                .enumerate()
-                .filter(|_| self.accounts_open)
-                .map(|(n, (id, name, c))| {
-                    let id = id.clone();
-                    let selected = id == chosen;
-                    Button::new(("start-account-option", n))
-                        .ghost()
-                        .small()
-                        .h(HIT_TARGET)
-                        .w_full()
-                        .selected(selected)
-                        .accessibility_label(SharedString::from(name.clone()))
-                        .child(dot(*c))
-                        .child(name.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            window.focus(&this.filter_focus(cx), cx);
-                            this.accounts_open = false;
-                            this.pick(id.clone(), cx);
-                        }))
+        let rows: Vec<_> = all
+            .into_iter()
+            .enumerate()
+            .map(|(at, (id, name, dot, line, level))| {
+                let label = SharedString::from(if line.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{name}, {line}")
                 });
+                let selected = id == chosen;
+                let hover = theme.border;
+                let line_colour = match level {
+                    Level::Normal => theme.muted_foreground,
+                    Level::Warning => theme.warning,
+                    Level::Danger => theme.danger,
+                };
+                div()
+                    .id(("start-account", at))
+                    .role(gpui::accesskit::Role::ListBoxOption)
+                    .aria_label(label)
+                    .aria_selected(selected)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::XS)
+                    .h(HIT_TARGET)
+                    .px(space::XS)
+                    .rounded(radius::SM)
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(theme.list_active))
+                    .hover(move |d| d.bg(hover))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.accounts_focus, cx);
+                        this.pick(id.clone(), cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(8.0))
+                            .rounded_full()
+                            .when_some(dot, |d, c| d.bg(c)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .line_height(px(ACCOUNT_LINE_HEIGHT))
+                            .child(div().truncate().child(name))
+                            .when(!line.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .text_size(text::CAPTION)
+                                        .text_color(line_colour)
+                                        .child(line),
+                                )
+                            }),
+                    )
+            })
+            .collect();
         div()
+            .id("start-accounts")
+            .role(gpui::accesskit::Role::ListBox)
+            .aria_label("Accounts")
+            .track_focus(&self.accounts_focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.accounts_focus.is_focused(window) {
+                    this.list_key(Self::step_account, ev, cx);
+                }
+            }))
             .flex()
             .flex_col()
-            .gap(space::XS)
-            .child(toggle)
-            .children(options.collect::<Vec<_>>())
+            .max_h(height)
+            .overflow_y_scroll()
+            .track_scroll(&self.accounts_scroll)
+            .children(rows)
     }
 }
 
 impl Render for StartBox {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let visible = self.visible(cx);
         let rows: Vec<_> = visible
             .iter()
@@ -645,20 +796,87 @@ impl Render for StartBox {
             .collect();
         let several = !self.accounts(cx).is_empty();
         let can_start = visible.get(self.selected).is_none_or(|r| !r.gone);
-        let signed_out = self.signed_out(cx);
+        let needs_sign_in = self.needs_sign_in(cx);
         let signing = self.signing.is_some();
         let start = match self.launch {
+            _ if needs_sign_in => "Sign in",
             Launch::Shell => "Start shell",
             Launch::Claude => "Start Claude",
         };
+        let disabled = if needs_sign_in { signing } else { !can_start };
+        let viewport = window.viewport_size();
+        let one_column = viewport.width < px(TWO_COLUMNS_FROM);
+        let wide = several && !one_column;
+        let list_height = if several && one_column {
+            ((viewport.height - px(140.0)) / 2.0)
+                .max(px(84.0))
+                .min(px(LIST_HEIGHT))
+        } else {
+            px(LIST_HEIGHT)
+        };
+        let ring = cx.theme().ring;
         #[cfg(test)]
         parts::BOUNDS.with_borrow_mut(std::collections::HashMap::clear);
-        part("box")
+        let folders = div()
             .flex()
             .flex_col()
             .gap(space::XS)
-            .w(px(WIDTH))
+            .min_w_0()
+            .when(wide, |d| d.flex_1())
+            .child(focus_ring(
+                part("folders").child(
+                    div()
+                        .id("start-folders")
+                        .role(gpui::accesskit::Role::ListBox)
+                        .aria_label("Folders")
+                        .track_focus(&self.folders_focus)
+                        .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                            if this.folders_focus.is_focused(window) {
+                                this.list_key(Self::step, ev, cx);
+                            }
+                        }))
+                        .flex()
+                        .flex_col()
+                        .max_h(list_height)
+                        .overflow_y_scroll()
+                        .track_scroll(&self.folders_scroll)
+                        .children(rows),
+                ),
+                self.folders_focus.is_focused(window),
+                ring,
+            ))
+            .child(
+                Button::new("start-browse")
+                    .ghost()
+                    .small()
+                    .h(HIT_TARGET)
+                    .track_focus(&self.browse_focus)
+                    .label("Browse\u{2026}")
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+            )
+            .when_some(self.path_error.clone(), |d, error| {
+                d.child(error).child(Input::new(&self.path))
+            });
+        let accounts = several.then(|| {
+            focus_ring(
+                part("accounts").child(self.render_accounts(list_height, cx)),
+                self.accounts_focus.is_focused(window),
+                ring,
+            )
+            .min_w_0()
+            .when(wide, |d| d.flex_1())
+        });
+        part("box")
+            .key_context("StartBox")
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .w(px(if wide { WIDE } else { NARROW }))
             .text_size(text::SMALL)
+            .on_action(cx.listener(|this, _: &NextField, window, cx| this.travel(1, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousField, window, cx| this.travel(-1, window, cx)),
+            )
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
                 cx.stop_propagation();
                 this.step(-1, cx);
@@ -671,66 +889,45 @@ impl Render for StartBox {
                 cx.stop_propagation();
                 cx.emit(StartBoxEvent::Close);
             }))
-            .child(part("search").child(Input::new(&self.filter)))
             .child(
-                part("folders").child(
-                    div()
-                        .id("start-folders")
-                        .role(gpui::accesskit::Role::ListBox)
-                        .aria_label("Folders")
-                        .flex()
-                        .flex_col()
-                        .max_h(px(280.0))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.folders_scroll)
-                        .children(rows),
-                ),
-            )
-            .child(
-                Button::new("start-browse")
-                    .ghost()
-                    .small()
-                    .h(HIT_TARGET)
-                    .label("Browse\u{2026}")
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-            )
-            .when_some(self.path_error.clone(), |d, error| {
-                d.child(error).child(Input::new(&self.path))
-            })
-            .when(several, |d| d.child(self.render_accounts(cx)))
-            .when(signed_out, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::XS)
-                        .child(if signing {
-                            "Waiting for the browser"
-                        } else {
-                            "This account is not signed in."
-                        })
-                        .child(
-                            Button::new("start-sign-in")
-                                .outline()
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .child(
+                        part("search")
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.filter)),
+                    )
+                    .child(
+                        part("go").flex_none().child(
+                            Button::new("start-go")
+                                .primary()
                                 .small()
                                 .h(HIT_TARGET)
-                                .label("Sign in")
-                                .disabled(signing)
-                                .on_click(cx.listener(|this, _, _, cx| this.sign_in(cx))),
+                                .track_focus(&self.go_focus)
+                                .label(start)
+                                .disabled(disabled)
+                                .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
                         ),
-                )
+                    ),
+            )
+            .when(needs_sign_in, |d| {
+                d.child(if signing {
+                    "Waiting for the browser"
+                } else {
+                    "This account is not signed in."
+                })
             })
             .child(
-                part("go").child(
-                    Button::new("start-go")
-                        .primary()
-                        .small()
-                        .h(HIT_TARGET)
-                        .label(start)
-                        .disabled(!can_start)
-                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-                ),
+                div()
+                    .flex()
+                    .gap(space::XS)
+                    .when(wide, |d| d.items_start())
+                    .when(!wide, |d| d.flex_col())
+                    .child(folders)
+                    .children(accounts),
             )
     }
 }

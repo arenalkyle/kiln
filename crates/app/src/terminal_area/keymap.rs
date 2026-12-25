@@ -284,6 +284,7 @@ pub const KEYMAP: &[KeyRow] = &[
 pub fn bind_keys(cx: &mut App) {
     crate::file_view::bind_keys(cx);
     crate::close_prompt::bind_keys(cx);
+    crate::start_box::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("tab", crate::terminal_view::SendTab, Some("Terminal")),
         KeyBinding::new(

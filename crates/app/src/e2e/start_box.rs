@@ -3,9 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{
-    Bounds, Entity, Keystroke, Pixels, PlatformInput, ScrollDelta, ScrollEvent, point, px,
-};
+use gpui::{Bounds, Entity, Keystroke, Pixels, PlatformInput, ScrollDelta, ScrollEvent, point, px};
 use kiln_core::Settings;
 use kiln_core::accounts::First;
 use kiln_core::recent_folders::FolderChange;
@@ -108,17 +106,22 @@ fn the_box_starts_a_shell_by_keyboard_in_a_filtered_folder_with_one_account() {
 
 /// A `claude` that says it is signed out and otherwise does nothing.
 fn fake_claude(h: &Harness) -> PathBuf {
+    claude_saying(h, false)
+}
+
+fn claude_saying(h: &Harness, logged_in: bool) -> PathBuf {
     let dir = std::path::absolute(h.root.join("bin")).expect("absolute");
     fs::create_dir_all(&dir).expect("bin dir");
+    let status = format!("{{\"loggedIn\":{logged_in}}}");
     let (name, script) = if cfg!(windows) {
         (
             "claude.cmd",
-            "@echo off\r\nif \"%2\"==\"status\" echo {\"loggedIn\":false}\r\n",
+            format!("@echo off\r\nif \"%2\"==\"status\" echo {status}\r\n"),
         )
     } else {
         (
             "claude",
-            "#!/bin/sh\n[ \"$2\" = status ] && echo '{\"loggedIn\":false}'\n",
+            format!("#!/bin/sh\n[ \"$2\" = status ] && echo '{status}'\n"),
         )
     };
     let path = dir.join(name);
@@ -175,7 +178,7 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     h.open_workspace();
     let project = folder(&h, "work/app");
     super::sessions::hook_beside_this_test();
-    let fake = fake_claude(&h);
+    let fake = claude_saying(&h, true);
     let first = h.root.join("first");
     fs::create_dir_all(&first).expect("the first account");
     let settings = Settings {
@@ -217,7 +220,7 @@ fn the_box_takes_the_account_of_the_folder_above_and_a_second_press_is_ignored()
     let account = start.read_with(&h.cx, |b, cx| b.account(cx));
     assert_eq!(account.as_deref(), Some("work"));
     h.wait_for("the login to be read", |h| {
-        start.read_with(&h.cx, |b, cx| b.signed_out(cx))
+        start.read_with(&h.cx, |b, cx| b.signed_in(cx))
     });
     h.update(|window, cx| {
         window.dispatch_keystroke(Keystroke::parse("enter").expect("a key"), cx);
