@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-02]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Two Workspaces with the same Ticket ID keep their own Ghost runs and stop requests.

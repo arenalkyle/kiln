@@ -7,20 +7,15 @@ updated: 2026-12-25
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
 - **Merged, not checked:** SP-08 and SP-11 are merged locally; the run branch's full checks for them are running now on `server`, through `.claude/worktrees/remote-check.sh` (runs a lane's checks there; not tracked, still being written)
 - **Build running:** SP-12, local/sp-12 (lane-b)
-- **Next:** SP-07 and SP-04 after SP-03 lands
+- **SP-03 landed:** merged locally, `cargo check` passes; full checks with the batch
+- **Next:** builds starting for SP-04 (lane-a) and SP-07 (lane-e)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 12 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 16 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (12):** SP-01, SP-02, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
+- **Landed (13):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-08 and SP-11:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **Re-review running:** SP-03, local/sp-03 40bcbf7 (lane-a), fix round 1 committed
-  - Minors from the first review, not checked against round 1:
-  - Minor: FORMATS.md:805 should say an older Kiln reads a stop file with scoped entries as no stops
-  - Minor: FORMATS.md:895 misleads about start
-  - Minor: cli ghost.rs:269,328 shows `\\?\` keys on Windows
-  - Minor: ghost/pr.rs:593 ghost-ci files are keyed by Ticket ID only
+- **Minors from SP-03, SP-08 and SP-11:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **Review restarted:** SP-13, local/sp-13 5f982a1 (lane-c)
   - Full core+app suite not green in one run: 3 timeouts and 1 failure passed alone
   - One test fixed with a `spaced_screen` helper, not followed by a full run
@@ -28,17 +23,16 @@ updated: 2026-12-25
 - **Being finished from uncommitted work:** SP-19 (lane-f, local/sp-19)
 - **Review running:** SP-30, local/sp-30 4f2f967 (lane-d), built
   - Open minor: the button blocks a wheel turn over its 28 px
-- **Free lanes:** lane-e, lane-g, lane-h
+- **Free lanes:** lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Ready to start (dependencies done):**
-  - SP-07 waits for SP-03 to land (shares phone/api.rs and e2e/phone.rs)
   - SP-16, SP-21
   - SP-31 after SP-13 lands (usage.rs)
   - SP-16, SP-19 and SP-21 share terminal_area.rs; SP-16 and SP-30 share terminal/model.rs: never run these pairs together
   - Not ready: SP-28 (depends on SP-04, SP-23, SP-25 and SP-27)
   - Any sub-plan that depended on SP-18 or SP-37: check depends_on
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
-- **Dispatch priority (longest chain first):** 03, 04, 05, 33, 38, 39, 42, 43, 44, 45, 47; shared .md files do not block running two sub-plans together, shared code files do
+- **Dispatch priority (longest chain first):** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47; shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
 - **SP-15 open:** Windows CI path took 438 s against the 240 s target on one run that is not like for like
   - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
