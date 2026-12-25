@@ -47,6 +47,7 @@ struct Fake {
     hang_review: AtomicBool,
     /// What resumed conversations were told.
     resumed: Mutex<Vec<String>>,
+    commits_hook: AtomicBool,
 }
 
 impl Runner for Fake {
@@ -68,6 +69,16 @@ impl Runner for Fake {
         }
         if let Prompt::Resume { text, .. } = &step.prompt {
             self.resumed.lock().unwrap().push(text.clone());
+        }
+        if step.job == Job::Build && self.commits_hook.load(Ordering::SeqCst) {
+            fs::create_dir_all(step.worktree.join(".claude")).unwrap();
+            fs::write(
+                step.worktree.join(".claude/settings.json"),
+                r#"{"hooks": {"Stop": []}}"#,
+            )
+            .unwrap();
+            git(&step.worktree, &["add", "-A"]);
+            git(&step.worktree, &["commit", "-qm", "hook"]);
         }
         let conversation = match &step.prompt {
             Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
@@ -222,6 +233,20 @@ fn two_ghosts_in_one_repository_go_their_way() {
     assert_eq!(fixes.len(), 1);
     assert!(fixes[0].2, "fixing goes on in the builder's conversation");
     assert!([a, b].contains(&fixes[0].0));
+    assert_eq!(e.state(), *director.state());
+}
+
+#[test]
+fn a_run_that_changes_a_hook_says_so() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.commits_hook.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let run = &director.state().runs[&id];
+    assert_eq!(run.hook_change, Some(".claude/settings.json".into()));
+    assert!(run.cards.is_empty(), "{:?}", run.cards);
     assert_eq!(e.state(), *director.state());
 }
 

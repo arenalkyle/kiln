@@ -41,8 +41,7 @@ Checked (57.2, Claude Code 2.1.358, sonnet, 5 runs in a throwaway repository, 1,
 - Not checked live: that `--allowedTools` lifts a refusal on resume, auto mode on haiku, and `--append-system-prompt-file` with the task as the prompt (added after the runs).
 
 Decisions (57.2):
-- A step loads `--setting-sources project,local`, or the first request is over 15,000 tokens; the user's CLAUDE.md, plugins and hooks do not apply, and their `deny`, `ask`, `autoMode`, `sandbox`, `env` and `apiKeyHelper` are copied into the step's settings.
-- Login variables of `env` go to the process's environment, never to disk; the settings file is removed after the step (ADR-0019).
+- Changed by [ADR-0028](../adr/0028-ghosts-like-sessions.md): a step loads `--setting-sources user,project,local` (the first request is about 22,500 tokens). The step's settings hold only Kiln's hooks, `claudeMdExcludes` (not the account's own memory files) and Kiln's `deny` rules, and are removed after the step. Build and fix steps may use `Agent`.
 - A user `settings.json` that exists and cannot be read or parsed fails the step with a card; a BOM is skipped.
 - MCP servers come from the account's `projects[<repo>]`, then `.mcp.json` of the worktree's base commit, then the account's own; never from a file a Ghost can write.
 - What a step leaves running is killed when it ends (process group; job object on Windows).
@@ -54,12 +53,12 @@ Decisions (57.2):
 - Every end but done and stopped leaves an urgent card.
 - A `git worktree add` that ends by itself with the folder there (a failing hook) is complete; only one killed or timed out stays unfinished.
 - Windows has no gentle end for a console process: `taskkill /T`, then a forced kill after 10 s.
-- Before every step `.claude/settings.json`, `skills` and `commands` must equal the base commit's and `settings.local.json` be absent, else a card; `Edit` deny rules cover all four. A link there is refused, also a committed one. A Ticket that edits them ends in that card.
+- Changed by [ADR-0028](../adr/0028-ghosts-like-sessions.md): before every step `.claude/settings.json`, `settings.local.json`, `skills` and `commands`, nested ones too, are compared with the base commit's. If they differ, the step runs with `--setting-sources user`. A link, a file that cannot be read, or `.claude` files in a folder Kiln has no record of end in a card. Committed hooks run. After each step the run records the changed hook and settings files (`hook_change`). `Edit` deny rules cover all four.
 - An MCP server with a relative command or script argument, or a path into the worktree, is refused with a card. Claude's own environment gets `NoDefaultCurrentDirectoryInExePath=1`, a Python server `PYTHONSAFEPATH=1`.
-- A secret-looking variable of the user's `env` (by name, or a URL with a login) goes to the process only. Every `@` that could mention a file gets a space after it, in the task and in card answers.
+- Every `@` that could mention a file gets a space after it, in the task and in card answers.
 
 Limits (57.2), not closed:
-- What committed project settings, hooks or skills run from the worktree (a hook script, say) is the Ghost's to change. A Ghost's `Bash` can also write `.claude` during a step; the next step is refused, the running one is not. `.claude` folders below the root and `agents` are not compared.
+- What committed project settings, hooks or skills run from the worktree (a hook script, say) is the Ghost's to change. A hook runs outside auto mode's checks, so a Ghost could edit a script a hook runs (a known limit, accepted in [ADR-0028](../adr/0028-ghosts-like-sessions.md)). A Ghost's `Bash` can also write `.claude` during a step; the next step does not load it, the running one may. `agents` is not compared.
 - `npx` and `bunx` prefer a package of the worktree's `node_modules`; `uv run`, `npm run` and the like read their project there; Python before 3.11 ignores `PYTHONSAFEPATH`. Give such a server an absolute command outside the repository. Secrets written in an MCP server's definition are in the step's `0600` file.
 - Unix: a process that left the group is found while its parents live, by a listing every 500 ms; one orphaned between two listings stays. Windows uses a job that ends with Kiln; Unix has nothing like it when Kiln dies.
 - Step files of a Kiln that died are removed at the next step, not at Kiln's start.

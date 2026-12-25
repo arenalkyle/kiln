@@ -28,8 +28,8 @@ Left over from the 57.2 review, to do in 58.1:
 - `${VAR}` MCP commands are refused falsely; a relative `PYTHONPATH` or `bash -lc` gets through.
 - `*_PAT`, `*_PASS`, `*_PWD` and cookie variables still reach the settings file.
 - An unknown MCP server name ends with no card.
-- A base branch whose `.claude` changed makes later steps refuse.
-- A repository with committed Claude hooks gets no Ghost run (a card puts this to the user; this is the default until answered).
+- A base branch whose `.claude` changed makes later steps load the user's settings source only ([ADR-0028](../adr/0028-ghosts-like-sessions.md)).
+- Changed by [ADR-0028](../adr/0028-ghosts-like-sessions.md): a repository with committed Claude hooks gets Ghost runs, and the director records in `hook_change` what a run changed of hooks and `.claude` settings files. Known limit: a hook runs outside auto mode's checks, so a Ghost could edit a script a hook runs.
 
 Decisions (58.1):
 - The director is hosted by whoever makes a `Director`: `kiln ghost start` now, the app in 59.1.

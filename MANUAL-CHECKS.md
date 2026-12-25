@@ -850,6 +850,7 @@ Needs a real Claude and a throwaway repository named in `[[repos]]` with `checks
 - [ ] Label a one-line Ticket `agent-ready`, run `kiln ghost start`: it builds, runs the checks, reviews and rests before the pull request; `kiln ghost log` shows the stages.
 - [ ] The builder calls `kiln stage implementing` without being refused by auto mode.
 - [ ] A check that fails once is fixed in the same conversation.
+- [ ] One real Ghost run uses a personal skill and a personal hook.
 - [ ] On macOS or Linux, Ctrl+C during a step: note whether `claude` stays running.
 
 ## 58.2 Ghost pull requests
