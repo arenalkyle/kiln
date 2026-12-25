@@ -31,6 +31,7 @@ use crate::cards_panel::CardsPanel;
 use crate::diff_view::DiffView;
 use crate::doc_view::DocView;
 use crate::file_view::FileView;
+use crate::graph_view::GraphView;
 use crate::motion::{grow, rubber_clamp, settle, wipe_in};
 use crate::quick_open::{QuickOpen, QuickOpenAnywhere, QuickOpenEvent, QuickOpenPanel};
 use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
@@ -117,6 +118,7 @@ struct Snap {
     views: HashMap<TerminalId, Entity<TerminalView>>,
     docs: HashMap<TerminalId, Entity<DocView>>,
     diffs: HashMap<TerminalId, Entity<DiffView>>,
+    graphs: HashMap<TerminalId, Entity<GraphView>>,
     files: HashMap<TerminalId, Entity<FileView>>,
     /// The Session browser panels that are open.
     panels: HashMap<TerminalId, Entity<BrowserPanel>>,
@@ -435,6 +437,7 @@ impl TerminalWindow {
         let mut views = HashMap::new();
         let mut docs = HashMap::new();
         let mut diffs = HashMap::new();
+        let mut graphs = HashMap::new();
         let mut files = HashMap::new();
         let mut panels = HashMap::new();
         for t in layout.terminal_ids() {
@@ -449,6 +452,9 @@ impl TerminalWindow {
             }
             if let Some(d) = a.diff_view(t) {
                 diffs.insert(t, d.clone());
+            }
+            if let Some(g) = a.graph_view(t) {
+                graphs.insert(t, g.clone());
             }
             if let Some(f) = a.file_view(t) {
                 files.insert(t, f.clone());
@@ -465,6 +471,7 @@ impl TerminalWindow {
             views,
             docs,
             diffs,
+            graphs,
             files,
             panels,
         }
@@ -727,6 +734,9 @@ impl TerminalWindow {
             }
             Some(t) if snap.diffs.contains_key(&t) => {
                 div().size_full().child(snap.diffs[&t].clone())
+            }
+            Some(t) if snap.graphs.contains_key(&t) => {
+                div().size_full().child(snap.graphs[&t].clone())
             }
             Some(t) if snap.views.contains_key(&t) => match snap.panels.get(&t) {
                 Some(panel) => div()

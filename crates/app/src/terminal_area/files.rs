@@ -45,6 +45,30 @@ impl TerminalArea {
         self.open_tab(window, TabSpec::diff_tab(target), cx)
     }
 
+    pub fn graph_view(&self, id: TerminalId) -> Option<&Entity<GraphView>> {
+        self.graphs.get(&id)
+    }
+
+    /// Shows a Ticket's graph in a tab of the focused window, or selects the tab that already
+    /// shows it.
+    pub fn open_graph_tab(&mut self, ticket: &str, cx: &mut Context<Self>) -> Option<TerminalId> {
+        let existing = self.windows.terminal_ids().into_iter().find(|id| {
+            self.windows
+                .tab(*id)
+                .is_some_and(|t| t.spec.graph.as_deref() == Some(ticket))
+        });
+        if let Some(id) = existing {
+            self.activate(id, cx);
+            return Some(id);
+        }
+        self.held_tabs
+            .retain(|t| t.graph.as_deref() != Some(ticket));
+        let window = self.windows.focused();
+        let id = self.open_tab(window, TabSpec::graph_tab(ticket), cx)?;
+        self.focus_active(cx);
+        Some(id)
+    }
+
     pub fn file_view(&self, id: TerminalId) -> Option<&Entity<FileView>> {
         self.files.get(&id)
     }

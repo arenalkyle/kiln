@@ -225,6 +225,7 @@ impl Harness {
             doc: None,
             diff: None,
             file: None,
+            graph: None,
         };
         let area = self.area();
         let id = self

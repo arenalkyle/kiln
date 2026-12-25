@@ -32,6 +32,14 @@ Decisions:
 - Indentation stops growing at ten levels, so that a deep line keeps room for its title.
 - The tree is read again at most every 3 s, and only while it is drawn.
 
+60.2:
+- **Open as graph** is a button of a grown line or box of a parent.
+- The tab draws one Ticket and what is below it; a blocker outside is named in its box, without a line.
+- Sub-Tickets of one parent stand side by side, so parent lines never cross; they are ordered to lessen crossings of blocker lines.
+- Zoom is 25 to 200 %, **all of it** may go lower; details show at 100 % and above, and growing below that brings the zoom to 100 %.
+- Zoom and position are not remembered; the tab is.
+- Edges cut to break a cycle are not drawn; the box says "In a cycle".
+
 ## 60.2 The full graph in a tab (builder)
 - Files: new `crates/app/src/graph_view.rs`, new `crates/core/src/graph/layout.rs`, `crates/core/src/layout.rs`, `crates/core/src/ui_state.rs`, `crates/app/src/terminal_window.rs`, `e2e/graph.rs`, `docs/UI.md`.
 - **Open as graph** on a parent opens a tab: the parent on top, a row of boxes per level, lines from parent to child, dashed lines with an arrow from a blocker to what it blocks. A badge on the corner shows the icon.

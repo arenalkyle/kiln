@@ -75,6 +75,7 @@ impl TerminalArea {
         self.headers.remove(&id);
         self.docs.remove(&id);
         self.diffs.remove(&id);
+        self.graphs.remove(&id);
         self.files.remove(&id);
         self.unsaved.remove(&id);
         self.views.remove(&id);

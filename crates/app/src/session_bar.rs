@@ -376,6 +376,7 @@ enum Mark {
     File,
     Diff,
     Document,
+    Graph,
 }
 
 /// One tab in the bar.
@@ -856,6 +857,8 @@ impl SessionBar {
                     Mark::Diff
                 } else if tab.spec.doc.is_some() {
                     Mark::Document
+                } else if tab.spec.graph.is_some() {
+                    Mark::Graph
                 } else if tab.spec.file.is_some() {
                     Mark::File
                 } else {
@@ -1062,6 +1065,7 @@ impl SessionBar {
             Mark::File => file_icon("icons/file.svg"),
             Mark::Diff => file_icon("icons/diff.svg"),
             Mark::Document => file_icon("icons/book-open.svg"),
+            Mark::Graph => file_icon("icons/network.svg"),
         };
         let base = match mark {
             Mark::Terminal(kind) => entry_name(kind, number),

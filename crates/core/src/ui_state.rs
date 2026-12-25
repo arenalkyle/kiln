@@ -272,19 +272,19 @@ impl WindowState {
 }
 
 /// Splits the remembered tabs into those to reopen now and those kept for later: with Tickets
-/// off, Working Doc tabs are held back (and stay remembered). Tabs whose file is gone are
-/// dropped.
+/// off, Working Doc and graph tabs are held back (and stay remembered). Tabs whose file is gone
+/// are dropped.
 pub fn restorable_tabs(tabs: Vec<TabSpec>, tickets: bool) -> (Vec<TabSpec>, Vec<TabSpec>) {
     let there = |p: Option<&Path>| p.is_none_or(Path::is_file);
     tabs.into_iter()
         .filter(|t| there(t.doc.as_deref()) && there(t.file.as_deref()))
-        .partition(|t| tickets || t.doc.is_none())
+        .partition(|t| tickets || (t.doc.is_none() && t.graph.is_none()))
 }
 
-/// Only a document, diff or File tab is remembered here: terminals are kept in `restore.json` and
+/// Only a document, diff, File or graph tab is remembered here: terminals are kept in `restore.json` and
 /// come back on request only (ADR-0017).
 fn is_remembered(spec: &TabSpec) -> bool {
-    spec.doc.is_some() || spec.diff.is_some() || spec.file.is_some()
+    spec.is_viewer()
 }
 
 /// The document, diff and File tabs that were open, in order. Unreadable entries are skipped.
