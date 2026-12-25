@@ -6,7 +6,7 @@ repo: kiln
 model: haiku
 depends_on: []
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 Settings holds every new key this plan needs, with its default, its clamp, a round trip and a line in `docs/FORMATS.md`, and nothing else changes.
