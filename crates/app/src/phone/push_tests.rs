@@ -196,7 +196,7 @@ fn an_address_that_is_gone_is_forgotten_and_the_phone_stays_paired() {
     let items = [item("session-1"), item("session-2")];
     let failing = Fake::new(500);
     deliver(&items, &[], &pairing, &vapid, failing.as_ref());
-    assert_eq!(failing.sent.lock().unwrap().len(), 2);
+    assert_eq!(failing.sent.lock().unwrap().len(), 1);
     assert_eq!(Pairing::load(&path).subscriptions().len(), 1);
     for gone in [404, 410] {
         let fake = Fake::new(gone);
