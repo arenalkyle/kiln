@@ -142,7 +142,6 @@ impl Tree {
             .iter()
             .enumerate()
             .filter_map(|(child, p)| Some(((*p)?, child)));
-        // Lines down the tree never cross each other, so every pair has a blocker line in it.
         let lines: Vec<_> = self
             .blocks
             .iter()
@@ -179,13 +178,10 @@ impl Tree {
         }
         let mut best = (self.crossings(&x), self.children.clone());
         let deepest = self.level.iter().max().copied().unwrap_or(0);
-        // One row at a time: rows that all move at once swing past each other.
         for depth in (0..SWEEPS).flat_map(|_| 0..deepest) {
             if best.0 == 0 {
                 break;
             }
-            // The sum and number of the places each branch's blocker lines lead to outside it,
-            // seen from the sibling group being sorted.
             let mut pull: BTreeMap<usize, (f32, f32)> = BTreeMap::new();
             for &(a, b) in &self.blocks {
                 let (mut a_up, mut b_up) = (a, b);
@@ -400,10 +396,8 @@ mod tests {
 
     #[test]
     fn a_row_is_ordered_so_that_blocker_lines_do_not_cross() {
-        // The first grandchild blocks the second child, across the line down to its sibling.
         let graph = graph(&[0, 0, 1, 1], &[(3, 2)]);
         let placed = place(&graph, &id(0), |_| 0.0);
-        // The blocking grandchild stands on the side its blocked Ticket is on.
         let near_first = row(&placed, 1)[0] == "kiln-3";
         let wanted = if near_first {
             ["kiln-4", "kiln-5"]

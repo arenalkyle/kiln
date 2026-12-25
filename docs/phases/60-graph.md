@@ -39,6 +39,7 @@ Decisions:
 - Zoom is 25 to 200 %, **all of it** may go lower; details show at 100 % and above, and growing below that brings the zoom to 100 %.
 - Zoom and position are not remembered; the tab is.
 - Edges cut to break a cycle are not drawn; the box says "In a cycle".
+- Only boxes in view are drawn, with the focused box, its neighbours and grown ones; the test bounds that count instead of timing a frame. A screen reader meets the drawn boxes, and the arrow keys reach the rest.
 
 ## 60.2 The full graph in a tab (builder)
 - Files: new `crates/app/src/graph_view.rs`, new `crates/core/src/graph/layout.rs`, `crates/core/src/layout.rs`, `crates/core/src/ui_state.rs`, `crates/app/src/terminal_window.rs`, `e2e/graph.rs`, `docs/UI.md`.

@@ -9,6 +9,7 @@ use std::time::Duration;
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
 use kiln_core::cards::CardStore;
+use kiln_core::graph::layout::BOX_WIDTH;
 use kiln_core::pr_card::{self, PrFacts};
 use kiln_core::session::workspace_key_of;
 use kiln_core::ticket::{State, Ticket, TicketId};
@@ -248,6 +249,32 @@ fn two_hundred_tickets_are_one_graph() {
         h.settle();
         graph.read_with(&h.cx, |g, cx| g.reading_order(cx).len()) == 200
     });
+
+    let drawn = |h: &Harness| graph.read_with(&h.cx, |g, _| g.drawn());
+    h.wait_for("boxes on screen", |h| {
+        h.settle();
+        !drawn(h).is_empty()
+    });
+    let (width, zoom) = graph.read_with(&h.cx, |g, _| (g.view_width(), g.zoom()));
+    let in_view = 1 + (width / (BOX_WIDTH * zoom)).ceil() as usize + 1;
+    assert!(in_view < 50, "{width}");
+    let count = drawn(&h).len();
+    assert!(count <= in_view, "{count} of {in_view}");
+
+    h.press("down");
+    h.press("down");
+    for _ in 0..40 {
+        h.press("right");
+    }
+    h.cx.advance_clock(Duration::from_secs(1));
+    h.settle();
+    let focused = h
+        .update(|window, cx| graph.read(cx).focused_box(window))
+        .expect("a box still has the keyboard");
+    let after = drawn(&h);
+    assert!(after.contains(&focused), "{focused} is drawn");
+    let count = after.len();
+    assert!(count <= in_view + 3, "{count} of {in_view}");
     h.finish();
 }
 
@@ -269,7 +296,6 @@ fn a_read_that_finds_nothing_new_draws_nothing() {
         h.settle();
         graph.read_with(&h.cx, |g, cx| g.reading_order(cx).len()) == 1
     });
-    // The tree also passes on every change of the terminal area, so those are taken off.
     let (of_tree, of_area) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
     let (trees, areas) = (of_tree.clone(), of_area.clone());
     let tree = graph.read_with(&h.cx, |g, _| g.tree().clone());

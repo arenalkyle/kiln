@@ -3,7 +3,7 @@
 //! tab's own reads the graph and fills a grown box.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -50,6 +50,18 @@ fn limits(content: f32, view: f32) -> (f32, f32) {
     (MARGIN + spare.min(0.0), MARGIN + spare.max(0.0))
 }
 
+/// The offset along one axis that shows the span from `start`, `size` long: unchanged when the
+/// span is already inside the view or, being longer than the view, already fills it.
+fn into_view(offset: f32, start: f32, size: f32, view: f32) -> f32 {
+    let (near, far) = (MARGIN - start, view - MARGIN - start - size);
+    offset.clamp(near.min(far), near.max(far))
+}
+
+/// Whether any of the span, with the free space around it, is inside the view.
+fn overlaps(start: f32, size: f32, view: f32) -> bool {
+    start - MARGIN < view && start + size + MARGIN > 0.0
+}
+
 /// A box where it is drawn, in the graph's own units.
 #[derive(Debug, Clone, Copy)]
 struct Spot {
@@ -79,6 +91,13 @@ pub struct GraphView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     /// What each grown box has grown by, in the graph's units.
     grown: HashMap<TicketId, f32>,
+    /// Boxes that have been left undrawn for being out of view: they are not new, so they come
+    /// back without the mask. Besides what is in view, a draw takes the focused box with its
+    /// neighbours, so that Tab has somewhere to go, and grown boxes, which would grow again.
+    culled: HashSet<TicketId>,
+    /// The boxes of the last draw.
+    #[cfg(test)]
+    drawn: Vec<TicketId>,
     _subs: [Subscription; 2],
 }
 
@@ -105,6 +124,9 @@ impl GraphView {
             wheel: 0,
             bounds: Rc::default(),
             grown: HashMap::new(),
+            culled: HashSet::new(),
+            #[cfg(test)]
+            drawn: Vec::new(),
             _subs: subs,
         }
     }
@@ -188,16 +210,10 @@ impl GraphView {
             return;
         };
         let (w, h) = self.size();
-        let into = |offset: f32, start: f32, size: f32, view: f32| {
-            let (start, size) = (start * self.zoom, size * self.zoom);
-            offset.clamp(
-                (MARGIN - start).min(view - MARGIN - start - size),
-                MARGIN - start,
-            )
-        };
+        let z = self.zoom;
         self.pan = Some((
-            into(x, placed.x, BOX_WIDTH, w),
-            into(y, placed.y, placed.height, h),
+            into_view(x, placed.x * z, BOX_WIDTH * z, w),
+            into_view(y, placed.y * z, placed.height * z, h),
         ));
         self.spring = true;
     }
@@ -224,11 +240,13 @@ impl GraphView {
             None => (!self.placement.boxes.is_empty()).then_some(0),
         };
         let Some(at) = next else { return };
-        if let Some(handle) = self.boxes.get(&self.placement.boxes[at].id) {
-            window.focus(handle, cx);
-            self.reveal(at);
-            cx.notify();
-        }
+        let handle = self
+            .boxes
+            .entry(self.placement.boxes[at].id.clone())
+            .or_insert_with(|| cx.focus_handle());
+        window.focus(handle, cx);
+        self.reveal(at);
+        cx.notify();
     }
 
     fn handled(&mut self, cx: &mut Context<Self>, run: impl FnOnce(&mut Self, &mut Context<Self>)) {
@@ -447,7 +465,6 @@ impl GraphView {
                 .child(div().truncate().child(words))
         });
         let details = self.details(node, z, cx);
-        // The badge is a sibling of the framed box: a border is painted over its own children.
         let framed = div()
             .rounded(radius::MD)
             .border_1()
@@ -457,13 +474,18 @@ impl GraphView {
             .child(details);
         let card = div().relative().child(framed).child(badge);
         let inner = div().child(card).children(pull);
+        let inner = if self.culled.contains(&node.id) {
+            inner.into_any_element()
+        } else {
+            wipe_in(SharedString::from(format!("graph-in-{id}")), inner).into_any_element()
+        };
         div()
             .id(SharedString::from(format!("graph-slot-{id}")))
             .absolute()
             .left(px(at.0 + spot.x * z))
             .top(px(at.1 + spot.y * z))
             .w(px(BOX_WIDTH * z))
-            .child(wipe_in(SharedString::from(format!("graph-in-{id}")), inner))
+            .child(inner)
     }
 
     /// What a box has grown by, measured as it grows so that the rows below follow.
@@ -692,16 +714,36 @@ impl Render for GraphView {
         .absolute()
         .inset_0();
 
-        let order: Vec<TicketId> = self.placement.boxes.iter().map(|b| b.id.clone()).collect();
+        let (w, h) = self.size();
+        let focused = self.focused(window);
+        let placed = measured && self.pan.is_some();
+        let mut order: Vec<(TicketId, Spot)> = Vec::new();
+        for (i, (b, spot)) in self.placement.boxes.iter().zip(spots).enumerate() {
+            let seen = placed
+                && overlaps(at.0 + spot.x * z, BOX_WIDTH * z, w)
+                && overlaps(at.1 + spot.y * z, spot.height * z, h);
+            if seen
+                || focused.is_some_and(|f| f.abs_diff(i) <= 1)
+                || self.grown.contains_key(&b.id)
+                || self.tree.read(cx).is_grown(&b.id)
+            {
+                order.push((b.id.clone(), spot));
+            } else if placed {
+                self.culled.insert(b.id.clone());
+            }
+        }
+        #[cfg(test)]
+        {
+            self.drawn = order.iter().map(|(id, _)| id.clone()).collect();
+        }
         let boxes: Vec<_> = order
             .iter()
-            .zip(spots)
             .filter_map(|(id, spot)| {
                 let node = graph.nodes.iter().find(|n| n.id == *id)?;
-                Some(self.node_box(node, repos.get(id).map(String::as_str), spot, at, cx))
+                Some(self.node_box(node, repos.get(id).map(String::as_str), *spot, at, cx))
             })
             .collect();
-        let missing = (read && boxes.is_empty()).then(|| {
+        let missing = (read && self.placement.boxes.is_empty()).then(|| {
             div()
                 .p(space::LG)
                 .text_size(text::SMALL)
@@ -784,6 +826,15 @@ impl GraphView {
     pub(crate) fn zoom(&self) -> f32 {
         self.zoom
     }
+
+    /// The Tickets whose boxes the last draw drew.
+    pub(crate) fn drawn(&self) -> Vec<String> {
+        self.drawn.iter().map(ToString::to_string).collect()
+    }
+
+    pub(crate) fn view_width(&self) -> f32 {
+        self.size().0
+    }
 }
 
 #[cfg(test)]
@@ -794,5 +845,22 @@ mod tests {
     fn a_small_graph_stays_in_view_and_a_large_one_shows_its_far_edge() {
         assert_eq!(limits(100.0, 500.0), (MARGIN, 376.0));
         assert_eq!(limits(1000.0, 500.0), (-524.0, MARGIN));
+    }
+
+    #[test]
+    fn a_box_already_in_view_does_not_move_the_pan() {
+        assert_eq!(into_view(100.0, 50.0, 240.0, 800.0), 100.0);
+        assert_eq!(into_view(-500.0, 50.0, 240.0, 800.0), MARGIN - 50.0);
+        assert_eq!(into_view(900.0, 50.0, 240.0, 800.0), 486.0);
+        assert_eq!(into_view(-100.0, 0.0, 1000.0, 500.0), -100.0);
+        assert_eq!(into_view(200.0, 0.0, 1000.0, 500.0), MARGIN);
+    }
+
+    #[test]
+    fn only_a_span_near_the_view_overlaps_it() {
+        assert!(overlaps(0.0, 100.0, 500.0));
+        assert!(overlaps(-100.0, 100.0, 500.0));
+        assert!(!overlaps(-100.0 - MARGIN, 100.0, 500.0));
+        assert!(!overlaps(500.0 + MARGIN, 100.0, 500.0));
     }
 }
