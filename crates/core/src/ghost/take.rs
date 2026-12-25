@@ -1,6 +1,7 @@
 //! Taking a Ticket over from its Ghost and giving it back (59.2). The user's holds are their own
 //! file beside the director's state, so that whoever directs, now or after a restart, reads them,
-//! and so that nothing the director saves can drop one. Call everything here off the UI thread.
+//! and so that nothing the director saves can drop one. Writing takes a lock: do it off the UI
+//! thread.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
@@ -21,8 +22,18 @@ const VERSION: u64 = 1;
 #[derive(Default, Serialize, Deserialize)]
 struct Holds {
     v: u64,
-    /// The Tickets held, by the canonical key of their Workspace.
-    taken: BTreeMap<String, BTreeSet<String>>,
+    /// The holds by Ticket, by the canonical key of their Workspace.
+    taken: BTreeMap<String, BTreeMap<String, Hold>>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Hold {
+    /// The Session the Ticket was taken over in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session: Option<String>,
+    /// Given back, and no director has gone on from the worktree yet.
+    #[serde(default)]
+    released: bool,
 }
 
 fn file(dirs: &Dirs) -> PathBuf {
@@ -63,6 +74,15 @@ fn lock(dirs: &Dirs) -> Result<File> {
 
 /// The Tickets of `ws` the user holds. An unreadable file is an error, never "none".
 pub fn taken(dirs: &Dirs, ws: &Workspace) -> Result<BTreeSet<String>> {
+    tickets(dirs, ws, false)
+}
+
+/// The Tickets of `ws` given back that no director has gone on from.
+pub(super) fn released(dirs: &Dirs, ws: &Workspace) -> Result<BTreeSet<String>> {
+    tickets(dirs, ws, true)
+}
+
+fn of(dirs: &Dirs, ws: &Workspace) -> Result<BTreeMap<String, Hold>> {
     let mut holds = load(dirs)?;
     Ok(holds
         .taken
@@ -70,16 +90,32 @@ pub fn taken(dirs: &Dirs, ws: &Workspace) -> Result<BTreeSet<String>> {
         .unwrap_or_default())
 }
 
-fn change(dirs: &Dirs, ws: &Workspace, ticket: &str, hold: bool) -> Result<()> {
+fn tickets(dirs: &Dirs, ws: &Workspace, released: bool) -> Result<BTreeSet<String>> {
+    let own = of(dirs, ws)?.into_iter();
+    Ok(own
+        .filter(|(_, h)| h.released == released)
+        .map(|(ticket, _)| ticket)
+        .collect())
+}
+
+/// The Session of each Ticket of `ws` the user holds, by Ticket.
+pub fn links(dirs: &Dirs, ws: &Workspace) -> Result<BTreeMap<String, String>> {
+    let own = of(dirs, ws)?.into_iter();
+    Ok(own
+        .filter(|(_, h)| !h.released)
+        .filter_map(|(ticket, h)| Some((ticket, h.session?)))
+        .collect())
+}
+
+fn change(
+    dirs: &Dirs,
+    ws: &Workspace,
+    edit: impl FnOnce(&mut BTreeMap<String, Hold>),
+) -> Result<()> {
     let _lock = lock(dirs)?;
     let mut holds = load(dirs)?;
     holds.v = VERSION;
-    let own = holds.taken.entry(workspace_key_of(ws)).or_default();
-    if hold {
-        own.insert(ticket.to_owned());
-    } else {
-        own.remove(ticket);
-    }
+    edit(holds.taken.entry(workspace_key_of(ws)).or_default());
     holds.taken.retain(|_, t| !t.is_empty());
     let text = serde_json::to_string(&holds).map_err(|e| Error::Session(e.to_string()))?;
     write_atomic(&file(dirs), text.as_bytes())
@@ -88,12 +124,39 @@ fn change(dirs: &Dirs, ws: &Workspace, ticket: &str, hold: bool) -> Result<()> {
 /// The director starts nothing for `ticket` from here on, and ends its running step after the
 /// tool call it is in.
 pub fn take_over(dirs: &Dirs, ws: &Workspace, ticket: &str) -> Result<()> {
-    change(dirs, ws, ticket, true)
+    change(dirs, ws, |own| {
+        own.entry(ticket.to_owned()).or_default().released = false;
+    })
 }
 
-/// Lets the director go on from what is in the worktree.
+/// Records that `ticket` is taken over in `session`. Nothing for a Ticket that is not held.
+pub fn link(dirs: &Dirs, ws: &Workspace, ticket: &str, session: &str) -> Result<()> {
+    change(dirs, ws, |own| {
+        if let Some(hold) = own.get_mut(ticket).filter(|h| !h.released) {
+            hold.session = Some(session.to_owned());
+        }
+    })
+}
+
+/// Lets the director, this one or the next, go on from what is in the worktree.
 pub fn give_back(dirs: &Dirs, ws: &Workspace, ticket: &str) -> Result<()> {
-    change(dirs, ws, ticket, false)
+    change(dirs, ws, |own| {
+        if let Some(hold) = own.get_mut(ticket) {
+            *hold = Hold {
+                session: None,
+                released: true,
+            };
+        }
+    })
+}
+
+/// Forgets a give-back the director has gone on from.
+pub(super) fn gone_on(dirs: &Dirs, ws: &Workspace, ticket: &str) -> Result<()> {
+    change(dirs, ws, |own| {
+        if own.get(ticket).is_some_and(|h| h.released) {
+            own.remove(ticket);
+        }
+    })
 }
 
 /// The Tickets nothing is done for while the user holds `taken`: those, and every run that works

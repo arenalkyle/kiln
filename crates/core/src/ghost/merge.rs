@@ -18,6 +18,7 @@ use crate::ticket::{State as TicketState, Ticket, is_agent_ready_with};
 use super::director::Director;
 use super::pr::{PROTECTED, default_branch, fetch_branch, listed, push, run_git, tip};
 use super::stage::{Run, Todo};
+use super::take;
 
 /// The files of the base branch that may hold the sentence.
 const RULE_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
@@ -431,6 +432,7 @@ impl Director {
                 self.save(done, &format!("its Ticket stays open: {e}"))?;
             }
         }
+        let held = take::held(self.state(), &self.taken);
         let above: Vec<String> = self
             .state()
             .runs
@@ -440,7 +442,7 @@ impl Director {
                     && !all.contains(&r.ticket)
                     && r.todo == Todo::Watch
                     // The user's worktree: restacked once given back.
-                    && !r.taken
+                    && !held.contains(&r.ticket)
             })
             .map(|r| r.ticket.clone())
             .collect();

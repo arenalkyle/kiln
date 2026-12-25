@@ -16,7 +16,7 @@ use kiln_core::ghost::director::{
 };
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
-use kiln_core::ghost::take::{give_back, take_over};
+use kiln_core::ghost::take::{give_back, link, links, take_over};
 use kiln_core::review::schema::Findings;
 use kiln_core::session::SessionId;
 use kiln_core::settings::{Repo, Settings};
@@ -442,4 +442,30 @@ fn a_ticket_held_before_its_run_is_not_started() {
     take_over(&e.dirs, &e.ws, &id).unwrap();
     let mut director = e.director(&fake);
     assert!(director.tick(&e.settings).unwrap().is_empty());
+}
+
+#[test]
+fn a_give_back_with_no_director_is_gone_on_from_by_the_next() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let worktree = director.state().runs[&id].worktree.clone();
+    drop(director);
+
+    take_over(&e.dirs, &e.ws, &id).unwrap();
+    link(&e.dirs, &e.ws, &id, "mine").unwrap();
+    assert_eq!(links(&e.dirs, &e.ws).unwrap()[&id], "mine");
+    fs::write(worktree.join("mine.txt"), "by hand").unwrap();
+    give_back(&e.dirs, &e.ws, &id).unwrap();
+    link(&e.dirs, &e.ws, &id, "late").unwrap();
+    assert!(links(&e.dirs, &e.ws).unwrap().is_empty());
+
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+    let jobs = fake.jobs.lock().unwrap();
+    assert_eq!(jobs.iter().filter(|j| j.1 == Job::Fix(1)).count(), 1);
 }

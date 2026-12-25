@@ -604,7 +604,7 @@ pub struct Director {
     github: Option<Arc<dyn GitHub + Send + Sync>>,
     ahead: i64,
     /// The Tickets the user holds, as read at the start of the tick.
-    taken: BTreeSet<String>,
+    pub(super) taken: BTreeSet<String>,
     _lock: File,
 }
 
@@ -727,25 +727,29 @@ impl Director {
     /// was given back, and tells the running steps of held work to finish.
     fn follow_holds(&mut self) -> Result<()> {
         self.taken = take::taken(&self.dirs, &self.ws)?;
-        let tickets: Vec<String> = self.state.runs.keys().cloned().collect();
-        for ticket in tickets {
-            let taken = self.taken.contains(&ticket);
-            let live = self.live.contains_key(&ticket);
-            let Some(run) = self.state.runs.get_mut(&ticket) else {
-                continue;
-            };
-            if taken && !run.taken {
+        for ticket in self.taken.clone() {
+            if let Some(run) = self.state.runs.get_mut(&ticket)
+                && !run.taken
+            {
                 run.taken = true;
                 self.save(&ticket, "taken over")?;
-            } else if !taken && run.taken && !run.running && !live {
+            }
+        }
+        for ticket in take::released(&self.dirs, &self.ws)? {
+            let live = self.live.contains_key(&ticket);
+            if let Some(run) = self.state.runs.get_mut(&ticket) {
+                if run.running || live {
+                    continue;
+                }
                 run.taken = false;
-                if !run.worktree.as_os_str().is_empty() {
+                if run.worktree.is_dir() {
                     let head = run_git(&run.worktree, &["rev-parse", "HEAD"])?;
                     let changes = run_git(&run.worktree, &["status", "--porcelain"])?;
                     run.given_back(&head, !changes.is_empty());
                 }
                 self.save(&ticket, "given back")?;
             }
+            take::gone_on(&self.dirs, &self.ws, &ticket)?;
         }
         let held = take::held(&self.state, &self.taken);
         for (ticket, live) in &self.live {
