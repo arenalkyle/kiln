@@ -1,9 +1,17 @@
 //! The Ghosts panel and Ghosts as the app's work (59.1), from a snapshot put in by hand: the
 //! director itself is tested in `core` and `terminal_area/ghosts.rs`.
 
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{Entity, point, px};
+use kiln_core::ghost::director::{Runner, load_state_of};
+use kiln_core::ghost::run::{Outcome, Step, StepResult};
+use kiln_core::session::SessionId;
+use kiln_core::settings::{Repo, Settings};
+use kiln_core::ticket::{AGENT_READY_LABEL, Ticket, allow_agent_ready, create_ticket};
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::workspace::Workspace;
 
@@ -137,6 +145,92 @@ fn another_workspace_gets_its_own_director() {
     publish(&mut h, &area, 1, 1);
     directed(&mut h, &other);
     area.read_with(&h.cx, |a, _| assert!(a.ghosts().rows.is_empty()));
+}
+
+struct Slow(Arc<AtomicBool>);
+
+impl Runner for Slow {
+    fn step(&self, _: &Settings, step: &Step, stop: &AtomicBool) -> kiln_core::Result<StepResult> {
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        self.0.store(true, Ordering::SeqCst);
+        Ok(StepResult {
+            session: step.id.clone().unwrap_or_else(SessionId::generate),
+            conversation: String::new(),
+            ran: true,
+            outcome: Outcome::Stopped,
+            first_request_tokens: None,
+            output_tokens: None,
+        })
+    }
+
+    fn checks(&self, _: &Path, _: &[String], _: &AtomicBool) -> kiln_core::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.test"])
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .expect("git");
+    assert!(done.success(), "git {args:?}");
+}
+
+#[test]
+fn quitting_returns_at_once_while_a_step_ends() {
+    let mut h = Harness::absolute("ghosts-quit");
+    let ws = h.open_workspace();
+    let repo = tempfile::tempdir().expect("folder");
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["commit", "-qm", "start", "--allow-empty"]);
+    let mut settings = Settings::load_from(&h.dirs).expect("settings");
+    settings.repos = vec![Repo {
+        name: "app".into(),
+        path: repo.path().to_owned(),
+        ..Repo::default()
+    }];
+    settings.ghosts.on = true;
+    settings.save_to(&h.dirs).expect("settings");
+    let id = create_ticket(&ws, "One", None).expect("Ticket").id;
+    let path = ws.tickets_dir().join(format!("{id}.md"));
+    let mut ticket = Ticket::read(&path).expect("Ticket");
+    ticket.repo = Some("app".into());
+    ticket.labels = vec![AGENT_READY_LABEL.into()];
+    ticket.save(&path).expect("Ticket");
+    allow_agent_ready(&h.dirs, &ws, &ticket).expect("allowed");
+
+    let ended = Arc::new(AtomicBool::new(false));
+    let area = area(&mut h);
+    area.update(&mut h.cx, |a, _| {
+        a.set_context(ws.clone(), settings.clone());
+        a.direct_ghosts_with(Arc::new(Slow(ended.clone())));
+    });
+    let id = id.to_string();
+    h.wait_for("the Ghost", |h| {
+        let (state, _) = load_state_of(&h.dirs, &ws).expect("state");
+        state.runs.get(&id).is_some_and(|r| r.running)
+    });
+
+    let start = Instant::now();
+    h.cx.update(background::quit_now);
+    let took = start.elapsed();
+    assert!(took < Duration::from_millis(100), "{took:?}");
+    h.cx.advance_clock(Duration::from_millis(500));
+    h.settle();
+    assert!(!h.cx.update(|cx| background::has_quit(cx)));
+
+    let end = Instant::now() + Duration::from_secs(30);
+    while !ended.load(Ordering::SeqCst) {
+        assert!(Instant::now() < end, "the step did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.wait_for("the quit", |h| h.cx.update(|cx| background::has_quit(cx)));
+    h.finish();
 }
 
 #[test]

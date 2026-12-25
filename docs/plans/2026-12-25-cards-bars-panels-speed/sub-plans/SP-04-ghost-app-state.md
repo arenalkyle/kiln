@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-03]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The app's Ghost state stays truthful: errors stay, quitting never blocks, dead runs are marked, idle costs little, and a stop of all holds.

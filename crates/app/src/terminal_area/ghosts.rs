@@ -6,15 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::Context;
 use kiln_core::Workspace;
 use kiln_core::digest::DigestCache;
 use kiln_core::dirs::Dirs;
 use kiln_core::ghost::director::{
-    Director, Programs, Windowless, load_state_of, read_ghost_log, request_stop, stop_requests,
-    take_back_stop,
+    Director, Programs, Windowless, load_state_of, log_file, read_ghost_log, request_stop,
+    stop_requests, take_back_stop,
 };
 use kiln_core::ghost::queue;
 use kiln_core::ghost::stage::{Run, Todo};
@@ -25,11 +25,12 @@ use kiln_core::index::Index;
 use kiln_core::session::{Binding, SessionId, StartOptions, default_hook_path, is_ghost};
 use kiln_core::settings::{MergeRule, Settings};
 use kiln_core::terminal::TerminalId;
-use kiln_core::ticket::{State, resolve_repo};
+use kiln_core::ticket::{State, Ticket, is_agent_ready, resolve_repo};
 use kiln_core::ticket_usage::UsageCounter;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::{Tokens, UsageStore};
 use kiln_core::windows::WindowId;
+use serde_json::Value;
 
 use super::TerminalArea;
 use crate::ghosts_model::{self, Facts, QueuedFacts, RunFacts, Snapshot};
@@ -39,7 +40,7 @@ const BETWEEN_STEPS: Duration = Duration::from_secs(10);
 /// How often the area looks for a new snapshot.
 const TAKE_EVERY: Duration = Duration::from_millis(500);
 /// How long quitting waits for the running steps to end.
-const QUIT_WAIT: Duration = Duration::from_secs(15);
+pub(crate) const QUIT_WAIT: Duration = Duration::from_secs(15);
 
 /// How a start went, sent back by the thread.
 pub(crate) type Started = flume::Receiver<Result<(), String>>;
@@ -47,7 +48,28 @@ pub(crate) type Started = flume::Receiver<Result<(), String>>;
 enum Command {
     Start(String, flume::Sender<Result<(), String>>),
     Stop(String),
+    Dismiss,
     Quit,
+}
+
+#[derive(Default)]
+struct LogCache {
+    stamp: Option<(u64, SystemTime)>,
+    lines: Vec<Value>,
+}
+
+impl LogCache {
+    fn read(&mut self, dirs: &Dirs) -> (&[Value], bool) {
+        let stamp = std::fs::metadata(log_file(dirs))
+            .ok()
+            .and_then(|m| Some((m.len(), m.modified().ok()?)));
+        let changed = stamp != self.stamp;
+        if changed {
+            self.stamp = stamp;
+            self.lines = read_ghost_log(dirs);
+        }
+        (&self.lines, changed)
+    }
 }
 
 /// The snapshot the thread published last, until the area takes it.
@@ -95,9 +117,17 @@ impl Host {
         })
     }
 
+    fn begin_shutdown(&mut self) {
+        let _ = self.send.send(Command::Quit);
+    }
+
+    fn ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+
     /// Ends the running steps and waits for that, as far as [`QUIT_WAIT`].
     fn shutdown(&mut self) {
-        let _ = self.send.send(Command::Quit);
+        self.begin_shutdown();
         if self.ended.recv_timeout(QUIT_WAIT).is_ok()
             && let Some(thread) = self.thread.take()
         {
@@ -120,6 +150,10 @@ struct Worker {
     counter: UsageCounter,
     /// When the director last had a step running, how many, and on which Tickets.
     busy: Option<(Instant, usize, BTreeSet<String>)>,
+    last: Snapshot,
+    log: LogCache,
+    error: Option<String>,
+    dismissed: Option<String>,
 }
 
 impl Worker {
@@ -130,6 +164,10 @@ impl Worker {
             digests: DigestCache::default(),
             counter: UsageCounter::default(),
             busy: None,
+            last: Snapshot::default(),
+            log: LogCache::default(),
+            error: None,
+            dismissed: None,
         }
     }
 
@@ -141,64 +179,13 @@ impl Worker {
     ) {
         let mut director: Option<Director> = None;
         let mut settings = Settings::default();
-        let mut last = Snapshot::default();
         loop {
             let command = match commands.recv_timeout(TICK) {
                 Ok(Command::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Ok(command) => Some(command),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
             };
-            let mut error = None;
-            match Settings::load_from(&self.dirs) {
-                Ok(read) => settings = read,
-                Err(e) => error = Some(e.to_string()),
-            }
-            if director.is_none() && settings.ghosts.on {
-                match make() {
-                    Ok(made) => director = Some(made),
-                    Err(e) => error = Some(e),
-                }
-            }
-            match command {
-                Some(Command::Start(ticket, reply)) => {
-                    let started = match &mut director {
-                        Some(d) => take_back_stop(&self.ws, &self.dirs, &settings, Some(&ticket))
-                            .and_then(|()| d.restart(Some(&ticket)))
-                            .map_err(|e| e.to_string()),
-                        None if !settings.ghosts.on => Err("Ghosts are off".to_owned()),
-                        None => Err(error
-                            .clone()
-                            .unwrap_or_else(|| "Ghosts are not being directed".to_owned())),
-                    };
-                    if let Err(e) = &started {
-                        error = Some(e.clone());
-                    }
-                    // Nobody waits any more once the caller has given up.
-                    let _ = reply.send(started);
-                }
-                Some(Command::Stop(ticket)) => {
-                    if let Err(e) = request_stop(&self.dirs, Some(&self.ws), &ticket) {
-                        error = Some(e.to_string());
-                    }
-                }
-                _ => {}
-            }
-            if let Some(d) = &mut director
-                && let Err(e) = d.tick(&settings)
-            {
-                error = Some(e.to_string());
-            }
-            // Off with nothing running: let `kiln ghost` have the lock.
-            if !settings.ghosts.on && director.as_ref().is_some_and(|d| !d.busy()) {
-                director = None;
-            }
-            let mut snapshot = self.read(&settings, director.as_ref()).unwrap_or_else(|e| {
-                error = Some(e.to_string());
-                last.clone()
-            });
-            snapshot.error = error;
-            if snapshot != last {
-                last = snapshot.clone();
+            if let Some(snapshot) = self.tick(command, &mut director, &mut settings, &make) {
                 *lock(out) = Some(snapshot);
             }
         }
@@ -206,6 +193,106 @@ impl Worker {
             && let Err(e) = d.shutdown()
         {
             eprintln!("kiln: the Ghosts did not end cleanly: {e}");
+        }
+    }
+
+    fn tick(
+        &mut self,
+        command: Option<Command>,
+        director: &mut Option<Director>,
+        settings: &mut Settings,
+        make: &impl Fn() -> Result<Director, String>,
+    ) -> Option<Snapshot> {
+        let mut error = None;
+        let mut acted = false;
+        match Settings::load_from(&self.dirs) {
+            Ok(read) => *settings = read,
+            Err(e) => error = Some(e.to_string()),
+        }
+        let left_working = || {
+            load_state_of(&self.dirs, &self.ws)
+                .is_ok_and(|(s, _)| s.runs.values().any(|r| r.running))
+        };
+        if director.is_none() && (settings.ghosts.on || left_working()) {
+            match make() {
+                Ok(made) => *director = Some(made),
+                Err(e) if settings.ghosts.on => error = Some(e),
+                Err(_) => {}
+            }
+        }
+        match command {
+            Some(Command::Start(ticket, reply)) => {
+                let started = match director.as_mut() {
+                    Some(d) => self.allowed(&ticket).and_then(|()| {
+                        take_back_stop(&self.ws, &self.dirs, settings, Some(&ticket))
+                            .and_then(|()| d.restart(Some(&ticket)))
+                            .map_err(|e| e.to_string())
+                    }),
+                    None if !settings.ghosts.on => Err("Ghosts are off".to_owned()),
+                    None => Err(error
+                        .clone()
+                        .unwrap_or_else(|| "Ghosts are not being directed".to_owned())),
+                };
+                match &started {
+                    Ok(()) => acted = true,
+                    Err(e) => error = Some(e.clone()),
+                }
+                // Nobody waits any more once the caller has given up.
+                let _ = reply.send(started);
+            }
+            Some(Command::Stop(ticket)) => {
+                match request_stop(&self.dirs, Some(&self.ws), &ticket) {
+                    Ok(()) => acted = true,
+                    Err(e) => error = Some(e.to_string()),
+                }
+            }
+            Some(Command::Dismiss) => self.dismissed = self.error.take(),
+            _ => {}
+        }
+        if let Some(d) = director.as_mut() {
+            match d.tick(settings) {
+                Ok(actions) => acted |= !actions.is_empty(),
+                Err(e) => error = Some(e.to_string()),
+            }
+        }
+        // Off with nothing running: let `kiln ghost` have the lock.
+        if !settings.ghosts.on && director.as_ref().is_some_and(|d| !d.busy()) {
+            *director = None;
+        }
+        let mut snapshot = self.read(settings, director.as_ref()).unwrap_or_else(|e| {
+            error = Some(e.to_string());
+            self.last.clone()
+        });
+        self.keep_error(error, acted);
+        snapshot.error.clone_from(&self.error);
+        (snapshot != self.last).then(|| {
+            self.last = snapshot.clone();
+            snapshot
+        })
+    }
+
+    fn keep_error(&mut self, new: Option<String>, acted: bool) {
+        if self.dismissed != new {
+            self.dismissed = None;
+        }
+        match new {
+            Some(e) if self.dismissed.is_none() => self.error = Some(e),
+            None if acted => self.error = None,
+            _ => {}
+        }
+    }
+
+    fn allowed(&self, ticket: &str) -> Result<(), String> {
+        let ready = || -> kiln_core::Result<bool> {
+            let mut index = Index::open(&self.ws, &self.dirs)?;
+            index.sync()?;
+            let file = Ticket::read(&index.resolve(ticket)?.path)?;
+            Ok(is_agent_ready(&self.dirs, &self.ws, &file))
+        };
+        match ready() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("{ticket} is not allowed for Ghosts")),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -346,7 +433,7 @@ impl Worker {
             queued,
             stop: stop_requests(&self.dirs, &self.ws),
             taken: take::taken(&self.dirs, &self.ws)?,
-            log: read_ghost_log(&self.dirs),
+            log: self.log.read(&self.dirs).0.to_vec(),
             // In steps of 10 s, so that a waiting Ghost does not repaint the window each second.
             now: now.unix_timestamp() / 10 * 10,
         };
@@ -413,6 +500,7 @@ pub(crate) struct Ghosts {
     /// Tickets being taken over, waiting for their step to end.
     opening: BTreeSet<String>,
     links: Links,
+    ending: bool,
 }
 
 /// The Sessions that hold a Ticket taken over, as this process knows them.
@@ -499,6 +587,37 @@ impl Ghosts {
 }
 
 impl TerminalArea {
+    pub(crate) fn begin_ghost_shutdown(&mut self, cx: &mut Context<Self>) -> bool {
+        let ghosts = &mut self.ghosts;
+        for host in ghosts.host.iter_mut().chain(&mut ghosts.retiring) {
+            host.begin_shutdown();
+        }
+        self.ghosts.ending = !self.ghosts_ended();
+        cx.notify();
+        self.ghosts.ending
+    }
+
+    pub(crate) fn ghosts_ended(&self) -> bool {
+        let mut hosts = self.ghosts.host.iter().chain(&self.ghosts.retiring);
+        hosts.all(Host::ended)
+    }
+
+    pub(crate) fn ghosts_ending(&self) -> bool {
+        self.ghosts.ending
+    }
+
+    pub(crate) fn abandon_ghosts(&mut self) {
+        self.ghosts.host = None;
+        self.ghosts.retiring.clear();
+    }
+
+    pub(crate) fn dismiss_ghost_error(&mut self, cx: &mut Context<Self>) {
+        if self.tell_ghosts(Command::Dismiss).is_err() {
+            self.ghosts.view.error = None;
+            cx.notify();
+        }
+    }
+
     /// Watches for Ghosts to direct: now if Ghosts have run before, else once they are on.
     pub(super) fn start_ghosts(&mut self, cx: &mut Context<Self>) {
         let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
@@ -550,6 +669,9 @@ impl TerminalArea {
     }
 
     fn take_ghosts(&mut self, cx: &mut Context<Self>) {
+        if self.ghosts.ending {
+            return;
+        }
         self.follow_workspace(cx);
         self.link_ghosts(cx);
         self.give_back_closed(cx);
@@ -890,7 +1012,13 @@ impl TerminalArea {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use kiln_core::ghost::director::Runner;
+    use kiln_core::ghost::run::{Step, StepResult};
     use kiln_core::settings::Repo;
+    use kiln_core::ticket::create_ticket;
 
     use super::*;
 
@@ -980,6 +1108,144 @@ mod tests {
         host.shutdown();
         assert!(host.thread.is_none());
         assert!(again().is_ok());
+    }
+
+    #[derive(Default)]
+    struct Counting(AtomicUsize);
+
+    impl Runner for Counting {
+        fn step(&self, _: &Settings, _: &Step, _: &AtomicBool) -> kiln_core::Result<StepResult> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(kiln_core::Error::Session("no Claude".into()))
+        }
+
+        fn checks(
+            &self,
+            _: &Path,
+            _: &[String],
+            _: &AtomicBool,
+        ) -> kiln_core::Result<Option<String>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+
+    struct Bench {
+        _temp: tempfile::TempDir,
+        ws: Workspace,
+        dirs: Dirs,
+        runner: Arc<Counting>,
+    }
+
+    impl Bench {
+        fn new(settings: &str) -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let folder = temp.path().join("ws");
+            std::fs::create_dir_all(&folder).unwrap();
+            let ws = Workspace::init(&folder, "kiln").unwrap();
+            let dirs = Dirs::new(temp.path().join("config"), temp.path().join("data"));
+            std::fs::create_dir_all(temp.path().join("config")).unwrap();
+            std::fs::write(dirs.settings_file(), settings).unwrap();
+            std::fs::create_dir_all(dirs.usage_file().parent().unwrap()).unwrap();
+            Self {
+                _temp: temp,
+                ws,
+                dirs,
+                runner: Arc::default(),
+            }
+        }
+
+        fn tick(
+            &self,
+            worker: &mut Worker,
+            director: &mut Option<Director>,
+            command: Option<Command>,
+        ) {
+            let make = || {
+                Director::new(self.ws.clone(), self.dirs.clone(), self.runner.clone())
+                    .map_err(|e| e.to_string())
+            };
+            let mut settings = Settings::default();
+            worker.tick(command, director, &mut settings, &make);
+        }
+    }
+
+    #[test]
+    fn a_run_left_working_is_marked_lost_with_ghosts_off() {
+        let bench = Bench::new("");
+        let mut run = Run::new("kiln-1");
+        run.running = true;
+        let saved = serde_json::json!({ "v": 2, "runs": [run] });
+        let file = bench.dirs.usage_file().with_file_name("ghosts.json");
+        std::fs::write(file, saved.to_string()).unwrap();
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        let mut director = None;
+        bench.tick(&mut worker, &mut director, None);
+        let (state, _) = load_state_of(&bench.dirs, &bench.ws).unwrap();
+        let run = &state.runs["kiln-1"];
+        assert!(!run.running, "{run:?}");
+        assert_eq!(run.lost, 1);
+        assert_eq!(bench.runner.0.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_error_stays_until_it_is_closed() {
+        let bench = Bench::new("");
+        let stop_file = bench.dirs.usage_file().with_file_name("ghosts-stop.json");
+        std::fs::create_dir_all(stop_file).unwrap();
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        let mut director = None;
+        let stop = Some(Command::Stop("kiln-1".into()));
+        bench.tick(&mut worker, &mut director, stop);
+        let error = worker.last.error.clone();
+        assert!(error.is_some());
+        for _ in 0..3 {
+            bench.tick(&mut worker, &mut director, None);
+            assert_eq!(worker.last.error, error);
+        }
+        bench.tick(&mut worker, &mut director, Some(Command::Dismiss));
+        assert_eq!(worker.last.error, None);
+    }
+
+    #[test]
+    fn the_log_is_read_again_only_when_it_changed() {
+        let bench = Bench::new("");
+        let file = bench.dirs.usage_file().with_file_name("ghosts.log");
+        std::fs::write(&file, "{\"ticket\":\"kiln-1\"}\n").unwrap();
+        let mut log = LogCache::default();
+        assert!(log.read(&bench.dirs).1);
+        assert!(!log.read(&bench.dirs).1);
+        let mut more = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap();
+        more.write_all(b"{\"ticket\":\"kiln-2\"}\n").unwrap();
+        drop(more);
+        let (lines, changed) = log.read(&bench.dirs);
+        assert!(changed);
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn starting_a_ticket_that_is_not_allowed_changes_no_stop() {
+        let bench = Bench::new("[ghosts]\non = true\n");
+        let id = create_ticket(&bench.ws, "One", None)
+            .unwrap()
+            .id
+            .to_string();
+        request_stop(&bench.dirs, None, "*").unwrap();
+        let stop_file = bench.dirs.usage_file().with_file_name("ghosts-stop.json");
+        let before = std::fs::read_to_string(&stop_file).unwrap();
+        let mut worker = Worker::new(bench.ws.clone(), bench.dirs.clone());
+        let mut director = None;
+        let (reply, started) = flume::bounded(1);
+        let start = Some(Command::Start(id.clone(), reply));
+        bench.tick(&mut worker, &mut director, start);
+        assert_eq!(
+            started.recv().unwrap(),
+            Err(format!("{id} is not allowed for Ghosts"))
+        );
+        assert_eq!(std::fs::read_to_string(&stop_file).unwrap(), before);
     }
 
     #[test]

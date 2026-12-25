@@ -101,6 +101,7 @@ pub use cards::PrLinks;
 use cards::RESOLVED_KEPT;
 pub(crate) use cards::{Done, PhoneView};
 use files::DOC_TAB_BASE;
+pub(crate) use ghosts::QUIT_WAIT;
 pub use keymap::{GoToSession, KEYMAP, apply_shortcuts, bind_keys, effective_keys};
 pub(crate) use launch::{Offer, found_shells, missing_shell};
 use poll::{PollJob, TickerState};
@@ -361,6 +362,7 @@ impl TerminalArea {
         let cwd = ws.root().to_path_buf();
         let service = TerminalService::new();
         let (clicked, clicks) = flume::unbounded();
+        crate::background::watch_ghosts(cx.weak_entity(), cx);
         cx.spawn(async move |this, cx| {
             while let Ok(id) = clicks.recv_async().await {
                 if this.update(cx, |a, acx| a.open_clicked(id, acx)).is_err() {
