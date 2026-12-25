@@ -109,6 +109,21 @@ impl TicketPrefs {
         }
     }
 
+    pub(crate) fn mark(&self, ws: &Workspace, id: &str, name: &str) -> Option<&str> {
+        self.doc
+            .get("workspaces")?
+            .get(workspace_hash(ws))?
+            .get(key(id))?
+            .get(name)?
+            .as_str()
+    }
+
+    pub(crate) fn set_mark(&mut self, ws: &Workspace, id: &str, name: &str, at: Option<String>) {
+        if let Some(pref) = self.entry(ws, id) {
+            pref[name] = json!(at);
+        }
+    }
+
     /// Sets the toggle in memory.
     pub fn set_result_cards(&mut self, ws: &Workspace, id: &str, on: bool) {
         if let Some(pref) = self.entry(ws, id) {

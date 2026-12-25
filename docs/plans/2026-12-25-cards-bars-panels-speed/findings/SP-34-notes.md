@@ -6,3 +6,7 @@
 - `ticket::forget_moved` drops `covers` entries of Tickets no longer below; `kiln update --parent` and `forget_unlabelled` (the app's sync) call it. A move by editing the file, out and back with neither in between, is not seen.
 - Decision 038: switching a covered Ticket off stores `ghost_off` for it (`ticket::switch_agent_ready`, the sidebar's only call). `allowed_by` answers `None` for it and its tree; `allow_agent_ready` and a card's yes on it clear it.
 - A Ticket below a switched-off one stays off also with a yes of its own; `request_agent_ready` cards for it change nothing until the upper one is switched on.
+- A switch or a card yes below a switched-off Ticket does nothing and does not say why.
+- Switching a Ticket on again also covers Tickets with other IDs that an agent moved below it while it was off.
+- An agent that hand-edits `parent:` gets no cover and no card. A Ticket with its own yes, or whose ID continues the parent's, taken that way from under a switched-off one is allowed again.
+- `ghost_left` (set by `forget_moved`) ends the cover by a moved-in Ticket's ID; `ghost_held` (set by `ticket::hold_taken`, an agent's move from under a switched-off Ticket) ends every yes. `cover_moved` and `lift` clear both.

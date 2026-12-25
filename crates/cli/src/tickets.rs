@@ -8,8 +8,9 @@ use kiln_core::index::{Index, IndexedTicket, ListQuery};
 use kiln_core::session::SessionId;
 use kiln_core::ticket::{
     Priority, State, Ticket, TicketId, allow_agent_ready, cover_moved, create_ticket_with,
-    edit_ticket, forget_moved, ghost_state, is_agent_ready, is_agent_ready_label, is_below_a_yes,
-    now_utc, request_agent_ready, resolve_repo, revoke_agent_ready,
+    edit_ticket, forget_moved, ghost_state, hold_taken, is_agent_ready, is_agent_ready_label,
+    is_below_a_yes, is_switched_off, now_utc, request_agent_ready, resolve_repo,
+    revoke_agent_ready,
 };
 use kiln_core::{Dirs, Error, Settings, Workspace};
 use serde_json::{Value, json};
@@ -453,6 +454,9 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
     if moves {
         forget_moved(&s.dirs, &s.ws)?;
     }
+    let was_off = moves
+        && session.is_some()
+        && is_switched_off(&s.dirs, &s.ws, &Ticket::read(&target.path)?)?;
     let edited = edit_ticket(&s.ws, &target.path, |t| {
         if let Some(title) = &a.title {
             t.title = title.trim().to_owned();
@@ -504,10 +508,15 @@ pub fn update(s: &mut Session, a: UpdateArgs) -> Result<()> {
     if moves && edited.parent != target.parent {
         forget_moved(&s.dirs, &s.ws)?;
         match &session {
-            Some(session) if is_below_a_yes(&s.dirs, &s.ws, &edited)? => {
-                ask_agent_ready(s, &edited, session)?;
+            Some(session) => {
+                let taken = was_off && !is_switched_off(&s.dirs, &s.ws, &edited)?;
+                if taken {
+                    hold_taken(&s.dirs, &s.ws, &edited)?;
+                }
+                if taken || is_below_a_yes(&s.dirs, &s.ws, &edited)? {
+                    ask_agent_ready(s, &edited, session)?;
+                }
             }
-            Some(_) => {}
             None => cover_moved(&s.dirs, &s.ws, &edited)?,
         }
     }

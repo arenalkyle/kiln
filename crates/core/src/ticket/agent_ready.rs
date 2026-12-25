@@ -248,6 +248,59 @@ fn on_below(dirs: &Dirs, ws: &Workspace, index: &Index, id: &TicketId) -> Result
     Ok(found)
 }
 
+const LEFT: &str = "ghost_left";
+const HELD: &str = "ghost_held";
+
+fn marked(prefs: &TicketPrefs, ws: &Workspace, ticket: &Ticket, name: &str) -> bool {
+    prefs.mark(ws, &ticket.id.to_string(), name) == Some(format_ts(ticket.created).as_str())
+}
+
+fn mark(prefs: &mut TicketPrefs, ws: &Workspace, ticket: &Ticket, name: &str) -> bool {
+    if marked(prefs, ws, ticket, name) {
+        return false;
+    }
+    let at = Some(format_ts(ticket.created));
+    prefs.set_mark(ws, &ticket.id.to_string(), name, at);
+    true
+}
+
+fn release(dirs: &Dirs, ws: &Workspace, index: &Index, ticket: &Ticket) -> Result<()> {
+    let mut freed = below(index, &ticket.id)?;
+    freed.push(ticket.clone());
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let mut prefs = TicketPrefs::load(dirs);
+    let mut changed = false;
+    for t in &freed {
+        let id = t.id.to_string();
+        for name in [LEFT, HELD] {
+            if prefs.mark(ws, &id, name).is_some() {
+                prefs.set_mark(ws, &id, name, None);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        prefs.save(dirs)?;
+    }
+    Ok(())
+}
+
+pub fn is_switched_off(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bool> {
+    let off = TicketPrefs::load(dirs).ghost_off(ws);
+    Ok(!off.is_empty() && switched_off(&off, &synced(dirs, ws)?, ticket))
+}
+
+pub fn hold_taken(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
+    let mut taken = below(&synced(dirs, ws)?, &ticket.id)?;
+    taken.push(ticket.clone());
+    let _lock = ws.lock(LOCK_TIMEOUT)?;
+    let mut prefs = TicketPrefs::load(dirs);
+    for t in &taken {
+        mark(&mut prefs, ws, t, HELD);
+    }
+    prefs.save(dirs)
+}
+
 pub(crate) fn allowed_by(
     dirs: &Dirs,
     ws: &Workspace,
@@ -255,7 +308,8 @@ pub(crate) fn allowed_by(
     ticket: &Ticket,
     repos: &[Repo],
 ) -> Option<TicketId> {
-    if switched_off(&TicketPrefs::load(dirs).ghost_off(ws), index, ticket) {
+    let prefs = TicketPrefs::load(dirs);
+    if marked(&prefs, ws, ticket, HELD) || switched_off(&prefs.ghost_off(ws), index, ticket) {
         return None;
     }
     let now = meant(index, ticket, repos)?;
@@ -264,27 +318,28 @@ pub(crate) fn allowed_by(
     }
     let id = ticket.id.to_string();
     let chain = above(index, ticket);
+    let left = marked(&prefs, ws, ticket, LEFT);
     let (top, yes) = yeses_above(dirs, ws, index, ticket, repos).find(|(top, yes)| {
         continues(&ticket.id, top)
             || yes.covers.get(&id) == Some(&now.created)
-            || chain.iter().take_while(|a| a.id != *top).any(|a| {
-                continues(&ticket.id, &a.id)
-                    && yes.covers.get(&a.id.to_string()) == Some(&format_ts(a.created))
-            })
+            || !left
+                && chain.iter().take_while(|a| a.id != *top).any(|a| {
+                    continues(&ticket.id, &a.id)
+                        && yes.covers.get(&a.id.to_string()) == Some(&format_ts(a.created))
+                })
     })?;
     ((&yes.repo, &yes.path) == (&now.repo, &now.path)).then_some(top)
 }
 
-fn moved_away(index: &Index, id: &str, top: &str) -> bool {
-    let found = index.resolve(id).ok().map(|f| f.path);
-    let Some(ticket) = found.and_then(|path| Ticket::read(&path).ok()) else {
-        return false;
-    };
+fn moved_away(index: &Index, id: &str, top: &str) -> Option<Ticket> {
+    let found = index.resolve(id).ok()?;
+    let ticket = Ticket::read(&found.path).ok()?;
     let chain = above(index, &ticket);
-    chain.last().unwrap_or(&ticket).parent.is_none()
+    let away = chain.last().unwrap_or(&ticket).parent.is_none()
         && !chain
             .iter()
-            .any(|t| t.id.to_string().eq_ignore_ascii_case(top))
+            .any(|t| t.id.to_string().eq_ignore_ascii_case(top));
+    away.then_some(ticket)
 }
 
 pub fn forget_moved(dirs: &Dirs, ws: &Workspace) -> Result<()> {
@@ -300,15 +355,28 @@ pub fn forget_moved(dirs: &Dirs, ws: &Workspace) -> Result<()> {
         return Ok(());
     }
     let index = synced(dirs, ws)?;
+    let tickets = index.list(&Default::default())?;
     let _lock = ws.lock(LOCK_TIMEOUT)?;
     let mut prefs = TicketPrefs::load(dirs);
     let mut changed = false;
     for (top, mut grant) in covering_any(&prefs) {
         let before = grant.covers.len();
-        grant.covers.retain(|id, _| !moved_away(&index, id, &top));
+        grant
+            .covers
+            .retain(|id, _| moved_away(&index, id, &top).is_none());
         if grant.covers.len() != before {
             prefs.set_agent_ready(ws, &top, Some(json!(grant)));
             changed = true;
+        }
+        for covered in grant.covers.keys() {
+            let Ok(parent) = TicketId::parse(covered) else {
+                continue;
+            };
+            for t in tickets.iter().filter(|t| continues(&t.id, &parent)) {
+                if let Some(stray) = moved_away(&index, &t.id.to_string(), covered) {
+                    changed |= mark(&mut prefs, ws, &stray, LEFT);
+                }
+            }
         }
     }
     if changed {
@@ -328,6 +396,7 @@ pub fn is_below_a_yes(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bo
 pub fn cover_moved(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<()> {
     let repos = Settings::load_from(dirs)?.repos;
     let index = synced(dirs, ws)?;
+    release(dirs, ws, &index, ticket)?;
     let Some((top, yes)) = yeses_above(dirs, ws, &index, ticket, &repos).next() else {
         return Ok(());
     };
@@ -397,6 +466,7 @@ fn record_locked(dirs: &Dirs, ws: &Workspace, id: &str, grant: Option<&Grant>) -
 
 fn lift(dirs: &Dirs, ws: &Workspace, ticket: &Ticket) -> Result<bool> {
     let id = ticket.id.to_string();
+    release(dirs, ws, &synced(dirs, ws)?, ticket)?;
     {
         let _lock = ws.lock(LOCK_TIMEOUT)?;
         let mut prefs = TicketPrefs::load(dirs);
@@ -871,6 +941,26 @@ mod tests {
         forget_moved(&dirs, &ws).unwrap();
         let again = set_parent(&ws, &away, &top);
         assert!(!is_agent_ready(&dirs, &ws, &again));
+    }
+
+    #[test]
+    fn a_move_by_file_that_the_apps_sync_sees_takes_the_cover() {
+        let (_t, ws, dirs) = env();
+        let top = labelled(&ws);
+        allow_agent_ready(&dirs, &ws, &top).unwrap();
+        let moved = create_ticket(&ws, "moved", None).unwrap();
+        let moved = set_parent(&ws, &moved, &top);
+        cover_moved(&dirs, &ws, &moved).unwrap();
+        let out = edit_ticket(&ws, &file(&ws, &moved), |t| {
+            t.parent = None;
+            Ok(())
+        })
+        .unwrap();
+        let mut index = Index::open(&ws, &dirs).unwrap();
+        index.sync().unwrap();
+        forget_unlabelled(&dirs, &ws, &index.list(&Default::default()).unwrap()).unwrap();
+        let back = set_parent(&ws, &out, &top);
+        assert!(!is_agent_ready(&dirs, &ws, &back));
     }
 
     #[test]
