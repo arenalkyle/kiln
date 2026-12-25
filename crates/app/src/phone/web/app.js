@@ -58,13 +58,11 @@ function age(since) {
   return minutes < 1440 ? `${Math.floor(minutes / 60)} h` : `${Math.floor(minutes / 1440)} d`;
 }
 
-/**
- * Makes `box` hold one element for each item, building anew only those that changed. While the
- * keyboard is in `box`, what is there keeps its place and new ones go to the end.
- */
+/** Makes `box` hold one element for each item, building anew only those that changed. */
 function sync(box, items) {
   const old = new Map([...box.children].map((c) => [c.dataset.key, c]));
-  const held = box.contains(document.activeElement);
+  const typed = box.contains(document.activeElement) ? document.activeElement : null;
+  const top = typed && typed.getBoundingClientRect().top;
   const next = items.map(({ key, data, build }) => {
     const sign = JSON.stringify(data);
     const was = old.get(key);
@@ -94,13 +92,19 @@ function sync(box, items) {
     return element;
   });
   for (const child of [...box.children]) if (!next.includes(child)) child.remove();
-  if (held) {
-    for (const element of next) if (element.parentNode !== box) box.append(element);
-    return;
+  const at = typed ? next.findIndex((element) => element.contains(document.activeElement)) : -1;
+  for (let i = at - 1; i >= 0; i--) {
+    if (next[i].nextSibling !== next[i + 1]) box.insertBefore(next[i], next[i + 1]);
   }
-  next.forEach((element, i) => {
-    if (box.children[i] !== element) box.insertBefore(element, box.children[i] || null);
-  });
+  for (let i = at + 1; i < next.length; i++) {
+    const place = i ? next[i - 1].nextSibling : box.firstChild;
+    if (place !== next[i]) box.insertBefore(next[i], place);
+  }
+  if (at < 0) return;
+  if (items.slice(0, at).some((item) => item.urgent && !old.has(item.key))) {
+    byId("said").textContent = "New urgent card above.";
+  }
+  window.scrollBy(0, document.activeElement.getBoundingClientRect().top - top);
 }
 
 function empty(text) {
@@ -210,9 +214,42 @@ function head(card) {
     h("span", { class: "age", "data-since": card.created }, age(card.created)));
 }
 
+let viewer = null;
+let opener = null;
+
+function enlarge(img) {
+  if (!viewer) {
+    const size = h("button", {
+      type: "button", class: "size", "aria-pressed": "false",
+      onclick: () => size.setAttribute("aria-pressed", size.getAttribute("aria-pressed") !== "true"),
+    }, h("img", {}));
+    viewer = h("dialog", {
+      class: "viewer", "aria-label": "Picture",
+      onclick: (event) => {
+        if (event.target === viewer || event.target === size.parentNode) viewer.close();
+      },
+      onclose: () => opener.focus({ preventScroll: true }),
+    },
+    h("button", { type: "button", onclick: () => viewer.close() }, "Close"),
+    h("div", { class: "frame" }, size));
+    document.body.append(viewer);
+  }
+  opener = img.parentNode;
+  const size = viewer.querySelector(".size");
+  size.setAttribute("aria-label", `Actual size: ${img.alt}`);
+  size.setAttribute("aria-pressed", "false");
+  size.firstChild.src = img.getAttribute("src");
+  size.firstChild.alt = img.alt;
+  viewer.showModal();
+}
+
 function picture(card, slot, name) {
+  const alt = `${name} of: ${card.title}`;
   return h("figure", {},
-    h("img", { src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}`, alt: `${name} of: ${card.title}` }),
+    h("button", {
+      type: "button", class: "enlarge", "data-f": `picture-${slot}`, "aria-label": `Enlarge ${alt}`,
+      onclick: (event) => enlarge(event.currentTarget.firstChild),
+    }, h("img", { src: `/api/cards/${encodeURIComponent(card.id)}/picture/${slot}`, alt })),
     h("figcaption", { class: "quiet" }, name));
 }
 
@@ -323,7 +360,7 @@ function cardElement(card) {
 
 function cardItem(card) {
   const data = [card, chosen.get(card.id), armed && armed.of, busy.has(card.id), said.get(card.id)];
-  return { key: `card-${card.id}`, data, build: () => cardElement(card) };
+  return { key: `card-${card.id}`, data, urgent: card.urgent, build: () => cardElement(card) };
 }
 
 function renderNeeds() {
@@ -347,11 +384,6 @@ function renderNeeds() {
         h("p", { class: "text" }, text),
         h("button", { type: "button", onclick: () => (lost.delete(id), render()) }, "Dismiss")),
     })),
-    ...[...done].map(([id, { card, line }]) => ({
-      key: `done-${id}`,
-      data: line,
-      build: () => h("article", { class: "pulse" }, h("h2", {}, card.title), h("p", { role: "status" }, line)),
-    })),
     ...open.filter((c) => c.urgent).map(cardItem),
     // Permission prompts and questions are answered on the computer.
     ...state.sessions.map((s) => ({
@@ -362,7 +394,17 @@ function renderNeeds() {
         h("p", { class: "text" }, s.asks),
         h("p", { class: "quiet" }, "Answer this on the computer.")),
     })),
-    ...open.filter((c) => !c.urgent).map(cardItem),
+    ...[
+      ...open.filter((c) => !c.urgent).map((card) => ({ card, item: cardItem(card) })),
+      ...[...done].map(([id, { card, line }]) => ({
+        card: { ...card, urgent: false },
+        item: {
+          key: `done-${id}`,
+          data: line,
+          build: () => h("article", { class: "pulse" }, h("h2", {}, card.title), h("p", { role: "status" }, line)),
+        },
+      })),
+    ].sort((a, b) => order(a.card, b.card)).map(({ item }) => item),
   ];
   sync(byId("needs"), items.length ? items : [empty("Nothing needs you.")]);
   byId("aside").hidden = !aside.length;
@@ -614,9 +656,9 @@ function connect() {
     });
   }
   events.onerror = () => {
-    disconnected();
     // The browser tries again by itself, except after an answer that was not a stream.
     if (events.readyState === EventSource.CLOSED) ask(1);
+    else disconnected();
   };
 }
 
