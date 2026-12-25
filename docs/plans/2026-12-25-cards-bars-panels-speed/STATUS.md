@@ -8,12 +8,12 @@ updated: 2026-12-25
 - **Checked:** the run branch passes the full checks on `server` at 60c05fe (with SP-03, SP-12, SP-13, SP-19 and SP-30): build, clippy, fmt, nextest 1808 passed, 0 failed, 5 skipped, smoke OK
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Prompt for the next General:** read this file, never redo landed work, continue with the next steps below until all 47 sub-plans have landed
-- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); SP-04 follow-up (lane-a, local/sp-04-kill): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive
+- **Running now:** builds of SP-20 (lane-b, local/sp-20) and SP-41 (lane-c, local/sp-41); SP-05 (lane-d, local/sp-05); SP-09 (lane-e, local/sp-09); SP-04 exit fix (lane-a, local/sp-04-kill, branched from the run branch): after a second Quit or the 15 s limit Kiln can exit and leave Ghost agents or check commands alive; full Linux and Windows checks of the SP-04, SP-31 and SP-07 batch
 - **Full checks not yet run:** the batch SP-04, SP-31 and SP-07, merged locally at 2f4b49f with `cargo check --workspace --all-targets` passing
 - **Next, in order:**
-  1. Run the full checks of the run branch on `server`; run the Windows suite on this PC
-  2. Push the run branch and rewrite the body of #20; record the macOS baselines
-  3. SP-05 and SP-09 are ready; SP-16 and SP-21 after SP-20, one after the other
+  1. Review each build and land in batches
+  2. When the batch checks pass, push the run branch and rewrite the body of #20; record the macOS baselines
+  3. SP-16 and SP-21 after SP-20, one after the other
 - **Bless on Linux:** in `~/kiln-remote/lanes/<lane>/src` on `server`, with the script's env.sh, the lane lock and a private /tmp: `KILN_E2E_BLESS=1 cargo nextest run -p kiln-app -E 'test(=e2e::a::x)|test(=e2e::b::y)'`, then copy back only the images that test.log names as differing. A `bless` step in remote-check.sh would save this
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
 - **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 39 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
@@ -24,7 +24,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-07, SP-08, SP-11, SP-13, SP-30 and SP-31:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-d, lane-e, lane-f, lane-g, lane-h
+- **Free lanes:** lane-f, lane-g (lane-h is used on `server` only)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 04, 05, 33, 38, 39, 42, 43, 44, 45, 47
 - **Also:** SP-16 and SP-21 both change terminal_area.rs: one after the other. After SP-20: SP-23, SP-24
