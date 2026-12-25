@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-19, SP-33]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The Claude page of Settings says, for each of the Kit's four agents, whose definition is used and where it is.
