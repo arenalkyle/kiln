@@ -160,10 +160,7 @@ fn the_shortcut_opens_the_box_for_claude_and_starts_nothing() {
     let bar = bar(&h);
     assert!(bar.read_with(&h.cx, |b, _| b.popover_open()));
     let start = bar.read_with(&h.cx, |b, _| b.start_box().clone());
-    assert_eq!(
-        start.read_with(&h.cx, |b, _| b.launch()),
-        Launch::Claude
-    );
+    assert_eq!(start.read_with(&h.cx, |b, _| b.launch()), Launch::Claude);
     let read = start.clone();
     assert!(h.update(|window, cx| read.read(cx).has_focus(window, cx)));
     assert_eq!(terminals(&h), before);

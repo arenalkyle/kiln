@@ -229,7 +229,7 @@ fn places(h: &mut Harness, bar: &Entity<SessionBar>, id: TerminalId) -> [(Pixels
     rows::PLACES.with_borrow_mut(HashMap::clear);
     bar.update(&mut h.cx, |_, cx| cx.notify());
     h.settle();
-    let left = row(id).left();
+    let left = row(id).left() - px(1.0);
     [0, 1, 2].map(|at| {
         let place = rows::PLACES
             .with_borrow(|p| p.get(&(id, at)).copied())
@@ -238,7 +238,11 @@ fn places(h: &mut Harness, bar: &Entity<SessionBar>, id: TerminalId) -> [(Pixels
     })
 }
 
-const PLACES: [(Pixels, Pixels); 3] = [(px(3.0), px(18.0)), (px(23.0), px(18.0)), (px(43.0), px(14.0))];
+const PLACES: [(Pixels, Pixels); 3] = [
+    (px(3.0), px(18.0)),
+    (px(23.0), px(18.0)),
+    (px(43.0), px(14.0)),
+];
 
 #[test]
 fn a_mark_has_its_own_place_for_1_10_and_99() {
@@ -277,7 +281,7 @@ fn a_mark_has_its_own_place_for_1_10_and_99() {
                 Some(number)
             );
             let got = places(&mut h, &bar, id);
-            assert_eq!(row(id).size.width, px(60.0), "{number} {mark:?}");
+            assert_eq!(row(id).size.width + px(2.0), px(60.0), "{number} {mark:?}");
             assert_eq!(got, PLACES, "{number} {mark:?}");
         }
     }

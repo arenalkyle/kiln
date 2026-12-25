@@ -501,8 +501,10 @@ impl SessionBar {
         let popover_focus = cx.focus_handle();
         let subs = vec![
             cx.observe(&area, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&area, window, |this, _, ev: &AreaEvent, window, cx| {
-                match ev {
+            cx.subscribe_in(
+                &area,
+                window,
+                |this, _, ev: &AreaEvent, window, cx| match ev {
                     AreaEvent::FocusSessionBar(at) if *at == this.window => {
                         this.take_focus(window, cx);
                     }
@@ -510,8 +512,8 @@ impl SessionBar {
                         this.open_box(Launch::Claude, window, cx);
                     }
                     _ => {}
-                }
-            }),
+                },
+            ),
             // Tab, a shortcut or a click took the keyboard elsewhere: it stays there. A window that
             // only loses the front keeps its focused element, so the popover stays.
             cx.on_focus_out(&popover_focus, window, |this, _, window, cx| {
@@ -1147,7 +1149,7 @@ impl SessionBar {
                     .text_color(color)
                     .into_any_element()
             };
-            let mark = match badge {
+            match badge {
                 Badge::Waiting => icon("icons/hand.svg", crate::tokens::waiting(theme.is_dark())),
                 Badge::Warning => icon("icons/triangle-alert.svg", theme.warning),
                 Badge::Idle => icon("icons/clock.svg", theme.muted_foreground),
@@ -1156,8 +1158,7 @@ impl SessionBar {
                     .rounded_full()
                     .bg(theme.foreground)
                     .into_any_element(),
-            };
-            mark
+            }
         });
         let row = div()
             .id(group.clone())
@@ -1270,10 +1271,9 @@ impl SessionBar {
                 |_, _, _, _| {},
             )
             .absolute()
-            .top(px(-1.0))
-            .right(px(-1.0))
-            .bottom(px(-1.0))
-            .left(px(-1.0)),
+            .top_0()
+            .left_0()
+            .size_full(),
         );
         let menu = match self.popover {
             Some(Popover::Entry(open, _)) if open == terminal => {

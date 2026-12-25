@@ -38,8 +38,8 @@ use crate::search_panel::{OpenSearch, SearchEvent, SearchPanel};
 use crate::session_bar::{Launch, SessionBar, side_of};
 use crate::terminal_area::{
     AreaEvent, ClosePane, CloseTab, DetachTab, DimmedPanes, FocusDown, FocusLeft, FocusRight,
-    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, OpenStartBox,
-    PaneBounds, PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
+    FocusSessionBar, FocusUp, GoToSession, MaximisePane, NewTab, NextTab, OpenStartBox, PaneBounds,
+    PrevTab, RedockTab, SplitDown, SplitRight, TerminalArea, drag_source,
 };
 use crate::terminal_header::{PLACE_LINE, PlaceLine, place_line};
 use crate::terminal_view::TerminalView;
