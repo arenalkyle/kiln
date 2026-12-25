@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 
 use common::Env;
+use kiln_core::accounts::First;
 use kiln_core::events::{KilnEvent, append_line, format_ts, kiln_line};
 use kiln_core::index::Index;
 use kiln_core::session::{
@@ -240,6 +241,49 @@ fn partial_trailing_line_waits_for_its_end() {
     index.sync_sessions(&env.dirs, &[]).unwrap();
     let s = index.session("e1").unwrap();
     assert_eq!((s.events, s.skipped_lines), (1, 0));
+}
+
+#[test]
+fn an_own_builder_is_used_by_a_session_and_a_ghost() {
+    let env = Env::new();
+    let settings = Settings {
+        playwright_mcp_command: String::new(),
+        ..Settings::default()
+    };
+    let cwd = env.ws.root();
+    fs::create_dir_all(cwd.join(".claude/agents")).unwrap();
+    fs::write(
+        cwd.join(".claude/agents/builder.md"),
+        "---\nname: builder\ndescription: d\n---\n",
+    )
+    .unwrap();
+    let hook = cwd.join("kiln-hook");
+    let args = |ghost: bool| {
+        let opts = StartOptions {
+            snapshot: false,
+            first_account: Some(First::named(cwd.join("first"))),
+            ghost,
+            ..StartOptions::default()
+        };
+        prepare_session_opts(
+            &env.ws,
+            &env.dirs,
+            &settings,
+            &hook,
+            Binding::Scratch,
+            cwd,
+            &opts,
+        )
+        .unwrap()
+        .spawn
+        .args
+    };
+    let session = args(false);
+    let at = session.iter().position(|a| a == "--plugin-dir").unwrap();
+    let kit = std::path::Path::new(&session[at + 1]);
+    assert!(kit.join("agents/finder.md").exists());
+    assert!(!kit.join("agents/builder.md").exists());
+    assert!(!args(true).iter().any(|a| a == "--plugin-dir"));
 }
 
 #[test]

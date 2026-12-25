@@ -68,6 +68,25 @@ pub struct KitFor<'a> {
     pub home: Option<&'a Path>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    Yours,
+    Project,
+    Kiln,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentUse {
+    pub name: &'static str,
+    pub whose: Whose,
+    pub path: Option<PathBuf>,
+}
+
+pub fn agents_in_use(of: &KitFor<'_>) -> Vec<AgentUse> {
+    let _ = of;
+    Vec::new()
+}
+
 fn model_of<'a>(models: &'a Models, agent: &str) -> Option<&'a str> {
     match agent {
         "finder" => Some(&models.search),
@@ -322,6 +341,16 @@ mod tests {
             write(&self.dirs, settings, &of).unwrap()
         }
 
+        fn uses(&self) -> Vec<AgentUse> {
+            agents_in_use(&KitFor {
+                root: &self.root,
+                workspace: "ws",
+                claude_dir: Some(&self.claude),
+                cwd: &self.repo,
+                home: None,
+            })
+        }
+
         fn put(&self, path: &Path, text: &str) {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
@@ -410,6 +439,55 @@ mod tests {
         assert!(!kit.dir.join("agents/finder.md").exists());
         assert!(!kit.dir.join("agents/runner.md").exists());
         assert!(kit.dir.join("agents/builder.md").exists());
+    }
+
+    fn agent(name: &str) -> String {
+        format!("---\nname: {name}\ndescription: d\n---\n")
+    }
+
+    fn used(name: &'static str, whose: Whose, path: Option<PathBuf>) -> AgentUse {
+        AgentUse { name, whose, path }
+    }
+
+    #[test]
+    fn each_agent_says_whose_is_used() {
+        let env = Env::new();
+        let builder = env.claude.join("agents").join("b.md");
+        let reviewer = env.repo.join(".claude").join("agents").join("r.md");
+        env.put(&builder, &agent("builder"));
+        env.put(&reviewer, &agent("reviewer"));
+        assert_eq!(
+            env.uses(),
+            [
+                used("finder", Whose::Kiln, None),
+                used("runner", Whose::Kiln, None),
+                used("builder", Whose::Yours, Some(builder)),
+                used("reviewer", Whose::Project, Some(reviewer)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_projects_agent_wins_over_yours() {
+        let env = Env::new();
+        let yours = env.claude.join("agents").join("builder.md");
+        let projects = env.repo.join(".claude").join("agents").join("builder.md");
+        env.put(&yours, &agent("builder"));
+        env.put(&projects, &agent("builder"));
+        assert_eq!(
+            env.uses().get(2),
+            Some(&used("builder", Whose::Project, Some(projects)))
+        );
+    }
+
+    #[test]
+    fn a_workspace_copy_is_kilns_with_its_path() {
+        let env = Env::new();
+        env.put(&env.copy_path(), COPY);
+        assert_eq!(
+            env.uses().first(),
+            Some(&used("finder", Whose::Kiln, Some(env.copy_path())))
+        );
     }
 
     #[test]

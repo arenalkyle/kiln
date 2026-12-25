@@ -111,6 +111,11 @@ impl SettingsView {
     }
 
     #[cfg(test)]
+    pub fn agent_lines(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    #[cfg(test)]
     pub fn repos(&self) -> (&[PathBuf], Option<&str>, bool) {
         (
             &self.no_comment_repos,
