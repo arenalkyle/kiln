@@ -35,7 +35,7 @@ use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
 use super::take;
-use super::{NO, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
+use super::{NO, STOPPED_META, STUCK_META, YES, answer_prompt, option, prepare_shared, raise};
 
 const STATE_VERSION: u64 = 1;
 /// In the stop requests, every Ticket.
@@ -136,7 +136,6 @@ pub fn next(state: &State, facts: &Facts) -> Vec<Action> {
     let mut due = Vec::new();
     let held = take::held(state, &facts.taken);
     for (ticket, run) in &state.runs {
-        // An answer is taken in even where a stop names the run: it may take the stop back.
         let answer = facts
             .answers
             .get(ticket)
@@ -862,9 +861,14 @@ impl Director {
             }
             Action::Launch(ticket) => self.launch(settings, ticket),
             Action::Answer(ticket, answer) => {
+                let cards = CardStore::new(self.dirs.cards_file()).load()?;
                 let mut goes_on = false;
                 if let Some(run) = self.state.runs.get_mut(ticket) {
-                    goes_on = run.stopped && matches!(answer, Answer::Go(_));
+                    let asked = run
+                        .cards
+                        .iter()
+                        .any(|id| cards.find(id).is_ok_and(|c| c.meta["type"] == STOPPED_META));
+                    goes_on = asked && run.stopped && matches!(answer, Answer::Go(_));
                     run.stopped &= !goes_on;
                     run.answered(answer.clone());
                 }

@@ -5,7 +5,6 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use crate::cards::CardOption;
 use crate::error::{Error, Result};
 use crate::git::worktree::{Worktree, Worktrees};
 use crate::git::{LONG, git};
@@ -116,6 +115,16 @@ pub(super) fn listed(director: &Director, run: &Run) -> Result<Worktree> {
         .ok_or_else(|| Error::Git(format!("{} has no worktree of Kiln's", run.ticket)))
 }
 
+fn rebasing(dir: &Path) -> Result<bool> {
+    for name in ["rebase-merge", "rebase-apply"] {
+        let path = run_git(dir, &["rev-parse", "--git-path", name])?;
+        if dir.join(path).exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The commit checked out in the worktree, only while that is the Ghost's branch.
 pub(super) fn tip(work: &Worktree) -> Result<String> {
     let head = run_git(&work.path, &["rev-parse", "HEAD"])?;
@@ -132,18 +141,14 @@ pub(super) fn tip(work: &Worktree) -> Result<String> {
     Ok(head)
 }
 
-/// The number and address of the pull request that holds the run's commits: its own, else that of
-/// the run it was added to.
 pub fn pr_of<'a>(state: &'a State, run: &'a Run) -> Option<(u64, &'a str)> {
     let own = |run: &'a Run| run.pr.as_deref().map(|url| (run.number, url));
     own(run).or_else(|| own(state.runs.get(run.with.as_ref()?)?))
 }
 
-/// Where the other sub-Tickets of a shared branch stand, for its pull request.
 enum Group {
     Ready,
     Waits,
-    /// A sibling is stopped, and nothing asks yet whether to go on with it.
     Stopped(String),
 }
 
@@ -191,7 +196,6 @@ impl Director {
         if above.contains(&id) {
             return Ok(false);
         }
-        // As the queue: what it would never start is not to come.
         let stop = self.stop_requests();
         if ticket.state != TicketState::NotStarted
             || !index.children(&ticket.id)?.is_empty()
@@ -226,7 +230,6 @@ impl Director {
         Ok(free)
     }
 
-    /// Holds the stopped sibling with a card that asks whether to go on with it.
     fn ask_about_stopped(&mut self, run: &Run, sibling: &str) -> Result<()> {
         let Some(stopped) = self.state().runs.get(sibling) else {
             return Ok(());
@@ -248,11 +251,11 @@ impl Director {
             String::new(),
             json!({ "type": STOPPED_META }),
             vec![
-                CardOption {
-                    key: YES.into(),
-                    label: "Go on".into(),
-                    ..CardOption::default()
-                },
+                option(
+                    YES,
+                    "Go on",
+                    "The Ghost goes on and the pull request waits for it.",
+                ),
                 option(
                     NO,
                     "Open without it",
@@ -266,9 +269,6 @@ impl Director {
         self.save(sibling, "stopped, and the pull request waits for it")
     }
 
-    /// Takes the commits an earlier pull request of the shared branch squashed into the target out
-    /// of the branch, so that the next one lists only its own. Returns whether that conflicted
-    /// and went to fixing.
     fn leave_merged(&mut self, settings: &Settings, run: &Run, work: &Worktree) -> Result<bool> {
         if run.group.is_none()
             || run.number != 0
@@ -285,14 +285,23 @@ impl Director {
         let within = |commit: &str, of: &str| {
             run_git(&work.path, &["merge-base", "--is-ancestor", commit, of]).is_ok()
         };
-        let merged: Vec<String> = self
-            .state()
-            .runs
-            .values()
-            .filter(|r| r.group == run.group && r.merged && !r.head.is_empty())
-            .map(|r| r.head.clone())
-            .filter(|head| within(head, "HEAD"))
-            .collect();
+        let Some(gh) = self.github() else {
+            return Ok(false);
+        };
+        let mut merged = Vec::new();
+        for leader in self.state().runs.values() {
+            if leader.group != run.group || !leader.merged || leader.number == 0 {
+                continue;
+            }
+            let pr = PrRef {
+                repo: leader.slug.clone(),
+                number: leader.number,
+            };
+            let view = gh.view(&pr).map_err(|e| Error::Card(e.to_string()))?;
+            if within(&view.head, "HEAD") {
+                merged.push(view.head);
+            }
+        }
         if merged.is_empty() {
             return Ok(false);
         }
@@ -300,11 +309,25 @@ impl Director {
         let Some(head) = merged.into_iter().find(|head| !within(head, &onto)) else {
             return Ok(false);
         };
-        let conflict = run_git(&work.path, &["rebase", "--onto", &onto, &head]).is_err();
-        if conflict {
-            let _ = run_git(&work.path, &["rebase", "--abort"]);
+        if rebasing(&work.path)? {
+            return Err(Error::Git(
+                "a rebase is under way in the worktree".to_owned(),
+            ));
+        }
+        tip(work)?;
+        let args = ["rebase", "--no-autostash", "--onto", &onto, &head];
+        if let Err(e) = run_git(&work.path, &args) {
+            let began = rebasing(&work.path)?;
+            let unmerged = ["diff", "--name-only", "--diff-filter=U"];
+            let conflict = began && !run_git(&work.path, &unmerged)?.is_empty();
+            if began {
+                run_git(&work.path, &["rebase", "--abort"])?;
+            }
+            if !conflict {
+                return Err(e);
+            }
+            self.move_base(run, &base);
             if let Some(run) = self.run_mut(&run.ticket) {
-                run.base = base;
                 run.fix(format!(
                     "The pull request of this branch was merged into {target} and the commits \
                      since conflict with it. Run `git rebase --onto origin/{target} {head}`, \
@@ -314,7 +337,12 @@ impl Director {
             self.save(&run.ticket, "conflicts with what was merged")?;
             return Ok(true);
         }
-        // Everyone on the branch is reviewed from where it now starts.
+        self.move_base(run, &base);
+        self.save(&run.ticket, "left the merged commits behind")?;
+        Ok(false)
+    }
+
+    fn move_base(&mut self, run: &Run, base: &str) {
         let ids: Vec<String> = self
             .state()
             .runs
@@ -324,11 +352,9 @@ impl Director {
             .collect();
         for id in ids {
             if let Some(run) = self.run_mut(&id) {
-                run.base.clone_from(&base);
+                base.clone_into(&mut run.base);
             }
         }
-        self.save(&run.ticket, "left the merged commits behind")?;
-        Ok(false)
     }
 
     /// Pushes the reviewed commit and opens the run's pull request, or adds to the one there is.
@@ -500,7 +526,7 @@ impl Director {
         };
         let view = gh.view(&pr).map_err(|e| Error::Card(e.to_string()))?;
         match view.state {
-            PrState::Merged => return self.after_merge(settings, ticket, &view.base),
+            PrState::Merged => return self.after_merge(settings, ticket, &view),
             PrState::Closed => {
                 self.refresh_card(&run);
                 if let Some(run) = self.run_mut(ticket) {

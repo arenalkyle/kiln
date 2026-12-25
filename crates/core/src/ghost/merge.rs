@@ -257,7 +257,7 @@ impl Director {
                 }
                 match gh.view(&pr) {
                     Ok(now) if now.state == PrState::Merged => {
-                        self.after_merge(settings, ticket, &now.base)
+                        self.after_merge(settings, ticket, &now)
                     }
                     _ => self.save(ticket, "asked GitHub to merge"),
                 }
@@ -397,13 +397,36 @@ impl Director {
         &mut self,
         settings: &Settings,
         ticket: &str,
-        base: &str,
+        view: &PrView,
     ) -> Result<()> {
         let Some(run) = self.state().runs.get(ticket).cloned() else {
             return Ok(());
         };
         self.refresh_card(&run);
-        if base != run.target && run.below.is_some() {
+        let within = |args: &[&str]| run_git(&run.repo, args).is_ok();
+        let known = within(&["cat-file", "-e", &format!("{}^{{commit}}", view.head)]);
+        let late: Vec<String> = self
+            .state()
+            .runs
+            .values()
+            .filter(|r| {
+                r.with.as_deref() == Some(ticket)
+                    && r.group.is_some()
+                    && !r.reviewed.is_empty()
+                    && known
+                    && !within(&["merge-base", "--is-ancestor", &r.reviewed, &view.head])
+            })
+            .map(|r| r.ticket.clone())
+            .collect();
+        for id in &late {
+            if let Some(own) = self.run_mut(id) {
+                own.with = None;
+                own.todo = Todo::OpenPr;
+                own.settled = false;
+            }
+            self.save(id, "not in what was merged")?;
+        }
+        if view.base != run.target && run.below.is_some() {
             if let Some(run) = self.run_mut(ticket) {
                 run.with = run.below.take();
             }

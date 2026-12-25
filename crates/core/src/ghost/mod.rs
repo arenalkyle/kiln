@@ -33,7 +33,6 @@ use crate::workspace::Workspace;
 pub const PERMISSION_META: &str = "ghost_permission";
 /// `meta.type` of the card that says a Ghost cannot go on by itself.
 pub const STUCK_META: &str = "ghost_stuck";
-/// `meta.type` of the card that asks whether to go on with a stopped sub-Ticket.
 pub(crate) const STOPPED_META: &str = "ghost-stopped";
 pub const YES: &str = "yes";
 pub const NO: &str = "no";

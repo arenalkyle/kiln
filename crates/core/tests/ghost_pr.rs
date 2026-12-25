@@ -48,6 +48,11 @@ fn commit(dir: &Path, file: &str, text: &str) {
     git(dir, &["commit", "-qm", file]);
 }
 
+enum Meddle {
+    Switch,
+    Dirty,
+}
+
 /// Commits one file per Ticket, or what `writes` says for its title.
 #[derive(Default)]
 struct Builder {
@@ -55,8 +60,9 @@ struct Builder {
     steps: AtomicU64,
     /// This Ticket's first step commits and then breaks down.
     breaks: Mutex<Option<String>>,
-    /// This Ticket's first step commits and then runs until it is stopped.
     stalls: Mutex<Option<String>>,
+    meddles: Mutex<Option<(String, Meddle)>>,
+    mine: Mutex<Option<String>>,
     /// The files each review was shown.
     reviewed: Mutex<Vec<String>>,
 }
@@ -103,6 +109,24 @@ impl Runner for Builder {
         {
             let files = git(&step.worktree, &["diff", "--name-only", range]);
             self.reviewed.lock().unwrap().push(files);
+        }
+        if step.job == Job::Review
+            && let Some((_, meddle)) = self
+                .meddles
+                .lock()
+                .unwrap()
+                .take_if(|(t, _)| *t == step.ticket)
+        {
+            match meddle {
+                Meddle::Switch => {
+                    git(&step.worktree, &["switch", "-qc", "mine"]);
+                    commit(&step.worktree, "mine.txt", "mine\n");
+                    *self.mine.lock().unwrap() = Some(git(&step.worktree, &["rev-parse", "mine"]));
+                }
+                Meddle::Dirty => {
+                    fs::write(step.worktree.join("CLAUDE.md"), "not committed\n").unwrap();
+                }
+            }
         }
         let conversation = match &step.prompt {
             Prompt::Named { conversation, .. } | Prompt::Resume { conversation, .. } => {
@@ -811,7 +835,6 @@ fn the_sentence_is_found_missing_or_only_in_the_checkout() {
     assert_eq!(rule_on_base(repo).unwrap().1, Rule::OnlyHere);
 }
 
-/// Sub-Tickets of one parent, none blocking another, on one shared branch.
 fn shared(size: usize) -> (Env, Vec<String>) {
     let mut env = Env::may_merge(MergeRule::WhenGreen);
     env.settings.repos[0].one_pr = true;
@@ -820,7 +843,6 @@ fn shared(size: usize) -> (Env, Vec<String>) {
     (env, t)
 }
 
-/// Two sub-Tickets, the second stopped in the middle of its build, the first waiting for it.
 fn stopped_sibling() -> (Env, Vec<String>, Director) {
     let (env, t) = shared(2);
     *env.builder.stalls.lock().unwrap() = Some(t[1].clone());
@@ -838,7 +860,6 @@ fn stopped_sibling() -> (Env, Vec<String>, Director) {
     (env, t, director)
 }
 
-/// Answers the one card of `ticket`'s run with the option `key`.
 fn answer(env: &Env, director: &Director, ticket: &str, key: &str) {
     let held = &run(director, ticket).cards;
     assert_eq!(held.len(), 1, "{held:?}");
@@ -909,7 +930,6 @@ fn a_shared_branch_after_a_squash_merge_leaves_the_merged_commits_behind() {
     env.settings.save_to(&env.dirs).unwrap();
     env.allow(&t[1], false);
     let mut director = env.opened(&t[..1]);
-    // It is under way when the first is merged, so the shared branch stays.
     *env.builder.breaks.lock().unwrap() = Some(t[1].clone());
     env.allow(&t[1], true);
     env.until(&mut director, |d| {
@@ -948,4 +968,152 @@ fn a_follower_shows_the_pull_request_of_the_run_it_joined() {
     let shown = pr_of(state, leader);
     assert!(shown.is_some());
     assert_eq!(pr_of(state, follower), shown);
+}
+
+fn squashed_and_held(size: usize) -> (Env, Vec<String>, Director) {
+    let (mut env, t) = shared(size);
+    env.settings.repos[0].method = settings::MergeMethod::Squash;
+    env.settings.save_to(&env.dirs).unwrap();
+    for later in &t[1..] {
+        env.allow(later, false);
+    }
+    let mut director = env.opened(&t[..1]);
+    *env.builder.breaks.lock().unwrap() = Some(t[1].clone());
+    env.allow(&t[1], true);
+    env.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&t[1])
+            .is_some_and(|r| !r.cards.is_empty())
+    });
+    (env, t, director)
+}
+
+fn merge_first(env: &Env, t: &[String], director: &mut Director) {
+    env.hub.hold.store(false, Ordering::SeqCst);
+    env.until(director, |d| run(d, &t[0]).merged);
+    env.hub.hold.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn commits_pushed_after_an_unseen_merge_survive_the_next_sibling() {
+    let (env, t, mut director) = squashed_and_held(3);
+    director.tick(&env.settings).unwrap();
+    let pr = PrRef {
+        repo: "acme/widget".into(),
+        number: 1,
+    };
+    let head = env.hub.view(&pr).unwrap().head;
+    env.hub.merge(&pr, MergeMethod::Squash, &head).unwrap();
+    answer(&env, &director, &t[1], "yes");
+    let end = Instant::now() + Duration::from_secs(90);
+    while run(&director, &t[1]).with.is_none() {
+        assert!(Instant::now() < end, "{:#?}", director.state());
+        director.tick(&env.settings).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    env.allow(&t[2], true);
+    env.until(&mut director, |d| {
+        run(d, &t[0]).merged
+            && d.state()
+                .runs
+                .get(&t[2])
+                .is_some_and(|r| r.todo == Todo::Watch)
+            && run(d, &t[1]).todo == Todo::Watch
+    });
+    let branch = env.hub.prs.lock().unwrap()[0].head.clone();
+    let pushed = git(&env.hub.bare, &["diff", "--name-only", "main", &branch]);
+    assert!(pushed.contains(&format!("{}-", t[1])), "{pushed}");
+    assert!(!run(&director, &t[1]).merged);
+}
+
+#[test]
+fn another_branch_in_the_worktree_is_not_rewritten() {
+    let (env, t, mut director) = squashed_and_held(2);
+    merge_first(&env, &t, &mut director);
+    *env.builder.meddles.lock().unwrap() = Some((t[1].clone(), Meddle::Switch));
+    answer(&env, &director, &t[1], "yes");
+    env.until(&mut director, |d| {
+        env.builder.mine.lock().unwrap().is_some()
+            && (!run(d, &t[1]).cards.is_empty() || run(d, &t[1]).number != 0)
+    });
+    let now = git(&run(&director, &t[1]).worktree, &["rev-parse", "mine"]);
+    assert_eq!(Some(now), env.builder.mine.lock().unwrap().clone());
+}
+
+#[test]
+fn a_dirty_worktree_is_not_a_conflict_and_keeps_its_changes() {
+    let (env, t, mut director) = squashed_and_held(2);
+    merge_first(&env, &t, &mut director);
+    *env.builder.meddles.lock().unwrap() = Some((t[1].clone(), Meddle::Dirty));
+    answer(&env, &director, &t[1], "yes");
+    env.until(&mut director, |d| {
+        env.builder.meddles.lock().unwrap().is_none()
+            && !d.busy()
+            && (!run(d, &t[1]).cards.is_empty() || run(d, &t[1]).failures.is_some())
+    });
+    let held = run(&director, &t[1]);
+    assert_eq!(held.failures, None);
+    let kept = fs::read_to_string(held.worktree.join("CLAUDE.md")).unwrap();
+    assert_eq!(kept, "not committed\n");
+}
+
+#[test]
+fn a_conflict_with_the_merged_work_goes_to_fixing_for_the_whole_branch() {
+    let (env, t, mut director) = {
+        let (mut env, t) = shared(3);
+        env.settings.repos[0].method = settings::MergeMethod::Squash;
+        env.settings.save_to(&env.dirs).unwrap();
+        env.allow(&t[1], false);
+        env.allow(&t[2], false);
+        let mut director = env.opened(&t[..1]);
+        env.builder
+            .writes
+            .lock()
+            .unwrap()
+            .insert(t[1].clone(), ("same.txt".into(), "the ghost's\n".into()));
+        *env.builder.breaks.lock().unwrap() = Some(t[1].clone());
+        env.allow(&t[1], true);
+        env.until(&mut director, |d| {
+            d.state()
+                .runs
+                .get(&t[1])
+                .is_some_and(|r| !r.cards.is_empty())
+        });
+        (env, t, director)
+    };
+    merge_first(&env, &t, &mut director);
+    env.builder.writes.lock().unwrap().clear();
+    env.hub.commit_on("main", "same.txt", "somebody's\n");
+    env.allow(&t[2], true);
+    answer(&env, &director, &t[1], "yes");
+    env.until(&mut director, |d| run(d, &t[1]).failures.is_some());
+    let failed = run(&director, &t[1]);
+    let said = failed.failures.clone().unwrap();
+    assert!(said.contains("git rebase --onto origin/main"), "{said}");
+    assert_eq!(failed.todo, Todo::Fix);
+    assert_eq!(failed.base, env.hub.oid("main"));
+    assert_eq!(run(&director, &t[2]).base, failed.base);
+    let status = git(&failed.worktree, &["status"]);
+    assert!(!status.contains("rebase"), "{status}");
+    assert_eq!(env.hub.prs.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_answer_to_an_older_card_does_not_start_a_stopped_ghost_again() {
+    let (env, t) = shared(1);
+    *env.builder.breaks.lock().unwrap() = Some(t[0].clone());
+    let mut director = env.director();
+    env.until(&mut director, |d| {
+        d.state()
+            .runs
+            .get(&t[0])
+            .is_some_and(|r| !r.cards.is_empty())
+    });
+    request_stop(&env.dirs, &t[0]).unwrap();
+    env.until(&mut director, |d| run(d, &t[0]).stopped);
+    answer(&env, &director, &t[0], "yes");
+    env.until(&mut director, |d| run(d, &t[0]).cards.is_empty());
+    assert!(run(&director, &t[0]).stopped);
+    assert!(stop_requests(&env.dirs).contains(&t[0]));
 }
