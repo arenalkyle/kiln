@@ -49,6 +49,11 @@ impl Awake {
     }
 
     /// `working` is whether any Session works at `now`, `enabled` the setting.
+    #[cfg(test)]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
     pub fn update(&mut self, working: bool, enabled: bool, now: Instant) {
         if self.held && !self.holder.holding() {
             self.held = false;
@@ -109,11 +114,12 @@ impl TerminalArea {
         let fresh = now.duration_since(self.polled_at) <= STALE;
         let enabled = self.settings().is_some_and(|s| s.keep_awake);
         let working = enabled
-            && self
-                .service()
-                .ids()
-                .into_iter()
-                .any(|id| self.work(id, fresh) == Work::Working);
+            && (self.ghost_work() > 0
+                || self
+                    .service()
+                    .ids()
+                    .into_iter()
+                    .any(|id| self.work(id, fresh) == Work::Working));
         self.awake.update(working, enabled, now);
     }
 }

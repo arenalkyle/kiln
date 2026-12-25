@@ -878,3 +878,10 @@ Needs a real Claude Session with a long conversation (or a low limit under Setti
 
 - [ ] Press **Continue fresh**: the message stands unsent in the new Session's prompt, on several lines.
 - [ ] Send it and ask for the next step: Claude names it without reading the old transcript.
+
+## 59.1 Ghosts panel
+
+Needs what 58.1 needs, in the app.
+
+- [ ] With Ghosts on and a Ticket labelled `agent-ready`, the button and the panel show it working; no console window flashes during a check (Windows).
+- [ ] Close the window while it works: Kiln stays, the computer stays awake; quitting asks, and ends the step.

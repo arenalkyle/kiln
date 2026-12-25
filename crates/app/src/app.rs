@@ -24,6 +24,8 @@ use crate::background;
 use crate::cards_model::PanelTarget;
 use crate::diff_sidebar::{DiffSidebar, ToggleDiffPanel, UNFOLDED_WIDTH};
 use crate::first_run::{FirstRunView, Opened};
+use crate::ghosts_model::working_tip;
+use crate::ghosts_panel::{self, GhostsEvent, GhostsPanel};
 use crate::motion::{rubber_clamp, settle};
 use crate::panel_sides::{Column, Columns, Panel, arrange, dragged_width, opening_order};
 use crate::restore_bar::RestoreBar;
@@ -53,6 +55,7 @@ fn slot(panel: Panel) -> usize {
     match panel {
         Panel::Diff => 1,
         Panel::Todo => 2,
+        Panel::Ghosts => 3,
         _ => 0,
     }
 }
@@ -81,6 +84,10 @@ pub struct AppView {
     todo_subs: Option<[Subscription; 2]>,
     /// Not remembered: the Todo panel starts closed.
     todo_open: bool,
+    ghosts_panel: Option<Entity<GhostsPanel>>,
+    ghosts_subs: Option<[Subscription; 2]>,
+    /// Not remembered: the Ghosts panel starts closed.
+    ghosts_open: bool,
     /// The Workspace the diff panel, Todo panel and ticket sidebar were made for.
     sidebar_root: Option<PathBuf>,
     sidebar_state: SidebarState,
@@ -95,7 +102,7 @@ pub struct AppView {
     /// Tickets, diff, Todo and Ghosts, the one opened longest ago first.
     panel_order: Vec<Panel>,
     /// What holds each of them, by [`slot`], to see whether one that gives way has the keyboard.
-    panel_focus: [FocusHandle; 3],
+    panel_focus: [FocusHandle; 4],
     /// The panels drawn last.
     drawn_panels: Vec<Panel>,
     /// The diff had a file unfolded when last seen, so it asks for more width.
@@ -209,6 +216,9 @@ impl AppView {
             todo_panel: None,
             todo_subs: None,
             todo_open: false,
+            ghosts_panel: None,
+            ghosts_subs: None,
+            ghosts_open: false,
             sidebar_root: None,
             sidebar_state,
             sidebar_drag: false,
@@ -385,10 +395,27 @@ impl AppView {
                 }),
             ]);
             self.todo_panel = Some(todo);
+            let ghosts = {
+                let area = area.clone();
+                cx.new(|cx| GhostsPanel::new(area, cx))
+            };
+            self.ghosts_subs = Some([
+                // The button follows the Ghosts.
+                cx.observe(&area, |_, _, cx| cx.notify()),
+                cx.subscribe_in(&ghosts, window, |this, _, event, window, cx| match event {
+                    GhostsEvent::Close => this.set_ghosts_open(false, window, cx),
+                    GhostsEvent::Settings => this.open_settings(window, cx),
+                }),
+            ]);
+            self.ghosts_panel = Some(ghosts);
         }
         if let Some(todo) = &self.todo_panel {
             let side = self.settings.panel_sides.todo;
             todo.update(cx, |p, cx| p.set_side(side, cx));
+        }
+        if let Some(ghosts) = &self.ghosts_panel {
+            let side = self.settings.panel_sides.ghosts;
+            ghosts.update(cx, |p, cx| p.set_side(side, cx));
         }
         if !self.settings.tickets_enabled {
             self.sidebar = None;
@@ -449,7 +476,9 @@ impl AppView {
                             .then(|| self.diff_width()),
                         Panel::Todo => (self.todo_panel.is_some() && self.todo_open)
                             .then_some(todo_panel::WIDTH),
-                        Panel::Sessions | Panel::Ghosts => None,
+                        Panel::Ghosts => (self.ghosts_panel.is_some() && self.ghosts_open)
+                            .then_some(ghosts_panel::WIDTH),
+                        Panel::Sessions => None,
                     };
                     width.map(|w| (panel, w))
                 })
@@ -623,7 +652,12 @@ impl AppView {
                     .child(bar.clone());
                 return vec![measured.into_any_element()];
             }
-            Panel::Ghosts => return Vec::new(),
+            Panel::Ghosts => {
+                let Some(ghosts) = &self.ghosts_panel else {
+                    return Vec::new();
+                };
+                (bordered().child(ghosts.clone()), None)
+            }
         };
         let panel = panel.into_any_element();
         let Some(handle) = handle else {
@@ -658,6 +692,21 @@ impl AppView {
             }
         });
         if !open {
+            self.focus_terminal(window, cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn ghosts_panel(&self) -> Option<&Entity<GhostsPanel>> {
+        self.ghosts_panel.as_ref()
+    }
+
+    pub fn set_ghosts_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ghosts_open = open;
+        if open {
+            self.bump(Panel::Ghosts, cx);
+        } else {
             self.focus_terminal(window, cx);
         }
         cx.notify();
@@ -1118,6 +1167,22 @@ impl Render for AppView {
                         .text_color(cx.theme().muted_foreground)
                         .child(path),
                 );
+                // There while Ghosts are on or one runs, and while its panel is open.
+                let running = self
+                    .terminals
+                    .as_ref()
+                    .map_or(0, |a| a.read(cx).ghosts().running);
+                let ghosts_button = (self.settings.ghosts.on || running > 0 || self.ghosts_open)
+                    .then(|| {
+                        button("toggle-ghosts", "icons/asterisk.svg", "Ghosts")
+                            .active(columns.contains(Panel::Ghosts))
+                            .count(running)
+                            .tip(working_tip(running))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let open = !this.shown(Panel::Ghosts);
+                                this.set_ghosts_open(open, window, cx);
+                            }))
+                    });
                 actions = Some(
                     div()
                         .flex()
@@ -1172,6 +1237,7 @@ impl Render for AppView {
                                     this.set_todo_open(open, window, cx);
                                 })),
                         )
+                        .children(ghosts_button)
                         .child(separator(cx))
                         .child({
                             let (icon, label) = if self.settings.muted {

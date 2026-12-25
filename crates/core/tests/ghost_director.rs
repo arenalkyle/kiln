@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kiln_core::cards::CardStore;
-use kiln_core::ghost::director::{Director, Programs, Runner, load_state, request_stop};
+use kiln_core::ghost::director::{
+    Director, EVERY, Programs, Runner, load_state, request_stop, stop_requests, take_back_stop,
+};
 use kiln_core::ghost::run::{Job, Outcome, Prompt, Report, Step, StepResult};
 use kiln_core::ghost::stage::{Stage, Todo};
 use kiln_core::review::schema::Findings;
@@ -216,9 +218,62 @@ fn a_restart_goes_on_and_a_stop_waits_for_the_next_start() {
     assert!(director.state().runs[&id].stopped);
 
     fake.hang.store(false, Ordering::SeqCst);
-    kiln_core::ghost::director::take_back_stop(&e.dirs, Some(&id)).unwrap();
+    take_back_stop(&e.ws, &e.dirs, &e.settings, Some(&id)).unwrap();
     director.restart(Some(&id)).unwrap();
     e.until(&mut director, |d| all_at(d, Todo::OpenPr));
+}
+
+#[test]
+fn taking_one_ticket_out_of_a_stop_of_all_leaves_the_others_stopped() {
+    let e = Env::new();
+    let (run, queued) = (e.ticket("One"), e.ticket("Two"));
+    let fake = Arc::new(Fake::default());
+    let mut settings = e.settings.clone();
+    settings.ghosts.max_running = 1;
+    let mut director = e.director(&fake);
+    director.tick(&settings).unwrap();
+    drop(director);
+    let runs = load_state(&e.dirs).unwrap().runs;
+    assert_eq!(runs.len(), 1);
+    let (run, queued) = if runs.contains_key(&run) {
+        (run, queued)
+    } else {
+        (queued, run)
+    };
+    let third = e.ticket("Three");
+
+    request_stop(&e.dirs, EVERY).unwrap();
+    take_back_stop(&e.ws, &e.dirs, &settings, Some(&third)).unwrap();
+    assert_eq!(stop_requests(&e.dirs), BTreeSet::from([run, queued]));
+}
+
+#[test]
+fn another_workspace_leaves_a_run_alone() {
+    let e = Env::new();
+    let id = e.ticket("One");
+    let fake = Arc::new(Fake::default());
+    fake.hang.store(true, Ordering::SeqCst);
+    let mut director = e.director(&fake);
+    director.tick(&e.settings).unwrap();
+    drop(director);
+    let before = load_state(&e.dirs).unwrap().runs[&id].clone();
+    assert!(!before.workspace.is_empty());
+
+    // The other Workspace has a Ticket of the same ID, allowed for a Ghost too.
+    let other = Env {
+        ws: Workspace::init(e.tmp.path().join("other"), "kiln").unwrap(),
+        tmp: tempfile::tempdir().unwrap(),
+        dirs: e.dirs.clone(),
+        settings: e.settings.clone(),
+    };
+    assert_eq!(other.ticket("Another"), id);
+    let jobs = fake.jobs.lock().unwrap().len();
+    let mut director = other.director(&fake);
+    director.tick(&other.settings).unwrap();
+    assert!(director.state().runs.is_empty() && !director.busy());
+    assert_eq!(fake.jobs.lock().unwrap().len(), jobs);
+    drop(director);
+    assert_eq!(load_state(&e.dirs).unwrap().runs[&id], before);
 }
 
 #[test]
