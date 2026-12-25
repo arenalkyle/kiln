@@ -5,12 +5,13 @@ updated: 2026-12-25
 - **Stage:** running, resumed on the user message 2026-12-25 "So, pick up where it left off from."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context."
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Merged, not checked:** SP-08 and SP-11 are merged locally; the run branch's full checks for them are running now on `server`, through `.claude/worktrees/remote-check.sh` (runs a lane's checks there; not tracked, still being written)
+- **Checked:** SP-08 and SP-11 pass the full checks on `server` at 17d9816: build, clippy, fmt, nextest 1789 passed and 0 failed, smoke 12 of 12
+- **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **Build running:** SP-12, local/sp-12 (lane-b)
-- **SP-03 landed:** merged locally, `cargo check` passes; full checks with the batch
-- **Next:** builds starting for SP-04 (lane-a) and SP-07 (lane-e)
+- **SP-03 landed:** merged locally, `cargo check` passes; full checks come with the next batch
+- **Builds running:** SP-04 (lane-a, local/sp-04) and SP-07 (lane-e, local/sp-07)
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 16 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
+- **Run:** branch run/2026-12-25-cards-bars; pushed at ac558db (local branch 17 commits ahead of origin before this status update); draft pull request #20 to main; CI green on that head (macOS tests skipped on a draft)
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (13):** SP-01, SP-02, SP-03, SP-06, SP-08, SP-10, SP-11, SP-14, SP-15, SP-17, SP-18, SP-27, SP-37
