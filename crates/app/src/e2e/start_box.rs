@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Bounds, Entity, Keystroke, Pixels, PlatformInput, ScrollDelta, ScrollWheelEvent, point, px,
+    Bounds, Entity, Keystroke, Pixels, PlatformInput, ScrollDelta, ScrollEvent, point, px,
 };
 use kiln_core::Settings;
 use kiln_core::accounts::First;
@@ -318,10 +318,10 @@ fn five_accounts_and_twenty_folders_scroll_apart() {
     let before = (drawn("search"), drawn("go"));
     let position = drawn("folders").center();
     h.update(|window, cx| {
-        let event = PlatformInput::ScrollWheel(ScrollWheelEvent {
+        let event = PlatformInput::Scroll(ScrollEvent {
             position,
             delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))),
-            ..ScrollWheelEvent::default()
+            ..ScrollEvent::default()
         });
         window.dispatch_event(event, cx);
     });
