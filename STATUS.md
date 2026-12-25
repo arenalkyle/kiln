@@ -2,47 +2,26 @@
 
 _Last updated: 2026-12-24_
 
-Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · Glossary: [GLOSSARY.md](GLOSSARY.md) · Formats: [docs/FORMATS.md](docs/FORMATS.md) · CLI: [docs/CLI.md](docs/CLI.md) · UI: [docs/UI.md](docs/UI.md) · CI: [docs/CI.md](docs/CI.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
+Plan: [docs/PLAN.md](docs/PLAN.md) · Phases: [docs/PHASES.md](docs/PHASES.md) · ADRs: [docs/adr/](docs/adr/) · CI: [docs/CI.md](docs/CI.md) · Speed: [docs/CI-SPEED.md](docs/CI-SPEED.md) · Manual checks: [MANUAL-CHECKS.md](MANUAL-CHECKS.md)
 
 ## Done (on `main`)
 
-- Phases 1 to 26 (Phase 26: comments out of `crates/`).
-- Phases 27 to 42, all sub-phases: [PHASES.md](docs/PHASES.md#phases-27-to-43-parts-2-and-3-of-the-next-round). Includes PR #14 (build output capped, `cargo clean` after local builds).
-- Part 4 (P4.1 to P4.6): [ADR-0013](docs/adr/0013-todo-medium-priority.md), [ADR-0014](docs/adr/0014-agents-raise-decision-cards.md).
-- Self-hosted CI for Windows and Linux; macOS hosted ([CI.md](docs/CI.md)).
-- Phases 44 to 64 (PR #16, squash `f70b977`): all 42 sub-phases, phone notifications (64.2), selecting and copying Card text, flaky test fixes, 58.2 live trial.
+- Phases 1 to 42 and 44 to 64, all sub-phases: PR #16 (squash `f70b977`), includes phone notifications (64.2).
+- CI speed: PR #17 (`8fe95bd`) and PR #18 (`8b0b238`). Windows runners keep `target/`; macOS tests in three shards; macOS tests run only on ready PRs.
+- CI wall time about 5.7 min, against 8.4 before the speed work and a 6.2 min original median. The 50% goal is not met.
 
-Not tried by hand: most screens, Part 4 cards, Phases 27 to 42 features, phone notifications (64.2), graph view.
-
-## In progress
-
-- CI and rebuild speed: [CI-SPEED.md](docs/CI-SPEED.md), ADR-0026 proposed. Windows runners keep `target/`. PR #17 (draft): merge-batch script, macOS tests in three shards, fix for the macOS `page_shots` screenshot failure.
-- Open minors (58.2): `coming()` waits for a child the queue never starts; a PR can open while a sibling is re-reviewed; squash-merge commit listing; `ghost stop` on a sibling holds a PR with no card.
-
-## Blocked
-
-- Phase 43 (WSL Sessions): blocked.
-- The overview artifact cannot be reached from the signed-in account.
+Not tried by hand: phone notifications (64.2), graph view, most screens.
 
 ## Next
 
-1. CI and rebuild speed ([CI-SPEED.md](docs/CI-SPEED.md)): one new PR, never merged by agents.
-2. README pictures; package workflow.
+1. CI speed, from [CI-SPEED.md](docs/CI-SPEED.md): keep the test job green; keep other load off the Windows runners; shorten the slowest e2e tests and fix flaky ones; agent loop; move gpui-free modules out of `app` (ADR-0026).
+2. Open minors (handoff queue): 60.2 grown-box layout and tests; 64.2 push sends one at a time and drops non-404/410 errors silently; flaky notify e2e timeouts and wall-clock layout timing test; `spike/target` is uncapped.
+3. README pictures; package workflow.
+
+## Blocked
+
+- Phase 43 (WSL Sessions).
 
 ## User to do
 
-- Decide: parent `agent-ready` over sub-Tickets; the `hard` label; Kit name clashes.
-- Answer the two open Ghost hook cards (`kiln cards list`).
-- Rerun the self-hosted runner setup scripts to install the stricter job gate. Until then, approve no fork run.
-- Manual checks in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings, sounds, notifications).
-
-## Watch
-
-- Open issue: split, new-tab and restored shells of an added account run under the own login (fix before any release).
-- WSL, git-bash and UNC home paths are not recognised (62.2), so the user name can be saved.
-- The shared build cache (sccache) showed no new hits in the last two merge batches.
-- `e2e::notify::a_typed_claude_that_rings_notifies_once` and `e2e::notify::a_permission_prompt_sounds_even_in_front_of_the_user` each timed out once in a full local run (cause not proven).
-- `cdp::tests::the_newest_page_is_followed` failed once in Phase 20 (cause not proven).
-- Rare `windows` smoke failure (`detach moved the scrolled-up viewport`).
-- Changing Workspace from Settings still needs a system folder picker.
-- Known limits: narrow grab area on dividers; no rubber band on virtualised lists or terminal scrollback; some motion effects missing (GPUI 0.3.0); no drag back into another window under Wayland.
+- Manual checks in [MANUAL-CHECKS.md](MANUAL-CHECKS.md) (trackpad feel, Claude Code TUI, IME/CJK, folder pickers, keybindings, sounds, notifications, phone push).
