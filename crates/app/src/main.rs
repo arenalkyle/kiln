@@ -71,6 +71,7 @@ mod usage_panel;
 mod waiting;
 mod warnings_model;
 mod webview;
+mod wide_view;
 mod window_state;
 mod writes;
 
