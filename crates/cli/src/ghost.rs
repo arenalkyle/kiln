@@ -194,6 +194,9 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
         bail!("Ghosts are off: set `on = true` under `[ghosts]` in the settings file");
     }
     let ws = resolve_workspace(workspace, &settings)?;
+    if let Some(t) = ticket {
+        allowed(&ws, dirs, t)?;
+    }
     if let Some(key) = directed(dirs) {
         if key != workspace_key_of(&ws) {
             bail!("Kiln is directing the Ghosts of {key}");
@@ -214,17 +217,17 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
     drive(&mut director, &ws, dirs, &end, json)
 }
 
-fn hand_over(ws: &Workspace, dirs: &Dirs, ticket: Option<&str>, json: bool) -> Result<()> {
-    if let Some(t) = ticket
-        && !load_state_of(dirs, ws)?.0.runs.contains_key(t)
-    {
-        let mut index = Index::open(ws, dirs)?;
-        index.sync()?;
-        let file = Ticket::read(&index.resolve(t)?.path)?;
-        if !is_agent_ready(dirs, ws, &file) {
-            bail!("{t} is not allowed for Ghosts");
-        }
+fn allowed(ws: &Workspace, dirs: &Dirs, ticket: &str) -> Result<()> {
+    let mut index = Index::open(ws, dirs)?;
+    index.sync()?;
+    let file = Ticket::read(&index.resolve(ticket)?.path)?;
+    if !is_agent_ready(dirs, ws, &file) {
+        bail!("{ticket} is not allowed for Ghosts");
     }
+    Ok(())
+}
+
+fn hand_over(ws: &Workspace, dirs: &Dirs, ticket: Option<&str>, json: bool) -> Result<()> {
     request_start(dirs, ws, ticket)?;
     let asked = Instant::now();
     while start_pending(dirs, ws) && asked.elapsed() < HAND_OVER {
@@ -284,8 +287,7 @@ fn drive(
         // Read again, so that a change in Settings counts for the next step.
         let settings = Settings::load_from(dirs)?;
         for wish in take_start_requests(dirs, ws)? {
-            take_back_stop(ws, dirs, &settings, wish.as_deref())?;
-            director.restart(wish.as_deref())?;
+            take_wish(director, ws, dirs, &settings, wish.as_deref())?;
         }
         let actions = director.tick(&settings)?;
         print_new();
@@ -294,6 +296,20 @@ fn drive(
         }
         std::thread::sleep(TICK);
     }
+}
+
+fn take_wish(
+    director: &mut Director,
+    ws: &Workspace,
+    dirs: &Dirs,
+    settings: &Settings,
+    ticket: Option<&str>,
+) -> Result<()> {
+    if let Some(t) = ticket {
+        allowed(ws, dirs, t)?;
+    }
+    take_back_stop(ws, dirs, settings, ticket)?;
+    Ok(director.restart(ticket)?)
 }
 
 fn finished(
@@ -429,6 +445,22 @@ mod tests {
         assert!(error.contains("is directing the Ghosts of"), "{error}");
         assert!(error.contains(&workspace_key_of(&other)), "{error}");
         assert!(!start_pending(&dirs, &ws) && !start_pending(&dirs, &other));
+    }
+
+    #[test]
+    fn start_refuses_a_ticket_with_a_run_and_no_approval() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ws, dirs, id) = allowed_ticket(tmp.path());
+        let runs = dirs.usage_file().with_file_name("ghosts.json");
+        std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
+        let run = json!({ "ticket": id, "todo": "build" });
+        std::fs::write(runs, json!({ "v": 2, "runs": [run] }).to_string()).unwrap();
+        kiln_core::ticket::revoke_agent_ready(&dirs, &ws, &id).unwrap();
+        let _director = idle_director(&ws, &dirs);
+        let root = Some(ws.root().to_path_buf());
+        let error = start(root, &dirs, Some(&id), true).unwrap_err().to_string();
+        assert_eq!(error, format!("{id} is not allowed for Ghosts"));
+        assert!(!start_pending(&dirs, &ws));
     }
 
     #[test]
