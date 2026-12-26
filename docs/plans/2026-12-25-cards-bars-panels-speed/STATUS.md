@@ -2,23 +2,30 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** closed out on the user's word; resume only when the user says so
-- **Running now:** nothing is to be started or landed
-- **Started, not landed, not reviewed:** SP-26 (lane-d, local/sp-26 at 1b0275e) and SP-44 (lane-f, local/sp-44 at b64a200, built on top of SP-40 and SP-43). Not started: SP-45, SP-47
+- **Stage:** closed out on the user's word, 43 of 47 landed; resume only when the user says so. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
+- **Running now:** nothing
+- **SP-44, built and reviewed, not landed:** local/sp-44 at daa2b25 (lane-f); the full remote check passes at 0f5f9d5 (2033 passed, 5 skipped, smoke; later commits are docs only), Windows clippy passes. No fix round used. The one must fix (no ADR named `.kiln/pages/`) is answered by ADR-0029, accepted by the user, commit daa2b25
+- **SP-26, built, not reviewed, not landed:** local/sp-26 at 168e5fd (lane-d), on top of SP-36 and SP-43 at 57367db (SP-43 tests only). Full check at 67ec800: 2034 passed, 4 failed in e2e::cards; the builder puts them down to the missing SP-43 fix eae77f9, by history, not proven. Windows clippy passes
+  - For the reviewer to judge: focus after Hide has no target; `needs_you` has list entries but no element on the status bar; a choice from a detached window may be dropped when the main window is closed; on Linux a right click on the empty title bar opens this list in place of the system menu; right click, status bar and detached windows are untested
+- **Not started:** SP-45 (after SP-44), then SP-47 (docs, last)
+- **Waiting on the user:** merging #20 at the end, and the "For the owner" lines below
 - **Landed 43 of 47; run head 43edf71** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
 - **For the owner, not blocking (SP-29):** a click on a plain part of the diff panel now takes the keyboard from the terminal; nobody has seen wrapped lines or the focus ring drawn
-- **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
 - **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
 - **Next, in order:**
-  1. Review SP-26 and SP-44 (check first that each is completely built), then land them
-  2. One push, with the Windows suite first
-  3. SP-45, then SP-47
-  4. Record the macOS baselines through CI once the screen changes have landed
+  1. Merge the run branch into local/sp-26, full check, review, fix, land. At the same time: a short re-check of daa2b25 (SP-44), then merge, full check, land
+  2. One push: full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
+  3. SP-45
+  4. SP-47
+  5. Record the macOS baselines through CI
+  6. Push, CI green, mark #20 ready. Only the owner merges
   - Builds may start on top of a built, unlanded dependency, as the user wants speed
-- **Prompt for the next General:** read this file first, never redo landed work (43 of 47), continue from "Started, not landed" and Next; keep four builders going at once
+- **Prompt for the next General:** read this file first, never redo landed work (43 of 47), go on from Next; keep four builders going at once
+- **Prompt for the user to paste:**
+  `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green.`
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
 - **User message:** 2026-12-25 "where are we at now?" (answered)
@@ -38,6 +45,7 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "continue this", given again with the earlier session's text pasted above it; a new General took over from this file.
 - **User message:** 2026-12-25 "le'ts close out"
 - **User message:** 2026-12-25, added after it: "have it update stats and such" and "give me handoff after it closes out/ quickly close."
+- **User message:** 2026-12-25, asked "Do you accept it?" (the ADR for `.kiln/pages/`): "sure. close out after this save. close it out and save handoff." (ADR-0029 written, daa2b25)
 - **`server`:** 4 check slots, 4 jobs each (3 at once tried, 4 not yet). All Kiln CI runners were left running; stop and start commands are in the agent brief, and stopping needs the user's password
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
@@ -61,7 +69,7 @@ updated: 2026-12-25
 - **Sub-plans:** 47 written
 - **Landed (43):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-46
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43, SP-44 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), diff-sidebar.png and warnings.png (SP-29), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
 - **Free lanes:** lane-a, lane-b, lane-c, lane-e, lane-g, lane-h
@@ -79,6 +87,7 @@ updated: 2026-12-25
   - A new icon must be listed in app/src/assets.rs
   - Any change to a drawn screen needs its Linux baselines re-recorded, and macOS ones through CI
   - Branch new lanes from the current run branch head; an older base has a stale scrollbar.png
+  - Check a branch's tip before merging it: SP-26 took a tests-only commit of SP-43 and missed its later fix
 - **Before each build:** grep callers of every changed signature and add missing files to the brief
 - **Parallel work:** shared .md files do not block running two sub-plans together, shared code files do
 - **SP-47 out of date:** its artifact refresh step; docs/overview.html replaced the artifact, and the artifact tools are denied in this session
