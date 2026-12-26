@@ -122,6 +122,11 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: script tests
+        if: runner.os != 'macOS'
+        shell: bash
+        run: bash .github/scripts/tests/run.sh
+
   test:
     name: test (${{ matrix.os }}${{ matrix.shard && format(', {0}/3', matrix.shard) || '' }})
     # The owner's own runs use the owner's runners; anyone else's (forks!) stay on GitHub-hosted runners.

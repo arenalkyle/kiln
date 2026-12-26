@@ -97,12 +97,12 @@ Steps 4 and 5, and when to stop and ask, are under `continue plan` in [CLAUDE.md
 
 ## Agent loop
 
-- Targeted checks: `bash .github/scripts/check.sh <package> [filter]` runs fmt, clippy and nextest, times each, and fails if any fails. `KILN_CARGO` names a wrapper to run in place of cargo.
+- Targeted checks: builder, fixer and reviewer run `bash .github/scripts/check.sh` (`-p <crate>` for a targeted rerun, `-- <nextest args>` to filter). It checks the crates the change can affect, plus the repo's shape tests. `KILN_CARGO` names a wrapper to run in place of cargo.
 - A command that may take over 150 s starts in the background and waits for its notice. No polling loops.
 - The builder gives the reviewer the check command and its result. The full set runs once per merge batch.
 - A brief carries the file list, the integration points and the tests already failing at the base commit.
 - While CI runs on the self-hosted runners, the same PC starts no other cargo run.
-- Checks by role, no separate `cargo build` (nextest builds): builder and fixer run `cargo fmt --all --check`, `cargo clippy -p <crate> --all-targets -- -D warnings` and `cargo nextest run -p <crate>`; the reviewer runs the targeted tests; the merger runs nextest `--workspace`, doctests, clippy `--workspace` and fmt once per merge batch.
+- The full set (nextest `--workspace`, doctests, clippy `--workspace` and fmt) runs once per merge batch, by the merger. No separate `cargo build` (nextest builds).
 - Batch independent tool calls in one turn.
 - Keep the main context small and start a fresh session per wave.
 - One final report per agent, no progress messages.
