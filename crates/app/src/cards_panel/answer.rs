@@ -15,6 +15,24 @@ use crate::cards_model::{CardView, is_save};
 use crate::selectable;
 use crate::tokens::{HIT_TARGET, space, text};
 
+pub(super) fn show_session<V: 'static>(
+    v: &CardView,
+    cx: &mut Context<V>,
+    on: CardHandler<V>,
+) -> Option<Button> {
+    let session = v.session.clone().filter(|_| v.show_session)?;
+    Some(
+        Button::new(SharedString::from(format!("card-show-session-{}", v.id)))
+            .small()
+            .h(HIT_TARGET)
+            .label("Show Session")
+            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+                cx.stop_propagation();
+                on(this, CardCmd::ShowSession(session.clone()), w, cx);
+            })),
+    )
+}
+
 /// Adds to `card` what answers it.
 ///
 /// At `let leads = match &v.primary`: One primary action per card: the recommended one, which Enter
@@ -173,17 +191,7 @@ pub(super) fn render_answer<V: 'static>(
             row.child(b)
         };
     }
-    if v.show_session
-        && let Some(session) = v.session.clone()
-    {
-        let show = Button::new(SharedString::from(format!("card-show-session-{}", v.id)))
-            .small()
-            .h(HIT_TARGET)
-            .label("Show Session")
-            .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
-                cx.stop_propagation();
-                on(this, CardCmd::ShowSession(session.clone()), w, cx);
-            }));
+    if let Some(show) = show_session(v, cx, on) {
         card = card.child(div().flex().child(show));
     }
     if v.can_open {

@@ -3,7 +3,25 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** none, landing done
+- **Running now:** fix round 1 of SP-28 and of SP-40
+- **Landed 37 of 47; run head baf7a49** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
+- **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
+- **SP-28:** built (lane-b, local/sp-28). The review of ef07ae8 found one must fix (ui.json writes from two threads can lose keys or break the file). Fix round 1 is running and merges the run branch in. Then re-check only that, and land. Its macOS diff-sidebar.png and todo.png become stale
+- **SP-40:** built (lane-d, local/sp-40). The review of fca0447 found three must fix (R-G2 words on the changed-files note; logs of all finished runs read every tick under cards.lock; "Open diff" on tree cards with no Session). Fix round 1 is running and merges the run branch in. Then re-check only those, and land
+- **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
+- **Next, in order:**
+  1. Free now, in parallel: SP-43 (pictures) and SP-46 (phone results)
+  2. After SP-28 lands: SP-26, 29, 36 (26 touches app.rs)
+  3. After SP-40 and 43: SP-44; then 45; then 47
+  4. Record the macOS baselines through CI once the screen changes have landed
+  - Builds may start on top of a built, unlanded dependency, as the user wants speed
+- **Prompt for the next General:** read this file first, never redo landed work (37 of 47), continue from the SP-28 line, the SP-40 line and Next; keep four builders going at once
+- **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
+- **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
+- **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
+- **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
+- **User message:** 2026-12-25 "i accept adr 26. that's for after this. update that and write that to a file that has ideas to be grilled. tell me the name." (done on run/2026-12-25-cards-bars: ADR-0026 accepted; topic noted in docs/grilling-app-split.md, untracked in the main checkout)
+- **User message:** 2026-12-25 "why can't we do more parallelization? if we built this app with parallelizing more heavily in-mind, would we be able to have done more iterations quicker? i'd like to get this changes and stuff out in a faster manner." (answered; builds may now start on top of a built, unlanded dependency, accepting merge work; ADR-0026 is suggested for a decision after the run)
 - **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
 - **User message:** 2026-12-25 "this is the last of the sub-agents. begin closing out here."
@@ -11,42 +29,37 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "ok after these agents let's write our handoffs / update status. we will clear context after this set of sub-agents."
 - **User message:** 2026-12-25 "these are the last of the sub-agents, pause here. update status, make sure the generla continually updates stauts, we are almos tout fo context." (the pause ended with the resume above; the status rule stays)
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
+- **User message:** 2026-12-25 "we can spin down some runners too as we arent using CI very much right now. have the general add runners, remove runners, as needed to do other things." (done)
+- **User message:** 2026-12-25 "what about adding 2 more tests on server at a time?" (done)
+- **`server`:** 4 check slots, 4 jobs each (3 at once tried, 4 not yet). All Kiln CI runners were left running; stop and start commands are in the agent brief, and stopping needs the user's password
+- **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** run head 365d59f (SP-16, SP-22, SP-34 and SP-39 landed, 35 of 47): Linux on `server` build, clippy, fmt, 1965 tests (5 skipped), smoke all pass, no picture differs. Windows was last run at 722ea22: workspace clippy with -D warnings passes and the full nextest suite passes (1921 passed, 5 skipped). CI on #20 is green at the pushed head cc69b0f: `ci` run 51863359113 (lint and smoke on all three systems, tests on Ubuntu and Windows; macOS tests do not run on a draft, so they are not checked) and `spike` run 51863359201
-- **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); two run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
-- **Prompt for the next General:** read this file, never redo landed work (35 of 47); start SP-25 and SP-40 or SP-42 at once, then SP-36 and the rest as their dependencies in the map land; push, rewrite the body of #20 and watch CI. About four builders keep both server slots full. One status writer can be resumed for every update
+- **Checked:** run head 28e9d74 (SP-25 landed, 37 of 47): Linux on `server` build, clippy, fmt, 1988 tests (5 skipped), smoke all pass, no picture differs. Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); four run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
 - **For the owner, not blocking (SP-21):** a File tab's icon now sits at the left place; Ctrl+Shift+K with a real Claude Code is a manual check
-- **SP-35:** landed. docs/overview.html still needs the new "agents in use" Settings row, left for SP-47
-- **SP-22:** landed. ae834a3 and 11aca75 are not green on their own
 - **For the owner, not blocking (SP-22):** the folder pin buttons can no longer be reached by Tab, as the plan's ring leaves them out; nobody has seen the box drawn (R-S2 asks for the owner's look)
-- **SP-16:** landed. Rows 17 and 18 got no change (flakes not found); the second TerminalArea at smoke/docs.rs:119 keeps the 2 s poll
-- **For SP-47:** docs/overview.html also needs `kiln result`
+- **For SP-47:** docs/overview.html needs `kiln result` and the "agents in use" Settings row
 - **For the owner, not blocking (SP-35):** the new Settings row says "a Session and a Ghost use", but a Ghost gets no Kit plugin, so a line reading "Kiln's" is not true for a Ghost (the plan's own wording)
 - **SP-34:** landed. To tell the user at the end: on upgrade an existing yes on a parent starts its unlabelled sub-Tickets at once.
 - **For SP-40:** the agent-ready card does not say its yes covers the whole tree, nor that a move raised it
-- **Working notes:** server slots are the bottleneck (waits of 11 to 30 min), so re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
-- **Next, in order:**
-  1. SP-25, and SP-40 or SP-42
-  2. Run the full Windows suite; push the run branch with a head commit without `[skip ci]`; rewrite the body of #20; watch CI
-  3. Map of the remaining sub-plans, with unlanded dependencies only: free: 25, 40, 42. Then 26 (25), 28 (25); 29 (28), 36 (28); 43 (42), 46 (42); 44 (40,43); 45 (44); 47 (all). Not together, same code file: 25 with 26 and 28 (app.rs), 40 with 42 (cards_model.rs)
-  4. Record the macOS baselines through CI once the screen changes have landed
+- **Working notes:** re-check reviewers do not repeat a full remote check that passed at the same commit; plain `cargo test` fails for Ghost tests by design, use nextest.
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at cc69b0f; draft pull request #20 to main
+- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (35):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-27, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-37, SP-38, SP-39, SP-41
+- **Landed (37):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-27, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-37, SP-38, SP-39, SP-41, SP-42
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
-- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38 and SP-39:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
-- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) and of SP-39 (9 Linux files re-recorded), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
+- **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38, SP-39 and SP-42:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
+- **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** all
+- **Free lanes:** all but lane-b and lane-d
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
-- **Critical chain:** 42, 43, 44, 45, 47
+- **Critical chain:** 43, 44, 45, 47
 - **Working notes for agents:**
   - The Bash tool moves a command to the background after 180 s in spite of a longer timeout; wait with `rtk ssh server 'timeout 170 flock kiln-remote/locks/lane-<lane>.lock true'`
   - In remote-check.sh `-p` does not narrow the run, as it uses `--workspace`; use a filter
@@ -77,9 +90,7 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "why are more things not in parallel?"
   - Answered: go back to about four cargo lanes
 - **User message:** 2026-12-25 "can we run some or any of the builds off `server`? that's a PC where the linux runners are on. we should be able to run rust builds and tests on there too. i suggest we start running off there as well."
-  - Trial at 8113742: Linux build, clippy and GUI smoke pass, nothing installed; installing anything there needs the user's approval first
-  - nextest passes (1777) only with a private /tmp: without it 63 e2e tests fail on the shared /tmp/kiln-shots path (e2e/shots.rs). Never run nextest or smoke there without it
-  - Cold build 107 s, clippy 61 s, nextest 126 s; Windows-only code and macOS are not covered
+  - In use; installing anything there needs the user's approval first. Never run nextest or smoke there without a private /tmp (e2e/shots.rs). Windows-only code and macOS are not covered
 - **Limits:** one draft pull request to main, merged only by the owner; never push main; no GUI smoke on this PC; cargo at BelowNormal with -j 4; no code comments in new code, including `///`
 - **Known load-only failures (passed alone):**
   - e2e::warnings::two_sessions_on_one_file_name_each_other

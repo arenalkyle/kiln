@@ -349,6 +349,11 @@ impl AppView {
         self.area_sub = Some(cx.subscribe_in(&area, window, |this, _, ev, window, cx| {
             if let AreaEvent::StatusBarText(size) = *ev {
                 this.change_settings(|s| s.status_bar_text = size, window, cx);
+                if this.settings.status_bar_text == size
+                    && let Some(page) = &this.settings_view
+                {
+                    page.update(cx, |p, cx| p.take_status_text(size, cx));
+                }
             }
             if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                 this.set_sidebar_collapsed(false, cx);
@@ -1103,6 +1108,11 @@ impl AppView {
     /// At `cx.set_global(TerminalFontSize(self.settings.termi …`: Every open terminal measures its
     /// cells again on its next paint; scrollback stays.
     fn settings_saved(&mut self, saved: Settings, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_settings(saved, window, cx);
+        self.close_settings(cx);
+    }
+
+    fn apply_settings(&mut self, saved: Settings, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.as_ref().map(Workspace::root) != saved.workspace_path.as_deref()
             && let Some(path) = &saved.workspace_path
             && let Ok(ws) = Workspace::open(path)
@@ -1137,7 +1147,6 @@ impl AppView {
                 a.set_context(ws, settings);
             });
         }
-        self.close_settings(cx);
     }
 
     /// Takes up accounts the Settings page has written.
@@ -1169,7 +1178,7 @@ impl AppView {
         match saved {
             Ok(settings) => {
                 let _ = kiln_core::savings::observe(&self.dirs, &settings);
-                self.settings_saved(settings, window, cx);
+                self.apply_settings(settings, window, cx);
             }
             Err(e) => {
                 if let Some(area) = &self.terminals {

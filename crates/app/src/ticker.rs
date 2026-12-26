@@ -27,10 +27,11 @@ use kiln_core::windows::WindowId;
 
 use crate::accounts_model::colour;
 use crate::activity_feed::ActivityFeed;
+use crate::app::DIVIDER_STRETCH;
 use crate::cards_panel::{CardsPanel, PANEL_WIDTH};
 use crate::checks_panel::{self, CHECKS_WIDTH, ChecksPanel, RunEnds};
 use crate::live_card::{FRESH_LABEL, fresh_suggestion};
-use crate::motion::{IconSwap, grow, pulse};
+use crate::motion::{IconSwap, grow, pulse, rubber_clamp, settle};
 use crate::processes_panel::{PROCESSES_WIDTH, ProcessesPanel, button_label};
 use crate::start_box::account_label;
 use crate::status_bar_model::{
@@ -117,6 +118,7 @@ pub struct Ticker {
     /// The account of the Session focused last, whose figures a shell or file leaves standing.
     account: RefCell<Option<String>>,
     resize: Option<Resize>,
+    resize_over: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -229,6 +231,7 @@ impl Ticker {
             run_ends: RunEnds::default(),
             account: RefCell::default(),
             resize: None,
+            resize_over: 0.0,
             usage,
             opener: TOKENS,
             area,
@@ -297,6 +300,7 @@ impl Ticker {
     }
 
     fn start_resize(&mut self, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.resize_over = 0.0;
         if ev.click_count == 2 {
             self.resize = None;
             self.save_size(DEFAULT_STATUS_BAR_TEXT, cx);
@@ -314,9 +318,12 @@ impl Ticker {
 
     fn drag_resize(&mut self, y: Pixels, cx: &mut Context<Self>) {
         if let Some(resize) = &mut self.resize {
-            let size = text_for_height(resize.from_height + (resize.from_y - y).as_f32());
-            if size != resize.size {
+            let height = resize.from_height + (resize.from_y - y).as_f32();
+            let size = text_for_height(height);
+            let over = stretch(height);
+            if size != resize.size || (over - self.resize_over).abs() > f32::EPSILON {
                 resize.size = size;
+                self.resize_over = over;
                 cx.notify();
             }
         }
@@ -324,6 +331,7 @@ impl Ticker {
 
     fn end_resize(&mut self, cx: &mut Context<Self>) {
         if let Some(resize) = self.resize.take() {
+            self.resize_over = 0.0;
             if resize.size != resize.from_size {
                 self.save_size(resize.size, cx);
             }
@@ -480,8 +488,7 @@ fn place_label(place: Place, f: &Focused) -> Option<String> {
 const PLACE_MAX: f32 = 220.0;
 
 fn scale(size: u32) -> f32 {
-    // A text size.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, reason = "a text size")]
     let size = size as f32;
     size / DEFAULT_STATUS_BAR_TEXT as f32
 }
@@ -496,12 +503,23 @@ pub fn meter_width(text: u32) -> f32 {
 
 fn text_for_height(height: f32) -> u32 {
     let size = height * DEFAULT_STATUS_BAR_TEXT as f32 / STRIP_HEIGHT;
-    // Clamped to a text size before the cast.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to a text size before the cast"
+    )]
     let size = size
         .round()
         .clamp(STATUS_BAR_TEXT_MIN as f32, STATUS_BAR_TEXT_MAX as f32) as u32;
     size
+}
+
+fn stretch(height: f32) -> f32 {
+    let (min, max) = (
+        strip_height(STATUS_BAR_TEXT_MIN),
+        strip_height(STATUS_BAR_TEXT_MAX),
+    );
+    rubber_clamp(height, min, max, DIVIDER_STRETCH) - height.clamp(min, max)
 }
 
 pub(crate) fn button_height(size: u32) -> Pixels {
@@ -513,8 +531,7 @@ fn icon_side(size: u32) -> Pixels {
 }
 
 pub(crate) fn bar_content(size: u32, icon: Option<Icon>, label: Option<SharedString>) -> Div {
-    // A text size.
-    #[allow(clippy::cast_precision_loss)]
+    #[allow(clippy::cast_precision_loss, reason = "a text size")]
     let text = px(size as f32);
     div()
         .flex()
@@ -846,8 +863,7 @@ impl Ticker {
         )
         .color(label.mark.color(&theme))
         .size(icon_side(size));
-        // A text size.
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, reason = "a text size")]
         let text = px(size as f32);
         div()
             .id(CHECKS)
@@ -1331,15 +1347,15 @@ impl Render for Ticker {
                 }),
             )
             .child(measure(&self.bounds, RESIZE.into()));
-        // A text size.
-        #[allow(clippy::cast_precision_loss)]
+        #[allow(clippy::cast_precision_loss, reason = "a text size")]
         let text = px(size as f32);
+        let stretch = settle("status-stretch", self.resize_over, window, cx);
         let strip = div()
             .id("ticker")
             .relative()
             .flex_none()
             .w_full()
-            .h(px(strip_height(size)))
+            .h(px((strip_height(size) + stretch).max(0.0)))
             .flex()
             .items_center()
             .overflow_hidden()
