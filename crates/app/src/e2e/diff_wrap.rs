@@ -174,11 +174,15 @@ fn the_wheel_and_a_click_reach_the_file_under_them() {
     assert_eq!(d.line_of(MAIN), at, "the list did not scroll");
 
     d.unfold(OTHER);
-    let at = d.line_of(MAIN);
+    let (panel, root) = (d.panel.clone(), d.root.clone());
+    d.h.cx
+        .update(|cx| panel.update(cx, |p, cx| p.toggle_file(&root, MAIN, cx)));
+    d.unfold(MAIN);
+    let at = d.line_of(OTHER);
     click(&mut d.h, at);
     d.h.press("right");
-    assert!(d.offset(MAIN) > 0.0);
-    assert_eq!(d.offset(OTHER), 0.0);
+    assert!(d.offset(OTHER) > 0.0);
+    assert_eq!(d.offset(MAIN), 0.0);
 }
 
 #[test]

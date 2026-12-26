@@ -10,25 +10,31 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, IntoElement, Render, SharedString,
-    UniformListScrollHandle, Window, actions, div, prelude::*, px, relative, uniform_list,
+    AnyElement, Bounds, ClickEvent, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Render, Role, ScrollEvent, SharedString,
+    UniformListScrollHandle, Window, actions, canvas, div, font, prelude::*, px, relative, rems,
+    uniform_list,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{ActiveTheme, Disableable, IconName, Selectable, Sizable};
-use kiln_core::git::patch::{self, Row as PatchRow};
+use kiln_core::git::patch::{self, FilePatch, Row as PatchRow};
 use kiln_core::layout::DiffTarget;
 use kiln_core::repos::{self, PrBases, Selection};
 use kiln_core::review;
 use kiln_core::terminal::TerminalId;
+use kiln_core::ui_state::{load_diff_wrap, save_diff_wrap};
 use kiln_core::windows::MAIN_WINDOW;
 use kiln_core::{Dirs, Workspace};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::diff_poll::{self, PollInput, PollState, RepoView};
+use crate::diff_view::{CHAR_W, LineCut, num_width, patch_row, shown_text};
 use crate::motion::{IconSwap, busy_after, pulse};
 use crate::terminal_area::TerminalArea;
 use crate::tokens::{HIT_TARGET, space, text};
 use crate::ui::{Pulses, paint_probe};
 use crate::warnings_model;
+use crate::writes::Writes;
 
 actions!(kiln_diff_panel, [ToggleDiffPanel]);
 
@@ -52,7 +58,7 @@ pub enum Row {
     Clean(usize),
     File(usize, usize),
     /// A row of an unfolded file's patch.
-    Diff(usize, usize, PatchRow),
+    Diff(usize, usize, PatchRow, Option<(usize, usize)>),
     /// Why an unfolded file shows no lines, or that there are more.
     DiffNote(usize, usize, DiffNote),
 }
@@ -70,6 +76,7 @@ pub fn build_rows(
     repos: &[RepoView],
     unfolded: &HashSet<(PathBuf, String)>,
     all_commits: &HashSet<PathBuf>,
+    columns: Option<usize>,
     reviewed: impl Fn(&Path) -> bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -105,12 +112,19 @@ pub fn build_rows(
                 Some(Ok(p)) => {
                     let lines = patch::rows(p, &HashSet::new());
                     let more = lines.len() > PATCH_CAP;
-                    rows.extend(
-                        lines
-                            .into_iter()
-                            .take(PATCH_CAP)
-                            .map(|l| Row::Diff(r, f, l)),
-                    );
+                    for l in lines.into_iter().take(PATCH_CAP) {
+                        match (columns, l) {
+                            (Some(columns), PatchRow::Line { hunk, line }) => {
+                                let text = shown_text(&p.hunks[hunk].lines[line]);
+                                rows.extend(
+                                    wrap_ranges(&text, columns)
+                                        .into_iter()
+                                        .map(|c| Row::Diff(r, f, l, Some((c.start, c.end)))),
+                                );
+                            }
+                            _ => rows.push(Row::Diff(r, f, l, None)),
+                        }
+                    }
                     if more {
                         rows.push(note(DiffNote::More));
                     }
@@ -121,12 +135,37 @@ pub fn build_rows(
     rows
 }
 
-fn wrap_ranges(_text: &str, _columns: usize) -> Vec<Range<usize>> {
-    Vec::new()
+fn wrap_ranges(text: &str, columns: usize) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (at, c) in text.char_indices() {
+        let width = c.width().unwrap_or(0);
+        if used + width > columns && at > start {
+            ranges.push(start..at);
+            (start, used) = (at, 0);
+        }
+        used += width;
+    }
+    ranges.push(start..text.len());
+    ranges
 }
 
-pub(crate) fn max_shift(_longest: usize, _advance: f32, _cell: f32) -> f32 {
-    0.0
+pub(crate) fn max_shift(longest: usize, advance: f32, cell: f32) -> f32 {
+    (advance * (longest + 2) as f32 - cell).max(0.0)
+}
+
+fn longest_line(patch: &FilePatch) -> usize {
+    patch::rows(patch, &HashSet::new())
+        .into_iter()
+        .take(PATCH_CAP)
+        .filter_map(|row| match row {
+            PatchRow::Line { hunk, line } => {
+                Some(shown_text(&patch.hunks[hunk].lines[line]).width())
+            }
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// The selection a click on commit `clicked` makes: that commit, or with shift the range from
@@ -218,7 +257,14 @@ pub struct DiffSidebar {
     pr_asking: HashSet<(PathBuf, String)>,
     pulses: Pulses,
     scroll: UniformListScrollHandle,
-    focus: gpui::FocusHandle,
+    focus: FocusHandle,
+    wrap: bool,
+    bounds: Option<Bounds<Pixels>>,
+    advance: f32,
+    longest: HashMap<(PathBuf, String), usize>,
+    offsets: HashMap<(PathBuf, String), f32>,
+    last: Option<(PathBuf, String)>,
+    writes: Writes,
 }
 
 impl DiffSidebar {
@@ -229,6 +275,7 @@ impl DiffSidebar {
         visible: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let wrap = load_diff_wrap(&dirs);
         let this = Self {
             ws,
             dirs,
@@ -254,6 +301,13 @@ impl DiffSidebar {
             pulses: Pulses::default(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle().tab_stop(true),
+            wrap,
+            bounds: None,
+            advance: CHAR_W,
+            longest: HashMap::new(),
+            offsets: HashMap::new(),
+            last: None,
+            writes: Writes::default(),
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -411,12 +465,129 @@ impl DiffSidebar {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.rebuild_rows();
+        cx.notify();
+    }
+
+    fn rebuild_rows(&mut self) {
+        let columns = self.columns();
+        self.longest = self
+            .unfolded
+            .iter()
+            .filter_map(|(root, path)| {
+                let longest = longest_line(self.patch_of(root, path)?);
+                Some(((root.clone(), path.clone()), longest))
+            })
+            .collect();
         let notes = &self.notes;
         let reviewing = self.reviewing.as_deref();
-        self.rows = build_rows(&self.repos, &self.unfolded, &self.all_commits, |root| {
-            notes.contains_key(root) || reviewing == Some(root)
-        });
-        cx.notify();
+        self.rows = build_rows(
+            &self.repos,
+            &self.unfolded,
+            &self.all_commits,
+            columns,
+            |root| notes.contains_key(root) || reviewing == Some(root),
+        );
+    }
+
+    fn patch_of(&self, root: &Path, path: &str) -> Option<&FilePatch> {
+        let repo = self.repos.iter().find(|r| r.root == root)?;
+        repo.patches.get(path)?.as_ref().ok()
+    }
+
+    pub(crate) fn cell(&self, root: &Path, path: &str) -> Option<f32> {
+        let width = f32::from(self.bounds?.size.width);
+        let numbers = f32::from(num_width(self.patch_of(root, path)?));
+        Some(width - 2.0 * numbers - 2.0 * CHAR_W)
+    }
+
+    fn columns(&self) -> Option<usize> {
+        if !self.wrap {
+            return None;
+        }
+        self.unfolded
+            .iter()
+            .filter_map(|(root, path)| self.cell(root, path))
+            .reduce(f32::min)
+            .map(|cell| ((cell / self.advance) as usize).max(1))
+    }
+
+    fn limit(&self, root: &Path, path: &str) -> f32 {
+        let longest = self.longest.get(&(root.to_path_buf(), path.to_owned()));
+        match (longest, self.cell(root, path)) {
+            (Some(longest), Some(cell)) => max_shift(*longest, self.advance, cell),
+            _ => 0.0,
+        }
+    }
+
+    pub(crate) fn offset(&self, root: &Path, path: &str) -> f32 {
+        if self.wrap {
+            return 0.0;
+        }
+        let stored = self.offsets.get(&(root.to_path_buf(), path.to_owned()));
+        stored.copied().unwrap_or(0.0).min(self.limit(root, path))
+    }
+
+    fn shift_to(&mut self, key: &(PathBuf, String), to: f32, cx: &mut Context<Self>) {
+        let to = to.clamp(0.0, self.limit(&key.0, &key.1));
+        if to != self.offset(&key.0, &key.1) {
+            self.offsets.insert(key.clone(), to);
+            cx.notify();
+        }
+    }
+
+    fn wheel(&mut self, key: &(PathBuf, String), e: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.wrap {
+            return;
+        }
+        let delta = e.delta.pixel_delta(px(ROW_HEIGHT));
+        let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+        let sideways = if x.abs() > y.abs() {
+            x
+        } else if e.modifiers.shift {
+            y
+        } else {
+            return;
+        };
+        let to = self.offset(&key.0, &key.1) - sideways;
+        self.shift_to(key, to, cx);
+        cx.stop_propagation();
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.wrap || e.keystroke.modifiers.modified() {
+            return;
+        }
+        let Some(key) = self.last.clone() else {
+            return;
+        };
+        let at = self.offset(&key.0, &key.1);
+        let to = match e.keystroke.key.as_str() {
+            "left" => at - 8.0 * self.advance,
+            "right" => at + 8.0 * self.advance,
+            "home" => 0.0,
+            _ => return,
+        };
+        self.shift_to(&key, to, cx);
+        cx.stop_propagation();
+    }
+
+    fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        self.wrap = !self.wrap;
+        self.offsets.clear();
+        self.rebuild(cx);
+        let wrap = self.wrap;
+        let Some(turn) = self.writes.begin("diff-wrap", &wrap.to_string()) else {
+            return;
+        };
+        let id = turn.id;
+        let dirs = self.dirs.clone();
+        let job = cx.background_spawn(turn.run(move || save_diff_wrap(&dirs, wrap)));
+        cx.spawn(async move |this, cx| {
+            let _ = job.await;
+            let _ = this.update(cx, |this, _| this.writes.finish(id));
+        })
+        .detach();
     }
 
     pub fn select(&mut self, root: &Path, selection: Selection, cx: &mut Context<Self>) {
@@ -446,7 +617,11 @@ impl DiffSidebar {
     /// Unfolds or folds one file.
     pub fn toggle_file(&mut self, root: &Path, path: &str, cx: &mut Context<Self>) {
         let key = (root.to_path_buf(), path.to_owned());
-        if !self.unfolded.remove(&key) {
+        if self.unfolded.remove(&key) {
+            self.offsets.remove(&key);
+            self.last = self.last.take().filter(|last| *last != key);
+        } else {
+            self.last = Some(key.clone());
             self.unfolded.insert(key);
         }
         self.rebuild(cx);
@@ -475,23 +650,13 @@ impl DiffSidebar {
     }
 
     #[cfg(test)]
-    pub fn focus_handle(&self) -> &gpui::FocusHandle {
+    pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
 
     #[cfg(test)]
-    pub fn offset(&self, _root: &Path, _path: &str) -> f32 {
-        0.0
-    }
-
-    #[cfg(test)]
     pub fn advance(&self) -> f32 {
-        0.0
-    }
-
-    #[cfg(test)]
-    pub fn cell(&self, _root: &Path, _path: &str) -> Option<f32> {
-        Some(0.0)
+        self.advance
     }
 
     #[cfg(test)]
@@ -506,8 +671,15 @@ impl DiffSidebar {
     }
 
     #[cfg(test)]
-    pub fn line_centre(&self, _root: &Path, _path: &str) -> Option<gpui::Point<gpui::Pixels>> {
-        None
+    pub fn line_centre(&self, root: &Path, path: &str) -> Option<gpui::Point<Pixels>> {
+        let ix = self.rows.iter().position(|row| {
+            matches!(row, Row::Diff(r, f, ..)
+                if self.repos[*r].root == root && self.repos[*r].files[*f].change.path == path)
+        })?;
+        let bounds = self.bounds?;
+        let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+        let y = bounds.top() + px(ROW_HEIGHT * (ix as f32 + 0.5)) + scrolled;
+        Some(gpui::point(bounds.center().x, y))
     }
 
     fn reviewer_chosen(&self, cx: &gpui::App) -> bool {
@@ -834,16 +1006,35 @@ impl DiffSidebar {
                     )
                     .into_any_element()
             }
-            Row::Diff(r, f, line) => {
+            Row::Diff(r, f, line, part) => {
                 let repo = &self.repos[r];
-                let patch = repo
-                    .patches
-                    .get(&repo.files[f].change.path)
-                    .and_then(|p| p.as_ref().ok());
+                let path = &repo.files[f].change.path;
+                let patch = repo.patches.get(path).and_then(|p| p.as_ref().ok());
                 let Some(patch) = patch else {
                     return base.into_any_element();
                 };
-                crate::diff_view::patch_row(("unfolded", ix), patch, line, ROW_HEIGHT, &theme)
+                let key = (repo.root.clone(), path.clone());
+                let cut = LineCut {
+                    shift: self.offset(&key.0, &key.1),
+                    part: part.map(|(start, end)| start..end),
+                };
+                let painted = patch_row(("unfolded", ix), patch, line, ROW_HEIGHT, &theme, &cut);
+                let clicked = key.clone();
+                div()
+                    .id(("cut", ix))
+                    .w_full()
+                    .h(px(ROW_HEIGHT))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, _| {
+                            this.last = Some(clicked.clone());
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |this, e: &ScrollEvent, _, cx| {
+                        this.wheel(&key, e, cx);
+                    }))
+                    .child(painted)
+                    .into_any_element()
             }
             Row::DiffNote(r, f, note) => {
                 let repo = &self.repos[r];
@@ -877,8 +1068,37 @@ impl DiffSidebar {
 }
 
 impl Render for DiffSidebar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let fonts = window.text_system();
+        let mono = fonts.resolve_font(&font(theme.mono_font_family.clone()));
+        let advance = fonts
+            .ch_advance(mono, rems(0.75).to_pixels(window.rem_size()))
+            .map_or(CHAR_W, f32::from);
+        if self.advance != advance {
+            self.advance = advance;
+            self.rebuild_rows();
+        }
+        let view = cx.entity();
+        let known = self.bounds;
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if known != Some(bounds) {
+                    cx.defer(move |cx| {
+                        view.update(cx, |v, cx| {
+                            let width = v.bounds.map(|b| b.size.width);
+                            v.bounds = Some(bounds);
+                            if width != Some(bounds.size.width) {
+                                v.rebuild(cx);
+                            }
+                        });
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let note = |t: &'static str| {
             div()
                 .p(space::MD)
@@ -911,6 +1131,13 @@ impl Render for DiffSidebar {
         div()
             .id("diff-panel")
             .key_context("DiffPanel")
+            .role(Role::Group)
+            .aria_label("Session diff")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|d| d.border_color(theme.ring))
             .size_full()
             .flex()
             .flex_col()
@@ -937,9 +1164,28 @@ impl Render for DiffSidebar {
                             .text_size(text::SMALL)
                             .text_color(theme.muted_foreground)
                             .child(SharedString::from(count)),
+                    )
+                    .child(
+                        Button::new("diff-wrap")
+                            .xsmall()
+                            .h(HIT_TARGET)
+                            .ghost()
+                            .label("Wrap")
+                            .tooltip("Wrap long lines")
+                            .selected(self.wrap)
+                            .on_click(
+                                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_wrap(cx)),
+                            ),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(measure)
+                    .child(body),
+            )
             .child(paint_probe("diff-panel"))
     }
 }
@@ -1009,7 +1255,7 @@ mod tests {
     fn rows_list_the_selector_commits_and_files_and_cap_a_large_patch() {
         let none = HashSet::new();
         let many = repo(COMMITS_SHOWN + 2, &[]);
-        let rows = build_rows(&[many], &HashSet::new(), &none, |_| false);
+        let rows = build_rows(&[many], &HashSet::new(), &none, None, |_| false);
         assert_eq!(
             rows.iter().filter(|r| matches!(r, Row::Commit(..))).count(),
             COMMITS_SHOWN
@@ -1024,7 +1270,7 @@ mod tests {
             .iter()
             .map(|p| (PathBuf::from("/r"), (*p).to_owned()))
             .collect();
-        let rows = build_rows(&[big], &open, &HashSet::new(), |_| true);
+        let rows = build_rows(&[big], &open, &HashSet::new(), None, |_| true);
         assert_eq!(
             rows[..5],
             [
@@ -1049,8 +1295,8 @@ mod tests {
         assert_eq!(ranges.len(), 25);
         assert!(ranges.iter().all(|r| r.len() == 80));
         assert_eq!(wrap_ranges("ab漢字cd", 4), [0..5, 5..10]);
-        assert_eq!(wrap_ranges("", 80), [0..0]);
-        assert_eq!(wrap_ranges("漢", 1), [0..3]);
+        assert_eq!(wrap_ranges("", 80), std::slice::from_ref(&(0..0)));
+        assert_eq!(wrap_ranges("漢", 1), std::slice::from_ref(&(0..3)));
     }
 
     #[test]
