@@ -285,7 +285,7 @@ Built from the Tests sections of the sub-plans, which hold inputs and expected v
 | R-M1 | test | `a_removed_worktree_counts_for_its_repository` (row 45) | fails | SP-14 |
 | R-M1 | test | `a_removed_worktree_is_remembered` (row 45) | fails | SP-14 |
 | R-M1 | test | `spike_target_is_capped` (row 19) | fails | SP-15 |
-| R-M1 | test | `a_line_typed_into_a_new_shell_is_run` (row 17) | fails | SP-16 |
+| R-M1 | test | `a_line_typed_into_a_new_shell_is_run` (row 17) | fails | SP-16: not written; the flake was not found in the last 60 failed CI runs nor reproduced, as plan step 3 allows |
 | R-M1 | test | `the_old_scratch_result_cards_key_leaves_result_cards_on` (row 035) | fails | SP-18 |
 | R-M1 | test | `an_account_without_figures_says_so` (row 39) | fails | SP-24 |
 | R-M1 | test | `the_fresh_button_shrinks_before_anything_hides` (row 51) | fails | SP-24 |

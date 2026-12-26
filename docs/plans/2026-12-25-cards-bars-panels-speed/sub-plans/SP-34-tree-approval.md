@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-05]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A Ready Ticket anywhere below an allowed parent starts, and one moved in by an agent asks first.

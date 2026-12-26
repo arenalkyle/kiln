@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-10, SP-20, SP-21]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 The start box shows Search and Start on top, folders and accounts side by side with what each account has left, and works by keyboard.
