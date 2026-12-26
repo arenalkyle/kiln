@@ -658,6 +658,7 @@ impl AppView {
         let width = column.width + stretch;
         let left = side == Side::Left;
         let border = cx.theme().border;
+        let handle_focus = self.handle_focus.get(slot(column.panel));
         let slot = || {
             div()
                 .flex_none()
@@ -679,7 +680,7 @@ impl AppView {
                 .id(id)
                 .role(Role::Splitter)
                 .aria_label(name)
-                .track_focus(&self.handle_focus[slot(column.panel)])
+                .when_some(handle_focus, |d, focus| d.track_focus(focus))
                 .flex_none()
                 .h_full()
                 .w(px(column.panel.divider()))
