@@ -3,20 +3,24 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** SP-40 fix round 1 (lane-d, local/sp-40)
+- **Running now:** none
 - **Landed 38 of 47; run head 0aad4cb** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
-- **SP-40:** built (lane-d, local/sp-40). The review of fca0447 found three must fix (R-G2 words on the changed-files note; logs of all finished runs read every tick under cards.lock; "Open diff" on tree cards with no Session). Fix round 1 is running and merges the run branch in. Then re-check only those, and land
+- **SP-40:** built (lane-d, local/sp-40). The review of fca0447 found three must fix (R-G2 words on the changed-files note; logs of all finished runs read every tick under cards.lock; "Open diff" on tree cards with no Session). Fix round 1 is built at 6134481 (run branch merged in at baf7a49): full remote check passes (2002 passed, 5 skipped, smoke), and on Windows clippy and the full suite (2000 passed). Not re-checked yet. One fix round is used
+  - Re-check the diff of 6134481 only: the "changed <paths>" note; `tree_card::Watch` (rebuild only on change, no log reads otherwise, nothing long under cards.lock; can it miss a change that matters?); "Open diff" only with a Session; the small fixes (chip_keys, a put-aside card returns when a part fails, `CardLog.held` per Session with older card files still read). Then land
+  - For the reviewer to judge: late cost figures or a Ticket prefs change reach the card only at the next run, card or Ticket change; content held from an old attempt still shows when a rerun hands nothing in
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **Next, in order:**
-  1. Free now, in parallel: SP-43 (pictures), SP-46 (phone results), SP-26, SP-29 and SP-36
-  2. Of the last three, SP-26 and SP-36 both change app.rs, so not those two together; SP-29 shares no code file with either (all three edit docs/UI.md)
-  3. After SP-40 and 43: SP-44; then 45; then 47
-  4. Record the macOS baselines through CI once the screen changes have landed
+  1. Re-check SP-40 and at the same time build SP-43 (pictures), SP-46 (phone results), SP-29 and one of SP-26 or SP-36 (both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
+  2. Land SP-40
+  3. Push, with the Windows suite first
+  4. After SP-40 and 43: SP-44; then 45; then 47
+  5. Record the macOS baselines through CI once the screen changes have landed
   - Builds may start on top of a built, unlanded dependency, as the user wants speed
 - **Prompt for the next General:** read this file first, never redo landed work (38 of 47), continue from the SP-40 line and Next; keep four builders going at once
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
+- **User message:** 2026-12-25 "where are we at now?" (answered)
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
 - **User message:** 2026-12-25 "i dont want that split in section 9 of that doc. i want it in a new doc that can be grilled. i dont want it in this round. it'll be in a different set." (done on run/2026-12-25-cards-bars: the split topic moved out of docs/grilling-session.md into docs/grilling-app-split.md, untracked in the main checkout)
 - **User message:** 2026-12-25 "i accept adr 26. that's for after this. update that and write that to a file that has ideas to be grilled. tell me the name." (done on run/2026-12-25-cards-bars: ADR-0026 accepted; topic noted in docs/grilling-app-split.md, untracked in the main checkout)
@@ -56,7 +60,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38, SP-39 and SP-42:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** all but lane-d
+- **Free lanes:** all (lane-d holds local/sp-40)
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 43, 44, 45, 47
 - **Working notes for agents:**
