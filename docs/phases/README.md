@@ -109,7 +109,7 @@ Steps 4 and 5, and when to stop and ask, are under `continue plan` in [CLAUDE.md
 
 - No recordings, no voice feature (Claude Code's `/voice` works), no Graphify, no AI director.
 - Main Sessions keep Claude's own auto-compact. Kiln only suggests.
-- WSL Sessions (Phase 43) stay out, blocked.
+- WSL Sessions (Phase 43) stay out: dropped by the user on 2026-12-25, as they do not work in WSL.
 
 ## Decided while writing the plan
 

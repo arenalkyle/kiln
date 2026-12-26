@@ -22,9 +22,9 @@ Not tried by hand: phone notifications (64.2), graph view, most screens.
 2. Open minors (handoff queue): 60.2 grown-box layout and tests; 64.2 push sends one at a time and drops non-404/410 errors silently; flaky notify e2e timeouts and wall-clock layout timing test; `spike/target` is uncapped.
 3. README pictures; package workflow.
 
-## Blocked
+## Dropped
 
-- Phase 43 (WSL Sessions).
+- Phase 43 (WSL Sessions), by the user on 2026-12-25.
 
 ## User to do
 
