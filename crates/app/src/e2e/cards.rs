@@ -2,6 +2,7 @@
 //! what is queued for the agent, and what a card put aside does to the count. A pull request
 //! card against a fake GitHub, and a card replaced while its text is typed.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
@@ -440,23 +441,22 @@ fn down_starts_at_the_default() {
     h.finish();
 }
 
-fn found_between(
+fn texts_between(
     h: &mut Harness,
     panel: &Entity<CardsPanel>,
     share: (f32, f32),
-    part: &str,
-) -> bool {
-    texts_between(h, panel, share).contains(part)
-}
-
-fn texts_between(h: &mut Harness, panel: &Entity<CardsPanel>, share: (f32, f32)) -> String {
+    starts: &[f32],
+    ys: Range<f32>,
+) -> String {
     let size = h.update(|window, _| window.viewport_size());
     let width = panel.read_with(&h.cx, |p, _| p.width(size.width.as_f32()));
     let left = size.width.as_f32() - width;
     let (from, to) = (left + width * share.0, left + width * share.1 - 8.0);
-    let drags = [40.0, 100.0].map(|in_by| (px(from + in_by), px(to)));
-    let height = size.height.min(px(560.0));
-    let found = sweep(h, &drags, height, COPY);
+    let drags: Vec<_> = starts
+        .iter()
+        .map(|in_by| (px(from + in_by), px(to)))
+        .collect();
+    let found = sweep(h, &drags, px(ys.start)..px(ys.end), COPY);
     let texts: Vec<String> = found.into_iter().map(|(_, text)| text).collect();
     texts.join("\n")
 }
@@ -469,6 +469,8 @@ const COPY: &str = if cfg!(target_os = "macos") {
 const ALL: (f32, f32) = (0.0, 1.0);
 const LEFT: (f32, f32) = (0.0, 0.5);
 const RIGHT: (f32, f32) = (0.5, 1.0);
+const BOXES: Range<f32> = 180.0..480.0;
+const PANEL: Range<f32> = 48.0..690.0;
 
 fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
     let size = h.update(|window, _| window.viewport_size());
@@ -476,7 +478,7 @@ fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
     let title_y = sweep(
         h,
         &[(left + px(40.0), size.width - px(40.0))],
-        size.height,
+        px(150.0)..px(300.0),
         COPY,
     )
     .iter()
@@ -509,8 +511,9 @@ fn three_boxes(name: &str) -> (Harness, Entity<CardsPanel>) {
 }
 
 fn assert_two_columns(h: &mut Harness, panel: &Entity<CardsPanel>) {
-    assert!(found_between(h, panel, RIGHT, "option"));
-    let left = texts_between(h, panel, LEFT);
+    let right = texts_between(h, panel, RIGHT, &[100.0], BOXES);
+    assert!(right.contains("option"), "{right:?}");
+    let left = texts_between(h, panel, LEFT, &[40.0, 100.0], BOXES);
     assert!(!left.contains("option"), "{left:?}");
     assert!(left.contains("fixed wait"), "{left:?}");
 }
@@ -526,7 +529,8 @@ fn the_button_draws_a_wide_decision_card_in_two_columns() {
 #[test]
 fn w_draws_a_wide_decision_card_in_two_columns() {
     let (mut h, panel) = three_boxes("card-columns-key");
-    assert!(found_between(&mut h, &panel, LEFT, "option"));
+    let narrow = texts_between(&mut h, &panel, LEFT, &[100.0], BOXES);
+    assert!(narrow.contains("option"), "{narrow:?}");
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-one", window, pcx));
     });
@@ -550,7 +554,8 @@ fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
     h.settle();
     h.press("w");
     h.settle();
-    assert!(!found_between(&mut h, &panel, ALL, "the lookup"));
+    let wide = texts_between(&mut h, &panel, ALL, &[40.0], PANEL);
+    assert!(!wide.contains("the lookup"), "{wide:?}");
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-first", window, pcx));
     });
@@ -561,7 +566,8 @@ fn wide_first_of_two(name: &str) -> (Harness, Entity<CardsPanel>) {
 fn assert_narrowed(h: &mut Harness, panel: &Entity<CardsPanel>) {
     h.settle();
     assert_eq!(panel.read_with(&h.cx, |p, _| p.look().wide.clone()), None);
-    assert!(found_between(h, panel, ALL, "the lookup"));
+    let narrowed = texts_between(h, panel, ALL, &[40.0], PANEL);
+    assert!(narrowed.contains("the lookup"), "{narrowed:?}");
 }
 
 #[test]

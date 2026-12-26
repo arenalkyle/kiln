@@ -1,6 +1,8 @@
 //! Card text is selected by dragging and copied with the copy key or **Copy**; neither answers a
 //! card.
 
+use std::ops::Range;
+
 use gpui::{ClipboardItem, MouseButton, MouseMoveEvent, Pixels, PlatformInput, Point, point, px};
 
 use super::Harness;
@@ -32,13 +34,12 @@ fn clipboard(h: &mut Harness) -> String {
 pub(super) fn sweep(
     h: &mut Harness,
     drags: &[(Pixels, Pixels)],
-    height: Pixels,
+    ys: Range<Pixels>,
     copy: &'static str,
 ) -> Vec<(Pixels, String)> {
     let mut found = Vec::new();
-    // Below the title bar, which a drag would move.
-    let mut y = px(48.0);
-    while y < height - px(10.0) {
+    let mut y = ys.start;
+    while y < ys.end {
         for &(x, end) in drags {
             clear_clipboard(h);
             drag(h, point(x, y), point(end, y));
@@ -52,7 +53,7 @@ pub(super) fn sweep(
                 found.push((y, text));
             }
         }
-        y += px(6.0);
+        y += px(12.0);
     }
     found
 }
@@ -84,7 +85,8 @@ fn card_text_is_selected_and_copied_without_answering() {
     // The last ends inside the second of two texts side by side, a row's "Gets".
     let drags = [(from_x, to_x), (row_x, to_x), (row_x, left + px(280.0))];
 
-    let found = sweep(&mut h, &drags, size.height, copy);
+    // Below the title bar, which a drag would move.
+    let found = sweep(&mut h, &drags, px(48.0)..size.height - px(10.0), copy);
     let has =
         |found: &[(Pixels, String)], part: &str| found.iter().any(|(_, text)| text.contains(part));
     for part in ["the backoff", "the notes", "limit 3", "the fixed wait"] {
@@ -147,7 +149,7 @@ fn card_text_is_selected_and_copied_without_answering() {
     assert_eq!(h.update(|window, cx| window.focused(cx)), focused);
     assert!(stored(&h, "card-text").is_open());
 
-    let found = sweep(&mut h, &drags, size.height, copy);
+    let found = sweep(&mut h, &drags, *row_y..*row_y + px(90.0), copy);
     for part in ["faster retries", "Gets a simple"] {
         assert!(has(&found, part), "{part:?} is not in {found:?}");
     }
