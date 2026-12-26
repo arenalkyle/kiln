@@ -199,7 +199,7 @@ fn start(workspace: Option<PathBuf>, dirs: &Dirs, ticket: Option<&str>, json: bo
     }
     if let Some(key) = directed(dirs) {
         if key != workspace_key_of(&ws) {
-            bail!("Kiln is directing the Ghosts of {key}");
+            bail!("Kiln is directing the Ghosts of {}", shown(&key));
         }
         return hand_over(&ws, dirs, ticket, json);
     }
@@ -448,7 +448,8 @@ mod tests {
         let root = Some(ws.root().to_path_buf());
         let error = start(root, &dirs, Some(&id), true).unwrap_err().to_string();
         assert!(error.contains("is directing the Ghosts of"), "{error}");
-        assert!(error.contains(&workspace_key_of(&other)), "{error}");
+        assert!(error.contains(&shown(&workspace_key_of(&other))), "{error}");
+        assert!(!error.contains(r"\\?\"), "{error}");
         assert!(!start_pending(&dirs, &ws) && !start_pending(&dirs, &other));
     }
 
