@@ -47,6 +47,7 @@ use crate::terminal_area::TerminalArea;
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
+use crate::wide_view::Look;
 
 mod answer;
 mod card;
@@ -281,6 +282,7 @@ pub struct CardsPanel {
     checked: HashMap<String, (Instant, Option<String>)>,
     /// A redraw is due for the next check.
     recheck: bool,
+    look: Look,
     _sub: Subscription,
 }
 
@@ -330,6 +332,7 @@ impl CardsPanel {
             answering: HashSet::new(),
             checked: HashMap::new(),
             recheck: false,
+            look: Look::default(),
             _sub: sub,
         }
     }
@@ -376,6 +379,11 @@ impl CardsPanel {
         let on = target == PanelTarget::Sessions;
         self.live.update(cx, |l, lcx| l.set_active(on, lcx));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn look(&self) -> &Look {
+        &self.look
     }
 
     /// Where the panel grown from a Session bar button hangs.
