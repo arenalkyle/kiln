@@ -187,6 +187,8 @@ pub(super) struct PollJob {
     wanted: Vec<Subject>,
     processes: ProcessJob,
     first: Option<accounts::First>,
+    /// Card writes finished when the job was built, so before it reads the cards.
+    card_writes_done: u64,
 }
 
 /// What one reading of the processes needs.
@@ -205,6 +207,7 @@ impl ProcessJob {
 
 pub(super) struct PollResult {
     cards: Vec<Card>,
+    card_writes_done: u64,
     sessions: Vec<SessionRecord>,
     tickets_changed: bool,
     /// Tab titles by terminal number, for the Sessions of this process.
@@ -298,6 +301,7 @@ impl PollJob {
             totals,
             digests,
             cards,
+            card_writes_done: self.card_writes_done,
             sessions,
             tickets_changed,
             labels,
@@ -487,6 +491,7 @@ impl TerminalArea {
             live: self.service.ids().iter().map(|t| t.0).collect(),
             ticker: Arc::clone(&self.ticker),
             wanted: self.wanted_usage(),
+            card_writes_done: self.card_writes_done,
         })
     }
 
@@ -591,10 +596,14 @@ impl TerminalArea {
         let Some(result) = result else { return };
         self.polled_at = Instant::now();
         let tickets = self.tickets_enabled();
-        let cards = visible_cards(result.cards, tickets);
         let attention_before = self.attention.clone();
-        let mut changed = cards != self.cards;
-        self.cards = cards;
+        let mut changed = false;
+        // Cards read before a write finished would undo its patch; the next poll has them.
+        if result.card_writes_done == self.card_writes_done {
+            let cards = visible_cards(result.cards, tickets);
+            changed = cards != self.cards;
+            self.cards = cards;
+        }
         if result.sessions != self.sessions {
             self.sessions = result.sessions;
             self.restore_changed(cx);
@@ -662,6 +671,54 @@ impl TerminalArea {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_poll_older_than_an_answer_leaves_the_card_resolved(cx: &mut gpui::TestAppContext) {
+        use kiln_core::cards::{CardKind, CardOption};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ws");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let ws = Workspace::init(&root, "kiln").expect("workspace");
+        let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+        let store = CardStore::new(dirs.cards_file());
+        let mut card = Card::new(CardKind::Decision, "Which one?", workspace_key_of(&ws));
+        card.meta = serde_json::json!({"type": DECISION_META});
+        card.options = vec![CardOption {
+            key: "1".to_owned(),
+            label: "This one".to_owned(),
+            gives: None,
+            gets: None,
+            effect: None,
+            recommended: true,
+        }];
+        store.append_created(&card).expect("card");
+        cx.update(crate::init_app);
+        let cx = cx.add_empty_window();
+        let area = cx.update(|window, cx| {
+            cx.new(|cx| TerminalArea::new(&dirs, ws.clone(), Settings::default(), window, cx))
+        });
+        let poll = |a: &mut TerminalArea| a.poll_job().and_then(PollJob::run).expect("poll");
+        area.update(cx, |a, cx| {
+            let first = poll(a);
+            a.apply_poll(Some(first), cx);
+        });
+        let old = area.update(cx, |a, _| poll(a));
+        let resolved = area.update(cx, |a, cx| a.resolve_card_option(&card.id, "1", cx));
+        cx.run_until_parked();
+        assert_eq!(resolved.try_recv(), Ok(true));
+        area.update(cx, |a, cx| {
+            a.apply_poll(Some(old), cx);
+            assert!(!a.cards()[0].is_open());
+        });
+        let next = Card::new(CardKind::Info, "Later", workspace_key_of(&ws));
+        store.append_created(&next).expect("card");
+        area.update(cx, |a, cx| {
+            let fresh = poll(a);
+            a.apply_poll(Some(fresh), cx);
+            assert_eq!(a.cards().len(), 2);
+        });
+    }
 
     #[gpui::test]
     fn session_events_are_read_every_two_seconds(cx: &mut gpui::TestAppContext) {
