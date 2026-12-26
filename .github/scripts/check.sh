@@ -23,6 +23,7 @@ packages=()
 workspace=
 steps=fmt,clippy,test
 rest=()
+on=auto
 while [ $# -gt 0 ]; do
     case $1 in
         -p)
@@ -42,6 +43,7 @@ while [ $# -gt 0 ]; do
         --on)
             [ $# -ge 2 ] || usage
             case $2 in auto | here | build) ;; *) usage ;; esac
+            on=$2
             shift 2
             ;;
         --)
@@ -123,12 +125,101 @@ else
     narrow || crates=workspace
 fi
 
-waiting=
-while :; do
-    code=0
-    bash "$here/slot.sh" "${KILN_PC_SLOTS:-4}" bash "$here/steps.sh" "$crates" "$steps" ${rest[@]+"${rest[@]}"} || code=$?
-    [ "$code" = 75 ] || exit "$code"
-    [ -n "$waiting" ] || echo "check.sh: waiting for a slot on this PC"
-    waiting=1
-    sleep "${KILN_POLL:-10}"
-done
+args=("$crates" "$steps" ${rest[@]+"${rest[@]}"})
+export KILN_BUILD_HOST KILN_BUILD_SLOTS
+
+no_linux() {
+    echo "check.sh: no Linux machine" >&2
+    exit 1
+}
+
+# run_on <here|build|any>: waits until a machine takes the run and returns its code.
+# 76: the build machine dropped out and no other was asked for.
+run_on() {
+    local build= pc= said= code names
+    [ "$1" = here ] || build=1
+    [ "$1" = build ] || pc=1
+    while :; do
+        if [ -n "$build" ]; then
+            code=0
+            bash "$here/remote.sh" "${args[@]}" 3>&- || code=$?
+            case $code in
+                75) ;;
+                76)
+                    echo "check.sh: the build machine was not used: not reached, or it failed before cargo" >&3
+                    [ -n "$pc" ] || return 76
+                    build=
+                    ;;
+                *) return "$code" ;;
+            esac
+        fi
+        if [ -n "$pc" ]; then
+            code=0
+            bash "$here/slot.sh" "${KILN_PC_SLOTS:-4}" bash "$here/steps.sh" "${args[@]}" 3>&- || code=$?
+            [ "$code" = 75 ] || return "$code"
+        fi
+        if [ -z "$said" ]; then
+            names="this PC"
+            [ -z "$build" ] || names="the build machine${pc:+ or this PC}"
+            echo "check.sh: waiting for a slot on $names" >&3
+            said=1
+        fi
+        sleep "${KILN_POLL:-10}"
+    done
+}
+
+# Committed changes that Linux alone cannot vouch for. With no base to compare with, yes.
+windows_change() {
+    local base files path pattern='cfg.*windows|target_os *= *"windows"'
+    base=$(git merge-base HEAD origin/main 2>/dev/null) || return 0
+    files=$(git -c core.quotepath=off diff --name-only --no-renames "$base" HEAD) || return 0
+    ! grep -qE '^crates/app/src/(phone/|e2e/phone\.rs$)|(^|/)(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml)$' <<< "$files" || return 0
+    while IFS= read -r path; do
+        [[ $path != *.rs ]] || ! git show "HEAD:$path" 2>/dev/null | grep -qE "$pattern" || return 0
+    done <<< "$files"
+    git diff -U0 --no-renames "$base" HEAD -- '*.rs' | grep -E '^[-+]' | grep -vE '^(\+\+\+|---) ' | grep -qE "$pattern"
+}
+
+# Both machines at once; red if either is. A build machine that drops out leaves the PC's result.
+both() {
+    local log pid code=0 pc_code=0
+    log=$(mktemp) || return 1
+    echo "check.sh: the change matters on Windows: checking on the build machine and this PC"
+    run_on here > "$log" 2>&1 &
+    pid=$!
+    run_on build || code=$?
+    wait "$pid" || pc_code=$?
+    echo "== this PC"
+    cat "$log"
+    rm -f "$log"
+    [ "$code" = 0 ] || [ "$code" = 76 ] || return "$code"
+    return "$pc_code"
+}
+
+# Only a commit is sent to the build machine.
+dirty=
+[ -z "$(git status --porcelain)" ] || dirty=1
+exec 3>&1
+code=0
+case $on in
+    here) run_on here || code=$? ;;
+    build)
+        [ -n "${KILN_BUILD_HOST:-}" ] || no_linux
+        [ -z "$dirty" ] || {
+            echo "check.sh: uncommitted changes: commit first" >&2
+            exit 1
+        }
+        run_on build || code=$?
+        [ "$code" != 76 ] || no_linux
+        ;;
+    auto)
+        if [ -z "${KILN_BUILD_HOST:-}" ] || [ -n "$dirty" ]; then
+            run_on here || code=$?
+        elif windows_change; then
+            both || code=$?
+        else
+            run_on any || code=$?
+        fi
+        ;;
+esac
+exit "$code"
