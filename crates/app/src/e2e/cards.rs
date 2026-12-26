@@ -12,6 +12,7 @@ use kiln_core::decide::REPLACED;
 use kiln_core::github::{Checks, GhResult, GitHub, MergeMethod, NewPr, PrRef, PrState, PrView};
 use kiln_core::pr_card::{self, PrFacts};
 use kiln_core::proposals::{self, Kind, Outcome};
+use kiln_core::result_record::ResultRecord;
 use kiln_core::review::deliver::DeliveryStore;
 use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
 use kiln_core::time::OffsetDateTime;
@@ -357,6 +358,41 @@ fn a_card_is_answered_and_put_aside_with_the_keyboard() {
     let answer = stored(&h, "card-third").resolved.expect("resolved");
     assert_eq!(answer.option_key, "other");
     assert_eq!(answer.text.as_deref(), Some("after a minute"));
+    h.finish();
+}
+
+#[test]
+fn enter_on_a_result_card_says_got_it() {
+    let mut h = Harness::new("card-result");
+    let ws = h.open_workspace();
+    let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
+    card.id = "card-result".to_owned();
+    card.options = vec![CardOption {
+        key: "dismiss".to_owned(),
+        label: "Got it".to_owned(),
+        ..Default::default()
+    }];
+    let mut result = ResultRecord::default();
+    result.content.headline = "Retries back off".to_owned();
+    result.content.changed = vec!["the wait grows".to_owned()];
+    card.result = Some(result);
+    raise(&mut h, &[card]);
+    let window = h
+        .view
+        .read_with(&h.cx, |v, _| v.main_window().cloned())
+        .expect("main window");
+    let panel = window.read_with(&h.cx, |w, _| w.cards_panel().clone());
+    h.update(|window, cx| {
+        panel.update(cx, |p, pcx| p.focus_card("card-result", window, pcx));
+    });
+    h.settle();
+
+    h.press("enter");
+    h.wait_for("the card to be resolved", |h| {
+        !stored(h, "card-result").is_open()
+    });
+    let answer = stored(&h, "card-result").resolved.expect("resolved");
+    assert_eq!(answer.option_key, "dismiss");
     h.finish();
 }
 

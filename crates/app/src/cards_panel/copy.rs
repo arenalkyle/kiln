@@ -3,14 +3,20 @@
 
 use kiln_core::cards::CardKind;
 use kiln_core::md::Doc;
+use kiln_core::result_record::Picture;
 
 use super::evidence::short_file;
 use super::pr::label_of;
+use super::result::{box_label, state_of};
 use crate::cards_model::{CardView, Part, PrLines, ProposalView, ScriptView, pr_says};
 use crate::markdown::drawn_text;
+use crate::result_view::{BoxKind, ResultView, changed_lines, number_lines};
 
 /// The text of `view`. For a body behind "Show full", the caller puts the whole body in it.
 pub(super) fn card_text(view: &CardView) -> String {
+    if let Some(r) = &view.result {
+        return result_text(view, r);
+    }
     let mut out = vec![head(view), view.title.clone()];
     out.extend(view.answer.clone());
     out.push(markdown(&view.body.text));
@@ -58,6 +64,83 @@ pub(super) fn card_text(view: &CardView) -> String {
     }
     out.retain(|p| !p.is_empty());
     out.join("\n\n")
+}
+
+fn result_text(view: &CardView, r: &ResultView) -> String {
+    let top = [
+        Some(label_of(view.label).0),
+        r.ticket.as_deref(),
+        r.outcome,
+        Some(view.age.as_str()),
+    ];
+    let top: Vec<&str> = top.into_iter().flatten().collect();
+    let mut out = vec![top.join(" \u{b7} "), r.headline.clone()];
+    out.extend(r.message.clone());
+    for kind in &r.boxes {
+        let lines: Vec<String> = match kind {
+            BoxKind::Pictures => captions(&r.pictures),
+            BoxKind::Changed => marked(&r.changed),
+            BoxKind::Numbers => numbered(&r.numbers),
+            BoxKind::Notes => r.notes.clone(),
+            BoxKind::Parts => part_lines(view, r),
+            BoxKind::Cost => paired(&r.cost_lines),
+            BoxKind::Checks => paired(&r.check_lines),
+        };
+        if !lines.is_empty() {
+            out.push(format!("{}\n{}", box_label(*kind), lines.join("\n")));
+        }
+    }
+    out.extend(r.quiet_facts.clone());
+    out.extend(
+        view.resolved
+            .as_ref()
+            .map(|done| format!("Resolved: {done}")),
+    );
+    out.retain(|p| !p.is_empty());
+    out.join("\n\n")
+}
+
+fn captions(pictures: &[Picture]) -> Vec<String> {
+    let captions = pictures.iter().map(|p| match p {
+        Picture::One { caption, .. } | Picture::Pair { caption, .. } => caption.clone(),
+    });
+    captions.filter(|c| !c.is_empty()).collect()
+}
+
+fn marked(lines: &[(char, String)]) -> Vec<String> {
+    let lines = lines.iter();
+    lines.map(|(mark, line)| format!("{mark} {line}")).collect()
+}
+
+fn numbered(lines: &[(String, String)]) -> Vec<String> {
+    let lines = lines.iter();
+    lines
+        .map(|(label, value)| format!("{label}: {value}"))
+        .collect()
+}
+
+fn paired(lines: &[(String, String)]) -> Vec<String> {
+    let lines = lines.iter();
+    lines
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect()
+}
+
+fn part_lines(view: &CardView, r: &ResultView) -> Vec<String> {
+    let mut out: Vec<String> = r.tree.clone().into_iter().collect();
+    for (n, part) in r.parts.iter().enumerate() {
+        let (word, _) = state_of(part.state);
+        let content = &part.content;
+        out.push(format!("{word} {} {}", part.name, content.headline));
+        if view.part_open == Some(n) {
+            out.extend(captions(&content.pictures));
+            out.extend(marked(&changed_lines(content)));
+            out.extend(numbered(&number_lines(content)));
+            out.extend(content.notes.clone());
+            out.extend(part.facts.clone());
+        }
+    }
+    out
 }
 
 /// The line above the title.

@@ -54,6 +54,7 @@ mod copy;
 mod evidence;
 mod pr;
 mod proposal;
+mod result;
 
 pub(crate) use card::markdown;
 pub use card::{CardUi, render_card};
@@ -210,6 +211,11 @@ pub enum CardCmd {
     },
     /// Show the diff sidebar on the Session of card `id`.
     OpenDiff(String),
+    TogglePart {
+        id: String,
+        index: usize,
+    },
+    OpenTicket(String),
     /// Esc: close the expansion, else the panel.
     Escape(String),
     /// Open the live card of this Session.
@@ -532,6 +538,7 @@ impl CardsPanel {
             .get(&c.id)
             .is_some_and(|(input, _)| !input.read(cx).value().trim().is_empty());
         v.chatting = self.state.chatting.contains(&c.id);
+        v.part_open = self.state.parts_open.get(&c.id).copied();
         if let Some(pr) = &mut v.pr {
             pr.busy = self.answering.contains(&c.id);
             pr.armed = self.state.armed.as_ref().is_some_and(|(id, _)| *id == c.id);
@@ -678,6 +685,13 @@ impl CardsPanel {
                 if self.state.armed.take().is_none() && !self.state.collapse(&id) {
                     self.close(cx);
                 }
+            }
+            CardCmd::TogglePart { id, index } => self.state.toggle_part(&id, index),
+            CardCmd::OpenTicket(ticket) => {
+                self.area.update(cx, |a, acx| {
+                    a.open_ticket(&ticket, acx);
+                    a.set_cards_open(false, acx);
+                });
             }
             CardCmd::ShowSession(session) => {
                 self.live.update(cx, |l, lcx| l.open_session(session, lcx));

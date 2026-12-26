@@ -537,6 +537,13 @@ fn cards_dir(ws: &Workspace) -> PathBuf {
     ws.root().join(KILN_DIR).join("cards")
 }
 
+pub fn picture_path(workspace: &Path, file: &str) -> Option<PathBuf> {
+    let (card, name) = file.split_once('/')?;
+    let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.contains(['/', '\\', ':']);
+    (plain(card) && plain(name))
+        .then(|| workspace.join(KILN_DIR).join("cards").join(card).join(name))
+}
+
 fn copy_files(ws: &Workspace, card: &str, sources: &[PathBuf]) -> Result<Vec<String>> {
     let cards = cards_dir(ws);
     let staging = cards.join(format!(".staging-{}", SessionId::generate()));
