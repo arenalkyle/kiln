@@ -3,7 +3,7 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** none
+- **Running now:** SP-40 re-check of 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 (lane-b, local/sp-46), SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
 - **Landed 38 of 47; run head 0aad4cb** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
 - **SP-40:** built (lane-d, local/sp-40). The review of fca0447 found three must fix (R-G2 words on the changed-files note; logs of all finished runs read every tick under cards.lock; "Open diff" on tree cards with no Session). Fix round 1 is built at 6134481 (run branch merged in at baf7a49): full remote check passes (2002 passed, 5 skipped, smoke), and on Windows clippy and the full suite (2000 passed). Not re-checked yet. One fix round is used
@@ -11,7 +11,7 @@ updated: 2026-12-25
   - For the reviewer to judge: late cost figures or a Ticket prefs change reach the card only at the next run, card or Ticket change; content held from an old attempt still shows when a rerun hands nothing in
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **Next, in order:**
-  1. Re-check SP-40 and at the same time build SP-43 (pictures), SP-46 (phone results), SP-29 and one of SP-26 or SP-36 (both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
+  1. Started: the SP-40 re-check and builders SP-43 (pictures), SP-46 (phone results), SP-29 and SP-36. SP-36 was taken before SP-26 because SP-26 also shares ticker.rs with SP-43, so SP-26 is built after SP-36 and SP-43 (SP-26 and SP-36 both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
   2. Land SP-40
   3. Push, with the Windows suite first
   4. After SP-40 and 43: SP-44; then 45; then 47
@@ -34,6 +34,7 @@ updated: 2026-12-25
 - **User message:** 2026-12-25 "Pick up where it left off. [...] Keep going until all 47 sub-plans have landed. Run as much in parallel as is safe, use `server` for Linux builds and tests, and update STATUS.md after every agent report."
 - **User message:** 2026-12-25 "we can spin down some runners too as we arent using CI very much right now. have the general add runners, remove runners, as needed to do other things." (done)
 - **User message:** 2026-12-25 "what about adding 2 more tests on server at a time?" (done)
+- **User message:** 2026-12-25 "continue this", given again with the earlier session's text pasted above it; a new General took over from this file.
 - **`server`:** 4 check slots, 4 jobs each (3 at once tried, 4 not yet). All Kiln CI runners were left running; stop and start commands are in the agent brief, and stopping needs the user's password
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
@@ -60,7 +61,7 @@ updated: 2026-12-25
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-38, SP-39 and SP-42:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** all (lane-d holds local/sp-40)
+- **Free lanes:** lane-f, lane-g, lane-h
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 43, 44, 45, 47
 - **Working notes for agents:**
