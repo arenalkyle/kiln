@@ -746,6 +746,98 @@ fn the_page_in_a_browser() {
     browser.kill();
 }
 
+fn result_card(body: &str, mock: Value, result: Value) -> Value {
+    let evidence =
+        json!({ "files": [], "diff": true, "image": false, "script": null, "mock": mock });
+    let more = json!({ "kind": "info", "body": body, "evidence": evidence, "result": result });
+    card("c9", "result", "Result", Vec::new(), more)
+}
+
+fn result(headline: &str, more: Value) -> Value {
+    let mut result = json!({
+        "headline": headline, "outcome": "done", "boxes": [], "added": [], "removed": [],
+        "changed": [], "numbers": [], "notes": [], "pictures": [], "quiet_facts": null,
+        "ticket": null, "message": null, "cost_lines": [], "check_lines": [], "tree": null,
+        "parts": [],
+    });
+    for (key, value) in more.as_object().unwrap() {
+        result[key] = value.clone();
+    }
+    result
+}
+
+fn only_card(page: &mut Page, card: &Value) {
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    page.eval(&format!(
+        "state.sessions = []; state.cards = [{card}]; render()"
+    ));
+    page.wait("document.querySelector('#needs article').getAttribute('aria-label') === 'Result'");
+}
+
+#[test]
+fn a_result_card_reads_as_text_and_opens_one_part_at_a_time() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let part = |label: &str, state: &str| {
+        json!({ "ticket": null, "label": label, "state": state, "headline": format!("{label} done"),
+                "outcome": "done", "added": [], "removed": [], "changed": [], "numbers": [],
+                "notes": [], "pictures": [] })
+    };
+    let told = result(
+        MARKUP,
+        json!({ "outcome": "partial", "boxes": ["notes", "parts"], "notes": [MARKUP],
+                "parts": [part("One", "failed"), part("Two", "done")] }),
+    );
+    only_card(&mut page, &result_card(MARKUP, json!("New bar"), told));
+    markup_is_text(&mut page, "needs");
+    let text = "document.querySelector('#needs article').innerText";
+    page.wait(&format!("{text}.includes('Partial')"));
+    let part = |i: usize| format!("document.querySelector('[data-keep=\"part-{i}\"]')");
+    let open = |i: usize| format!("{}.querySelector('summary').click()", part(i));
+    page.eval(&open(0));
+    page.wait(&format!("{}.open", part(0)));
+    page.eval(&open(1));
+    page.wait(&format!("{}.open && !{}.open", part(1), part(0)));
+    let details = "document.querySelector('[data-keep=\"evidence\"]')";
+    page.eval(&format!("{details}.querySelector('summary').click()"));
+    page.wait(&format!(
+        "{details}.innerText.includes('The diff is on the computer')"
+    ));
+    page.wait(&format!(
+        "{details}.innerText.includes('New bar') && \
+         {details}.innerText.includes('open it on the computer')"
+    ));
+    assert_eq!(
+        page.eval(&format!("{details}.textContent.includes('true')")),
+        false
+    );
+    page.fits();
+    page.shot("result");
+    browser.kill();
+}
+
+#[test]
+fn an_empty_result_shows_its_last_message_and_facts() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    let told = result(
+        "Result",
+        json!({ "boxes": [], "message": "Done.", "quiet_facts": "3 min" }),
+    );
+    only_card(&mut page, &result_card("Done.", json!(null), told));
+    page.wait(
+        "[...document.querySelectorAll('#needs article > p')].map(p => p.textContent).join('|') \
+         === 'Done.|3 min'",
+    );
+    assert_eq!(
+        page.eval("document.querySelectorAll('#needs h3, #needs ul').length"),
+        0
+    );
+    browser.kill();
+}
+
 #[test]
 fn a_ghost_not_allowed_offers_allow_not_start() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {

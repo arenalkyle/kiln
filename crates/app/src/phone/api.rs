@@ -4,7 +4,7 @@
 //! no path is ever taken from a request.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use kiln_core::events::{append_line, format_ts};
 use kiln_core::ghost::director::{load_runs, request_stop};
 use kiln_core::ghost::{self, is_permission_request};
 use kiln_core::pr_card::{self, PrFacts, Seen};
+use kiln_core::result_record::{Content, Picture, ResultRecord};
 use kiln_core::ticket::{
     AGENT_READY_YES, Ticket, ghost_state, is_agent_ready, is_agent_ready_request,
     request_agent_ready,
@@ -25,6 +26,7 @@ use kiln_core::ticket::{
 use kiln_core::time::OffsetDateTime;
 use kiln_core::todo::{self, Band, ItemRef, Op};
 use kiln_core::usage::Limit;
+use kiln_core::workspace::KILN_DIR;
 use serde_json::{Value, json};
 
 use crate::cards_model::is_save;
@@ -32,6 +34,7 @@ use crate::phone::Hub;
 use crate::phone::pair::{Device, hex, random};
 use crate::phone::push::Subscription;
 use crate::phone::redact::Roots;
+use crate::result_view::result_view;
 use crate::terminal_area::{Done, PhoneView, TerminalArea};
 
 /// Work for the UI thread.
@@ -54,6 +57,7 @@ const GITHUB_TIME: Duration = Duration::from_secs(90);
 const TODO_CHARS: usize = ANSWER_TEXT_CHARS;
 /// The largest picture that is sent.
 const PICTURE_BYTES: u64 = 4 * 1024 * 1024;
+const RESULT_PICTURE_BYTES: u64 = 5 * 1024 * 1024;
 
 /// Serves the phone from `area`, the app's terminals and their cards.
 pub fn attach(area: &Entity<TerminalArea>, cx: &mut App) {
@@ -570,6 +574,8 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
         })
     });
     let script = card.meta["draft"].as_str().map(|p| told(&short_path(p)));
+    let mock = card.evidence.mock.as_ref().map(|m| told(&m.title));
+    let result = card.result.as_ref().map(|r| result_json(card, r, &told));
     json!({
         "id": card.id,
         "kind": card.kind.as_str(),
@@ -590,8 +596,85 @@ fn card_json(card: &Card, roots: &Roots) -> Value {
             "diff": card.evidence.diff,
             "image": card.evidence.image.is_some(),
             "script": script,
+            "mock": mock,
         },
         "pr": pr,
+        "result": result,
+    })
+}
+
+fn result_json(card: &Card, record: &ResultRecord, told: &dyn Fn(&str) -> String) -> Value {
+    let view = result_view(card, OffsetDateTime::now_utc());
+    let boxes: Vec<String> = view
+        .boxes
+        .iter()
+        .map(|kind| format!("{kind:?}").to_lowercase())
+        .collect();
+    let pairs = |lines: &[(String, String)]| -> Vec<[String; 2]> {
+        lines.iter().map(|(a, b)| [told(a), told(b)]).collect()
+    };
+    let parts: Vec<Value> = view
+        .parts
+        .iter()
+        .filter_map(|row| {
+            let part = record.parts.get(row.at)?;
+            let mut out = content_json(&part.content, row.at + 1, told);
+            out["ticket"] = json!(part.ticket.as_deref().map(told));
+            out["label"] = json!(part.label.as_deref().map(told));
+            out["state"] = json!(part.state);
+            Some(out)
+        })
+        .collect();
+    let mut out = content_json(&record.content, 0, told);
+    out["headline"] = json!(told(&view.headline));
+    out["boxes"] = json!(boxes);
+    out["ticket"] = json!(view.ticket.as_deref().map(told));
+    out["message"] = json!(view.message.as_deref().map(told));
+    out["quiet_facts"] = json!(view.quiet_facts.as_deref().map(told));
+    out["cost_lines"] = json!(pairs(&view.cost_lines));
+    out["check_lines"] = json!(pairs(&view.check_lines));
+    out["tree"] = json!(record.tree);
+    out["parts"] = json!(parts);
+    out
+}
+
+fn content_json(content: &Content, p: usize, told: &dyn Fn(&str) -> String) -> Value {
+    let lines = |lines: &[String]| -> Vec<String> { lines.iter().map(|l| told(l)).collect() };
+    let numbers: Vec<Value> = content
+        .numbers
+        .iter()
+        .map(|n| {
+            json!({
+                "label": told(&n.label),
+                "before": n.before.as_deref().map(told),
+                "after": told(&n.after),
+            })
+        })
+        .collect();
+    let pictures: Vec<Value> = content
+        .pictures
+        .iter()
+        .enumerate()
+        .map(|(n, picture)| match picture {
+            Picture::One { caption, .. } => {
+                json!({ "caption": told(caption), "slot": format!("r-{p}-{n}-one") })
+            }
+            Picture::Pair { caption, .. } => json!({
+                "caption": told(caption),
+                "before": format!("r-{p}-{n}-before"),
+                "after": format!("r-{p}-{n}-after"),
+            }),
+        })
+        .collect();
+    json!({
+        "headline": told(&content.headline),
+        "outcome": content.outcome,
+        "added": lines(&content.added),
+        "removed": lines(&content.removed),
+        "changed": lines(&content.changed),
+        "numbers": numbers,
+        "notes": lines(&content.notes),
+        "pictures": pictures,
     })
 }
 
@@ -724,9 +807,8 @@ fn picture_type(bytes: &[u8]) -> Option<&'static str> {
 
 /// The file at `path` when it is a picture of a size to send. An agent names these paths, so
 /// nothing but a picture ever leaves.
-fn read_picture(path: &Path) -> Option<Reply> {
-    let network = |p: &Path| is_network_path(&p.to_string_lossy());
-    if network(path) || std::fs::read_link(path).is_ok_and(|to| network(&to)) {
+fn read_picture(path: &Path, limit: u64) -> Option<Reply> {
+    if reaches_network(path) {
         return None;
     }
     if !path.is_absolute() || !std::fs::metadata(path).ok()?.is_file() {
@@ -734,8 +816,8 @@ fn read_picture(path: &Path) -> Option<Reply> {
     }
     let mut body = Vec::new();
     let file = std::fs::File::open(path).ok()?;
-    file.take(PICTURE_BYTES + 1).read_to_end(&mut body).ok()?;
-    if body.len() as u64 > PICTURE_BYTES {
+    file.take(limit + 1).read_to_end(&mut body).ok()?;
+    if body.len() as u64 > limit {
         return None;
     }
     Some(Reply {
@@ -745,16 +827,62 @@ fn read_picture(path: &Path) -> Option<Reply> {
     })
 }
 
+fn reaches_network(path: &Path) -> bool {
+    let network = |p: &Path| is_network_path(&p.to_string_lossy());
+    network(path) || std::fs::read_link(path).is_ok_and(|to| network(&to))
+}
+
+fn result_picture(folder: &Path, record: &ResultRecord, slot: &str) -> Option<PathBuf> {
+    let mut words = slot.strip_prefix("r-")?.split('-');
+    let p: usize = words.next()?.parse().ok()?;
+    let n: usize = words.next()?.parse().ok()?;
+    let side = words.next()?;
+    if words.next().is_some() {
+        return None;
+    }
+    let content = match p.checked_sub(1) {
+        None => &record.content,
+        Some(i) => &record.parts.get(i)?.content,
+    };
+    let file = match (content.pictures.get(n)?, side) {
+        (Picture::One { file, .. }, "one") => file,
+        (Picture::Pair { before, .. }, "before") => before,
+        (Picture::Pair { after, .. }, "after") => after,
+        _ => return None,
+    };
+    let named: Vec<Component> = Path::new(file).components().collect();
+    let [Component::Normal(card), Component::Normal(name)] = named[..] else {
+        return None;
+    };
+    let card = folder.join(card);
+    let path = card.join(name);
+    if reaches_network(&card) || reaches_network(&path) {
+        return None;
+    }
+    let found = path.canonicalize().ok()?;
+    found
+        .starts_with(folder.canonicalize().ok()?)
+        .then_some(found)
+}
+
 /// A picture of a card, named by the card and its place on it, never by a path.
 fn picture(hub: &Hub, id: &str, slot: &str) -> Result<Reply, Reply> {
-    let card = card_of(&view(hub)?, id)?;
+    let view = view(hub)?;
+    let card = card_of(&view, id)?;
     let path = match slot {
         "image" => card.evidence.image.clone(),
         "before" => PrFacts::of(&card).and_then(|f| f.before),
         "after" => PrFacts::of(&card).and_then(|f| f.after),
-        _ => None,
+        _ => {
+            let folder = view.ws.root().join(KILN_DIR).join("cards");
+            let record = card.result.as_ref();
+            return record
+                .and_then(|r| result_picture(&folder, r, slot))
+                .and_then(|p| read_picture(&p, RESULT_PICTURE_BYTES))
+                .ok_or_else(missing);
+        }
     };
-    path.and_then(|p| read_picture(Path::new(&p)))
+    path.and_then(|p| read_picture(Path::new(&p), PICTURE_BYTES))
         .ok_or_else(missing)
 }
 
@@ -840,7 +968,9 @@ fn told_without_folders(hub: &Hub, mut done: Reply) -> Reply {
 
 #[cfg(test)]
 mod tests {
+    use kiln_core::cards::{CardKind, Mock};
     use kiln_core::pr_card::PrFacts;
+    use kiln_core::result_record::{Part, PartState, ResultFacts};
     use serde_json::json;
 
     use super::*;
@@ -959,6 +1089,103 @@ mod tests {
         assert!(!confirms.take(&first, "first", now));
     }
 
+    fn result_card(record: ResultRecord) -> Card {
+        let mut card = Card::new(CardKind::Info, "Title", "ws");
+        card.result = Some(record);
+        card
+    }
+
+    fn pictured(file: &str) -> ResultRecord {
+        ResultRecord {
+            content: Content {
+                pictures: vec![Picture::One {
+                    file: file.to_owned(),
+                    caption: String::new(),
+                }],
+                ..Content::default()
+            },
+            ..ResultRecord::default()
+        }
+    }
+
+    #[test]
+    fn a_result_is_told_without_folders_failed_parts_first() {
+        let part = |name: &str, state: PartState| Part {
+            ticket: None,
+            label: Some(name.to_owned()),
+            state,
+            content: Content::default(),
+            facts: ResultFacts::default(),
+        };
+        let card = result_card(ResultRecord {
+            content: Content {
+                added: vec!["wrote /srv/acme/a.rs".to_owned()],
+                ..Content::default()
+            },
+            parts: vec![
+                part("a", PartState::Done),
+                part("b", PartState::Failed),
+                part("c", PartState::Open),
+            ],
+            facts: ResultFacts {
+                secs: Some(180),
+                ..ResultFacts::default()
+            },
+            tree: None,
+        });
+        let told = card_json(&card, &Roots::new(Vec::new(), None));
+        let states: Vec<&Value> = told["result"]["parts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|p| &p["state"])
+            .collect();
+        assert_eq!(states, ["failed", "open", "done"]);
+        assert_eq!(told["result"]["added"], json!(["wrote a.rs"]));
+        let view = result_view(&card, OffsetDateTime::now_utc());
+        assert!(view.quiet_facts.is_some());
+        assert_eq!(told["result"]["quiet_facts"], json!(view.quiet_facts));
+    }
+
+    #[test]
+    fn only_pictures_named_by_the_card_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("cards");
+        std::fs::create_dir_all(folder.join("card")).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nrest";
+        std::fs::write(folder.join("card/a.png"), png).unwrap();
+        std::fs::write(dir.path().join("a.png"), png).unwrap();
+        let record = pictured("card/a.png");
+        let found = result_picture(&folder, &record, "r-0-0-one");
+        let named = folder.join("card").join("a.png").canonicalize().unwrap();
+        assert_eq!(found, Some(named));
+        for slot in ["r-0-1-one", "r-1-0-one", "image"] {
+            assert_eq!(result_picture(&folder, &record, slot), None, "{slot}");
+        }
+        for file in ["../a.png", "/x/a.png"] {
+            let record = pictured(file);
+            assert_eq!(
+                result_picture(&folder, &record, "r-0-0-one"),
+                None,
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_mock_and_diff_are_named_not_sent() {
+        let mut card = Card::new(CardKind::Info, "Title", "ws");
+        card.evidence.mock = Some(Mock {
+            path: "/tmp/x/m.html".to_owned(),
+            title: "New bar".to_owned(),
+        });
+        card.evidence.diff = true;
+        let told = card_json(&card, &Roots::new(Vec::new(), None));
+        assert_eq!(told["evidence"]["mock"], "New bar");
+        assert_eq!(told["evidence"]["diff"], true);
+        assert!(!told.to_string().contains("m.html"));
+    }
+
     #[test]
     fn only_a_picture_of_a_size_to_send_leaves() {
         let dir = tempfile::tempdir().unwrap();
@@ -968,14 +1195,15 @@ mod tests {
             path
         };
         let png = put("a.png", b"\x89PNG\r\n\x1a\nrest");
-        assert_eq!(read_picture(&png).unwrap().content_type, "image/png");
-        assert!(read_picture(&put("secret.png", b"token = 1")).is_none());
-        assert!(read_picture(&put("mock.svg", b"<svg/>")).is_none());
+        let read = |path: &Path| read_picture(path, PICTURE_BYTES);
+        assert_eq!(read(&png).unwrap().content_type, "image/png");
+        assert!(read(&put("secret.png", b"token = 1")).is_none());
+        assert!(read(&put("mock.svg", b"<svg/>")).is_none());
         let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
         big.resize(PICTURE_BYTES as usize + 1, 0);
-        assert!(read_picture(&put("big.png", &big)).is_none());
-        assert!(read_picture(Path::new("a.png")).is_none());
-        assert!(read_picture(dir.path()).is_none());
+        assert!(read(&put("big.png", &big)).is_none());
+        assert!(read(Path::new("a.png")).is_none());
+        assert!(read(dir.path()).is_none());
     }
 
     #[test]

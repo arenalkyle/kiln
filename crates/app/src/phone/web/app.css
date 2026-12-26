@@ -58,6 +58,7 @@ article {
 .viewer img { display: block; margin: auto; max-width: calc(100vw - 32px); max-height: calc(100dvh - 100px); }
 .viewer .size[aria-pressed="true"] img { max-width: none; max-height: none; }details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); }
 pre { white-space: pre-wrap; font: 13px ui-monospace, monospace; margin: 4px 0; }
+article ul { margin: 4px 0; padding-left: 20px; }
 .option {
   display: flex; gap: 10px; min-height: 44px; border: 1px solid var(--border); border-radius: 6px;
   padding: 10px; margin: 6px 0;
