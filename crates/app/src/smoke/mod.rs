@@ -322,6 +322,11 @@ pub async fn run(
     scenario: Scenario,
 ) {
     let ws_root = setup(cx, &view, env).await;
+    if let Some(area) = view.read_with(cx, |v, _| v.terminals().cloned()) {
+        area.update(cx, |a, _| {
+            a.set_poll_every(std::time::Duration::from_millis(250))
+        });
+    }
     match scenario {
         Scenario::Terminals => terminals::terminals(cx, &view, env).await,
         Scenario::Windows => {

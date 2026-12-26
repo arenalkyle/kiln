@@ -345,6 +345,7 @@ pub struct TerminalArea {
     restore: Restoring,
     /// The Ghosts' director and what it last said.
     ghosts: ghosts::Ghosts,
+    poll_every: std::time::Duration,
     _quit: Subscription,
 }
 
@@ -464,6 +465,7 @@ impl TerminalArea {
             drop_preview: None,
             restore: Restoring::new(RestoreStore::new(dirs)),
             ghosts: ghosts::Ghosts::default(),
+            poll_every: poll::POLL_EVERY,
             _quit: quit,
         };
         let tickets = this.tickets_enabled();
