@@ -46,6 +46,7 @@ pub mod recovery;
 pub mod repos;
 pub mod restore;
 pub mod result;
+pub mod result_page;
 pub mod result_record;
 pub mod retro;
 pub mod review;

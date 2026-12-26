@@ -231,7 +231,9 @@ pub(super) fn render_result<V: 'static>(
         card = card.child(fact("card-facts", 0, facts.clone(), theme));
     }
     if let Some(done) = &v.resolved {
-        card = card.child(resolved_line(v.kind, done, theme));
+        card = card
+            .child(resolved_line(v.kind, done, theme))
+            .child(div().flex().child(save_page(&v.id, cx, on)));
         return super::answer::render_answer(card, v, None, focus, theme, cx, on)
             .children(pulse("card-pulse", pulsed, theme.success))
             .into_any_element();
@@ -278,7 +280,21 @@ fn buttons<V: 'static>(
         let cmd = answer("attach");
         row = row.child(button("attach", "Attach to Working Doc", cmd, cx).ghost());
     }
-    row.children(show_session(v, cx, on))
+    row.child(save_page(&v.id, cx, on))
+        .children(show_session(v, cx, on))
+}
+
+fn save_page<V: 'static>(card: &str, cx: &mut Context<V>, on: CardHandler<V>) -> Button {
+    let id = card.to_owned();
+    Button::new(SharedString::from(format!("card-page-{card}")))
+        .small()
+        .h(HIT_TARGET)
+        .ghost()
+        .label("Save as page")
+        .on_click(cx.listener(move |this, _: &ClickEvent, w, cx| {
+            cx.stop_propagation();
+            on(this, CardCmd::SavePage(id.clone()), w, cx);
+        }))
 }
 
 fn plain(id: &'static str, n: usize, line: String) -> Div {

@@ -30,6 +30,7 @@ use kiln_core::cards::{Card, CardStore, DECISION_META, DECLINE, OTHER};
 use kiln_core::decide::REPLACED;
 use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::proposals;
+use kiln_core::result_page;
 use kiln_core::scripts::card::{self as script, Step};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
@@ -232,6 +233,7 @@ pub enum CardCmd {
         index: usize,
     },
     OpenTicket(String),
+    SavePage(String),
     Widen(String),
     Press(Shot),
     /// Esc: close the expansion, else the panel.
@@ -295,6 +297,7 @@ pub struct CardsPanel {
     usage_open: HashSet<String>,
     /// Pull request cards with a button's call to GitHub running.
     answering: HashSet<String>,
+    paging: HashSet<String>,
     /// When each pull request card's checks were last asked, and why that failed.
     checked: HashMap<String, (Instant, Option<String>)>,
     /// A redraw is due for the next check.
@@ -351,6 +354,7 @@ impl CardsPanel {
             saving: HashSet::new(),
             usage_open: HashSet::new(),
             answering: HashSet::new(),
+            paging: HashSet::new(),
             checked: HashMap::new(),
             recheck: false,
             look: Look::default(),
@@ -580,6 +584,43 @@ impl CardsPanel {
         cx.notify();
     }
 
+    fn save_page(&mut self, id: String, cx: &mut Context<Self>) {
+        let area = self.area.read(cx);
+        let card = area.cards().iter().find(|c| c.id == id).cloned();
+        let (Some(card), Some(ws)) = (card, area.workspace().cloned()) else {
+            return;
+        };
+        if !self.paging.insert(id.clone()) {
+            return;
+        }
+        let name = result_page::page_name(&card);
+        let chosen = cx.prompt_for_new_path(ws.root(), Some(&name));
+        cx.spawn(async move |this, cx| {
+            let saved = match chosen.await {
+                Ok(Ok(Some(path))) => cx
+                    .background_executor()
+                    .spawn(async move { result_page::save_page(&card, &ws, &path) })
+                    .await
+                    .map(|()| true)
+                    .map_err(|e| e.to_string()),
+                Ok(Err(e)) => Err(format!("{e:#}")),
+                _ => Ok(false),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.paging.remove(&id);
+                match saved {
+                    Ok(true) => this.pulses.fire(format!("card-{id}")),
+                    Ok(false) => {}
+                    Err(why) => this.area.update(cx, |a, acx| {
+                        a.set_notice(format!("Could not save the page: {why}"), acx);
+                    }),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn view_of(
         &self,
         c: &Card,
@@ -677,6 +718,7 @@ impl CardsPanel {
             } => self.save(id, key, fingerprint, cx),
             CardCmd::Undo(id) => self.undo(id, cx),
             CardCmd::CopyText(id) => self.copy_text(&id, cx),
+            CardCmd::SavePage(id) => self.save_page(id, cx),
             CardCmd::OpenMock(path) => {
                 if let Err(e) = crate::webview::open_mock(&path) {
                     self.area.update(cx, |a, acx| {

@@ -260,7 +260,13 @@ impl PollJob {
             })
             .collect();
         let key = workspace_key_of(&self.ws);
-        let cards = recent_cards(&CardStore::new(self.dirs.cards_file()), &key).ok()?;
+        let store = CardStore::new(self.dirs.cards_file());
+        if let Err(e) =
+            kiln_core::result_page::tree_pages(&store, &self.ws, self.settings.tree_pages)
+        {
+            eprintln!("kiln: cannot write a tree page: {e}");
+        }
+        let cards = recent_cards(&store, &key).ok()?;
         let running: Vec<&SessionRecord> = sessions
             .iter()
             .filter(|s| s.workspace == key && s.state != SessionState::Ended)
