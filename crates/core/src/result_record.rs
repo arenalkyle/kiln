@@ -231,8 +231,8 @@ pub(crate) fn merge_parts(mut old: Vec<Part>, new: Vec<Part>) -> Vec<Part> {
 pub(crate) const HEADLINE_CHARS: usize = 80;
 const ITEM_CHARS: usize = 120;
 const MAX_ITEMS: usize = 8;
-const MAX_NOTES: usize = 5;
-const NOTE_CHARS: usize = 200;
+pub(crate) const MAX_NOTES: usize = 5;
+pub(crate) const NOTE_CHARS: usize = 200;
 const MAX_NUMBERS: usize = 3;
 const NUMBER_LABEL_CHARS: usize = 24;
 const VALUE_CHARS: usize = 16;

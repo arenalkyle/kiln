@@ -35,6 +35,7 @@ use super::queue::{self, Candidate, Queue};
 use super::run::{Job, Limits, Outcome, Prompt, Step, StepResult, new_conversation_id, run_step};
 use super::stage::{Answer, Ended, Pending, Run, Stage, Todo};
 use super::take;
+use super::tree_card;
 use super::{
     ClaudeFiles, NO, STOPPED_META, STUCK_META, YES, answer_prompt, claude_files_changed, option,
     prepare_shared, raise,
@@ -686,10 +687,14 @@ pub(super) fn read_hook_change(dirs: &Dirs, run: &mut Run) {
 }
 
 fn note(dirs: &Dirs, run: &Run, text: &str) {
+    log_line(dirs, &run.ticket, run.stage().name(), text);
+}
+
+fn log_line(dirs: &Dirs, ticket: &str, stage: &str, text: &str) {
     let line = json!({
         "ts": format_ts(OffsetDateTime::now_utc()),
-        "ticket": run.ticket,
-        "stage": run.stage().name(),
+        "ticket": ticket,
+        "stage": stage,
         "note": text,
     });
     // The log is for the user's eyes; losing a line changes nothing.
@@ -732,6 +737,7 @@ pub struct Director {
     ahead: i64,
     /// The Tickets the user holds, as read at the start of the tick.
     pub(super) taken: BTreeSet<String>,
+    tree_watch: tree_card::Watch,
     _lock: File,
 }
 
@@ -773,6 +779,7 @@ impl Director {
             send,
             receive,
             counter: UsageCounter::default(),
+            tree_watch: tree_card::Watch::default(),
             github: None,
             ahead: 0,
             taken: BTreeSet::new(),
@@ -858,7 +865,17 @@ impl Director {
         for action in &actions {
             self.perform(settings, action)?;
         }
+        self.tree_cards(settings);
         Ok(actions)
+    }
+
+    fn tree_cards(&mut self, settings: &Settings) {
+        let done = self
+            .tree_watch
+            .refresh(&self.dirs, &self.ws, settings, &self.state);
+        if let Err(e) = done {
+            log_line(&self.dirs, "", "", &format!("result cards: {e}"));
+        }
     }
 
     /// Reads what the user holds: marks what was taken over, goes on from the worktree of what
@@ -917,6 +934,10 @@ impl Director {
         }
         while let Ok((ticket, done)) = self.receive.try_recv() {
             self.ended(&ticket, done, true)?;
+        }
+        match Settings::load_from(&self.dirs) {
+            Ok(settings) => self.tree_cards(&settings),
+            Err(e) => log_line(&self.dirs, "", "", &format!("result cards: {e}")),
         }
         Ok(())
     }
@@ -1251,6 +1272,9 @@ impl Director {
                     } else {
                         run.conversation = conversation;
                     }
+                }
+                if let Outcome::Done(report) | Outcome::NotDone { report, .. } = &result.outcome {
+                    run.problems.clone_from(&report.problems);
                 }
                 match result.outcome {
                     Outcome::Done(report) if run.todo == Todo::Build => Ended::Built {

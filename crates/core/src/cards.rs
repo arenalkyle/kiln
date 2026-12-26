@@ -5,6 +5,7 @@
 //! "Cards"). Reading is tolerant: bad lines are skipped and counted, an unfinished last line is
 //! ignored, and records with another version are skipped.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
-use crate::result_record::ResultRecord;
+use crate::result_record::{Content, ResultRecord};
 use crate::session::{SessionId, SessionRecord, SessionState};
 
 /// Card line format version this build writes and reads.
@@ -442,6 +443,12 @@ fn parse_ts(text: &str) -> Option<OffsetDateTime> {
     OffsetDateTime::parse(text, &Rfc3339).ok()
 }
 
+pub fn counts(card: &Card) -> bool {
+    let tree = card.result.as_ref().and_then(|r| r.tree.as_ref());
+    card.is_open()
+        && tree.is_none_or(|t| t.failed > 0 || t.ended || t.stopped || card.meta["counted"] == true)
+}
+
 /// Everything read from the store.
 #[derive(Debug, Default)]
 pub struct CardLog {
@@ -449,6 +456,7 @@ pub struct CardLog {
     pub cards: Vec<Card>,
     /// Lines that were not valid records.
     pub skipped: usize,
+    pub held: BTreeMap<(String, String), Vec<(String, Content)>>,
 }
 
 impl CardLog {
@@ -521,6 +529,23 @@ impl CardStore {
             "options": card.options.iter().map(CardOption::to_json).collect::<Vec<_>>(),
         });
         let line = Self::line("card_result", OffsetDateTime::now_utc(), fields);
+        append_line(&self.path, &line)
+    }
+
+    pub(crate) fn append_ghost_result(
+        &self,
+        workspace: &str,
+        ticket: &str,
+        session: &str,
+        content: &Content,
+    ) -> Result<()> {
+        let fields = json!({
+            "workspace": workspace,
+            "ticket": ticket,
+            "session": session,
+            "content": content,
+        });
+        let line = Self::line("ghost_result", OffsetDateTime::now_utc(), fields);
         append_line(&self.path, &line)
     }
 
@@ -708,6 +733,19 @@ impl CardLog {
                         card.options = list.iter().filter_map(CardOption::from_json).collect();
                     }
                 }
+                true
+            }
+            Some("ghost_result") => {
+                let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+                let content = v.get("content").map(Content::deserialize);
+                let (Some(workspace), Some(ticket), Some(session), Some(Ok(content))) =
+                    (text("workspace"), text("ticket"), text("session"), content)
+                else {
+                    return false;
+                };
+                let held = self.held.entry((workspace, ticket)).or_default();
+                held.retain(|(earlier, _)| *earlier != session);
+                held.push((session, content));
                 true
             }
             Some("card_put_aside") => {

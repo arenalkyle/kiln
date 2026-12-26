@@ -9,6 +9,7 @@ pub mod queue;
 pub mod run;
 pub mod stage;
 pub mod take;
+pub(crate) mod tree_card;
 
 pub use pr::pr_of;
 

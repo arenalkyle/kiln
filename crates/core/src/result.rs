@@ -18,7 +18,7 @@ use crate::decide;
 use crate::digest::DigestTracker;
 use crate::dirs::Dirs;
 use crate::drift::short_id;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::events::{Entry, HookKind, SnapKind, format_ts, parse_line};
 use crate::git::diff;
 use crate::index::Index;
@@ -28,7 +28,7 @@ use crate::result_record::{
     copy_pairs, copy_pictures, merge_content, merge_parts, plain_text, prune_pictures,
 };
 use crate::retro::{PRICES_DATE, TokenCounts, list_cost_micros};
-use crate::session::{Binding, SessionId, SessionRecord, SessionState};
+use crate::session::{Binding, SessionId, SessionRecord, SessionState, is_ghost};
 use crate::settings::Settings;
 use crate::ticket::TicketId;
 use crate::ticket_prefs::TicketPrefs;
@@ -448,6 +448,32 @@ pub fn hand_in(
         .map(HandIn::Written)
 }
 
+pub fn hold(
+    store: &CardStore,
+    ws: &Workspace,
+    index: &Index,
+    session: &SessionRecord,
+    draft: &ResultDraft,
+    base: &Path,
+    write: bool,
+) -> Result<HandIn> {
+    let bound = session.binding.id();
+    let known = |id: &str| bound == Some(id) || index.resolve(id).is_ok();
+    let checked = match check(draft, base, &decide::roots(session)?, &known) {
+        Ok(checked) => checked,
+        Err(rules) => return Ok(HandIn::Refused(rules)),
+    };
+    if !write {
+        return Ok(HandIn::Valid);
+    }
+    let ticket = bound.ok_or_else(|| Error::Card("the Session has no Ticket".to_owned()))?;
+    let _lock = decide::lock(store)?;
+    let folder = SessionId::generate().to_string();
+    let record = copy_pictures(ws, &folder, &checked)?;
+    store.append_ghost_result(&session.workspace, ticket, &session.id, &record.content)?;
+    Ok(HandIn::Written(Vec::new()))
+}
+
 fn entries(
     index: &Index,
     session: &SessionRecord,
@@ -596,7 +622,7 @@ fn has_option(card: &Card, key: &str) -> bool {
     card.options.iter().any(|o| o.key == key)
 }
 
-fn options(attach: bool) -> Vec<CardOption> {
+pub(crate) fn options(attach: bool) -> Vec<CardOption> {
     let option = |key: &str, label: &str| CardOption {
         key: key.into(),
         label: label.into(),
@@ -864,6 +890,10 @@ fn join(card: &mut Card, new: Card) {
     card.options = options(attach);
 }
 
+fn ghost(dirs: &Dirs, s: &SessionRecord) -> bool {
+    SessionId::parse(&s.id).is_ok_and(|id| is_ghost(dirs, &id))
+}
+
 pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card>> {
     let mut ended: Vec<SessionRecord> = index
         .sessions()?
@@ -884,7 +914,7 @@ pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card
             .filter(|c| !listed(c, "settled").contains(&s.id.as_str()))
             .map(|c| c.id.clone())
             .collect();
-        if open.is_empty() {
+        if open.is_empty() || ghost(dirs, s) {
             continue;
         }
         let one = session_facts(index, dirs, s);
@@ -905,6 +935,7 @@ pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card
             || now - ended_at(s) > RAISE_WINDOW
             || covered(&log, dirs, &s.id)
             || !enabled(index, &prefs, &settings, &s.binding)
+            || ghost(dirs, s)
         {
             continue;
         }
