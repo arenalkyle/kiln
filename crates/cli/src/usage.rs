@@ -1,7 +1,7 @@
 //! `kiln usage`: the limits and cost Claude Code reports, and token usage from the agents'
 //! transcripts (schema: docs/CLI.md).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
@@ -367,18 +367,38 @@ fn account_id(
     if text == "first" {
         return Ok(None);
     }
-    let by_id = further.iter().find(|a| a.id == text);
-    if let Some(a) = by_id.or_else(|| further.iter().find(|a| a.name == text)) {
-        return Ok(Some(a.id.clone()));
-    }
-    if let Some(n) = names.iter().find(|n| n.name == text) {
-        return Ok(n.id.clone());
-    }
+    let mut found: BTreeSet<Option<String>> = further
+        .iter()
+        .filter(|a| a.id == text || a.name == text)
+        .map(|a| Some(a.id.clone()))
+        .collect();
+    found.extend(
+        names
+            .iter()
+            .filter(|n| n.name == text)
+            .map(|n| n.id.clone()),
+    );
     let id = Some(text.to_owned());
     if report.accounts.contains_key(&id) {
-        return Ok(id);
+        found.insert(id);
     }
-    bail!("no account `{text}`: give `first`, or a name or ID from Settings")
+    if found.len() > 1 {
+        let matches: Vec<String> = found
+            .iter()
+            .map(|id| {
+                let shown = account_name(names, id.as_deref());
+                format!("`{}` ({shown})", id.as_deref().unwrap_or("first"))
+            })
+            .collect();
+        bail!(
+            "`{text}` fits more than one account: {}; give the ID of one",
+            matches.join(", ")
+        );
+    }
+    match found.pop_first() {
+        Some(id) => Ok(id),
+        None => bail!("no account `{text}`: give `first`, or a name or ID from Settings"),
+    }
 }
 
 fn report_json(report: &UsageReport) -> Result<Value> {

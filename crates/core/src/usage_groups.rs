@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::index::IndexedTicket;
 use crate::retro::{TokenCounts, list_cost_micros};
@@ -72,21 +72,16 @@ pub fn by_repository(
         };
         groups.entry(key).or_insert_with(GroupUse::empty).add(used);
     }
-    let mut names: HashMap<String, usize> = HashMap::new();
-    for key in groups.keys() {
-        if let Repository::Checkout(path) = key {
-            *names.entry(folder(path)).or_default() += 1;
-        }
-    }
+    let checkouts: Vec<PathBuf> = groups
+        .keys()
+        .filter_map(|key| match key {
+            Repository::Checkout(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
     for (key, group) in &mut groups {
         group.label = match key {
-            Repository::Checkout(path) => {
-                let name = folder(path);
-                match path.parent() {
-                    Some(parent) if names[&name] > 1 => format!("{}/{name}", folder(parent)),
-                    _ => name,
-                }
-            }
+            Repository::Checkout(path) => name_among(path, &checkouts),
             Repository::Outside => "No repository".to_owned(),
             Repository::Elsewhere => "Other Workspaces".to_owned(),
         };
@@ -94,11 +89,27 @@ pub fn by_repository(
     sorted(groups.into_values())
 }
 
-fn folder(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
+fn name_among(path: &Path, all: &[PathBuf]) -> String {
+    for depth in 1.. {
+        let Some(name) = tail(path, depth) else {
+            break;
+        };
+        let same = |other: &&PathBuf| tail(other, depth).as_ref() == Some(&name);
+        if all.iter().filter(same).count() == 1 {
+            return name;
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn tail(path: &Path, depth: usize) -> Option<String> {
+    let names: Vec<_> = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    let from = names.len().checked_sub(depth)?;
+    (depth > 0 && from < names.len()).then(|| names[from..].join("/"))
 }
 
 pub fn by_parent_ticket(
@@ -265,6 +276,27 @@ mod tests {
         assert_eq!(labels(&rows), ["work/kiln", "play/kiln"]);
         assert_eq!(rows[0].cost_week, Some(8000));
         assert_eq!(rows[1].cost_week, Some(4000));
+    }
+
+    #[test]
+    fn checkouts_with_equal_parent_and_folder_names_are_told_apart() {
+        let report = used(&[
+            ("a", input(4000)),
+            ("b", input(3000)),
+            ("c", input(2000)),
+            ("d", input(1000)),
+        ]);
+        let sessions = [
+            record("a", Binding::Scratch, "/a/work/kiln"),
+            record("b", Binding::Scratch, "/b/work/kiln"),
+            record("c", Binding::Scratch, "/play/app"),
+            record("d", Binding::Scratch, "/x/play/app"),
+        ];
+        let rows = by_repository(&report, &sessions, &|cwd| Some(PathBuf::from(cwd)));
+        assert_eq!(
+            labels(&rows),
+            ["a/work/kiln", "b/work/kiln", "/play/app", "x/play/app"]
+        );
     }
 
     #[test]

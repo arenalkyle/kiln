@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{
     AnyElement, Context, Div, Entity, FocusHandle, IntoElement, MouseDownEvent, Pixels, Point,
-    Render, SharedString, Task, Window, div, prelude::*, px,
+    Render, SharedString, Size, Task, Window, div, prelude::*, px,
 };
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::Tooltip;
@@ -19,7 +19,7 @@ use kiln_core::git::repo_info;
 use kiln_core::index::{Index, ListQuery};
 use kiln_core::retro::PRICES_DATE;
 use kiln_core::savings::{self, HINT, NOT_ENOUGH, Pair, Report, Spend};
-use kiln_core::settings::{Account, Settings};
+use kiln_core::settings::{Account, DEFAULT_STATUS_BAR_TEXT, Settings};
 use kiln_core::usage::{
     ModelCost, Periods, Tokens, UNKNOWN_MODEL, UsageReport, format_cost, format_tokens,
 };
@@ -33,6 +33,7 @@ use crate::cards_panel::ClosePanel;
 use crate::start_box::account_label;
 use crate::status_bar_model::{percent_of, short_model};
 use crate::terminal_area::TerminalArea;
+use crate::ticker::strip_height;
 use crate::tokens::{radius, space, text};
 
 pub const USAGE_WIDTH: f32 = 520.0;
@@ -57,6 +58,7 @@ struct Group {
     title: &'static str,
     empty: &'static str,
     rows: Vec<GroupRow>,
+    unread: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +87,12 @@ fn group_of(title: &'static str, empty: &'static str, uses: Vec<GroupUse>) -> Gr
             label: u.label,
         })
         .collect();
-    Group { title, empty, rows }
+    Group {
+        title,
+        empty,
+        rows,
+        unread: None,
+    }
 }
 
 fn load_groups(ws: &Workspace, dirs: &Dirs, report: &UsageReport) -> Groups {
@@ -95,23 +102,31 @@ fn load_groups(ws: &Workspace, dirs: &Dirs, report: &UsageReport) -> Groups {
         let sessions = index.sessions()?;
         let tickets = index.list(&ListQuery::default())?;
         let found = RefCell::new(HashMap::<String, Option<PathBuf>>::new());
+        let failed = RefCell::new(None::<String>);
         let repo_of = |cwd: &str| {
             found
                 .borrow_mut()
                 .entry(cwd.to_owned())
                 .or_insert_with(|| {
-                    let repo = repo_info(Path::new(cwd)).ok().flatten();
+                    let repo = repo_info(Path::new(cwd)).unwrap_or_else(|e| {
+                        failed.borrow_mut().get_or_insert_with(|| e.to_string());
+                        None
+                    });
                     repo.map(|r| r.main_checkout())
                 })
                 .clone()
         };
         let [repositories, worked] = GROUPS;
+        let checkouts = by_repository(report, &sessions, &repo_of);
+        let repositories = match failed.take() {
+            Some(why) => Group {
+                unread: Some(why),
+                ..group_of(repositories.0, repositories.1, Vec::new())
+            },
+            None => group_of(repositories.0, repositories.1, checkouts),
+        };
         Ok([
-            group_of(
-                repositories.0,
-                repositories.1,
-                by_repository(report, &sessions, &repo_of),
-            ),
+            repositories,
             group_of(
                 worked.0,
                 worked.1,
@@ -443,6 +458,14 @@ impl UsagePanel {
     }
 }
 
+fn fitted(view: Size<Pixels>, bar: f32) -> (Pixels, Pixels) {
+    let margins = space::SM * 2.0;
+    (
+        px(USAGE_WIDTH).min(view.width - margins),
+        view.height - px(bar) - margins,
+    )
+}
+
 fn line(row: Row, theme: &Theme, head: bool) -> AnyElement {
     let muted = theme.muted_foreground;
     let figures = row.cells.iter().any(|c| !c.is_empty());
@@ -554,7 +577,10 @@ fn group_block(n: usize, read: Option<&Groups>, theme: &Theme) -> AnyElement {
     let note = match read {
         None => Some("Reading\u{2026}".to_owned()),
         Some(Err(why)) => Some(format!("Not read: {why}")),
-        Some(Ok(_)) => rows.is_empty().then(|| empty.to_owned()),
+        Some(Ok(_)) => match group.and_then(|g| g.unread.as_ref()) {
+            Some(why) => Some(format!("Not read: {why}")),
+            None => rows.is_empty().then(|| empty.to_owned()),
+        },
     };
     let lines = rows
         .iter()
@@ -583,8 +609,12 @@ fn group_block(n: usize, read: Option<&Groups>, theme: &Theme) -> AnyElement {
 impl Render for UsagePanel {
     /// At `if this.open && !(this.on_opener)(ev.position)`: The keyboard goes back first: what is
     /// pressed may then take it.
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let settings = self.area.read(cx).settings();
+        let text_size = settings.map_or(DEFAULT_STATUS_BAR_TEXT, |s| s.status_bar_text);
+        let view = window.viewport_size();
+        let (width, height) = fitted(view, strip_height(text_size));
         let sections = self.sections(cx);
         let groups = [0, 1].map(|n| group_block(n, self.groups.as_ref(), &theme));
         let body = sections.into_iter().flat_map(|s| {
@@ -641,7 +671,9 @@ impl Render for UsagePanel {
                 }
             }))
             .occlude()
-            .w(px(USAGE_WIDTH))
+            .w(width)
+            .max_h(height)
+            .overflow_y_scroll()
             .p(space::SM)
             .rounded(radius::LG)
             .border_1()
@@ -740,6 +772,55 @@ mod tests {
                 .flat_map(|s| &s.rows)
                 .all(|r| !r.label.starts_with("Session "))
         );
+    }
+
+    #[test]
+    fn the_panel_fits_a_narrow_or_low_window() {
+        let view = |w, h| Size {
+            width: px(w),
+            height: px(h),
+        };
+        assert_eq!(fitted(view(400.0, 500.0), 32.0), (px(384.0), px(452.0)));
+        assert_eq!(fitted(view(1600.0, 900.0), 32.0), (px(520.0), px(852.0)));
+    }
+
+    #[test]
+    fn a_git_error_is_not_filed_under_no_repository() {
+        use kiln_core::events::{KilnEvent, append_line, kiln_line};
+        use kiln_core::session::{Binding, workspace_key_of};
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let ws = Workspace::init(dir.path().join("ws"), "kiln").expect("init Workspace");
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        let broken = dir.path().join("broken");
+        std::fs::create_dir_all(&broken).expect("a folder");
+        std::fs::write(broken.join(".git"), "nonsense").expect("a file");
+        let id = "0000aaaaaaaa00000001";
+        let started = KilnEvent::SessionStarted {
+            binding: Binding::Scratch,
+            workspace: workspace_key_of(&ws),
+            cwd: broken.to_string_lossy().into_owned(),
+            agent: "claude".into(),
+            branch: None,
+            pid: None,
+            resumed_from: None,
+        };
+        let log = dirs.events_dir().join(format!("{id}.jsonl"));
+        let line = kiln_line(id, kiln_core::time::OffsetDateTime::now_utc(), &started);
+        append_line(&log, &line).expect("a log line");
+        let mut index = Index::open(&ws, &dirs).expect("an index");
+        index.sync_sessions(&dirs, &[]).expect("sessions");
+        let report = UsageReport {
+            sessions: vec![SessionUsage {
+                session: id.into(),
+                periods: periods(100, 100),
+                models: BTreeMap::new(),
+            }],
+            ..UsageReport::default()
+        };
+        let groups = load_groups(&ws, &dirs, &report).expect("groups");
+        assert_eq!(groups[0].rows, []);
+        assert!(groups[0].unread.is_some());
+        assert_eq!(groups[1].unread, None);
     }
 
     #[test]
