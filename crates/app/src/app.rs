@@ -317,8 +317,8 @@ impl AppView {
 
     /// Builds the main window's views onto `area`.
     ///
-    /// At `self.area_sub = Some(cx.subscribe(&area, |this, …`: A header chip's "Open ticket" shows
-    /// the sidebar (the sidebar opens the detail).
+    /// At `self.area_sub = Some(cx.subscribe_in(&area, window, …`: A header chip's "Open ticket"
+    /// shows the sidebar (the sidebar opens the detail).
     ///
     /// At `cx.defer(|cx| background::show(cx).detach());`: Asked from a detached window, the
     /// question is behind it.
@@ -332,7 +332,10 @@ impl AppView {
             let area = area.clone();
             cx.new(|cx| TerminalWindow::new(area, MAIN_WINDOW, window, cx))
         };
-        self.area_sub = Some(cx.subscribe(&area, |this, _, ev: &AreaEvent, cx| {
+        self.area_sub = Some(cx.subscribe_in(&area, window, |this, _, ev, window, cx| {
+            if let AreaEvent::StatusBarText(size) = *ev {
+                this.change_settings(|s| s.status_bar_text = size, window, cx);
+            }
             if matches!(ev, AreaEvent::OpenTicket(_)) && this.settings.tickets_enabled {
                 this.set_sidebar_collapsed(false, cx);
             }
