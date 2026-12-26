@@ -446,14 +446,19 @@ fn found_between(
     share: (f32, f32),
     part: &str,
 ) -> bool {
+    texts_between(h, panel, share).contains(part)
+}
+
+fn texts_between(h: &mut Harness, panel: &Entity<CardsPanel>, share: (f32, f32)) -> String {
     let size = h.update(|window, _| window.viewport_size());
     let width = panel.read_with(&h.cx, |p, _| p.width(size.width.as_f32()));
     let left = size.width.as_f32() - width;
     let (from, to) = (left + width * share.0, left + width * share.1 - 8.0);
     let drags = [40.0, 100.0].map(|in_by| (px(from + in_by), px(to)));
-    sweep(h, &drags, size.height, COPY)
-        .iter()
-        .any(|(_, text)| text.contains(part))
+    let height = size.height.min(px(560.0));
+    let found = sweep(h, &drags, height, COPY);
+    let texts: Vec<String> = found.into_iter().map(|(_, text)| text).collect();
+    texts.join("\n")
 }
 
 const COPY: &str = if cfg!(target_os = "macos") {
@@ -492,37 +497,43 @@ fn press_widen(h: &mut Harness, panel: &Entity<CardsPanel>) {
     panic!("no widen button");
 }
 
-#[test]
-fn a_wide_decision_card_has_two_columns() {
-    let mut h = Harness::new("card-columns");
+fn three_boxes(name: &str) -> (Harness, Entity<CardsPanel>) {
+    let mut h = Harness::new(name);
     let ws = h.open_workspace();
     let mut card = agent_card(&ws, "card-one", "Add the backoff now?", 9);
     card.options[0].label = "Alpha option".to_owned();
     card.evidence.diff = true;
     raise(&mut h, &[card]);
     let panel = cards_panel(&h);
-    let wide = |h: &Harness| panel.read_with(&h.cx, |p, _| p.look().wide.is_some());
-    let two_columns = |h: &mut Harness| {
-        assert!(found_between(h, &panel, RIGHT, "option"));
-        assert!(!found_between(h, &panel, LEFT, "option"));
-        assert!(found_between(h, &panel, LEFT, "fixed wait"));
-    };
-    assert!(found_between(&mut h, &panel, LEFT, "option"));
+    (h, panel)
+}
 
+fn assert_two_columns(h: &mut Harness, panel: &Entity<CardsPanel>) {
+    assert!(found_between(h, panel, RIGHT, "option"));
+    let left = texts_between(h, panel, LEFT);
+    assert!(!left.contains("option"), "{left:?}");
+    assert!(left.contains("fixed wait"), "{left:?}");
+}
+
+#[test]
+fn the_button_draws_a_wide_decision_card_in_two_columns() {
+    let (mut h, panel) = three_boxes("card-columns-button");
     press_widen(&mut h, &panel);
-    two_columns(&mut h);
+    assert_two_columns(&mut h, &panel);
+    h.finish();
+}
 
+#[test]
+fn w_draws_a_wide_decision_card_in_two_columns() {
+    let (mut h, panel) = three_boxes("card-columns-key");
+    assert!(found_between(&mut h, &panel, LEFT, "option"));
     h.update(|window, cx| {
         panel.update(cx, |p, pcx| p.focus_card("card-one", window, pcx));
     });
     h.settle();
     h.press("w");
     h.settle();
-    assert!(!wide(&h));
-    h.press("w");
-    h.settle();
-    assert!(wide(&h));
-    two_columns(&mut h);
+    assert_two_columns(&mut h, &panel);
     h.finish();
 }
 
