@@ -815,6 +815,235 @@ fn later_work_joins_until_got_it() {
     assert_eq!(facts(&made[1]).sessions, [third]);
 }
 
+const OTHER: &str = "0000bbbbbbbb00000002";
+
+fn joined(env: &Env, index: &mut Index, second: &str, message: Option<&str>) {
+    run_session(env, S, bound("ux-2"), Some("one"));
+    sync(env, index);
+    run_session(env, second, bound("ux-2"), message);
+    sync(env, index);
+}
+
+#[test]
+fn a_join_without_a_message_attaches_under_the_older_session() {
+    let (env, mut index) = ux();
+    run_session(&env, S, bound("ux-2"), Some("one"));
+    sync(&env, &mut index);
+    let mut old = stored(&env).remove(0);
+    old.meta.as_object_mut().unwrap().remove("text_session");
+    CardStore::new(env.dirs.cards_file())
+        .append_result(&old)
+        .unwrap();
+    run_session(&env, OTHER, bound("ux-2"), None);
+    sync(&env, &mut index);
+    let made = stored(&env).remove(0);
+    assert_eq!(facts(&made).sessions, [S, OTHER]);
+    resolve_card(&env.ws, &env.dirs, &made.id, "attach").unwrap();
+    let doc = fs::read_to_string(env.ws.tickets_dir().join("ux-2").join("doc.md")).unwrap();
+    assert!(doc.contains("## Result: Session 0000aaaaaaaa"), "{doc}");
+    assert!(!doc.contains("0000bbbbbbbb"), "{doc}");
+}
+
+#[test]
+fn attaching_one_session_leaves_a_joined_card_open() {
+    let (env, mut index) = ux();
+    joined(&env, &mut index, S2, Some("two"));
+    kiln_core::attach::attach_session(&index, &env.dirs, S).unwrap();
+    assert!(stored(&env)[0].is_open());
+}
+
+fn work_again(env: &Env, id: &str, message: &str) {
+    hook(
+        env,
+        id,
+        70,
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "more"}),
+    );
+    hook(
+        env,
+        id,
+        80,
+        json!({"hook_event_name": "Stop", "last_assistant_message": message}),
+    );
+}
+
+fn doubled_usage(env: &Env, id: &str) {
+    let path = env.ws.usage_dir().join(format!("{id}.json"));
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(path, text.replace("1000000", "2100000")).unwrap();
+}
+
+#[test]
+fn a_settled_session_that_works_again_updates_its_card() {
+    let (env, mut index) = ux();
+    usage(&env, S, "claude-sonnet-5-6");
+    run_session(&env, S, bound("ux-2"), Some("one"));
+    sync(&env, &mut index);
+    assert_eq!(facts(&stored(&env)[0]).tokens, Some(1_100_000));
+    doubled_usage(&env, S);
+    work_again(&env, S, "more");
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made[0].body_md, "more");
+    assert_eq!(facts(&made[0]).tokens, Some(2_200_000));
+    let cards = env.dirs.cards_file();
+    let length = fs::metadata(&cards).unwrap().len();
+    sync(&env, &mut index);
+    assert_eq!(fs::metadata(&cards).unwrap().len(), length);
+}
+
+#[test]
+fn working_again_on_a_joined_card_counts_no_figure_twice() {
+    let (env, mut index) = ux();
+    usage(&env, S, "claude-sonnet-5-6");
+    usage(&env, S2, "claude-sonnet-5-6");
+    joined(&env, &mut index, S2, Some("two"));
+    assert_eq!(facts(&stored(&env)[0]).tokens, Some(2_200_000));
+    doubled_usage(&env, S);
+    work_again(&env, S, "more");
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made[0].body_md, "more");
+    assert_eq!(facts(&made[0]).tokens, Some(3_300_000));
+}
+
+#[test]
+fn a_dismissed_card_hands_its_cost_to_the_open_one() {
+    let (env, mut index) = ux();
+    usage(&env, S, "claude-sonnet-5-6");
+    running(&env, S, bound("ux-2"));
+    let cards = hand(
+        &env,
+        &mut index,
+        S,
+        json!({"headline": "Two things", "outcome": "done", "parts": [
+            {"headline": "a", "outcome": "done", "ticket": "ux-1.1"},
+            {"headline": "b", "outcome": "done", "ticket": "ux-2"}]}),
+    );
+    dismiss_at_test_time(&env, &cards[0].id);
+    finish(&env, S);
+    sync(&env, &mut index);
+    let made = stored(&env);
+    assert_eq!(made.len(), 2);
+    assert_eq!(facts(&made[1]).cost_micros, Some(3_000_000));
+    assert!(!facts(&made[1]).shared);
+}
+
+#[test]
+fn attaching_a_session_waits_for_the_cards_lock() {
+    let (env, mut index) = ux();
+    run_session(&env, S, bound("ux-2"), Some("one"));
+    index.sync_sessions(&env.dirs, &[]).unwrap();
+    let lock = env.dirs.cards_file().with_extension("lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let dirs = env.dirs.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let attaching = std::thread::spawn(move || {
+        tx.send(kiln_core::attach::attach_session(&index, &dirs, S).is_ok())
+    });
+    let early = rx.recv_timeout(std::time::Duration::from_secs(3));
+    let written = env.ws.tickets_dir().join("ux-2").join("doc.md").exists();
+    drop(held);
+    attaching.join().unwrap().unwrap();
+    assert!(early.is_err() && !written);
+    assert_eq!(rx.recv(), Ok(true));
+}
+
+#[test]
+fn an_unchanged_scratch_session_is_diffed_once_and_without_the_lock() {
+    let (env, mut index) = ux();
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("gitconfig");
+    fs::write(
+        &cfg,
+        "[user]\n\tname = Test\n\temail = test@example.test\n[init]\n\tdefaultBranch = main\n\
+         [commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n",
+    )
+    .unwrap();
+    let trace = tmp.path().join("trace.log");
+    let vars: Vec<(OsString, OsString)> = vec![
+        ("GIT_CONFIG_GLOBAL".into(), cfg.into_os_string()),
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_TRACE".into(), trace.clone().into_os_string()),
+    ];
+    assert!(kiln_core::git::set_extra_env(vars.clone()));
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["commit", "-q", "--allow-empty", "-m", "init"],
+    ] {
+        let done = Command::new("git")
+            .args(args)
+            .current_dir(&repo)
+            .envs(vars.iter().map(|(k, v)| (k, v)))
+            .status()
+            .unwrap();
+        assert!(done.success());
+    }
+    let settings = |result_cards| Settings {
+        agent_command: "agent-x".into(),
+        result_cards,
+        ..Settings::default()
+    };
+    settings(false).save_to(&env.dirs).unwrap();
+    let id = prepare_session_opts(
+        &env.ws,
+        &env.dirs,
+        &settings(false),
+        Path::new("kiln-hook"),
+        Binding::Scratch,
+        &repo,
+        &StartOptions::default(),
+    )
+    .unwrap()
+    .id
+    .to_string();
+    let now = OffsetDateTime::now_utc();
+    let prompt = format!(
+        "{{\"v\":1,\"ts\":\"{}\",\"session\":\"{id}\",\"payload\":{}}}\n",
+        format_ts(now),
+        json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"})
+    );
+    append_line(&log(&env, &id), &prompt).unwrap();
+    let exit = KilnEvent::TerminalExited { code: Some(0) };
+    append_line(&log(&env, &id), &kiln_line(&id, now, &exit)).unwrap();
+    index
+        .sync_sessions_and_cards(&env.dirs, &[], &SyncOptions::default())
+        .unwrap();
+    settings(true).save_to(&env.dirs).unwrap();
+
+    let diffs = || {
+        let text = fs::read_to_string(&trace).unwrap_or_default();
+        text.matches("git diff --").count()
+    };
+    let before = diffs();
+    let lock = env.dirs.cards_file().with_extension("lock");
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    let held = fs::File::create(&lock).unwrap();
+    held.lock().unwrap();
+    let dirs = env.dirs.clone();
+    let raising = std::thread::spawn(move || {
+        result::raise(&index, &dirs, now).unwrap();
+        (index, dirs)
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while diffs() == before && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let unlocked = diffs();
+    drop(held);
+    let (index, dirs) = raising.join().unwrap();
+    assert!(unlocked > before, "no diff while the lock was held");
+    let once = diffs();
+    result::raise(&index, &dirs, now).unwrap();
+    assert_eq!(diffs(), once);
+    assert_eq!(stored(&env).len(), 0);
+}
+
 #[test]
 fn a_stored_off_wins_but_a_hand_in_shows() {
     let (env, mut index) = ux();

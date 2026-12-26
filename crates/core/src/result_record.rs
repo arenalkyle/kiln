@@ -212,7 +212,7 @@ pub(crate) fn merge_content(old: Content, new: Content) -> Content {
     }
 }
 
-pub(crate) fn merge_parts(mut old: Vec<Part>, new: Vec<Part>) -> Vec<Part> {
+pub(crate) fn merge_parts(mut old: Vec<Part>, new: Vec<Part>, next: &mut usize) -> Vec<Part> {
     let same = |a: &Part, b: &Part| match (&a.ticket, &b.ticket) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         (None, None) => a.label == b.label,
@@ -224,7 +224,11 @@ pub(crate) fn merge_parts(mut old: Vec<Part>, new: Vec<Part>) -> Vec<Part> {
             None => old.push(part),
         }
     }
-    old.drain(..old.len().saturating_sub(MAX_PARTS));
+    for part in old.split_off(old.len().min(MAX_PARTS)) {
+        let at = *next % MAX_PARTS;
+        old[at] = part;
+        *next = (at + 1) % MAX_PARTS;
+    }
     old
 }
 
@@ -855,6 +859,32 @@ mod tests {
         fs::write(f.card_dir("01a2").join("9.png"), PNG).unwrap();
         prune_pictures(&f.ws, "01a2", &record);
         assert_eq!(names(&f.card_dir("01a2")), ["1.png", "2.jpg"]);
+    }
+
+    #[test]
+    fn parts_past_the_cap_take_the_oldest_places() {
+        let part = |label: String| Part {
+            ticket: None,
+            label: Some(label),
+            state: PartState::Done,
+            content: Content::default(),
+            facts: ResultFacts::default(),
+        };
+        let parts = |from: usize, to: usize| -> Vec<Part> {
+            (from..to).map(|i| part(i.to_string())).collect()
+        };
+        let labels = |parts: &[Part]| -> Vec<String> {
+            parts.iter().filter_map(|p| p.label.clone()).collect()
+        };
+        let mut next = 0;
+        let mut all = merge_parts(parts(0, MAX_PARTS), parts(20, 22), &mut next);
+        assert_eq!(all.len(), MAX_PARTS);
+        assert_eq!(labels(&all)[..4], ["20", "21", "2", "3"]);
+        assert_eq!(next, 2);
+        all = merge_parts(all, parts(22, 23), &mut next);
+        assert_eq!(labels(&all)[..4], ["20", "21", "22", "3"]);
+        assert_eq!(labels(&all)[19], "19");
+        assert_eq!(next, 3);
     }
 
     #[test]
