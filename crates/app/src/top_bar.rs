@@ -1,12 +1,14 @@
 use gpui::{
-    Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Point, Subscription, Window, div, prelude::*,
+    Bounds, ClickEvent, Context, Div, InteractiveElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, Subscription, Window, div, prelude::*, px,
 };
+use gpui_component::ActiveTheme;
 
 use crate::app::AppView;
+use crate::bar_menu::{BarItem, on_menu};
 use crate::ghosts_model::working_tip;
 use crate::panel_sides::{Columns, Panel};
-use crate::tokens::space;
+use crate::tokens::{radius, space};
 use crate::toolbar::{ToolbarButton, separator};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -367,13 +369,30 @@ impl AppView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.top_release(window, cx)),
             );
+        actions = self.with_top_menu(actions, None, cx);
         for (at, item) in items.into_iter().enumerate() {
             if at == tail {
                 actions = actions.child(separator(cx));
             }
+            let ring = cx.theme().ring;
             let slot = div()
+                .id(("top-item", item as usize))
+                .role(gpui::accesskit::Role::Group)
+                .aria_label(label_of(item))
+                .relative()
                 .flex()
                 .flex_none()
+                .m(px(-1.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .rounded(radius::MD)
+                .track_focus(&self.top_focus[item as usize])
+                .focus_visible(move |d| d.border_color(ring))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_keyboard() {
+                        this.top_click(item, ev, window, cx);
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, _| {
@@ -383,15 +402,42 @@ impl AppView {
                 .on_mouse_move(cx.listener(move |this, ev, _, cx| {
                     this.top_drag_move(ev, Some(item), cx);
                 }))
-                .child(self.top_button(item, columns, compact, cx));
-            #[cfg(test)]
-            let slot = slot.relative().child(self.top_probe(item));
-            actions = actions.child(slot);
+                .child(self.top_button(item, columns, compact, cx))
+                .child(self.top_probe(item));
+            actions = actions.child(self.with_top_menu(slot, Some(item), cx));
         }
         actions
     }
 
-    #[cfg(test)]
+    pub(crate) fn with_top_menu<E: InteractiveElement>(
+        &self,
+        element: E,
+        item: Option<TopItem>,
+        cx: &Context<Self>,
+    ) -> E {
+        let view = cx.weak_entity();
+        on_menu(element, move |at, window, cx| {
+            let _ = view.update(cx, |this, cx| this.open_top_menu(item, at, window, cx));
+        })
+    }
+
+    fn open_top_menu(
+        &mut self,
+        item: Option<TopItem>,
+        at: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = at.unwrap_or_else(|| {
+            item.and_then(|item| self.top_bounds.borrow().get(&item).map(Bounds::bottom_left))
+                .unwrap_or_default()
+        });
+        let settings = self.settings.clone();
+        self.bar_menu.update(cx, |menu, cx| {
+            menu.open(item.map(BarItem::Top), true, at, settings, window, cx);
+        });
+    }
+
     fn top_probe(&self, item: TopItem) -> impl IntoElement {
         let seen = self.top_bounds.clone();
         gpui::canvas(

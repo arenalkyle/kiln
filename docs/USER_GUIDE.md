@@ -16,6 +16,8 @@ The sidebar, beside the Session bar, lists Tickets as **Todo**, **In Progress** 
 
 Drag a button to move it; Esc while dragging puts it back. **Settings, Layout, Top bar** moves the buttons by keyboard and hides any but Settings. The Ghosts button is there whether Ghosts are on or off; while one works it shows their number and a small pulsing dot (still with reduced motion).
 
+Right-click a button, or a figure or button of the status bar at the bottom (or focus it and press the menu key or Shift+F10), to hide it, change its settings or bring hidden ones back. Right-clicking the empty bar lists everything on it with a check mark. The Settings button and the card button cannot be hidden.
+
 The bell mutes Kiln: no sound and no desktop notification until you press it again, also after a restart. The marks in the Session bar, cards and warnings stay.
 
 ## Todo

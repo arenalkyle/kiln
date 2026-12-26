@@ -48,6 +48,7 @@ pub enum SettingsEvent {
 
 impl EventEmitter<SettingsEvent> for SettingsView {}
 
+#[cfg(test)]
 pub(crate) fn has_row(key: &str) -> bool {
     registry::shown().any(|(row, _)| row.key == key)
 }
@@ -511,6 +512,12 @@ impl SettingsView {
         }
     }
 
+    /// Opens the section of the row, as a click in the list of sections does.
+    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_row(key, window, cx);
+        cx.notify();
+    }
+
     fn setting_row(
         &self,
         row: &'static Setting,
@@ -768,12 +775,6 @@ impl SettingsView {
 
     pub fn scroll_to_y(&self, y: gpui::Pixels) {
         self.scroll.set_offset(gpui::point(px(0.0), y));
-    }
-
-    /// Opens the section of the row, as a click in the list of sections does.
-    pub fn open_section_of(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_row(key, window, cx);
-        cx.notify();
     }
 
     pub fn focus_row(&self, key: &str, window: &mut Window, cx: &mut App) {

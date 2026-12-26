@@ -337,10 +337,7 @@ fn the_menu_key_opens_the_list_of_a_focused_button() {
     let button = diff.clone();
     h.update(|window, cx| window.focus(&button, cx));
     h.settle();
-    let open = |h: &mut Harness| {
-        h.view
-            .read_with(&h.cx, |v, cx| v.bar_menu.read(cx).item())
-    };
+    let open = |h: &mut Harness| h.view.read_with(&h.cx, |v, cx| v.bar_menu.read(cx).item());
 
     h.press("shift-f10");
     assert_eq!(open(&mut h), Some(Some(BarItem::Top(Diff))));
