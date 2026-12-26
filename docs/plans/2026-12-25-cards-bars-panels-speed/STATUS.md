@@ -2,13 +2,11 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** resumed on the user's word; 44 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** SP-26 fix round 1 in lane-d; SP-45 first review in lane-a
-- **SP-26, reviewed, not landed:** merged with the run branch at 5f9afed: full check 2053 passed, 5 skipped, smoke, Windows clippy pass; the 4 old failures came from the missing SP-43 fix. Review found two must fix (an open Settings page's Save reverts a choice made in the bar's list from a detached window; a new code comment), being fixed
-- **SP-45, built, in review, not landed:** local/sp-45 at 717b31c: full check 2061 passed, 5 skipped, smoke, Windows clippy pass
-- **Not started:** SP-47 only (docs, last)
+- **Stage:** resumed on the user's word; 45 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
+- **Running now:** SP-45 fix round 1 in lane-a (review found: answering a card while wide leaves the panel wide with the other cards hidden)
+- **Next:** SP-47 (docs, last)
 - **Waiting on the user:** merging #20 at the end, and the "For the owner" lines below
-- **Landed 44 of 47; run head cbadb98** (SP-44 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Check of local/sp-44 at 986cded: `server` build, clippy, fmt pass, 2054 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
+- **Landed 45 of 47; run head 6aa26b0** (SP-26 merge; later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed. Check of local/sp-26 at 259b957: full check 2062 passed, 5 skipped, smoke, Windows clippy pass. Check of local/sp-44 at 986cded: `server` build, clippy, fmt pass, 2054 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes
 - **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
 - **For the owner, not blocking (SP-29):** a click on a plain part of the diff panel now takes the keyboard from the terminal; nobody has seen wrapped lines or the focus ring drawn
@@ -16,14 +14,13 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
 - **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
 - **Next, in order:**
-  1. Merge the run branch into local/sp-26, full check, review, fix, land. (SP-44 is landed)
+  1. SP-45: fix round 1 in lane-a, review, land
   2. One push: full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
-  3. SP-45
-  4. SP-47
+  3. SP-47
   5. Record the macOS baselines through CI
   6. Push, CI green, mark #20 ready. Only the owner merges
   - Builds may start on top of a built, unlanded dependency, as the user wants speed
-- **Prompt for the next General:** read this file first, never redo landed work (44 of 47), go on from Next; keep four builders going at once
+- **Prompt for the next General:** read this file first, never redo landed work (45 of 47), go on from Next; keep four builders going at once
 - **Prompt for the user to paste:**
   `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green.`
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
@@ -68,12 +65,12 @@ updated: 2026-12-25
 - **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
-- **Landed (44):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-46
+- **Landed (45):** SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-26, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-46
 - **Not checked (from SP-11):** other track_focus + tab_index places; gpui ignores tab_index on a tracked handle
 - **Minors from SP-03, SP-04, SP-05, SP-07, SP-08, SP-09, SP-11, SP-13, SP-16, SP-22, SP-25, SP-28, SP-30, SP-31, SP-32, SP-34, SP-35, SP-36, SP-38, SP-39, SP-29, SP-42, SP-43, SP-44 and SP-46:** in the handoff queue file, `.claude/worktrees/handoff-44-64/QUEUE.md`
 - **macOS baselines:** 41 of SP-19's and scrollbar.png are stale, as are those of the screen changes of SP-23 and SP-24 (41 Linux files re-recorded) of SP-21 (27 Linux files re-recorded) of SP-39 (9 Linux files re-recorded) and of SP-25 (41 Linux files re-recorded; the list is the PNGs changed by merge 28e9d74), diff-sidebar.png and todo.png (SP-28), diff-sidebar.png and warnings.png (SP-29), SP-45's six (card-agent, card-agent-light, card-finding, card-finding-light, cards-panel, light-theme), and can only be recorded on macOS; docs/screenshots/*-macos.png and *-linux.png are stale too
   - Way (read from ci.yml and e2e.rs, not tried): push a ci/ branch, `rtk gh workflow run ci --ref ci/<branch>`, `rtk gh run download <run-id> -p 'e2e-macOS-*' -D <empty dir>`, copy the PNGs the logs name as differing into crates/app/e2e/macos/, commit
-- **Free lanes:** lane-a and lane-d are in use; lane-f is free
+- **Free lanes:** lane-a is in use; lane-d and lane-f are free
 - **Cargo limit:** at most about 4 cargo lanes at once; load makes tests time out
 - **Critical chain:** 44, 45, 47
 - **Working notes for agents:**
