@@ -83,7 +83,7 @@ fn card_text_is_selected_and_copied_without_answering() {
         "ctrl-c"
     };
     // The last ends inside the second of two texts side by side, a row's "Gets".
-    let drags = [(from_x, to_x), (row_x, to_x), (row_x, left + px(340.0))];
+    let drags = [(from_x, to_x), (row_x, to_x), (row_x, left + px(260.0))];
 
     let found = sweep(&mut h, &drags, size.height, copy);
     let has =
