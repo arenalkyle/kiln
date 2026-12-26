@@ -2,7 +2,7 @@
 //! is condensed, and what a card says about itself. The card component and the 8.2 Ticker
 //! render [`CardView`]s built here.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use kiln_core::cards::{
     ANSWERED_FROM, Card, CardKind, CardOption, DECISION_META, DECLINE, FileRef, Label, Mock, OTHER,
@@ -918,6 +918,11 @@ pub fn card_view(card: &Card, expanded: bool, now: OffsetDateTime) -> CardView {
     }
 }
 
+pub fn shows_session(view: &CardView, listed: &HashSet<String>) -> bool {
+    (view.facts.is_some() || view.result.is_some())
+        && view.session.as_ref().is_some_and(|s| listed.contains(s))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -936,6 +941,23 @@ mod tests {
         c.created = at(secs);
         c.ticket = ticket.map(str::to_owned);
         c
+    }
+
+    #[test]
+    fn a_result_card_shows_its_session_however_it_was_raised() {
+        let session = SessionId::generate();
+        let listed = HashSet::from([session.as_str().to_owned()]);
+        let mut c = card(CardKind::Info, "r", 0, None);
+        c.session = Some(session);
+        let plain = card_view(&c, false, at(1));
+        assert!(!shows_session(&plain, &listed));
+        c.result = Some(Default::default());
+        for ticket in [None, Some("KLN-1".to_owned())] {
+            c.ticket = ticket;
+            let handed_in = card_view(&c, false, at(1));
+            assert!(shows_session(&handed_in, &listed));
+            assert!(!shows_session(&handed_in, &HashSet::new()));
+        }
     }
 
     #[test]

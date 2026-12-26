@@ -151,13 +151,16 @@ pub(super) async fn result_cards(
     if option_keys != ["attach", "dismiss"] || info.expandable || info.expanded {
         fail(&format!("result card view: {info:?}"));
     }
-    let message = info.result.as_ref().and_then(|r| r.message.clone());
-    if !message
+    let said = info
+        .result
         .as_ref()
-        .is_some_and(|m| m.starts_with("Smoke final message.") && m.contains("Fifth."))
-    {
+        .map(|r| (r.headline.as_str(), r.message.as_deref()));
+    if !said.is_some_and(|(headline, message)| {
+        headline == "Smoke final message."
+            && message.is_some_and(|m| m.starts_with("Second paragraph.") && m.contains("Fifth."))
+    }) {
         fail(&format!(
-            "the result card does not show the whole message: {message:?}"
+            "the result card does not show the whole message: {said:?}"
         ));
     }
     let facts = info.facts.clone().unwrap_or_default();

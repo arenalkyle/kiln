@@ -858,6 +858,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_path_stays_in_its_cards_folder() {
+        let ws = Path::new("ws");
+        assert_eq!(
+            picture_path(ws, "card/1.png"),
+            Some(ws.join(".kiln").join("cards").join("card").join("1.png"))
+        );
+        for outside in [
+            "1.png",
+            "../1.png",
+            "card/..",
+            "card/../1.png",
+            "card/a/1.png",
+            "card\\1.png",
+            "c:/1.png",
+            "/1.png",
+        ] {
+            assert_eq!(picture_path(ws, outside), None, "{outside}");
+        }
+    }
+
+    #[test]
     fn every_list_is_a_heading_in_the_plain_text() {
         let content: Content = serde_json::from_value(json!({
             "headline": "h", "added": ["a"], "removed": ["r"], "changed": ["c"],

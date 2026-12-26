@@ -44,6 +44,7 @@ pub struct PartRow {
     pub state: PartState,
     pub content: Content,
     pub facts: Option<String>,
+    pub at: usize,
 }
 
 pub fn result_view(card: &Card, _now: OffsetDateTime) -> ResultView {
@@ -65,11 +66,13 @@ pub fn result_view(card: &Card, _now: OffsetDateTime) -> ResultView {
     let checks_box = failed_check(&facts) || parts.iter().any(|p| failed_check(&p.facts));
     let mut parts: Vec<PartRow> = parts
         .into_iter()
-        .map(|p| PartRow {
+        .enumerate()
+        .map(|(at, p)| PartRow {
             name: p.ticket.or(p.label).unwrap_or_default(),
             state: p.state,
             content: located(workspace, p.content),
             facts: facts_line(&p.facts, true, true),
+            at,
         })
         .collect();
     let total = |value: Option<String>| value.map(|v| ("Total".to_owned(), v));
@@ -123,6 +126,12 @@ pub fn result_view(card: &Card, _now: OffsetDateTime) -> ResultView {
         true => card.title.clone(),
         false => content.headline,
     };
+    let (first, rest) = body.split_once('\n').unwrap_or((body, ""));
+    let unsaid = match first.trim() == headline {
+        true => rest.trim_start_matches(['\r', '\n']),
+        false => body,
+    };
+    let message = (alone && !unsaid.is_empty()).then(|| unsaid.to_owned());
     ResultView {
         boxes,
         quiet_facts,
@@ -133,7 +142,7 @@ pub fn result_view(card: &Card, _now: OffsetDateTime) -> ResultView {
             Outcome::Partial => Some("Partial"),
             Outcome::Failed => Some("Failed"),
         },
-        message: (alone && !body.is_empty()).then(|| body.to_owned()),
+        message,
         changed,
         numbers,
         notes: content.notes,
@@ -263,6 +272,50 @@ mod tests {
                 ..ResultFacts::default()
             },
         }
+    }
+
+    fn headlined(body: &str, headline: &str) -> Option<String> {
+        let content = Content {
+            headline: headline.to_owned(),
+            ..Content::default()
+        };
+        let record = ResultRecord {
+            content,
+            ..ResultRecord::default()
+        };
+        view(body, record).message
+    }
+
+    #[test]
+    fn a_message_does_not_say_the_headline_again() {
+        assert_eq!(headlined("Retries back off", "Retries back off"), None);
+        assert_eq!(
+            headlined("Retries back off\n\nThe wait grows.", "Retries back off").as_deref(),
+            Some("The wait grows.")
+        );
+        assert_eq!(
+            headlined("Retries back off, and more.", "Retries back off").as_deref(),
+            Some("Retries back off, and more.")
+        );
+    }
+
+    #[test]
+    fn a_part_keeps_its_place_in_the_record_when_another_fails() {
+        let place = |parts: Vec<Part>| {
+            let record = ResultRecord {
+                parts,
+                ..ResultRecord::default()
+            };
+            let v = view("", record);
+            v.parts.iter().find(|p| p.name == "b").map(|p| p.at)
+        };
+        let before = vec![
+            part("a", PartState::Done, None),
+            part("b", PartState::Open, None),
+        ];
+        let mut after = before.clone();
+        after.push(part("c", PartState::Failed, None));
+        assert_eq!(place(before), place(after));
     }
 
     #[test]

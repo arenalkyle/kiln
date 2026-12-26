@@ -128,11 +128,11 @@ fn paired(lines: &[(String, String)]) -> Vec<String> {
 
 fn part_lines(view: &CardView, r: &ResultView) -> Vec<String> {
     let mut out: Vec<String> = r.tree.clone().into_iter().collect();
-    for (n, part) in r.parts.iter().enumerate() {
+    for part in &r.parts {
         let (word, _) = state_of(part.state);
         let content = &part.content;
         out.push(format!("{word} {} {}", part.name, content.headline));
-        if view.part_open == Some(n) {
+        if view.part_open == Some(part.at) {
             out.extend(captions(&content.pictures));
             out.extend(marked(&changed_lines(content)));
             out.extend(numbered(&number_lines(content)));
@@ -241,6 +241,7 @@ fn push_pr(out: &mut Vec<String>, view: &CardView, pr: &PrLines) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use kiln_core::cards::{Card, CardOption, Resolution};
+    use kiln_core::result_record::{Content, ResultRecord};
     use kiln_core::scripts::card::Step;
     use kiln_core::time::OffsetDateTime;
 
@@ -274,6 +275,24 @@ mod tests {
         v.who = "Session 3".into();
         v.age = "now".into();
         v
+    }
+
+    #[test]
+    fn a_result_card_copies_its_headline_boxes_and_facts() {
+        let mut c = card(CardKind::Info, "Retries back off\n\nThe wait grows.");
+        c.ticket = Some("KLN-7".to_owned());
+        c.result = Some(ResultRecord {
+            content: Content {
+                headline: "Retries back off".to_owned(),
+                notes: vec!["Ran it twice.".to_owned()],
+                ..Content::default()
+            },
+            ..ResultRecord::default()
+        });
+        assert_eq!(
+            card_text(&view(&c)),
+            "Result \u{b7} KLN-7 \u{b7} now\n\nRetries back off\n\nNotes\nRan it twice."
+        );
     }
 
     #[test]

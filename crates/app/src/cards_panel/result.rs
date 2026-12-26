@@ -3,6 +3,7 @@ use std::path::Path;
 use gpui::accesskit::Role;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, SharedString, Stateful, div, prelude::*, px,
+    relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
 use gpui_component::{Icon, Sizable, Theme};
@@ -146,7 +147,8 @@ pub(super) fn render_result<V: 'static>(
                 if let Some(tree) = &r.tree {
                     b = b.child(fact("result-tree", 0, tree.clone(), theme));
                 }
-                for (n, part) in r.parts.iter().enumerate() {
+                for part in &r.parts {
+                    let n = part.at;
                     let open = v.part_open == Some(n);
                     b = b.child(part_row(&v.id, n, part, open, focus, theme, cx, on));
                     if open {
@@ -407,14 +409,22 @@ fn part_row<V: 'static>(
                 .text_color(theme.muted_foreground)
                 .child(word),
         )
+        .debug_selector(|| "result-part-row".to_owned())
         .child(
             div()
-                .flex_none()
+                .debug_selector(|| "result-part-name".to_owned())
+                .min_w_0()
+                .max_w(relative(0.5))
+                .overflow_hidden()
                 .text_size(text::BODY)
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .child(selectable::text(("result-part", n), part.name.clone())),
         )
-        .child(plain("result-headline", n, headline).flex_1())
+        .child(
+            plain("result-headline", n, headline)
+                .debug_selector(|| "result-part-headline".to_owned())
+                .flex_1(),
+        )
         .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
             if let ClickEvent::Mouse(m) = event {
                 w.focus(&card_focus, cx);
@@ -444,4 +454,60 @@ fn part_body(n: usize, part: &PartRow, theme: &Theme) -> Stateful<Div> {
         body = body.child(fact("result-part-facts", n, facts.clone(), theme));
     }
     body
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use gpui::{Render, TestAppContext, Window};
+    use gpui_component::ActiveTheme as _;
+    use kiln_core::result_record::Content;
+
+    use super::*;
+
+    struct LongPart {
+        focus: FocusHandle,
+    }
+
+    impl Render for LongPart {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let part = PartRow {
+                name: "x".repeat(80),
+                state: PartState::Done,
+                content: Content {
+                    headline: "Retries back off".to_owned(),
+                    ..Content::default()
+                },
+                facts: None,
+                at: 0,
+            };
+            let theme = cx.theme().clone();
+            let row = part_row(
+                "c",
+                0,
+                &part,
+                false,
+                &self.focus,
+                &theme,
+                cx,
+                |_, _, _, _| {},
+            );
+            div().w(px(430.)).child(row)
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_part_name_stays_inside_its_row(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|_, cx| LongPart {
+            focus: cx.focus_handle(),
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("result-part-row").expect("the row");
+        let name = cx.debug_bounds("result-part-name").expect("the name");
+        let headline = cx.debug_bounds("result-part-headline").expect("headline");
+        assert!(name.right() <= row.right(), "{name:?} {row:?}");
+        assert!(headline.right() <= row.right(), "{headline:?} {row:?}");
+        assert!(headline.size.width >= row.size.width / 4., "{headline:?}");
+    }
 }

@@ -37,8 +37,8 @@ use kiln_core::windows::WindowId;
 
 use crate::cards_model::{
     CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
-    is_put_aside, is_save, open_counts, outgoing, sightings, successor, visible, with_proposal,
-    with_script, with_session,
+    is_put_aside, is_save, open_counts, outgoing, shows_session, sightings, successor, visible,
+    with_proposal, with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, staged};
@@ -527,10 +527,7 @@ impl CardsPanel {
             .session
             .as_ref()
             .and_then(|s| a.session_terminal(s.as_str()));
-        v.show_session = v.facts.is_some()
-            && c.session
-                .as_ref()
-                .is_some_and(|s| listed.contains(s.as_str()));
+        v.show_session = shows_session(&v, listed);
         v.unfolded = self.state.unfolded.contains(&c.id);
         v.chosen = self.state.chosen.get(&c.id).cloned();
         v.noted = self
