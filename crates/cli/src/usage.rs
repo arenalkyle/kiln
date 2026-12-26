@@ -367,9 +367,12 @@ fn account_id(
     if text == "first" {
         return Ok(None);
     }
+    if further.iter().any(|a| a.id == text) {
+        return Ok(Some(text.to_owned()));
+    }
     let mut found: BTreeSet<Option<String>> = further
         .iter()
-        .filter(|a| a.id == text || a.name == text)
+        .filter(|a| a.name == text)
         .map(|a| Some(a.id.clone()))
         .collect();
     found.extend(

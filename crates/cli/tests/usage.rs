@@ -429,13 +429,15 @@ fn an_ambiguous_account_name_lists_the_matches() {
             .output()
             .unwrap()
     };
-    for (name, listed) in [("Work", ["`one`", "`two`"]), ("one", ["`one`", "`three`"])] {
-        let out = run(name);
-        let error = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!(out.status.code(), Some(1), "{name}: {error}");
-        for id in listed {
-            assert!(error.contains(id), "{name}: {error}");
-        }
+    let out = run("Work");
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    for id in ["`one`", "`two`"] {
+        assert!(error.contains(id), "{error}");
     }
-    assert!(run("two").status.success());
+    for id in ["one", "two"] {
+        let out = run(id);
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{id}: {error}");
+    }
 }

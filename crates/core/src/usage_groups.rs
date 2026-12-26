@@ -285,17 +285,52 @@ mod tests {
             ("b", input(3000)),
             ("c", input(2000)),
             ("d", input(1000)),
+            ("e", input(500)),
         ]);
         let sessions = [
             record("a", Binding::Scratch, "/a/work/kiln"),
             record("b", Binding::Scratch, "/b/work/kiln"),
             record("c", Binding::Scratch, "/play/app"),
             record("d", Binding::Scratch, "/x/play/app"),
+            record("e", Binding::Scratch, "/c/work/kiln"),
         ];
         let rows = by_repository(&report, &sessions, &|cwd| Some(PathBuf::from(cwd)));
         assert_eq!(
             labels(&rows),
-            ["a/work/kiln", "b/work/kiln", "/play/app", "x/play/app"]
+            [
+                "a/work/kiln",
+                "b/work/kiln",
+                "/play/app",
+                "x/play/app",
+                "c/work/kiln"
+            ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_checkouts_with_equal_names_are_told_apart() {
+        let report = used(&[
+            ("a", input(4000)),
+            ("b", input(3000)),
+            ("c", input(2000)),
+            ("d", input(1000)),
+        ]);
+        let sessions = [
+            record("a", Binding::Scratch, r"C:\work\kiln"),
+            record("b", Binding::Scratch, r"D:\work\kiln"),
+            record("c", Binding::Scratch, r"C:\play\kiln"),
+            record("d", Binding::Scratch, r"C:\old\work\kiln"),
+        ];
+        let rows = by_repository(&report, &sessions, &|cwd| Some(PathBuf::from(cwd)));
+        assert_eq!(
+            labels(&rows),
+            [
+                r"C:\work\kiln",
+                r"D:\work\kiln",
+                "play/kiln",
+                "old/work/kiln"
+            ]
         );
     }
 
