@@ -1,19 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 
-use crate::cards::{Card, CardKind, CardLog, CardStore, Held};
+use crate::cards::{Card, CardKind, CardLog, CardStore};
 use crate::decide;
 use crate::dirs::Dirs;
 use crate::error::Result;
-use crate::index::{Index, IndexedTicket};
+use crate::index::{FileStat, Index, IndexedTicket, scan};
 use crate::result::{META_TYPE, add_facts, is_result, options, session_facts};
 use crate::result_record::{
     Content, HEADLINE_CHARS, MAX_NOTES, NOTE_CHARS, Outcome, Part, PartState, ResultFacts,
-    ResultRecord, TreeState, plain_text,
+    ResultRecord, TreeState, merge_content, plain_text,
 };
 use crate::session::{SessionId, SessionRecord, SessionState, is_ghost, workspace_key_of};
-use crate::settings::Repo;
+use crate::settings::{Repo, Settings};
 use crate::ticket::{State as TicketState, Ticket, allowed_by};
 use crate::workspace::Workspace;
 
@@ -31,7 +32,33 @@ struct Board<'a> {
     key: String,
     tickets: Vec<IndexedTicket>,
     sessions: Vec<SessionRecord>,
+    ghosts: BTreeSet<String>,
+    facts: BTreeMap<String, ResultFacts>,
     log: CardLog,
+}
+
+fn bound<'a>(
+    sessions: &'a [SessionRecord],
+    ticket: &str,
+) -> impl Iterator<Item = &'a SessionRecord> {
+    sessions
+        .iter()
+        .rev()
+        .filter(move |s| s.binding.id() == Some(ticket))
+}
+
+fn fresh<'a>(bound: &[&'a SessionRecord], log: &CardLog, key: &str) -> Vec<&'a SessionRecord> {
+    let counted = |id: &str| {
+        log.cards
+            .iter()
+            .any(|c| c.workspace == key && is_result(c) && !c.is_open() && counted_on(c, id))
+    };
+    bound.iter().copied().filter(|s| !counted(&s.id)).collect()
+}
+
+fn unchanged(part: &Part, fresh: &[&SessionRecord]) -> bool {
+    part.facts.sessions.iter().eq(fresh.iter().map(|s| &s.id))
+        && fresh.iter().all(|s| s.state == SessionState::Ended)
 }
 
 pub(super) fn root_of(card: &Card) -> Option<&str> {
@@ -110,21 +137,12 @@ impl Board<'_> {
     }
 
     fn part(&self, run: &Run, old: Option<&Part>) -> Option<Part> {
-        let bound: Vec<&SessionRecord> = self
-            .sessions
-            .iter()
-            .rev()
-            .filter(|s| s.binding.id() == Some(run.ticket.as_str()))
+        let bound: Vec<&SessionRecord> = bound(&self.sessions, &run.ticket)
             .filter(|s| {
-                old.is_some_and(|p| p.facts.sessions.contains(&s.id))
-                    || SessionId::parse(&s.id).is_ok_and(|id| is_ghost(self.dirs, &id))
+                old.is_some_and(|p| p.facts.sessions.contains(&s.id)) || self.ghosts.contains(&s.id)
             })
             .collect();
-        let fresh: Vec<&SessionRecord> = bound
-            .iter()
-            .copied()
-            .filter(|s| !self.resolved().any(|c| counted_on(c, &s.id)))
-            .collect();
+        let fresh = fresh(&bound, &self.log, &self.key);
         let reported = if bound.is_empty() {
             self.resolved()
                 .any(|c| root_of(c).is_some() && lists(c, &run.ticket))
@@ -136,15 +154,16 @@ impl Board<'_> {
         }
 
         let ids: Vec<String> = fresh.iter().map(|s| s.id.clone()).collect();
-        let unchanged = old.filter(|p| {
-            p.facts.sessions == ids && fresh.iter().all(|s| s.state == SessionState::Ended)
-        });
-        let facts = match unchanged {
+        let facts = match old.filter(|p| unchanged(p, &fresh)) {
             Some(part) => part.facts.clone(),
             None => {
                 let mut facts = ResultFacts::default();
                 for (i, s) in fresh.iter().enumerate() {
-                    let one = session_facts(self.index, self.dirs, s);
+                    let one = self
+                        .facts
+                        .get(&s.id)
+                        .cloned()
+                        .unwrap_or_else(|| session_facts(self.index, self.dirs, s));
                     add_facts(&mut facts, one, i == 0);
                 }
                 facts.tickets = vec![run.ticket.clone()];
@@ -281,8 +300,13 @@ fn counted_on(card: &Card, session: &str) -> bool {
         .is_some_and(|r| r.facts.sessions.iter().any(|s| s == session))
 }
 
-fn content(run: &Run, held: Option<&Held>, ticket_title: &str) -> Content {
-    let mut content = held.map(|h| h.content.clone()).unwrap_or_else(|| {
+fn content(run: &Run, held: Option<&Vec<(String, Content)>>, ticket_title: &str) -> Content {
+    let held = held.and_then(|h| {
+        h.iter()
+            .map(|(_, content)| content.clone())
+            .reduce(merge_content)
+    });
+    let mut content = held.unwrap_or_else(|| {
         let headline = if run.title.is_empty() {
             ticket_title
         } else {
@@ -305,7 +329,10 @@ fn content(run: &Run, held: Option<&Held>, ticket_title: &str) -> Content {
     });
     let room = MAX_NOTES - usize::from(run.hook_change.is_some());
     content.notes.truncate(room);
-    content.notes.extend(run.hook_change.clone());
+    let hook = run.hook_change.as_ref();
+    content
+        .notes
+        .extend(hook.map(|files| format!("changed {files}")));
     content
 }
 
@@ -329,40 +356,152 @@ fn sum(parts: &[Part]) -> ResultFacts {
     total
 }
 
-pub(crate) fn update(
-    dirs: &Dirs,
-    ws: &Workspace,
-    index: &Index,
-    repos: &[Repo],
-    state: &State,
-) -> Result<()> {
-    let store = CardStore::new(dirs.cards_file());
-    let _lock = decide::lock(&store)?;
-    let board = Board {
-        dirs,
-        ws,
-        index,
-        repos,
-        key: workspace_key_of(ws),
-        tickets: index.list(&Default::default())?,
-        sessions: index.sessions()?,
-        log: store.load()?,
-    };
-    let mut roots: BTreeMap<String, Vec<&Run>> = BTreeMap::new();
-    for run in state.runs.values() {
-        roots.entry(board.root(&run.ticket)).or_default().push(run);
-    }
-    for root in board.open().filter_map(root_of) {
-        roots.entry(root.to_owned()).or_default();
-    }
-    for (root, runs) in &roots {
-        match board.card(root, runs) {
-            Some((card, None)) => store.append_created(&card)?,
-            Some((card, Some(old))) if card != *old => store.append_result(&card)?,
-            _ => {}
+#[derive(PartialEq)]
+struct Stamp {
+    runs: String,
+    repos: String,
+    cards: Option<(u64, Option<SystemTime>)>,
+    tickets: Vec<FileStat>,
+}
+
+fn stamp(dirs: &Dirs, ws: &Workspace, repos: &[Repo], state: &State) -> Result<Stamp> {
+    let cards = std::fs::metadata(dirs.cards_file()).ok();
+    let mut tickets = scan(&ws.tickets_dir())?;
+    tickets.sort();
+    Ok(Stamp {
+        runs: serde_json::to_string(&state.runs.values().collect::<Vec<_>>()).unwrap_or_default(),
+        repos: format!("{repos:?}"),
+        cards: cards.map(|m| (m.len(), m.modified().ok())),
+        tickets,
+    })
+}
+
+#[derive(Default)]
+pub(super) struct Watch {
+    seen: Option<Stamp>,
+    ghosts: BTreeMap<String, bool>,
+    #[cfg(test)]
+    passes: usize,
+    #[cfg(test)]
+    reads: usize,
+}
+
+impl Watch {
+    pub(super) fn refresh(
+        &mut self,
+        dirs: &Dirs,
+        ws: &Workspace,
+        settings: &Settings,
+        state: &State,
+    ) -> Result<()> {
+        let stamp = stamp(dirs, ws, &settings.repos, state)?;
+        if self.seen.as_ref() == Some(&stamp) {
+            return Ok(());
         }
+        let store = CardStore::new(dirs.cards_file());
+        if state.runs.values().any(finished) || store.load()?.open().any(|c| root_of(c).is_some()) {
+            let mut index = Index::open(ws, dirs)?;
+            index.sync()?;
+            index.sync_sessions(dirs, &settings.external_prefixes)?;
+            self.update(dirs, ws, &index, &settings.repos, state)?;
+        }
+        self.seen = Some(stamp);
+        Ok(())
     }
-    Ok(())
+
+    fn is_ghost(&mut self, dirs: &Dirs, session: &SessionRecord) -> bool {
+        if let Some(&known) = self.ghosts.get(&session.id) {
+            return known;
+        }
+        #[cfg(test)]
+        {
+            self.reads += 1;
+        }
+        let ghost = SessionId::parse(&session.id).is_ok_and(|id| is_ghost(dirs, &id));
+        if ghost || session.state == SessionState::Ended {
+            self.ghosts.insert(session.id.clone(), ghost);
+        }
+        ghost
+    }
+
+    fn update(
+        &mut self,
+        dirs: &Dirs,
+        ws: &Workspace,
+        index: &Index,
+        repos: &[Repo],
+        state: &State,
+    ) -> Result<()> {
+        let store = CardStore::new(dirs.cards_file());
+        let key = workspace_key_of(ws);
+        let sessions = index.sessions()?;
+        let before = store.load()?;
+        let mut ghosts = BTreeSet::new();
+        let mut facts = BTreeMap::new();
+        for run in state.runs.values().filter(|r| finished(r)) {
+            let mine: Vec<&SessionRecord> = bound(&sessions, &run.ticket)
+                .filter(|s| self.is_ghost(dirs, s))
+                .collect();
+            ghosts.extend(mine.iter().map(|s| s.id.clone()));
+            let new = fresh(&mine, &before, &key);
+            let kept = before
+                .cards
+                .iter()
+                .filter(|c| c.workspace == key && c.is_open() && root_of(c).is_some())
+                .filter_map(|c| c.result.as_ref())
+                .flat_map(|r| &r.parts)
+                .any(|p| p.ticket.as_ref() == Some(&run.ticket) && unchanged(p, &new));
+            if !kept {
+                for s in new {
+                    facts.insert(s.id.clone(), session_facts(index, dirs, s));
+                }
+            }
+        }
+        #[cfg(test)]
+        {
+            self.passes += 1;
+        }
+        let _lock = decide::lock(&store)?;
+        let board = Board {
+            dirs,
+            ws,
+            index,
+            repos,
+            key,
+            tickets: index.list(&Default::default())?,
+            sessions,
+            ghosts,
+            facts,
+            log: store.load()?,
+        };
+        let mut roots: BTreeMap<String, Vec<&Run>> = BTreeMap::new();
+        for run in state.runs.values() {
+            roots.entry(board.root(&run.ticket)).or_default().push(run);
+        }
+        for root in board.open().filter_map(root_of) {
+            roots.entry(root.to_owned()).or_default();
+        }
+        for (root, runs) in &roots {
+            match board.card(root, runs) {
+                Some((card, None)) => store.append_created(&card)?,
+                Some((card, Some(old))) if card != *old => {
+                    store.append_result(&card)?;
+                    if old.put_aside && failures(&card) > failures(old) {
+                        store.put_aside(&card.id, false)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+fn failures(card: &Card) -> usize {
+    card.result.as_ref().map_or(0, |r| {
+        let parts = r.parts.iter();
+        parts.filter(|p| p.state == PartState::Failed).count()
+    })
 }
 
 #[cfg(test)]
@@ -374,6 +513,7 @@ mod tests {
     use crate::cards::{Card, CardStore, counts};
     use crate::ghost::stage::Run;
     use crate::result_record::TreeState;
+    use crate::session::{Binding, StartOptions, prepare_session_opts};
     use crate::ticket::{allow_agent_ready, create_ticket, create_ticket_with};
 
     struct Env {
@@ -417,13 +557,75 @@ mod tests {
         run
     }
 
-    fn go(env: &Env, runs: &[Run]) {
-        let mut index = Index::open(&env.ws, &env.dirs).unwrap();
-        index.sync().unwrap();
-        let state = State {
+    fn state(runs: &[Run]) -> State {
+        State {
             runs: runs.iter().map(|r| (r.ticket.clone(), r.clone())).collect(),
+        }
+    }
+
+    fn tick(env: &Env, watch: &mut Watch, runs: &[Run]) {
+        watch
+            .refresh(&env.dirs, &env.ws, &Settings::default(), &state(runs))
+            .unwrap();
+    }
+
+    fn go(env: &Env, runs: &[Run]) {
+        tick(env, &mut Watch::default(), runs);
+    }
+
+    fn ghost_session(env: &Env, ticket: &str) {
+        let settings = Settings {
+            agent_command: "claude".into(),
+            ..Settings::default()
         };
-        update(&env.dirs, &env.ws, &index, &[], &state).unwrap();
+        let options = StartOptions {
+            ghost: true,
+            snapshot: false,
+            ..StartOptions::default()
+        };
+        prepare_session_opts(
+            &env.ws,
+            &env.dirs,
+            &settings,
+            std::path::Path::new("kiln-hook"),
+            Binding::Ticket(ticket.into()),
+            env.ws.root(),
+            &options,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn ticks_with_nothing_changed_read_no_session_log() {
+        let env = env(2);
+        ghost_session(&env, "ux-1.1");
+        let runs = [done("ux-1.1")];
+        let mut watch = Watch::default();
+        tick(&env, &mut watch, &runs);
+        tick(&env, &mut watch, &runs);
+        assert_eq!((watch.passes, watch.reads), (2, 1));
+        tick(&env, &mut watch, &runs);
+        tick(&env, &mut watch, &runs);
+        assert_eq!((watch.passes, watch.reads), (2, 1));
+        let id = only(&env).id;
+        store(&env)
+            .append_resolved(&id, "dismiss", OffsetDateTime::now_utc())
+            .unwrap();
+        for _ in 0..3 {
+            tick(&env, &mut watch, &runs);
+        }
+        assert_eq!((watch.passes, watch.reads), (3, 1));
+    }
+
+    #[test]
+    fn a_part_that_fails_takes_a_tree_card_off_put_aside() {
+        let env = env(3);
+        go(&env, &[done("ux-1.1")]);
+        store(&env).put_aside(&only(&env).id, true).unwrap();
+        go(&env, &[done("ux-1.1"), done("ux-1.2")]);
+        assert!(only(&env).put_aside);
+        go(&env, &[done("ux-1.1"), failed("ux-1.2")]);
+        assert!(!only(&env).put_aside);
     }
 
     fn store(env: &Env) -> CardStore {
@@ -453,7 +655,11 @@ mod tests {
         let env = env(1);
         let store = CardStore::new(env.dirs.cards_file());
         let key = crate::session::workspace_key_of(&env.ws);
-        for (session, headline, note) in [("one", "Built", "a"), ("two", "Fixed", "b")] {
+        for (session, headline, note) in [
+            ("one", "Built", "a"),
+            ("two", "Fixed", "b"),
+            ("two", "Fixed", "c"),
+        ] {
             let content = crate::result_record::Content {
                 headline: headline.to_owned(),
                 notes: vec![note.to_owned()],
@@ -466,7 +672,9 @@ mod tests {
         go(&env, &[done("ux-1.1")]);
         let content = only(&env).result.unwrap().parts[0].content.clone();
         assert!(content.notes.contains(&"a".to_owned()), "{content:?}");
-        assert!(content.notes.contains(&"b".to_owned()), "{content:?}");
+        assert!(content.notes.contains(&"c".to_owned()), "{content:?}");
+        assert!(!content.notes.contains(&"b".to_owned()), "{content:?}");
+        assert_eq!(content.headline, "Fixed");
     }
 
     #[test]
@@ -583,7 +791,7 @@ mod tests {
         run.title = "Add x".into();
         run.body = "Did x".into();
         run.problems = vec!["no tests".into()];
-        run.hook_change = Some("changed .claude/settings.json".into());
+        run.hook_change = Some(".claude/settings.json".into());
         go(&env, &[run]);
         let card = only(&env);
         let content = &card.result.as_ref().unwrap().parts[0].content;

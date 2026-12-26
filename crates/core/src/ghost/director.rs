@@ -737,6 +737,7 @@ pub struct Director {
     ahead: i64,
     /// The Tickets the user holds, as read at the start of the tick.
     pub(super) taken: BTreeSet<String>,
+    tree_watch: tree_card::Watch,
     _lock: File,
 }
 
@@ -778,6 +779,7 @@ impl Director {
             send,
             receive,
             counter: UsageCounter::default(),
+            tree_watch: tree_card::Watch::default(),
             github: None,
             ahead: 0,
             taken: BTreeSet::new(),
@@ -867,26 +869,13 @@ impl Director {
         Ok(actions)
     }
 
-    fn tree_cards(&self, settings: &Settings) {
-        if let Err(e) = self.update_tree_cards(settings) {
+    fn tree_cards(&mut self, settings: &Settings) {
+        let done = self
+            .tree_watch
+            .refresh(&self.dirs, &self.ws, settings, &self.state);
+        if let Err(e) = done {
             log_line(&self.dirs, "", "", &format!("result cards: {e}"));
         }
-    }
-
-    fn update_tree_cards(&self, settings: &Settings) -> Result<()> {
-        let finished = self.state.runs.values().any(|r| r.pr.is_some() || r.failed);
-        if !finished
-            && !CardStore::new(self.dirs.cards_file())
-                .load()?
-                .open()
-                .any(|c| tree_card::root_of(c).is_some())
-        {
-            return Ok(());
-        }
-        let mut index = Index::open(&self.ws, &self.dirs)?;
-        index.sync()?;
-        index.sync_sessions(&self.dirs, &settings.external_prefixes)?;
-        tree_card::update(&self.dirs, &self.ws, &index, &settings.repos, &self.state)
     }
 
     /// Reads what the user holds: marks what was taken over, goes on from the worktree of what

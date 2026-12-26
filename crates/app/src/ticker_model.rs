@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kiln_core::attention::SessionAttention;
-use kiln_core::cards::{Card, CardKind};
+use kiln_core::cards::{Card, CardKind, counts};
 use kiln_core::terminal::TerminalId;
 use kiln_core::time::OffsetDateTime;
 
@@ -318,7 +318,7 @@ pub fn chip_keys(input: &TickerInput<'_>) -> ChipKeys {
         input
             .cards
             .iter()
-            .filter(|c| c.is_open() && c.kind == kind)
+            .filter(|c| counts(c) && c.kind == kind)
             .map(|c| c.id.clone())
             .collect()
     };
@@ -683,6 +683,20 @@ mod tests {
 
     /// At `let again = HashMap::from([("a".to_owned(), …`: The same Session asking again is news
     /// again.
+    #[test]
+    fn an_unfinished_tree_card_is_in_no_chip() {
+        use kiln_core::result_record::{ResultRecord, TreeState};
+
+        let mut tree = card("1", CardKind::Info, false);
+        tree.result = Some(ResultRecord {
+            tree: Some(TreeState::default()),
+            ..ResultRecord::default()
+        });
+        let cards = [tree];
+        let keys = chip_keys(&input(&[], &HashMap::new(), &cards));
+        assert!(keys[INFO].is_empty());
+    }
+
     #[test]
     fn only_new_items_pulse_their_chip() {
         let chips = [chip("a", "Scratch", 1)];

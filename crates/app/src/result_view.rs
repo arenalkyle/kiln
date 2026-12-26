@@ -151,7 +151,7 @@ pub fn result_view(card: &Card, _now: OffsetDateTime) -> ResultView {
         tree,
         cost_lines,
         check_lines,
-        diff: facts.files.is_some_and(|(files, _, _)| files > 0),
+        diff: card.session.is_some() && facts.files.is_some_and(|(files, _, _)| files > 0),
     }
 }
 
@@ -252,6 +252,22 @@ mod tests {
         c.body_md = body.to_owned();
         c.result = Some(record);
         result_view(&c, at())
+    }
+
+    #[test]
+    fn a_card_without_a_session_offers_no_diff() {
+        let record = ResultRecord {
+            facts: ResultFacts {
+                files: Some((3, 4, 5)),
+                ..ResultFacts::default()
+            },
+            ..ResultRecord::default()
+        };
+        assert!(!view("", record.clone()).diff);
+        let mut c = Card::new(CardKind::Info, "Title", "/w");
+        c.session = kiln_core::session::SessionId::parse("01a297f1437c943970f2").ok();
+        c.result = Some(record);
+        assert!(result_view(&c, at()).diff);
     }
 
     fn picture() -> Picture {

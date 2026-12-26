@@ -6,7 +6,6 @@
 //! ignored, and records with another version are skipped.
 
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,7 +16,7 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::error::{Error, Result};
 use crate::events::{append_line, format_ts};
-use crate::result_record::{Content, ResultRecord, merge_content};
+use crate::result_record::{Content, ResultRecord};
 use crate::session::{SessionId, SessionRecord, SessionState};
 
 /// Card line format version this build writes and reads.
@@ -450,12 +449,6 @@ pub fn counts(card: &Card) -> bool {
         && tree.is_none_or(|t| t.failed > 0 || t.ended || t.stopped || card.meta["counted"] == true)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
-    pub session: String,
-    pub content: Content,
-}
-
 /// Everything read from the store.
 #[derive(Debug, Default)]
 pub struct CardLog {
@@ -463,7 +456,7 @@ pub struct CardLog {
     pub cards: Vec<Card>,
     /// Lines that were not valid records.
     pub skipped: usize,
-    pub held: BTreeMap<(String, String), Held>,
+    pub held: BTreeMap<(String, String), Vec<(String, Content)>>,
 }
 
 impl CardLog {
@@ -750,19 +743,9 @@ impl CardLog {
                 else {
                     return false;
                 };
-                match self.held.entry((workspace, ticket)) {
-                    Entry::Vacant(free) => {
-                        free.insert(Held { session, content });
-                    }
-                    Entry::Occupied(taken) => {
-                        let held = taken.into_mut();
-                        held.content = if held.session == session {
-                            content
-                        } else {
-                            merge_content(std::mem::take(&mut held.content), content)
-                        };
-                    }
-                }
+                let held = self.held.entry((workspace, ticket)).or_default();
+                held.retain(|(earlier, _)| *earlier != session);
+                held.push((session, content));
                 true
             }
             Some("card_put_aside") => {
