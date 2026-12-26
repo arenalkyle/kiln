@@ -897,3 +897,56 @@ fn a_learned_account_survives_prune() {
     store.prune(t("2026-12-21T12:00:00Z"));
     assert_eq!(store.account("idle"), "acct-1");
 }
+
+#[test]
+fn only_sessions_with_samples_are_written_to_the_usage_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "idle", Some("acct-1"));
+    session_in(&dirs, "used", Some("acct-1"));
+    let file = tmp.path().join("used.jsonl");
+    write(
+        &file,
+        &[assistant(
+            "2026-12-21T10:00:00Z",
+            "msg_1",
+            "r1",
+            r#""output_tokens":10"#,
+        )],
+    );
+    let mut store = UsageStore::open(&dirs);
+    store
+        .refresh("idle", &tmp.path().join("missing.jsonl"))
+        .unwrap();
+    store.refresh("used", &file).unwrap();
+    store.prune(t("2026-12-21T12:00:00Z"));
+    store.save(&dirs.usage_file()).unwrap();
+    let text = fs::read_to_string(dirs.usage_file()).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(doc["sessions"], serde_json::json!({"used": "acct-1"}));
+}
+
+#[test]
+fn an_accounts_report_has_the_statuses_of_its_own_sessions_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("config"), tmp.path().join("data"));
+    session_in(&dirs, "own", None);
+    session_in(&dirs, "work", Some("acct-1"));
+    let snapshots = dirs.statusline_dir();
+    snapshot(&snapshots, "own", "2026-12-21T10:01:00Z", &reading(10, 1.0));
+    snapshot(
+        &snapshots,
+        "work",
+        "2026-12-21T10:02:00Z",
+        &reading(70, 2.0),
+    );
+    let now = t("2026-12-21T11:00:00Z");
+    let mut store = UsageStore::open(&dirs);
+    store.refresh_reported(&snapshots, now);
+    let r = store.report(now);
+    let of = |a: Option<&str>| r.of(a).statuses.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(of(None), ["own"]);
+    assert_eq!(of(Some("acct-1")), ["work"]);
+    assert!(of(Some("gone")).is_empty());
+    assert_eq!(r.statuses.len(), 2);
+}

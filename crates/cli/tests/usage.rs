@@ -394,3 +394,50 @@ fn a_further_accounts_terminal_keeps_the_first_account() {
         );
     }
 }
+
+#[test]
+fn an_ambiguous_account_name_lists_the_matches() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let ws = Workspace::init(root.join("ws"), "kiln").unwrap();
+    let dirs = Dirs::new(root.join("config"), root.join("data"));
+    let account = |id: &str, name: &str| Account {
+        id: id.into(),
+        name: name.into(),
+        colour: "teal".into(),
+        dir: None,
+        extra: Default::default(),
+    };
+    Settings {
+        accounts: vec![
+            account("one", "Work"),
+            account("two", "Work"),
+            account("three", "one"),
+        ],
+        ..Settings::default()
+    }
+    .save_to(&dirs)
+    .unwrap();
+    let run = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(["usage", "--account", name, "--json"])
+            .arg("--workspace")
+            .arg(ws.root())
+            .env("KILN_CONFIG_DIR", root.join("config"))
+            .env("KILN_DATA_DIR", root.join("data"))
+            .env("CLAUDE_CONFIG_DIR", root.join("claude"))
+            .output()
+            .unwrap()
+    };
+    let out = run("Work");
+    let error = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{error}");
+    for id in ["`one`", "`two`"] {
+        assert!(error.contains(id), "{error}");
+    }
+    for id in ["one", "two"] {
+        let out = run(id);
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{id}: {error}");
+    }
+}
