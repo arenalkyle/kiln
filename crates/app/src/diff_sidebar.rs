@@ -121,6 +121,14 @@ pub fn build_rows(
     rows
 }
 
+fn wrap_ranges(_text: &str, _columns: usize) -> Vec<Range<usize>> {
+    Vec::new()
+}
+
+pub(crate) fn max_shift(_longest: usize, _advance: f32, _cell: f32) -> f32 {
+    0.0
+}
+
 /// The selection a click on commit `clicked` makes: that commit, or with shift the range from
 /// `anchor` to it. `ids` are newest first.
 pub fn commit_selection(
@@ -210,6 +218,7 @@ pub struct DiffSidebar {
     pr_asking: HashSet<(PathBuf, String)>,
     pulses: Pulses,
     scroll: UniformListScrollHandle,
+    focus: gpui::FocusHandle,
 }
 
 impl DiffSidebar {
@@ -244,6 +253,7 @@ impl DiffSidebar {
             pr_asking: HashSet::new(),
             pulses: Pulses::default(),
             scroll: UniformListScrollHandle::new(),
+            focus: cx.focus_handle().tab_stop(true),
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -462,6 +472,42 @@ impl DiffSidebar {
             a.open_diff_tab(target, acx);
         });
         true
+    }
+
+    #[cfg(test)]
+    pub fn focus_handle(&self) -> &gpui::FocusHandle {
+        &self.focus
+    }
+
+    #[cfg(test)]
+    pub fn offset(&self, _root: &Path, _path: &str) -> f32 {
+        0.0
+    }
+
+    #[cfg(test)]
+    pub fn advance(&self) -> f32 {
+        0.0
+    }
+
+    #[cfg(test)]
+    pub fn cell(&self, _root: &Path, _path: &str) -> Option<f32> {
+        Some(0.0)
+    }
+
+    #[cfg(test)]
+    pub fn rows_of(&self, root: &Path, path: &str) -> usize {
+        let of = |r: usize, f: usize| {
+            self.repos[r].root == root && self.repos[r].files[f].change.path == path
+        };
+        self.rows
+            .iter()
+            .filter(|row| matches!(row, Row::Diff(r, f, ..) if of(*r, *f)))
+            .count()
+    }
+
+    #[cfg(test)]
+    pub fn line_centre(&self, _root: &Path, _path: &str) -> Option<gpui::Point<gpui::Pixels>> {
+        None
     }
 
     fn reviewer_chosen(&self, cx: &gpui::App) -> bool {
@@ -994,5 +1040,22 @@ mod tests {
             PATCH_CAP
         );
         assert_eq!(rows.last(), Some(&Row::DiffNote(0, 1, DiffNote::More)));
+    }
+
+    #[test]
+    fn wrap_cuts_a_line_into_whole_rows() {
+        let long = "a".repeat(2000);
+        let ranges = wrap_ranges(&long, 80);
+        assert_eq!(ranges.len(), 25);
+        assert!(ranges.iter().all(|r| r.len() == 80));
+        assert_eq!(wrap_ranges("ab漢字cd", 4), [0..5, 5..10]);
+        assert_eq!(wrap_ranges("", 80), [0..0]);
+        assert_eq!(wrap_ranges("漢", 1), [0..3]);
+    }
+
+    #[test]
+    fn the_sideways_limit_is_the_longest_line() {
+        assert!((max_shift(2000, 7.2, 400.0) - 14014.4).abs() < 0.1);
+        assert_eq!(max_shift(10, 7.2, 400.0), 0.0);
     }
 }
