@@ -333,10 +333,11 @@ function result(card) {
 
 function evidence(card) {
   const { files, diff, image, script, mock } = card.evidence;
-  if (!card.body && !files.length && !diff && !image && !script && !mock) return null;
-  return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([card.body, card.evidence]) },
+  const body = card.result ? "" : card.body;
+  if (!body && !files.length && !diff && !image && !script && !mock) return null;
+  return h("details", { "data-keep": "evidence", "data-sign": JSON.stringify([body, card.evidence]) },
     h("summary", { "data-f": "evidence" }, "Details"),
-    card.body && h("p", { class: "text" }, card.body),
+    body && h("p", { class: "text" }, body),
     files.length > 0 && h("pre", {}, files.join("\n")),
     diff && h("p", { class: "quiet" }, "The diff is on the computer"),
     mock && h("p", { class: "quiet" }, `${mock}: open it on the computer`),

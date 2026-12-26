@@ -558,6 +558,32 @@ fn a_card_built_anew_under_the_keyboard_does_not_scroll_the_page() {
 }
 
 #[test]
+fn the_details_of_a_result_do_not_repeat_its_text() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "Object.assign(state.cards[0], { free_answer: false, body: 'Told twice', \
+         evidence: { files: ['src/a.rs'], diff: null, image: false, script: null }, \
+         result: { outcome: 'done', headline: 'Done', boxes: [], message: 'Told twice', \
+                   quiet_facts: null } }); render()",
+    );
+    let text = page.eval("document.querySelector('[data-key=card-c1]').textContent");
+    let text = text.as_str().unwrap();
+    assert_eq!(text.matches("Told twice").count(), 1, "{text}");
+    assert!(text.contains("src/a.rs"), "{text}");
+    page.eval("state.cards[0].evidence.files = []; render()");
+    assert_eq!(
+        page.eval("document.querySelector('[data-key=card-c1] [data-keep=evidence]')"),
+        Value::Null
+    );
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;
