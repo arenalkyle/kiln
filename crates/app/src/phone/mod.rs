@@ -789,6 +789,23 @@ mod tests {
         until(cx, |cx| status(cx).unwrap().note.is_none());
     }
 
+    #[gpui::test]
+    fn a_phone_that_was_not_reached_is_named(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data);
+        let mut settings = Settings::default();
+        settings.phone.on = true;
+        cx.update(|cx| test_pair(&dirs, &mut settings, cx));
+        cx.update(|cx| test_subscribe("https://push.example.net/a", cx));
+        cx.update(|cx| set_push(push::tests::Fake::new(500), cx));
+        cx.update(|cx| notify(vec![push::Item::of_ghost("TIX-9")], Vec::new(), cx));
+        until(cx, |cx| {
+            status(cx).unwrap().note.as_deref()
+                == Some("Could not notify Pixel: the push service answered 500.")
+        });
+    }
+
     #[test]
     fn the_link_is_looked_at_often_while_a_phone_can_use_it() {
         assert_eq!(look_after(false, false), Duration::from_secs(60));
