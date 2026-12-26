@@ -1419,15 +1419,23 @@ mod tests {
     fn a_new_director_shows_the_lock_only_once_it_can_name_its_workspace() {
         let tmp = tempfile::tempdir().expect("temp");
         let (ws, dirs) = scratch(tmp.path());
-        let stops = lock_stops(&dirs).expect("lock");
-        let starting = {
-            let dirs = dirs.clone();
-            std::thread::spawn(move || Director::new(ws, dirs, Arc::new(NoRunner)).is_ok())
+        let stops = stop_file(&dirs).with_extension("lock");
+        std::fs::create_dir_all(&stops).expect("a stop lock that cannot be opened");
+        let directing = state_file(&dirs).with_extension("lock");
+        std::fs::create_dir_all(directing.parent().expect("parent")).expect("state dir");
+        let held = File::create(&directing).expect("director lock");
+        held.try_lock().expect("lock");
+        let Err(error) = Director::new(ws.clone(), dirs.clone(), Arc::new(NoRunner)) else {
+            panic!("a director started without the stop lock");
         };
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        assert!(undirected(&dirs));
-        drop(stops);
-        assert!(starting.join().expect("join"));
+        let said = error.to_string();
+        assert!(
+            said.contains(&stops.display().to_string()),
+            "the director lock was tried before the stop lock was taken: {said}"
+        );
+        drop(held);
+        std::fs::remove_dir(&stops).expect("remove");
+        assert!(Director::new(ws, dirs, Arc::new(NoRunner)).is_ok());
     }
 
     #[test]
