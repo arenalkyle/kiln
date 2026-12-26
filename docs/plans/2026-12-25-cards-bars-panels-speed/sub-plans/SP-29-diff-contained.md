@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-28]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 A long line in an unfolded file stays inside the Diff panel, reached by scrolling sideways or shown whole with wrap on.

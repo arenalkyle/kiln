@@ -1,0 +1,6 @@
+- `wide_view.rs`: `Look { wide, grown, open, split }`, `Shot { card, index }`; index = top pictures, then parts' pictures in `r.parts` order (`cards_panel/result.rs` `shots`).
+- `CardsPanel::width(window)` / `settle_width`; `Ticker::anchor(id, width)`. Panel lists only the wide card; a view/filter change or close resets `Look`.
+- `CardView` gained `wide: bool`, `grown: Option<usize>`. SP-45 (decision wide view) sets these the same way; boxes go through `wide_view::columns`.
+- Viewer: `cards_panel/viewer.rs` `render_viewer`, added deferred by `terminal_window.rs`; key context `KilnViewer`.
+- e2e: keyboard press on a picture needs `window.focus_next(cx)`, `press("enter")`, then `release(h, "enter")` (`e2e/settings.rs`); `press` alone sends key down only.
+- No baseline shows a result card, the wide view or the viewer.

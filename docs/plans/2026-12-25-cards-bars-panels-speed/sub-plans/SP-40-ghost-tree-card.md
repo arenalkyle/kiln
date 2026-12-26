@@ -6,7 +6,7 @@ repo: kiln
 model: sonnet
 depends_on: [SP-34, SP-39]
 base_sha:
-status: todo
+status: done
 ---
 ## Goal
 

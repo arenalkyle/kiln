@@ -9,12 +9,14 @@ use gpui::{
     SharedString, Subscription, Window, div, prelude::*, px, relative,
 };
 use gpui_component::button::{Button, ButtonVariants};
-use gpui_component::{ActiveTheme, Icon, Sizable};
+use gpui_component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_component::switch::Switch;
+use gpui_component::{ActiveTheme, Disableable, Icon, Sizable};
 use kiln_core::settings::Side;
 use kiln_core::time::OffsetDateTime;
 use kiln_core::usage::format_tokens;
 
-use crate::ghosts_model::{Group, Row, lasted};
+use crate::ghosts_model::{Group, Row, Snapshot, lasted};
 use crate::graph_tree::GraphTree;
 use crate::motion::{expand, wipe_in_from_side};
 use crate::terminal_area::TerminalArea;
@@ -27,7 +29,31 @@ pub enum GhostsEvent {
     Settings,
     /// The user takes the Ticket over.
     Open(String),
+    SetOn(bool),
+    SetBuild(String),
+    SetReview(String),
 }
+
+fn model_choices(current: &str) -> Vec<String> {
+    let mut all = ["haiku", "sonnet", "opus"].map(str::to_owned).to_vec();
+    if !all.iter().any(|model| model == current) {
+        all.push(current.to_owned());
+    }
+    all
+}
+
+fn working(view: &Snapshot) -> Vec<String> {
+    view.rows
+        .iter()
+        .filter(|r| r.group == Group::Working && r.can_stop)
+        .map(|r| r.ticket.clone())
+        .collect()
+}
+
+#[cfg(test)]
+type Marks = std::rc::Rc<
+    std::cell::RefCell<std::collections::HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>,
+>;
 
 pub struct GhostsPanel {
     area: Entity<TerminalArea>,
@@ -38,6 +64,9 @@ pub struct GhostsPanel {
     /// The second view, and whether it is the one shown.
     tree: Entity<GraphTree>,
     show_tree: bool,
+    asking_stop: bool,
+    #[cfg(test)]
+    marks: Marks,
     _sub: Subscription,
 }
 
@@ -50,12 +79,58 @@ impl GhostsPanel {
         Self {
             tree,
             show_tree: false,
+            asking_stop: false,
             area,
             on_right: true,
             open: HashSet::new(),
             scroll: ScrollHandle::new(),
+            #[cfg(test)]
+            marks: Marks::default(),
             _sub: sub,
         }
+    }
+
+    pub fn press_stop_all(&mut self, cx: &mut Context<Self>) {
+        let tickets = working(self.area.read(cx).ghosts());
+        if tickets.is_empty() {
+            return;
+        }
+        self.asking_stop = !self.asking_stop;
+        if !self.asking_stop {
+            self.area.update(cx, |a, _| {
+                for ticket in &tickets {
+                    if let Err(e) = a.stop_ghost(ticket) {
+                        eprintln!("kiln: cannot stop the Ghost on {ticket}: {e}");
+                    }
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    fn mark(&self, name: &'static str) -> impl IntoElement + use<> {
+        let marks = self.marks.clone();
+        gpui::canvas(
+            move |bounds, _, _| {
+                marks.borrow_mut().insert(name, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    #[cfg(not(test))]
+    fn mark(&self, _: &'static str) -> impl IntoElement + use<> {
+        gpui::Empty
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_bounds(&self, name: &str) -> Option<gpui::Bounds<gpui::Pixels>> {
+        self.marks.borrow().get(name).copied()
     }
 
     pub fn set_side(&mut self, side: Side, cx: &mut Context<Self>) {
@@ -264,9 +339,16 @@ impl GhostsPanel {
 
 impl Render for GhostsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        self.marks.borrow_mut().clear();
         let area = self.area.read(cx);
         let view = area.ghosts().clone();
-        let on = area.settings().is_some_and(|s| s.ghosts.on);
+        let settings = area.settings();
+        let on = settings.as_ref().is_some_and(|s| s.ghosts.on);
+        let working = working(&view).len();
+        if working == 0 {
+            self.asking_stop = false;
+        }
         let rows: Vec<AnyElement> = view.rows.iter().map(|r| self.row(r, window, cx)).collect();
         let theme = cx.theme();
         let (sidebar, foreground, muted) =
@@ -286,10 +368,23 @@ impl Render for GhostsPanel {
             .gap(space::XS)
             .child(view_button("ghosts-view-list", "List", false))
             .child(view_button("ghosts-view-tree", "Tree", true));
-        let header = div()
+        let switch = Switch::new("ghosts-switch")
+            .checked(on)
+            .disabled(settings.is_none())
+            .accessibility_label("Ghosts")
+            .on_click(cx.listener(|_, on: &bool, _, cx| cx.emit(GhostsEvent::SetOn(*on))));
+        let close = Button::new("ghosts-close")
+            .ghost()
+            .xsmall()
+            .h(HIT_TARGET)
+            .w(HIT_TARGET)
+            .icon(Icon::empty().path("icons/window-close.svg"))
+            .tooltip("Close")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(GhostsEvent::Close)));
+        let title = div()
             .flex()
             .items_center()
-            .justify_between()
+            .gap(space::SM)
             .px(space::MD)
             .pt(space::SM)
             .child(
@@ -298,16 +393,92 @@ impl Render for GhostsPanel {
                     .font_weight(FontWeight::BOLD)
                     .child("Ghosts"),
             )
-            .child(views)
+            .child(div().child(switch).child(self.mark("ghosts-switch")))
             .child(
-                Button::new("ghosts-close")
-                    .ghost()
-                    .xsmall()
-                    .h(HIT_TARGET)
-                    .w(HIT_TARGET)
-                    .icon(Icon::empty().path("icons/window-close.svg"))
-                    .tooltip("Close")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(GhostsEvent::Close))),
+                div()
+                    .ml_auto()
+                    .child(close)
+                    .child(self.mark("ghosts-close")),
+            );
+        let model_button = |id: &'static str,
+                            name: &'static str,
+                            tip: &'static str,
+                            current: String,
+                            event: fn(String) -> GhostsEvent| {
+            let panel = cx.entity();
+            let button = Button::new(id)
+                .label(format!("{name}: {current}"))
+                .small()
+                .h(HIT_TARGET)
+                .tooltip(tip)
+                .dropdown_menu(move |menu, _, _| {
+                    model_choices(&current)
+                        .into_iter()
+                        .fold(menu, |menu, choice| {
+                            let panel = panel.clone();
+                            let checked = choice == current;
+                            let picked = choice.clone();
+                            menu.item(PopupMenuItem::new(choice).checked(checked).on_click(
+                                move |_, _, cx| {
+                                    panel.update(cx, |_, cx| cx.emit(event(picked.clone())));
+                                },
+                            ))
+                        })
+                });
+            div().child(button).child(self.mark(id))
+        };
+        let models = settings.map(|s| {
+            div()
+                .flex()
+                .flex_wrap()
+                .justify_end()
+                .gap(space::XS)
+                .px(space::MD)
+                .child(model_button(
+                    "ghosts-build",
+                    "Build",
+                    "Model that builds and fixes, for Ghosts and the Kit's builder",
+                    s.models.build,
+                    GhostsEvent::SetBuild,
+                ))
+                .child(model_button(
+                    "ghosts-review",
+                    "Review",
+                    "Model that reviews, for Ghosts and the Kit's reviewer",
+                    s.models.review,
+                    GhostsEvent::SetReview,
+                ))
+        });
+        let stop_all = (working > 0).then(|| {
+            let label = match (self.asking_stop, working) {
+                (false, _) => "Stop all".to_owned(),
+                (true, 1) => "Stop 1 Ghost?".to_owned(),
+                (true, n) => format!("Stop {n} Ghosts?"),
+            };
+            let button = Button::new("ghosts-stop-all")
+                .label(label)
+                .small()
+                .h(HIT_TARGET)
+                .on_click(cx.listener(|this, _, _, cx| this.press_stop_all(cx)));
+            div()
+                .ml_auto()
+                .child(button)
+                .child(self.mark("ghosts-stop-all"))
+        });
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(title)
+            .children(models)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::XS)
+                    .px(space::MD)
+                    .child(views)
+                    .children(stop_all),
             );
         let hint = (!on).then(|| {
             div()
@@ -399,5 +570,20 @@ impl Render for GhostsPanel {
             .text_color(foreground)
             .child(wipe_in_from_side("ghosts-reveal", self.on_right, body))
             .child(paint_probe("ghosts"))
+            .child(self.mark("ghosts-panel"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_choices;
+
+    #[test]
+    fn a_stored_model_of_the_users_stays_a_choice() {
+        assert_eq!(model_choices("haiku"), ["haiku", "sonnet", "opus"]);
+        assert_eq!(
+            model_choices("claude-fable-5"),
+            ["haiku", "sonnet", "opus", "claude-fable-5"]
+        );
     }
 }
