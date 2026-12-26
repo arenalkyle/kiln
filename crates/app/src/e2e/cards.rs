@@ -781,9 +781,13 @@ fn a_picture_opens_and_escape_steps_back() {
     drag(&mut h, (40.0, 30.0), (300.0, 30.0));
     assert_eq!(look(&h).split, 0.5);
     let width = h.update(|window, _| window.viewport_size()).width.as_f32();
+    // A drag selects only when one of its ends is on text: each starts on a label.
     let labels = sweep(
         &mut h,
-        &[(px(4.0), px(width - 4.0))],
+        &[
+            (px(18.0), px(width / 2.0)),
+            (px(width - 18.0), px(width / 2.0)),
+        ],
         px(36.0)..px(90.0),
         COPY,
     );
@@ -890,6 +894,35 @@ fn folding_a_part_lets_go_of_its_picture() {
 }
 
 #[test]
+fn a_picture_inside_a_part_opens_full_screen() {
+    let mut h = Harness::new("card-viewer-part-open");
+    let ws = h.open_workspace();
+    let mut card = pictured(&ws, "card-part");
+    let result = card.result.as_mut().expect("a result");
+    let mut part = Part {
+        ticket: None,
+        label: Some("first".to_owned()),
+        state: PartState::Done,
+        content: Default::default(),
+        facts: Default::default(),
+    };
+    part.content.pictures = std::mem::take(&mut result.content.pictures);
+    result.parts = vec![part];
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    let in_part = Shot {
+        card: "card-part".to_owned(),
+        index: 256,
+    };
+    ask(&mut h, &panel, CardCmd::Press(in_part.clone()));
+    ask(&mut h, &panel, CardCmd::Press(in_part.clone()));
+    // The viewer closes itself when it finds no picture at the index.
+    let open = panel.read_with(&h.cx, |p, _| p.look().open.clone());
+    assert_eq!(open, Some(in_part));
+    h.finish();
+}
+
+#[test]
 fn folding_a_part_leaves_a_top_picture_grown() {
     let mut h = Harness::new("card-viewer-top");
     let ws = h.open_workspace();
@@ -956,9 +989,10 @@ fn a_part_row_unfolds_and_folds_from_the_keyboard() {
 fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
     let mut h = Harness::new("card-ticket");
     let ws = h.open_workspace();
-    h.enable_tickets();
+    // Written before the sidebar starts, so its first read has it, not only its watcher.
     let ticket = create_ticket(&ws, "One", None).expect("Ticket").id.to_string();
-    let linked = |id: &str, to: &str| {
+    h.enable_tickets();
+    let linked =|id: &str, to: &str| {
         let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
         card.id = id.to_owned();
         card.ticket = Some(to.to_owned());
