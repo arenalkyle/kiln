@@ -584,6 +584,28 @@ fn the_details_of_a_result_do_not_repeat_its_text() {
 }
 
 #[test]
+fn a_large_picture_stays_clear_of_the_safe_areas() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    let height = "(() => { const i = document.querySelector('.viewer img'); \
+                  i.style.height = '5000px'; return i.getBoundingClientRect().height })()";
+    page.eval(
+        "enlarge(document.body.appendChild(document.createElement('button'))\
+         .appendChild(document.createElement('img')))",
+    );
+    let plain = page.eval(height).as_f64().unwrap();
+    page.send(
+        "Emulation.setSafeAreaInsetsOverride",
+        json!({ "insets": { "top": 50, "bottom": 34 } }),
+    );
+    let inset = page.eval(height).as_f64().unwrap();
+    assert!((plain - inset - 84.0).abs() < 1.0, "{plain} then {inset}");
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;
