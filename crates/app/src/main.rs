@@ -12,11 +12,9 @@ mod browser_panel;
 mod cards_model;
 mod cards_panel;
 mod checks_panel;
-mod chips;
 mod close_prompt;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod console;
-mod diff_poll;
 mod diff_sidebar;
 mod diff_view;
 mod doc_view;
@@ -38,7 +36,6 @@ mod motion;
 mod notifications;
 mod notifier;
 mod page_shots_view;
-mod panel_sides;
 mod phone;
 mod processes_panel;
 mod quick_open;
@@ -53,14 +50,12 @@ mod sidebar;
 mod smoke;
 mod sound;
 mod start_box;
-mod status_bar_model;
 mod terminal_area;
 mod terminal_header;
 mod terminal_view;
 mod terminal_window;
 mod ticker;
 mod ticker_model;
-mod tickets_model;
 mod timeline_view;
 mod todo_panel;
 mod tokens;
@@ -70,7 +65,6 @@ mod ui;
 mod usage_line;
 mod usage_panel;
 mod waiting;
-mod warnings_model;
 mod webview;
 mod wide_view;
 mod window_state;
@@ -78,6 +72,9 @@ mod writes;
 
 use gpui::{App, KeyBinding, WindowBounds};
 use gpui_platform::application;
+use kiln_app_model::{
+    chips, diff_poll, panel_sides, status_bar_model, tickets_model, warnings_model,
+};
 use kiln_core::Dirs;
 use kiln_core::instance::{self, Claim};
 

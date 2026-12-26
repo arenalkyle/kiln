@@ -35,6 +35,50 @@ fn text(file: &str) -> String {
     String::from_utf8_lossy(&std::fs::read(root().join(file)).unwrap()).into_owned()
 }
 
+const MOVED: &[&str] = &[
+    "tickets_model",
+    "status_bar_model",
+    "warnings_model",
+    "panel_sides",
+    "chips",
+    "diff_poll",
+];
+
+#[test]
+fn app_holds_none_of_the_moved_modules() {
+    let mut found = Vec::new();
+    for name in MOVED {
+        for path in [
+            format!("crates/app/src/{name}.rs"),
+            format!("crates/app/src/{name}"),
+        ] {
+            if root().join(&path).exists() {
+                found.push(path);
+            }
+        }
+    }
+    for file in tracked() {
+        if !file.starts_with("crates/app/src/") || !file.ends_with(".rs") {
+            continue;
+        }
+        for line in text(&file).lines() {
+            let line = line.trim();
+            let item = line
+                .strip_prefix("pub(crate) ")
+                .or_else(|| line.strip_prefix("pub "))
+                .unwrap_or(line);
+            if let Some(name) = item
+                .strip_prefix("mod ")
+                .and_then(|rest| rest.strip_suffix(';'))
+                && MOVED.contains(&name)
+            {
+                found.push(format!("{file}: {line}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
 fn names_a_machine(line: &str) -> bool {
     let starts_word = |at: usize| {
         !line[..at]
