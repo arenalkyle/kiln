@@ -201,7 +201,8 @@ fn a_drag_past_a_limit_stretches_and_springs_back() {
     let mut h = Harness::new("status-resize-stretch");
     h.open_workspace();
     let ticker = edge(&mut h);
-    for (by, limit, size) in [(-60.0, 48.0, 18), (20.0, 32.0 * 11.0 / 12.0, 11)] {
+    for (by, limit, size) in [(-60.0, 48.0, 18), (40.0, 32.0 * 11.0 / 12.0, 11)] {
+        let start = painted(&h, &ticker, "strip").size.height.as_f32();
         let from = painted(&h, &ticker, "status-resize").center();
         let to = point(from.x, from.y + px(by));
         mouse_down(&mut h, from, 1);
@@ -217,13 +218,8 @@ fn a_drag_past_a_limit_stretches_and_springs_back() {
         let held = painted(&h, &ticker, "strip").size.height.as_f32();
         let past = if by < 0.0 { held - limit } else { limit - held };
         assert!(past > 1.0, "{held} does not stretch past {limit}");
-        let pulled = (if by < 0.0 {
-            32.0 - by - limit
-        } else {
-            limit - 32.0
-        })
-        .abs();
-        assert!(by > 0.0 || past < pulled, "{held} has no resistance");
+        let pulled = (start - by - limit).abs();
+        assert!(past < pulled, "{held} has no resistance");
         mouse_up(&mut h, to, 1);
         h.wait_for("the limit size", |h| saved_size(h) == size);
         h.settle();

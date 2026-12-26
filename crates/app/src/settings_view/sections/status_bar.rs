@@ -35,6 +35,13 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(crate) fn take_status_text(&mut self, size: u32, cx: &mut Context<Self>) {
+        self.status_text = size;
+        self.settings.status_bar_text = size;
+        self.baseline.status_bar_text = size;
+        cx.notify();
+    }
+
     fn step_status_text(&mut self, delta: i32, cx: &mut Context<Self>) {
         self.status_text = self
             .status_text
