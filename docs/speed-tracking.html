@@ -31,16 +31,39 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
      issues: what agents reported, each {"times": number, "issue": string, "done": string, "gain": string}. -->
 <script type="application/json" id="data">
 {
- "updated": "2026-12-24",
- "issues": [],
+ "updated": "2026-12-25",
+ "ciWall": {"median_s": null, "n": 0, "runs": [], "target_s": 240},
+ "tokensPerSubPhase": {"median_m": 1.44, "n": 47, "target_m": 0.91},
+ "issues": [
+  {"times": 10, "issue": "A build or check runs past the foreground limit of about 3 minutes and moves to the background", "done": "Not fixed: the limit is Claude Code's. Agents wait with one short command on the check's lock.", "gain": "not measured"},
+  {"times": 7, "issue": "A full check waited for a free slot on the Linux build machine", "done": "Fixed: the check script runs up to four at once.", "gain": "not measured"},
+  {"times": 6, "issue": "ARCHITECTURE.md had no entry for panel widths, the start box, the Session bar, the Ghosts button or result cards", "done": "Fixed: the entries are in its panels section.", "gain": "not measured"},
+  {"times": 5, "issue": "A hook that rewrites commands made auto mode refuse calls", "done": "Fixed: the rewrite hook is removed and rtk is typed, which a check enforces.", "gain": "not measured"},
+  {"times": 5, "issue": "Command output is cut without a way to page inside the call", "done": "Not fixed: rtk keeps its cuts; rtk proxy gives the whole output.", "gain": "not measured"},
+  {"times": 5, "issue": "Builds were slow in a new worktree and long on the owner's PC", "done": "Fixed: Linux checks run on a separate build machine.", "gain": "not measured"},
+  {"times": 5, "issue": "Some tests fail only under load", "done": "Not fixed: each passes alone, the causes are not traced and none is retried.", "gain": "not measured"},
+  {"times": 4, "issue": "Screenshot baselines were re-recorded by hand", "done": "Fixed: a script re-records only the images that differ. No tool crops them yet.", "gain": "not measured"},
+  {"times": 3, "issue": "app.rs is very long, with the top bar written inline", "done": "Fixed: the top bar has its own module; app.rs is still long.", "gain": "not measured"},
+  {"times": 3, "issue": "Session card, result card and phase were used for different things", "done": "Fixed: the glossary defines them.", "gain": "not measured"},
+  {"times": 3, "issue": "Findings failed the plan check only at the end", "done": "Fixed in the skills repository, pull request 4.", "gain": "not measured"},
+  {"times": 3, "issue": "A sub-plan's file list missed a file that had to change", "done": "Fixed: callers of every changed signature are searched before a build and added to the brief.", "gain": "not measured"},
+  {"times": 3, "issue": "rtk grep with alternation or several paths errors, cuts its output or hangs", "done": "Not fixed: that is rtk's behaviour; agents use the Grep tool.", "gain": "not measured"},
+  {"times": 2, "issue": "Account names were made in four files with two rules", "done": "Fixed: one function makes them.", "gain": "not measured"},
+  {"times": 2, "issue": "Several commands in one Bash call got no auto mode verdict after a hook rewrote them", "done": "Fixed: the rewrite hook is removed.", "gain": "not measured"},
+  {"times": 2, "issue": "Each agent rebuilt the low-priority cargo wrapper", "done": "Fixed: the brief gives the one command to type.", "gain": "not measured"},
+  {"times": 2, "issue": "rtk warns No hook installed on every call", "done": "Not fixed: the warning is rtk's; its setup command would bring the rewrite hook back.", "gain": "not measured"},
+  {"times": 2, "issue": "The test helper for opening a Settings section was test-only", "done": "Fixed: it can be used.", "gain": "not measured"}
+ ],
  "basis": "565 transcript files (12-21 to 12-24), 20186 tool calls, the earlier retro, CI logs of runs 51677279896 and 51702320045; later figures from 51706046333, 51707724041 (2d7e45e), 51710275450 and 51711905776 (PR #17, three macOS shards). Hours are summed over parallel agents and include permission waits.",
  "reach": [
   "CI wall: red or loaded runs 8.8-11.6 min to about 3.5-5 (estimate, 60-70% less). Median green 5.1 to about 3.0-3.3 (estimate, 35-40% less): 50% not proven, hosted macOS (about 1.9 min setup and compile) limits the run. 75%: not reachable with the full matrix.",
+  "CI wall target, median of the last ten green runs on a ready pull request under 240 s: open, n 0, no run qualifies yet. Levers tried: test shards split by hash (predicted 179, 268 and 228 s; before and after not measured); shorter timers in two slow tests (19.4 to 2.0 s and 12.9 to 9.0 s each); one Windows run whose longest path was 438 s, not like for like. Draft-pull-request runs, which skip macOS tests, took 440 s (51823492344) and 392 s (51863359113). Left: a warm before and after pair and ten green runs on a ready pull request.",
   "Windows jobs, measured on warm runners (51711905776): test 3.3 min (target under 3.0 not met), lint 0.7 (under 1.0 met), smoke build 1.1 (under 1.5 met).",
   "macOS test, measured with 3 shards (51710275450, 51711905776): slowest job 500 to 333-342 s (-32%), run wall 8.4 to 5.7-5.8 min. 50% of 8.4 (4.2 min) not reached: each shard repeats 97-151 s of compile (partial cache key until a green main run saves a cache). Build once and share (nextest archive) not done: about 6.6 against 5.7 min for the slowest path (estimate).",
   "Linux test: 171 to 100-130 s (25-40%, estimate); 50% not reached.",
   "Local build: measured 35% clean (369 to 239 s) and 19% incremental (15.4 to 12.5 s) from line tables only; 50% not reached yet. App split does not shorten CI clean builds.",
   "Tokens: 25-35% realistic combined (estimate, price ratios assumed). 50% would also need fewer review and fix rounds (review plus fix is 36% of weighted); 75% not reachable with the listed fixes.",
+  "Tokens target, median per sub-phase under 0.91 M weighted: missed at 1.44 M (n 47, two of them still running when measured), 21% under 1.82 M. Levers tried: the rtk rewrite hook removed and Kiln's own output trimming measured (10 commands: 2249320 tokens raw, 10355 trimmed, mostly one large diff); no separate effect of either on the median is measured. Left: idle cache rebuilds (11.74 M of 97.59 M weighted), review and fix rounds (27% of weighted), and context size (41% of weighted above 100k).",
   "Wasted time: sleep-poll down from 52.3 h to 0.63 h (measured); other rows open, no cut measured yet."
  ],
  "areas": [
@@ -67,7 +90,7 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
    {"m": "Local cargo nextest call, median", "base": {"v": 82, "u": "s", "k": "measured"}, "cur": null, "cut": true, "status": "open"}
   ]},
   {"name": "Tokens", "rows": [
-   {"m": "Tokens per sub-phase", "base": {"v": 1.82, "u": "M weighted", "k": "measured", "note": "median of 40 sub-phases, 4 main sessions; price ratios assumed, Haiku not discounted"}, "cur": null, "cut": true, "status": "open"},
+   {"m": "Tokens per sub-phase", "base": {"v": 1.82, "u": "M weighted", "k": "measured", "note": "median of 40 sub-phases, 4 main sessions; price ratios assumed, Haiku not discounted"}, "cur": {"v": 1.44, "u": "M weighted", "k": "measured", "note": "median of 47 sub-plans, 5 main sessions, two sub-plans still running; target 0.91 M"}, "cut": true, "status": "improved"},
    {"m": "Commands run through RTK", "base": {"v": 26, "u": "%", "k": "measured", "note": "of 43900 commands"}, "cur": null, "status": "open"}
   ]},
   {"name": "Wasted time", "rows": [
