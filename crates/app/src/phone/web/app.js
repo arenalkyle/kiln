@@ -99,6 +99,8 @@ function sync(box, items) {
     const place = i ? next[i - 1].nextSibling : box.firstChild;
     if (place !== next[i]) box.insertBefore(next[i], place);
   }
+  const aside = box.id === "needs" && byId("aside-list").contains(document.activeElement);
+  if (aside) announce(items, old);
   if (at < 0) return;
   announce(items.slice(0, at), old);
 }
