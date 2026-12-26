@@ -52,13 +52,22 @@ pub(in crate::settings_view) const SECTION: Section = Section {
                 reset: None,
             }),
         },
-        Setting::hidden(
-            "tree_pages",
-            "A page for each Ghost tree",
-            "Saves a page when a Ghost tree is done.",
-            "Off",
-            Part::Text,
-        ),
+        Setting {
+            key: "tree_pages",
+            name: "Page per finished tree",
+            description: "Writes an HTML page into the Workspace when a Ghost tree finishes.",
+            default: "Off",
+            changes: Part::Text,
+            control: Some(Control {
+                labelled: true,
+                draw: draw_tree_pages,
+                store: save_tree_pages,
+                reset: Some(|view, s, _, cx| {
+                    view.ghosts.tree_pages = s.tree_pages;
+                    cx.notify();
+                }),
+            }),
+        },
     ],
 };
 
@@ -71,6 +80,7 @@ struct RepoRow {
 
 pub(in crate::settings_view) struct State {
     on: bool,
+    tree_pages: bool,
     max_running: Entity<InputState>,
     stop_at: Entity<InputState>,
     repos: Vec<RepoRow>,
@@ -100,6 +110,7 @@ impl State {
     ) -> Self {
         Self {
             on: s.ghosts.on,
+            tree_pages: s.tree_pages,
             max_running: input(s.ghosts.max_running.to_string(), window, cx),
             stop_at: input(s.ghosts.stop_at_percent.to_string(), window, cx),
             repos: s
@@ -217,6 +228,17 @@ fn save_switch(view: &SettingsView, s: &mut Settings, errors: &mut Errors, cx: &
             errors.insert("ghosts".into(), "5-hour limit: enter 1 to 100".into());
         }
     }
+}
+
+fn save_tree_pages(view: &SettingsView, s: &mut Settings, _: &mut Errors, _: &App) {
+    s.tree_pages = view.ghosts.tree_pages;
+}
+
+fn draw_tree_pages(view: &SettingsView, row: &Setting, cx: &mut Context<SettingsView>) -> Div {
+    switch(row, view.ghosts.tree_pages, true, cx, |this, on, cx| {
+        this.ghosts.tree_pages = on;
+        cx.notify();
+    })
 }
 
 fn save_repos(view: &SettingsView, s: &mut Settings, errors: &mut Errors, cx: &App) {
