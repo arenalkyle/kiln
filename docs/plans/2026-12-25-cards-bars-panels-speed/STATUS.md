@@ -3,12 +3,10 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** SP-40 re-check of 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 (lane-b, local/sp-46), SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
+- **Running now:** SP-40 fix round 2 on 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 (lane-b, local/sp-46), SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
 - **Landed 38 of 47; run head 0aad4cb** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
-- **SP-40:** built (lane-d, local/sp-40). The review of fca0447 found three must fix (R-G2 words on the changed-files note; logs of all finished runs read every tick under cards.lock; "Open diff" on tree cards with no Session). Fix round 1 is built at 6134481 (run branch merged in at baf7a49): full remote check passes (2002 passed, 5 skipped, smoke), and on Windows clippy and the full suite (2000 passed). Not re-checked yet. One fix round is used
-  - Re-check the diff of 6134481 only: the "changed <paths>" note; `tree_card::Watch` (rebuild only on change, no log reads otherwise, nothing long under cards.lock; can it miss a change that matters?); "Open diff" only with a Session; the small fixes (chip_keys, a put-aside card returns when a part fails, `CardLog.held` per Session with older card files still read). Then land
-  - For the reviewer to judge: late cost figures or a Ticket prefs change reach the card only at the next run, card or Ticket change; content held from an old attempt still shows when a rerun hands nothing in
+- **SP-40:** re-check of 6134481 found two must fix, now in fix round 2, the last one allowed: (P1) the Ticket prefs file is missing from `Stamp` in ghost/tree_card.rs, so switching a sub-Ticket off can be missed; (P2) held content of Sessions already on a resolved card is merged into a rerun's card. The other items passed. Next: the same checks re-run on the fix's diff only, then land
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **Next, in order:**
   1. Started: the SP-40 re-check and builders SP-43 (pictures), SP-46 (phone results), SP-29 and SP-36. SP-36 was taken before SP-26 because SP-26 also shares ticker.rs with SP-43, so SP-26 is built after SP-36 and SP-43 (SP-26 and SP-36 both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
