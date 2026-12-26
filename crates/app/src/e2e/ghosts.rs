@@ -147,6 +147,29 @@ fn another_workspace_gets_its_own_director() {
     area.read_with(&h.cx, |a, _| assert!(a.ghosts().rows.is_empty()));
 }
 
+#[test]
+fn a_switch_to_a_workspace_with_saved_runs_directs_them_with_ghosts_off() {
+    let mut h = Harness::new("ghosts-switch-saved");
+    h.open_workspace();
+    let area = area(&mut h);
+    let settings = area.read_with(&h.cx, |a, _| a.settings().expect("Settings"));
+    let temp = tempfile::tempdir().expect("a folder");
+    let other = Workspace::init(temp.path(), "kiln").expect("a second Workspace");
+    let saved =
+        serde_json::json!({ "v": 2, "runs": [{ "ticket": "kiln-1", "todo": "build" }] });
+    let file = h.dirs.usage_file().with_file_name("ghosts.json");
+    std::fs::create_dir_all(file.parent().expect("a parent")).expect("folder");
+    std::fs::write(file, saved.to_string()).expect("runs");
+    area.read_with(&h.cx, |a, _| assert_eq!(a.directed_root(), None));
+    let root = other.root().to_path_buf();
+    area.update(&mut h.cx, |a, _| a.set_context(other, settings));
+    h.cx.advance_clock(Duration::from_secs(1));
+    h.cx.run_until_parked();
+    area.read_with(&h.cx, |a, _| {
+        assert_eq!(a.directed_root(), Some(root.as_path()));
+    });
+}
+
 struct Slow(Arc<AtomicBool>);
 
 impl Runner for Slow {

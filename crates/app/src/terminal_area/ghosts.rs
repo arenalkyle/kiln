@@ -517,6 +517,7 @@ pub(crate) struct Ghosts {
     host: Option<Host>,
     /// Asked to end after a Workspace switch, and perhaps still ending their steps.
     retiring: Vec<Host>,
+    looked: Option<PathBuf>,
     view: Snapshot,
     /// Tickets being taken over, waiting for their step to end.
     opening: BTreeSet<String>,
@@ -641,10 +642,7 @@ impl TerminalArea {
 
     /// Watches for Ghosts to direct: now if Ghosts have run before, else once they are on.
     pub(super) fn start_ghosts(&mut self, cx: &mut Context<Self>) {
-        let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
-        if self.workspace().is_some_and(saved) {
-            self.direct_ghosts();
-        }
+        self.direct_saved_ghosts();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(TAKE_EVERY).await;
@@ -654,6 +652,14 @@ impl TerminalArea {
             }
         })
         .detach();
+    }
+
+    fn direct_saved_ghosts(&mut self) {
+        self.ghosts.looked = self.workspace().map(|ws| ws.root().to_path_buf());
+        let saved = |ws| load_state_of(&self.dirs, ws).is_ok_and(|(s, _)| !s.runs.is_empty());
+        if self.workspace().is_some_and(saved) {
+            self.direct_ghosts();
+        }
     }
 
     fn direct_ghosts(&mut self) {
@@ -673,6 +679,12 @@ impl TerminalArea {
     fn follow_workspace(&mut self, cx: &mut Context<Self>) {
         let root = self.workspace().map(Workspace::root);
         let host = self.ghosts.host.as_ref();
+        if host.is_none() {
+            if root != self.ghosts.looked.as_deref() {
+                self.direct_saved_ghosts();
+            }
+            return;
+        }
         if !host.is_some_and(|h| root.is_some_and(|r| r != h.root)) {
             return;
         }
