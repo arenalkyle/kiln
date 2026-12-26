@@ -2,11 +2,13 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** 47 of 47 landed. Not pushed since 8bad9a8: #20 is red there; the fix has landed locally
-- **Running now:** follow-up fixes local/fix-phone (lane-b) and local/fix-ghosts (lane-c), both for the next pull request, **not to be merged into this run**
-- **Next:** the secret scan and the push; the full order is under "Next, in order"
+- **Stage:** 47 of 47 landed and pushed to #20 for CI
+- **Running now:** no unit of this run
+- **Follow-ups for the next pull request, not to be merged into this run:** local/fix-phone built at 8f255f6 (11 commits; full check 2072 passed, 5 skipped; phone tests on Windows 91 passed), not reviewed; local/fix-ghosts being built in lane-c; the notice of changed Claude settings being designed
+- **Next:** review local/fix-phone, then the units under "After #20"
 - **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md; merging #20. Also the "For the owner" lines below
-- **Landed 47 of 47; run head c026d3a** (SP-47 merge 7a5b91a and the macOS baselines; later commits are status only), not pushed since 8bad9a8. Full check at 673d26c: `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes. Since 673d26c only docs, *.md files and crates/app/e2e/macos/ changed
+- **For the owner, not blocking (phone follow-up):** cost or time on parts; the file name on a failed picture; the wording on a card raised by phone; where focus goes when the focused card goes away or is put aside; the layout when the page gets short. ghost_state per run per tick is unmeasured
+- **Landed 47 of 47; code and baseline head c026d3a** (SP-47 merge 7a5b91a and the macOS baselines; later commits are docs only). Full check at 673d26c: `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes. Since 673d26c only docs, *.md files and crates/app/e2e/macos/ changed
 - **macOS baselines:** recorded (57ebe0a on ci/macos-baselines, here c026d3a); CI first checks them when #20 leaves draft. Run 51893399836 on ci/macos-baselines: everything passed but the 49 screenshots and card_text's 90 s timeout on ubuntu, since fixed. docs/screenshots/*-macos.png and *-linux.png are still stale
 - **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
@@ -14,11 +16,11 @@ updated: 2026-12-25
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
 - **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
-- **Next, in order:**
-  1. Scan the diff for secrets and personal information, push, rewrite the body of #20
-  2. Watch CI. The head commit must not have `[skip ci]`. Look at the times of the card_text and wide-card tests
+- **Next for #20, in order:**
+  1. Watch CI on the pushed head, with the times of the card_text and wide-card tests
+  2. When it is green, mark #20 ready and watch the macOS tests
   3. Once a ready run is green, put the CI median on the speed page
-  4. Mark #20 ready. Only the owner merges
+  4. Only the owner merges
 - **After #20, can run side by side:** phone minors, Ghost minors, graph view minors (graph_view.rs), slow and load-only tests (e2e, shots root under /tmp)
   - After them: card, result and usage minors
   - ADR-0026 app split: alone, after grilling
@@ -66,7 +68,7 @@ updated: 2026-12-25
 - **Main can move:** merge origin/main into the run branch when #20 conflicts, as CI does not start on a conflict
 - **Bless on Linux:** after a failed `remote-check.sh <lane> <branch> test`, run `bash .claude/worktrees/remote-bless.sh <lane> <branch>`; it re-records only the differing images and commits nothing. It worked on the SP-23 landing. Look at the pictures before committing
 - **Go:** user instruction 2026-12-25, "/dictator docs/plans/2026-12-25-cards-bars-panels-speed", taken as the go to build the whole plan
-- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); pushed at 8bad9a8; draft pull request #20 to main
+- **Run:** branch run/2026-12-25-cards-bars; main (342b679) is merged in (e506999); draft pull request #20 to main
 - **PR body:** rewrite after every push
 - **Sub-plans:** 47 written
 - **Landed (47):** SP-47, SP-01, SP-02, SP-03, SP-04, SP-05, SP-06, SP-07, SP-08, SP-09, SP-10, SP-11, SP-12, SP-13, SP-14, SP-15, SP-16, SP-17, SP-18, SP-19, SP-20, SP-21, SP-22, SP-23, SP-24, SP-25, SP-26, SP-27, SP-28, SP-29, SP-30, SP-31, SP-32, SP-33, SP-34, SP-35, SP-36, SP-37, SP-38, SP-39, SP-40, SP-41, SP-42, SP-43, SP-44, SP-45, SP-46
