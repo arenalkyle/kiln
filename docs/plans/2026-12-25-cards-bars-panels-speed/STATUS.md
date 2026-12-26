@@ -8,6 +8,7 @@ updated: 2026-12-25
 - **SP-42, fix round 1:** must fix: Show Session missing on handed-in cards; a long part name overflows the card; the headline is shown twice. After it: the same review re-checks only those.
 - **SP-25:** built, full remote checks pass (1972 tests, smoke); 41 Linux baselines re-recorded, so the same 41 macOS ones are stale (list in its findings notes). Owner still to look at the size at 12 and at 18.
 - **User message:** 2026-12-25 "where are we at in terms of progress?" (answered)
+- **User message:** 2026-12-25 "i accept adr 26. that's for after this. update that and write that to a file that has ideas to be grilled. tell me the name." (done on run/2026-12-25-cards-bars: ADR-0026 accepted; topic noted in docs/grilling-session.md section 9, untracked in the main checkout)
 - **User message:** 2026-12-25 "why can't we do more parallelization? if we built this app with parallelizing more heavily in-mind, would we be able to have done more iterations quicker? i'd like to get this changes and stuff out in a faster manner." (answered; builds may now start on top of a built, unlanded dependency, accepting merge work; ADR-0026 is suggested for a decision after the run)
 - **User message:** 2026-12-25 "continue this" (the close-out before it is over; the run goes on until all 47 have landed)
 - **User message:** 2026-12-25 "is it almost done? after it's done. give me a prompt"
