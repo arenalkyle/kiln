@@ -1208,7 +1208,13 @@ impl AppView {
             }
             return;
         }
+        let before = self.settings.clone();
         self.change_settings(|s| bar_menu::apply(&entry, s), window, cx);
+        if self.settings != before
+            && let Some(page) = &self.settings_view
+        {
+            page.update(cx, |p, cx| p.take_bar_choice(&entry, &self.settings, cx));
+        }
         if let Some(area) = &self.terminals {
             area.update(cx, |_, cx| cx.notify());
         }

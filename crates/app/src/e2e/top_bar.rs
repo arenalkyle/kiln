@@ -9,9 +9,10 @@ use kiln_core::settings::Settings;
 
 use super::Harness;
 use super::scroll::{down, up};
-use crate::bar_menu::BarItem;
+use crate::bar_menu::{BarItem, MenuEntry, Toggle};
 use crate::ghosts_model::Snapshot;
 use crate::panel_sides::Panel;
+use crate::terminal_area::AreaEvent;
 use crate::top_bar::TopItem::{self, Diff, Ghosts, Mute, Search, Settings as Gear, Todo};
 
 fn names(list: &[&str]) -> Vec<String> {
@@ -345,4 +346,62 @@ fn the_menu_key_opens_the_list_of_a_focused_button() {
     assert_eq!(open(&mut h), None);
     let back = h.update(|window, _| diff.is_focused(window));
     assert!(back, "Diff is focused again");
+}
+
+#[test]
+fn a_choice_in_a_bar_list_survives_the_save_of_an_open_settings_page() {
+    let mut h = Harness::new("top-bar-choice-save");
+    h.open_workspace();
+    change(&mut h, |s| s.top_bar.hidden = names(&["todo"]));
+    let before = file(&h);
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.open_settings(window, cx)));
+    h.settle();
+    let page = h
+        .view
+        .read_with(&h.cx, |v, _| v.settings_view().cloned())
+        .expect("settings view");
+    h.cx.update(|cx| {
+        page.update(cx, |p, cx| {
+            p.set_top_item(Ghosts, false, cx);
+            p.set_status_item("model", false, cx);
+        });
+    });
+
+    let toggle = |setting| MenuEntry::Toggle {
+        setting,
+        label: "",
+        on: false,
+    };
+    let area = super::sessions::area(&mut h);
+    for entry in [
+        MenuEntry::Hide(BarItem::Top(Diff)),
+        MenuEntry::Show {
+            item: BarItem::Top(Todo),
+            label: "",
+            shown: false,
+            locked: false,
+        },
+        MenuEntry::Hide(BarItem::Status("spend")),
+        toggle(Toggle::Ghosts),
+        toggle(Toggle::Sounds),
+        toggle(Toggle::Notifications),
+        toggle(Toggle::ResultCards),
+    ] {
+        h.cx.update(|cx| area.update(cx, |_, cx| cx.emit(AreaEvent::BarChoice(entry))));
+        h.settle();
+    }
+
+    h.cx.update(|cx| page.update(cx, |p, cx| p.save(cx)));
+    h.settle();
+    let saved = file(&h);
+    assert_eq!(saved.top_bar.hidden, ["diff", "ghosts"]);
+    for name in ["model", "spend"] {
+        assert!(saved.status_bar_hidden.iter().any(|h| h == name), "{name}");
+    }
+    assert_eq!(saved.ghosts.on, !before.ghosts.on);
+    assert_eq!(saved.sounds, !before.sounds);
+    assert_eq!(saved.notifications, !before.notifications);
+    assert_eq!(saved.result_cards, !before.result_cards);
+    h.finish();
 }

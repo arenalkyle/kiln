@@ -79,7 +79,7 @@ struct RepoRow {
 }
 
 pub(in crate::settings_view) struct State {
-    on: bool,
+    pub(in crate::settings_view) on: bool,
     tree_pages: bool,
     max_running: Entity<InputState>,
     stop_at: Entity<InputState>,

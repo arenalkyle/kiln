@@ -899,7 +899,6 @@ impl Ticker {
         });
     }
 
-    /// A figure of the bar as a tab stop with its own list.
     fn render_item(
         &self,
         name: &'static str,
