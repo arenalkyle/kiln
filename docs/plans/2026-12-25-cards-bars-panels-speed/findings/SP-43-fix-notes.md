@@ -1,0 +1,4 @@
+- `drop_hidden_wide` is now `drop_hidden_look`: it drops `wide`, `grown` and `open` together when their card is not drawn.
+- `TogglePart` clears `grown` of that card. `CardsPanel::dragging` is set only by a mouse down in the compared picture area.
+- `render_viewer` hands the keyboard to the panel when it goes away while focused.
+- e2e helpers in `e2e/cards.rs`: `pictured`, `cards_panel`, `ask`, `first_shot`, `drag`.

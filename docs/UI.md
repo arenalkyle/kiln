@@ -44,6 +44,10 @@ Decided by the user on 2026-12-21: the app should look like the window illustrat
 
 **One column** and **Two columns** in the header, 28 px, one choice for all diff tabs; the diff sidebar stays in one column. Two columns are one list, so the sides cannot drift apart: removed lines left, added right, paired by position, a side without a line hatched; headers and gaps go across. Both sides scroll sideways together. Under 700 px the tab shows one column and the header says so.
 
+## Diff sidebar lines
+
+A long line of an unfolded file stays inside the panel. A sideways wheel or trackpad move, or Shift with the wheel, moves that file's lines and not the list; each file keeps its place, and line numbers stay. The panel is a tab stop with visible focus: Left and Right move the file last unfolded or clicked by 8 columns, Home returns to the start. **Wrap** in the header ("Wrap long lines", 28 px, one choice, remembered) shows each line whole over as many rows as it needs. Nothing animates.
+
 ## Panel sides
 
 The Session bar, Tickets, diff, Todo and Ghosts can each be on the left or the right (Settings, **Layout**; applies on Save), with no free docking. Outermost first: Session bar, Tickets, diff, Todo, Ghosts, mirrored on the right. The Session bar moves in detached windows too, and its border faces the terminals. Its start box, entry menus and card panel open towards the middle of the window. The Layout preview draws every panel on its side at once.
@@ -87,7 +91,6 @@ On the side Settings gives it (right at first), revealed with a mask. Its title 
 The Ghosts of one allowed tree fill one result card, which the inbox and the phone leave out until a part failed, every part has finished or the tree has stopped.
 
 The header has three rows. First: "Ghosts", the switch that turns Ghosts on or off (the same value as in Settings) and Close at the right. Second, at the right: **Build: <model>** and **Review: <model>**, each a menu of haiku, sonnet, opus and a stored other model, the current one checked; they are the values in Settings, apply from the next step, and stack in a narrow panel. Third: **List** and **Tree**, and at the right, only while a Ghost works, **Stop all**, which asks once in place ("Stop 2 Ghosts?") and then stops each working one. Without Workspace settings the second row is left out and the switch is disabled.
-
 A row per Ticket: a stage icon, ID and title; then stage in words, repository, pull request number, time in the stage and tokens ("about"); a queued one says why. Order: waiting for you, failed, working, pull requests open, queued, finished today. A press grows the row, and again shrinks it: the stages passed with time and tokens, a thin bar of their token shares, branch, base and stack, what it does now, **Start** (stopped and failed ones), **Stop** (also on an open pull request, which holds back the merge), **Pull request**, **Open** (while it has a worktree and is not finished) and, once it is taken over, **Give back**, which the Session's menu has too. A taken one says "Taken over" and offers only those two and Pull request. A stopped one says "stopped".
 
 The Ghosts section of Settings has the switch, how many at once, the 5-hour limit, and a block per repository (folder, name, merge rule, merge method, one pull request only, connectors). With merging chosen it shows the `CLAUDE.md` sentence, whether the base branch has it, and **Add it**. Growing does not move the scroll position. The bottom line gives running of allowed and the tokens Ghosts used today. With Ghosts off, one sentence says so beside a **Settings** button.
@@ -175,3 +178,5 @@ Esc goes back one step at a time: the viewer, the grown picture, the wide view, 
 ## Phone page
 
 Order under "Needs you": notes typed on a card that went away, urgent open cards, waiting Sessions, then the other open cards and the answered folds together, in the Decision cards' order. While the keyboard is in the list, the card holding it stays where it is on screen and new cards go to their place around it; an urgent one that lands above says "New urgent card above." While all live streams are busy the state is asked for and the page is not greyed. A picture is a button: it opens on the whole screen, a tap on it switches between fitted and actual size (scrolls), and Close, Escape or a tap beside it go back to it. It opens without animation.
+
+A result card shows, under its title, "Partial" or "Failed" as a tag and the headline when it differs from the title, then only the boxes it has something for, in the panel's order, then the last message when there is nothing to box, and one muted line of facts. The tree line reads "2 of 3 parts finished, 1 failed". Each part folds, with its state, name and headline on the row, and opening one closes the others. The mock-up is named ("open it on the computer") and so is the diff ("The diff is on the computer").
