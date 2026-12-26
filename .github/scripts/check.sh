@@ -133,14 +133,30 @@ no_linux() {
     exit 1
 }
 
+# busy_runners <runner name>...: prints those of them that run a CI job now.
+# Nothing when GitHub gives no answer: the run then starts.
+busy_runners() {
+    [ $# -gt 0 ] || return 0
+    local busy name
+    busy=$(timeout 15 gh api "repos/{owner}/{repo}/actions/runners" --paginate \
+        --jq '.runners[] | select(.busy) | .name' 2>/dev/null 3>&-) || return 0
+    for name in "$@"; do
+        ! grep -qxF -- "$name" <<< "$busy" || echo "$name"
+    done
+}
+
 # run_on <here|build|any>: waits until a machine takes the run and returns its code.
+# A machine where CI runs is not tried.
 # 76: the build machine dropped out and no other was asked for.
 run_on() {
-    local build= pc= said= code names
+    local build= pc= said= code names ci message
     [ "$1" = here ] || build=1
     [ "$1" = build ] || pc=1
     while :; do
-        if [ -n "$build" ]; then
+        ci=
+        if [ -n "$build" ] && [ -n "$(busy_runners ${KILN_BUILD_RUNNERS:-})" ]; then
+            ci="the build machine"
+        elif [ -n "$build" ]; then
             code=0
             bash "$here/remote.sh" "${args[@]}" 3>&- || code=$?
             case $code in
@@ -153,16 +169,19 @@ run_on() {
                 *) return "$code" ;;
             esac
         fi
-        if [ -n "$pc" ]; then
+        if [ -n "$pc" ] && [ -n "$(busy_runners ${KILN_PC_RUNNERS:-})" ]; then
+            ci="${ci:+$ci and }this PC"
+        elif [ -n "$pc" ]; then
             code=0
             bash "$here/slot.sh" "${KILN_PC_SLOTS:-4}" bash "$here/steps.sh" "${args[@]}" 3>&- || code=$?
             [ "$code" = 75 ] || return "$code"
         fi
-        if [ -z "$said" ]; then
-            names="this PC"
-            [ -z "$build" ] || names="the build machine${pc:+ or this PC}"
-            echo "check.sh: waiting for a slot on $names" >&3
-            said=1
+        names="this PC"
+        [ -z "$build" ] || names="the build machine${pc:+ or this PC}"
+        message="check.sh: waiting for a slot on $names${ci:+: CI runs on $ci}"
+        if [ "$message" != "$said" ]; then
+            echo "$message" >&3
+            said=$message
         fi
         sleep "${KILN_POLL:-10}"
     done

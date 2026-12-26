@@ -9,6 +9,8 @@
 | smoke (Windows) | GitHub-hosted: runs the built binaries, compiles nothing | GitHub-hosted |
 | everything on macOS | GitHub-hosted | GitHub-hosted |
 
+Windows and Linux CI run on the owner's runners and macOS on GitHub's, with two exceptions on GitHub's: pull requests from other people, and the Windows GUI smoke until the new machine is there.
+
 The `test (windows-latest)` job builds the binaries for Windows smoke after its tests, from the same `target/`. Windows smoke runs even after a failed test.
 
 Windows smoke cannot run on a self-hosted runner: a Windows service has no desktop, so GPUI starts headless and opens no window.
@@ -59,6 +61,7 @@ Machine settings are in `~/.config/kiln-dev/check.env` (`KILN_CHECK_SETTINGS` na
 - `KILN_POLL`: seconds between tries while waiting, default 10.
 - `KILN_BUILD_HOST`: the Linux build machine, as `ssh` knows it; empty or unset means this machine only. It needs `~/kiln-remote/env.sh` and `~/kiln-remote/incoming/`.
 - `KILN_BUILD_SLOTS`: runs at once there, default 4.
+- `KILN_BUILD_RUNNERS`, `KILN_PC_RUNNERS`: the CI runners on the build machine and on this machine, names separated by spaces. While one of them runs a job, `check.sh` starts no new build on that machine: it uses the other one, else waits. A build already running finishes and no runner is paused. It asks GitHub through `gh`; with no answer in 15 s the build starts. Empty or unset never waits, for a machine that no longer runs CI.
 - `RC`: the Windows resource compiler.
 - `RUSTC_WRAPPER` and `SCCACHE_*`: the compile cache.
 
@@ -66,6 +69,8 @@ Machine settings are in `~/.config/kiln-dev/check.env` (`KILN_CHECK_SETTINGS` na
 export KILN_PC_SLOTS=4
 export KILN_BUILD_HOST=
 export KILN_BUILD_SLOTS=4
+export KILN_BUILD_RUNNERS='kiln-linux-1 kiln-linux-2'
+export KILN_PC_RUNNERS='kiln-win-1 kiln-win-2 kiln-win-3'
 export RC='C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'
 export RUSTC_WRAPPER="$USERPROFILE/tools/sccache-0.23.0/sccache.exe"
 export SCCACHE_CACHE_SIZE=30G SCCACHE_BASEDIRS_GIT_ROOT=true SCCACHE_IGNORE_SERVER_IO_ERROR=1
