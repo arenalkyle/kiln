@@ -3,10 +3,10 @@ updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
 - **Stage:** running again, resumed on the user's word
-- **Running now:** SP-40 fix round 2 on 6134481 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 is built at df95c51 (lane-b, local/sp-46; full remote check 2001 passed and smoke, phone tests 78 passed on Windows, clippy passes) and is in review, SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
+- **Running now:** SP-40 last re-check of 3569744 (lane-d); builders SP-43 (lane-a, local/sp-43), SP-46 is built at df95c51 (lane-b, local/sp-46; full remote check 2001 passed and smoke, phone tests 78 passed on Windows, clippy passes) and is in review, SP-29 (lane-c, local/sp-29), SP-36 (lane-e, local/sp-36)
 - **Landed 38 of 47; run head 0aad4cb** (later commits are docs only), not pushed since 8bad9a8: #20 is red there until the next push; the fix is landed
 - **Next push:** run the full Windows suite on this PC first, scan the diff for secrets and personal information, push, rewrite the body of #20, watch CI. The head commit must not have `[skip ci]`
-- **SP-40:** re-check of 6134481 found two must fix, now in fix round 2, the last one allowed: (P1) the Ticket prefs file is missing from `Stamp` in ghost/tree_card.rs, so switching a sub-Ticket off can be missed; (P2) held content of Sessions already on a resolved card is merged into a rerun's card. The other items passed. Next: the same checks re-run on the fix's diff only, then land
+- **SP-40:** fix round 2 is built at 3569744 (P1 and P2 fixed with tests; full remote check 2006 passed, 5 skipped, smoke; Windows fmt and clippy pass). Being re-checked, then land. No fix round is left: if the re-check finds a must fix, ask the user
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **Next, in order:**
   1. Started: the SP-40 re-check and builders SP-43 (pictures), SP-46 (phone results), SP-29 and SP-36. SP-36 was taken before SP-26 because SP-26 also shares ticker.rs with SP-43, so SP-26 is built after SP-36 and SP-43 (SP-26 and SP-36 both change app.rs, so not together; SP-29 shares no code file with either; all three edit docs/UI.md)
