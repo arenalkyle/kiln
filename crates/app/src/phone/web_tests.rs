@@ -495,6 +495,144 @@ fn an_urgent_card_never_moves_a_box_scrolled_to() {
 }
 
 #[test]
+fn the_urgent_note_goes_with_its_card() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards[0].urgent = false; render(); \
+         document.querySelector('[data-key=card-c1] textarea').focus(); \
+         state.cards.push({ ...state.cards[0], id: 'c3', urgent: true }); render()",
+    );
+    let said = "document.getElementById('said').textContent";
+    page.eval("render()");
+    assert_eq!(page.eval(said), "New urgent card above.");
+    page.eval("state.cards = state.cards.filter(c => c.id !== 'c3'); render()");
+    assert_eq!(page.eval(said), "");
+    browser.kill();
+}
+
+#[test]
+fn an_urgent_card_is_announced_from_a_box_put_aside() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "state.cards.push({ ...state.cards[0], id: 'c0', put_aside: true }); render(); \
+         document.getElementById('aside').open = true; \
+         document.querySelector('[data-key=card-c0] textarea').focus(); \
+         state.cards.push({ ...state.cards[0], id: 'c3', urgent: true }); render()",
+    );
+    assert_eq!(
+        page.eval("document.getElementById('said').textContent"),
+        "New urgent card above."
+    );
+    browser.kill();
+}
+
+#[test]
+fn a_card_built_anew_under_the_keyboard_does_not_scroll_the_page() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval("document.querySelector('[data-key=card-c1] textarea').focus()");
+    std::thread::sleep(Duration::from_millis(600));
+    page.eval("window.was = document.activeElement; scrollBy(0, was.getBoundingClientRect().top)");
+    let before = page.eval("scrollY").as_f64().unwrap();
+    assert!(before > 0.0);
+    page.eval("state.cards[0].session = 'fedcba9876543210'; render()");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(page.eval("document.activeElement !== was"), true);
+    assert_eq!(page.eval("document.activeElement.tagName"), "TEXTAREA");
+    assert_eq!(page.eval("scrollY").as_f64().unwrap(), before);
+    browser.kill();
+}
+
+#[test]
+fn the_details_of_a_result_do_not_repeat_its_text() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.eval(
+        "Object.assign(state.cards[0], { free_answer: false, body: 'Told twice', \
+         evidence: { files: ['src/a.rs'], diff: null, image: false, script: null }, \
+         result: { outcome: 'done', headline: 'Done', boxes: [], message: 'Told twice', \
+                   quiet_facts: null } }); render()",
+    );
+    let text = page.eval("document.querySelector('[data-key=card-c1]').textContent");
+    let text = text.as_str().unwrap();
+    assert_eq!(text.matches("Told twice").count(), 1, "{text}");
+    assert!(text.contains("src/a.rs"), "{text}");
+    page.eval("state.cards[0].evidence.files = []; render()");
+    assert_eq!(
+        page.eval("document.querySelector('[data-key=card-c1] [data-keep=evidence]')"),
+        Value::Null
+    );
+    browser.kill();
+}
+
+#[test]
+fn a_large_picture_stays_clear_of_the_safe_areas() {
+    let Some((browser, mut page, _fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    let height = "(() => { const i = document.querySelector('.viewer img'); \
+                  i.style.height = '5000px'; return i.getBoundingClientRect().height })()";
+    page.eval(
+        "enlarge(document.body.appendChild(document.createElement('button'))\
+         .appendChild(document.createElement('img')))",
+    );
+    let plain = page.eval(height).as_f64().unwrap();
+    page.send(
+        "Emulation.setSafeAreaInsetsOverride",
+        json!({ "insets": { "top": 50, "bottom": 34 } }),
+    );
+    let inset = page.eval(height).as_f64().unwrap();
+    assert!((plain - inset - 84.0).abs() < 1.0, "{plain} then {inset}");
+    browser.kill();
+}
+
+#[test]
+fn a_refused_allow_says_why_and_stays_on_the_ghosts() {
+    let Some((browser, mut page, fake, _tmp)) = paired_page() else {
+        return;
+    };
+    page.wait("document.querySelectorAll('#needs article').length === 3");
+    fake.lock().unwrap().silent = true;
+    std::thread::sleep(Duration::from_millis(300));
+    page.press("Ghosts");
+    page.eval(
+        "window.fetch = () => Promise.resolve(new Response( \
+             JSON.stringify({ error: 'Turn on Tickets in Settings first.' }), { status: 409 })); \
+         state.ghosts = [{ ticket: 'TIX-9', title: 'One', stage: 'testing', label: 'Testing', \
+         running: false, stopped: true, failed: false, tokens: 0, cards: [], pr: null, \
+         allowed: false }]; render()",
+    );
+    page.press("Allow");
+    page.wait(
+        "document.getElementById('said').textContent === 'Turn on Tickets in Settings first.'",
+    );
+    assert_eq!(
+        page.eval("document.getElementById('ghosts').checkVisibility()"),
+        true
+    );
+    browser.kill();
+}
+
+#[test]
 fn an_answered_card_falls_below_the_urgent_ones() {
     let Some((browser, mut page, fake, _tmp)) = paired_page() else {
         return;

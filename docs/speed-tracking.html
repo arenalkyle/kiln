@@ -32,7 +32,7 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
 <script type="application/json" id="data">
 {
  "updated": "2026-12-25",
- "ciWall": {"median_s": null, "n": 0, "runs": [], "target_s": 240},
+ "ciWall": {"median_s": 383, "n": 1, "runs": [51896923272], "target_s": 240},
  "tokensPerSubPhase": {"median_m": 1.44, "n": 47, "target_m": 0.91},
  "issues": [
   {"times": 10, "issue": "A build or check runs past the foreground limit of about 3 minutes and moves to the background", "done": "Not fixed: the limit is Claude Code's. Agents wait with one short command on the check's lock.", "gain": "not measured"},
@@ -57,7 +57,7 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
  "basis": "565 transcript files (12-21 to 12-24), 20186 tool calls, the earlier retro, CI logs of runs 51677279896 and 51702320045; later figures from 51706046333, 51707724041 (2d7e45e), 51710275450 and 51711905776 (PR #17, three macOS shards). Hours are summed over parallel agents and include permission waits.",
  "reach": [
   "CI wall: red or loaded runs 8.8-11.6 min to about 3.5-5 (estimate, 60-70% less). Median green 5.1 to about 3.0-3.3 (estimate, 35-40% less): 50% not proven, hosted macOS (about 1.9 min setup and compile) limits the run. 75%: not reachable with the full matrix.",
-  "CI wall target, median of the last ten green runs on a ready pull request under 240 s: open, n 0, no run qualifies yet. Levers tried: test shards split by hash (predicted 179, 268 and 228 s; before and after not measured); shorter timers in two slow tests (19.4 to 2.0 s and 12.9 to 9.0 s each); one Windows run whose longest path was 438 s, not like for like. Draft-pull-request runs, which skip macOS tests, took 440 s (51823492344) and 392 s (51863359113). Left: a warm before and after pair and ten green runs on a ready pull request.",
+  "CI wall target, median of the last ten green runs on a ready pull request under 240 s: open, n 1 of 10, median 383 s (51896923272, all green). Levers tried: test shards split by hash (predicted 179, 268 and 228 s; before and after not measured); shorter timers in two slow tests (19.4 to 2.0 s and 12.9 to 9.0 s each); one Windows run whose longest path was 438 s, not like for like. Draft-pull-request runs, which skip macOS tests, took 440 s (51823492344) and 392 s (51863359113). Left: a warm before and after pair and ten green runs on a ready pull request.",
   "Windows jobs, measured on warm runners (51711905776): test 3.3 min (target under 3.0 not met), lint 0.7 (under 1.0 met), smoke build 1.1 (under 1.5 met).",
   "macOS test, measured with 3 shards (51710275450, 51711905776): slowest job 500 to 333-342 s (-32%), run wall 8.4 to 5.7-5.8 min. 50% of 8.4 (4.2 min) not reached: each shard repeats 97-151 s of compile (partial cache key until a green main run saves a cache). Build once and share (nextest archive) not done: about 6.6 against 5.7 min for the slowest path (estimate).",
   "Linux test: 171 to 100-130 s (25-40%, estimate); 50% not reached.",
@@ -68,7 +68,7 @@ th,td{border:1px solid var(--line);padding:5px 8px;text-align:left;vertical-alig
  ],
  "areas": [
   {"name": "CI", "rows": [
-   {"m": "Wall time per run (red pushes)", "base": {"v": 6.2, "u": "min", "k": "measured", "note": "median of 18 red ci runs to 12-24; green median 5.1 (n 22); earlier figure 6.5-6.8"}, "cur": {"v": 5.8, "u": "min", "k": "measured", "note": "run 51711905776 (5.7 in 51710275450), warm Windows runners, all green, three macOS shards; before: 8.4 in 51707724041 (2d7e45e)"}, "cut": true, "status": "open"},
+   {"m": "Wall time per run (red pushes)", "base": {"v": 6.2, "u": "min", "k": "measured", "note": "median of 18 red ci runs to 12-24; green median 5.1 (n 22); earlier figure 6.5-6.8"}, "cur": {"v": 6.4, "u": "min", "k": "measured", "note": "run 51896923272, the only green run on a ready pull request since the CI wall work (median with n 1); 5.8 in 51711905776; before: 8.4 in 51707724041 (2d7e45e)"}, "cut": true, "status": "open"},
    {"m": "Red pushes in a row", "base": {"v": 6, "u": "runs", "k": "measured", "note": "test job red in all six"}, "cur": {"v": 0, "u": "runs", "k": "measured", "note": "runs 51706046333, 51707724041, 51710275450 and 51711905776 green; main run 51708893305 failed on one macOS screenshot test (page_shots), a shell width race, fixed in PR #17 (merged as 8fe95bd; PR #18 merged as 8b0b238)"}, "target": "0", "status": "improved"}
   ]},
   {"name": "Build", "rows": [

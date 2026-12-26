@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, point, px,
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput,
+    ScrollDelta, ScrollEvent, point, px,
 };
 use gpui_component::{Theme, ThemeMode};
 use kiln_core::Workspace;
@@ -553,6 +553,128 @@ fn arrows_move_from_a_button_inside_a_box() {
 }
 
 #[test]
+fn focus_in_a_hidden_box_moves_to_its_head() {
+    let mut h = Harness::new("graph-lost");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    let head = |h: &mut Harness| {
+        let graph = graph.clone();
+        h.update(|window, cx| graph.read(cx).head_focused(window))
+    };
+    h.press("tab");
+    rest(&mut h);
+    assert_eq!(head(&mut h), None);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.2"));
+    h.press("-");
+    rest(&mut h);
+    assert_eq!(head(&mut h).as_deref(), Some("kiln-1.2"));
+    h.press("enter");
+    super::settings::release(&mut h, "enter");
+    rest(&mut h);
+    assert_eq!(graph.read_with(&h.cx, |g, _| g.zoom()), 1.0);
+    assert_eq!(head(&mut h).as_deref(), Some("kiln-1.2"));
+    h.finish();
+}
+
+#[test]
+fn a_wheel_zoom_that_hides_a_focused_button_keeps_the_pointed_place() {
+    let mut h = Harness::new("graph-wheel-lost");
+    let (_, graph) = open_graph(&mut h);
+    grow_second(&mut h, &graph);
+    super::settings::resize(&mut h, 1000.0, 200.0);
+    rest(&mut h);
+    h.press("tab");
+    rest(&mut h);
+    let (origin, before, zoom) = graph.read_with(&h.cx, |g, _| (g.origin(), g.pan(), g.zoom()));
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(origin.x + px(40.0), origin.y + px(1.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            ..ScrollEvent::default()
+        }),
+    );
+    rest(&mut h);
+    let (after, out) = graph.read_with(&h.cx, |g, _| (g.pan(), g.zoom()));
+    assert!(out < zoom);
+    let anchored = 1.0 - (1.0 - before.1) * out / zoom;
+    assert!(
+        (after.1 - anchored).abs() < 0.5,
+        "{after:?}, not {anchored}"
+    );
+    let head = h.update(|window, cx| graph.read(cx).head_focused(window));
+    assert_eq!(head.as_deref(), Some("kiln-1.2"));
+    h.finish();
+}
+
+#[test]
+fn a_focused_button_off_screen_is_brought_into_view() {
+    for (name, height) in [("graph-foot", 280.0), ("graph-foot-tall", 200.0)] {
+        let mut h = Harness::new(name);
+        let (_, graph) = open_graph(&mut h);
+        grow_second(&mut h, &graph);
+        super::settings::resize(&mut h, 1000.0, height);
+        rest(&mut h);
+        let foot = |h: &Harness| graph.read_with(&h.cx, |g, _| g.shows_foot(&id("kiln-1.2")));
+        assert!(!foot(&h), "{name}");
+        h.press("tab");
+        rest(&mut h);
+        assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1.2"));
+        assert!(foot(&h), "{name}");
+        h.press("shift-tab");
+        rest(&mut h);
+        assert!(
+            graph.read_with(&h.cx, |g, _| g.shows_head(&id("kiln-1.2"))),
+            "{name}"
+        );
+        h.finish();
+    }
+}
+
+#[test]
+fn tab_does_not_skip_the_first_box_when_it_is_off_screen() {
+    let mut h = Harness::new("graph-first");
+    let ws = h.open_workspace();
+    h.enable_tickets();
+    let tickets: Vec<_> = std::iter::once(("kiln-1".to_owned(), None, State::NotStarted, None))
+        .chain((1..200).map(|n| {
+            (
+                format!("kiln-1.{n}"),
+                Some("kiln-1".to_owned()),
+                State::NotStarted,
+                None,
+            )
+        }))
+        .collect();
+    write_tickets(&ws, &tickets);
+    let graph = graph_tab(&mut h, 200);
+    let area = h.area();
+    let pane = area.read_with(&h.cx, |a, _| {
+        let pane = a.layout().focus();
+        a.pane_bounds().borrow()[&(MAIN_WINDOW, pane)]
+    });
+    send(
+        &mut h,
+        PlatformInput::Scroll(ScrollEvent {
+            position: point(pane.left() + px(40.0), pane.bottom() - px(60.0)),
+            delta: ScrollDelta::Pixels(point(px(-3000.0), px(0.0))),
+            ..ScrollEvent::default()
+        }),
+    );
+    rest(&mut h);
+    assert!(!graph.read_with(&h.cx, |g, _| g.shows(&id("kiln-1"))));
+    h.press("tab");
+    rest(&mut h);
+    assert_eq!(focused_box(&mut h, &graph).as_deref(), Some("kiln-1"));
+    assert!(graph.read_with(&h.cx, |g, _| g.shows(&id("kiln-1"))));
+    h.finish();
+}
+
+#[test]
 fn tab_brings_an_offscreen_box_into_view() {
     let mut h = Harness::new("graph-tabbed");
     let ws = h.open_workspace();
@@ -626,6 +748,19 @@ fn a_graph_tab_comes_back_with_its_pull_request_box() {
         area.read_with(&h.cx, |a, _| {
             a.focused_tab().and_then(|t| t.spec.graph).as_deref() == Some("kiln-1")
         })
+    });
+    let graph = area
+        .read_with(&h.cx, |a, _| {
+            a.focused_tab()
+                .and_then(|t| a.graph_view(t.terminal).cloned())
+        })
+        .expect("graph view");
+    h.wait_for("the pull request's box again", |h| {
+        h.cx.advance_clock(Duration::from_secs(1));
+        h.settle();
+        graph
+            .read_with(&h.cx, |g, _| g.spot(&id("kiln-1.1.1")))
+            .is_some_and(|spot| spot.1 == 264.0)
     });
     h.finish();
 }

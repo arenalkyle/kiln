@@ -174,6 +174,26 @@ struct Harness {
     neutral: OnceCell<PathBuf>,
     /// Screenshot mismatches, reported by [`Harness::finish`] so that one run writes every PNG.
     mismatches: Vec<String>,
+    _name_lock: fs::File,
+}
+
+fn lock_name(name: &str) -> fs::File {
+    let dir = Path::new("../../target/e2e");
+    fs::create_dir_all(dir).expect("e2e dir");
+    let file = fs::File::create(dir.join(format!("{name}.lock"))).expect("lock file");
+    if let Err(e) = file.try_lock() {
+        panic!(
+            "the e2e folder name {name:?} is in use: two tests must not share a Harness name ({e})"
+        );
+    }
+    file
+}
+
+#[test]
+#[should_panic(expected = "two tests must not share a Harness name")]
+fn a_second_harness_with_one_name_fails() {
+    let _first = lock_name("name-lock");
+    lock_name("name-lock");
 }
 
 impl Harness {
@@ -199,6 +219,7 @@ impl Harness {
     }
 
     fn build(name: &str, width: f32, edit: Option<fn(&mut Settings)>, absolute: bool) -> Self {
+        let name_lock = lock_name(name);
         let root = PathBuf::from("../../target/e2e").join(name);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("scratch dir");
@@ -240,6 +261,7 @@ impl Harness {
             root,
             neutral: OnceCell::new(),
             mismatches: Vec::new(),
+            _name_lock: name_lock,
         };
         this.settle();
         this

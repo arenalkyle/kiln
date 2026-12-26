@@ -15,11 +15,5 @@ filter = "test(an_installed_browser) | binary(browser_session)"
 test-group = "real-browser"
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "5s" }
 
-# A test that measures elapsed time runs alone: other tests on the same cores would be in its
-# figure.
-[[profile.default.overrides]]
-filter = "package(kiln-core) & test(=graph::layout::tests::two_hundred_tickets_are_placed_within_one_frame)"
-threads-required = "num-test-threads"
-
 [test-groups]
 real-browser = { max-threads = 1 }

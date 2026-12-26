@@ -11,7 +11,7 @@
 
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -307,7 +307,6 @@ impl UsageReport {
             Some(report) => Cow::Borrowed(report),
             None => Cow::Owned(Self {
                 now: self.now,
-                statuses: self.statuses.clone(),
                 ..Self::default()
             }),
         }
@@ -559,9 +558,20 @@ impl UsageStore {
             })
             .collect();
         let (limits, account_limits, costs) = self.reported.save();
+        let used: HashSet<&str> = self
+            .transcripts
+            .values()
+            .filter(|t| !t.samples.is_empty())
+            .map(|t| t.session.as_str())
+            .collect();
+        let sessions: BTreeMap<&String, &String> = self
+            .accounts
+            .iter()
+            .filter(|(s, _)| used.contains(s.as_str()))
+            .collect();
         let doc = json!({
             "v": USAGE_VERSION, "transcripts": transcripts, "limits": limits,
-            "account_limits": account_limits, "costs": costs, "sessions": self.accounts,
+            "account_limits": account_limits, "costs": costs, "sessions": sessions,
         });
         let text = serde_json::to_string(&doc).map_err(|e| Error::Session(e.to_string()))?;
         write_atomic(path, text.as_bytes())
@@ -673,6 +683,7 @@ impl UsageStore {
             .values()
             .map(|t| self.account(&t.session))
             .chain(self.reported.accounts())
+            .chain(self.reported.sessions.keys().map(|s| self.account(s)))
             .chain([""])
             .filter(|a| counts(a))
             .collect();
@@ -787,7 +798,13 @@ impl UsageStore {
             limits: self.reported.limits(now_ts, only.unwrap_or_default()),
             cost: self.reported.cost(now_ts, counts),
             spend_amount: self.reported.spend_amount(now_ts, only.unwrap_or_default()),
-            statuses: self.reported.sessions.clone(),
+            statuses: self
+                .reported
+                .sessions
+                .iter()
+                .filter(|(s, _)| only.is_none_or(|a| self.account(s) == a))
+                .map(|(s, status)| (s.clone(), status.clone()))
+                .collect(),
             accounts: BTreeMap::new(),
         }
     }

@@ -3,9 +3,11 @@
 //! status). Sub-agents never get cards. Attaching the result to the Working Doc lives in
 //! [`crate::attach`]. Formats: `docs/FORMATS.md`, "Cards".
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -257,17 +259,30 @@ pub fn files_fact(index: &Index, session: &str) -> FilesFact {
     let (Some(start), Some(end)) = (pick(SnapKind::Start), pick(SnapKind::End)) else {
         return FilesFact::Unknown;
     };
-    match diff::summary(Path::new(&start.common), &start.commit, &end.commit) {
-        Ok(files) => {
-            let (added, removed) = diff::totals(&files);
-            FilesFact::Changed {
-                files: files.len(),
-                added,
-                removed,
-            }
-        }
-        Err(_) => FilesFact::Unknown,
+    diffed(&start.common, &start.commit, &end.commit)
+}
+
+type Commits = (String, String, String);
+
+static DIFFED: Mutex<BTreeMap<Commits, FilesFact>> = Mutex::new(BTreeMap::new());
+
+fn diffed(common: &str, from: &str, to: &str) -> FilesFact {
+    let key = (common.to_owned(), from.to_owned(), to.to_owned());
+    let seen = || DIFFED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(fact) = seen().get(&key) {
+        return *fact;
     }
+    let Ok(files) = diff::summary(Path::new(common), from, to) else {
+        return FilesFact::Unknown;
+    };
+    let (added, removed) = diff::totals(&files);
+    let fact = FilesFact::Changed {
+        files: files.len(),
+        added,
+        removed,
+    };
+    seen().insert(key, fact);
+    fact
 }
 
 /// When the Session ended, else its last event, else its start.
@@ -383,6 +398,8 @@ pub fn hand_in(
     for (i, ((mut card, existing), (ticket, group))) in cards.into_iter().zip(&entries).enumerate()
     {
         let mut record = copy_pictures(ws, &card.id, &checked)?;
+        let next = card.meta.get("parts_next").and_then(Value::as_u64);
+        let mut next = next.and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
         record.parts.retain(|p| {
             let at = p
                 .ticket
@@ -394,7 +411,7 @@ pub fn hand_in(
             if old.facts.sessions.iter().any(|s| *s != session.id) {
                 record.content = merge_content(old.content, record.content);
             }
-            record.parts = merge_parts(old.parts, record.parts);
+            record.parts = merge_parts(old.parts, record.parts, &mut next);
             record.facts = old.facts;
         }
         for id in group {
@@ -408,6 +425,12 @@ pub fn hand_in(
         meta.insert("binding".into(), session.binding.to_json());
         meta.insert("handed".into(), json!(true));
         meta.insert("has_text".into(), json!(true));
+        meta.insert("text_session".into(), json!(session.id));
+        if next > 0 {
+            meta.insert("parts_next".into(), json!(next));
+        } else {
+            meta.remove("parts_next");
+        }
         card.meta = Value::Object(meta);
         let mut shared: Vec<String> = listed(&card, "shared_sessions")
             .into_iter()
@@ -753,6 +776,7 @@ fn settle(index: &Index, card: &mut Card, s: &SessionRecord, one: &ResultFacts) 
     let shared = listed(card, "shared_sessions");
     let alone = !shared.contains(&s.id.as_str());
     let any_shared = !shared.is_empty();
+    let paid_before = settled.iter().any(|id| !shared.contains(&id.as_str()));
     let Some(record) = &mut card.result else {
         return;
     };
@@ -761,11 +785,18 @@ fn settle(index: &Index, card: &mut Card, s: &SessionRecord, one: &ResultFacts) 
     add_facts(total, one.clone(), settled.is_empty());
     if !alone {
         (total.cost_micros, total.tokens, total.prices) = kept;
+    } else if !paid_before {
+        total.cost_micros = one.cost_micros;
+        total.tokens = one.tokens;
+        total.prices = one.prices.clone();
     }
     total.shared = total.cost_micros.is_none() && any_shared;
     push_new(&mut total.sessions, &s.id);
     push_new(&mut settled, &s.id);
     card.meta["settled"] = json!(settled);
+    if let Some(at) = s.last_event_at {
+        card.meta["settled_at"][s.id.as_str()] = json!(format_ts(at));
+    }
 
     let bound = Binding::from_json(&card.meta["binding"]).unwrap_or(Binding::Scratch);
     let resolves = |id: &str, binding: &Binding| {
@@ -798,23 +829,158 @@ fn page_pictures(index: &Index, dirs: &Dirs, s: &SessionRecord, card: &mut Card)
     }
 }
 
-fn last_prompt_at(log: &Path) -> Option<OffsetDateTime> {
+fn last_main_at(log: &Path, word: &str, wanted: fn(&HookKind) -> bool) -> Option<OffsetDateTime> {
     let reader = BufReader::new(fs::File::open(log).ok()?);
     reader
         .split(b'\n')
         .map_while(std::result::Result::ok)
         .filter_map(|line| {
             let text = String::from_utf8_lossy(&line);
-            if !text.contains("UserPromptSubmit") {
+            if !text.contains(word) {
                 return None;
             }
             let rec = parse_line(text.trim_end()).ok()?;
             let Entry::Hook(h) = rec.entry else {
                 return None;
             };
-            (!h.subagent && matches!(h.kind, HookKind::UserPrompt { .. })).then_some(rec.ts)
+            (!h.subagent && wanted(&h.kind)).then_some(rec.ts)
         })
         .last()
+}
+
+fn last_prompt_at(log: &Path) -> Option<OffsetDateTime> {
+    last_main_at(log, "UserPromptSubmit", |kind| {
+        matches!(kind, HookKind::UserPrompt { .. })
+    })
+}
+
+fn worked_again(card: &Card, dirs: &Dirs, s: &SessionRecord) -> bool {
+    let Some(since) = card.meta["settled_at"][s.id.as_str()].as_str() else {
+        return false;
+    };
+    let later = |at: OffsetDateTime| format_ts(at).as_str() > since;
+    if card.result.as_ref().is_none_or(|r| r.tree.is_some()) || !s.last_event_at.is_some_and(later)
+    {
+        return false;
+    }
+    let log = dirs.events_dir().join(format!("{}.jsonl", s.id));
+    last_main_at(&log, "Stop", |kind| matches!(kind, HookKind::Stop)).is_some_and(later)
+}
+
+#[derive(Default)]
+struct Gathered {
+    facts: BTreeMap<String, ResultFacts>,
+    texts: BTreeMap<String, Card>,
+}
+
+fn unsettled(
+    log: &CardLog,
+    dirs: &Dirs,
+    s: &SessionRecord,
+    running: &BTreeSet<String>,
+) -> Vec<(String, bool)> {
+    log.open()
+        .filter(|c| is_result(c) && names(c, &s.id))
+        .filter_map(|c| {
+            let sessions = &c.result.as_ref()?.facts.sessions;
+            let settled = listed(c, "settled").contains(&s.id.as_str());
+            let again = settled
+                && !sessions.iter().any(|id| running.contains(id))
+                && worked_again(c, dirs, s);
+            (!settled || again).then(|| (c.id.clone(), again))
+        })
+        .collect()
+}
+
+fn gather(
+    index: &Index,
+    dirs: &Dirs,
+    log: &CardLog,
+    ended: &[SessionRecord],
+    running: &BTreeSet<String>,
+) -> Result<Gathered> {
+    let mut gathered = Gathered::default();
+    for s in ended {
+        let open = unsettled(log, dirs, s, running);
+        if open.is_empty() || ghost(dirs, s) {
+            continue;
+        }
+        let mut wanted = vec![s];
+        for (id, again) in open {
+            if !again {
+                continue;
+            }
+            let card = log.find(&id)?;
+            let settled = listed(card, "settled");
+            wanted.extend(ended.iter().filter(|o| settled.contains(&o.id.as_str())));
+            if card.meta["handed"] != true {
+                gathered.texts.entry(s.id.clone()).or_insert_with(|| {
+                    let result =
+                        extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
+                    automatic_card(index, s, result.as_ref())
+                });
+            }
+        }
+        for one in wanted {
+            gathered
+                .facts
+                .entry(one.id.clone())
+                .or_insert_with(|| session_facts(index, dirs, one));
+        }
+    }
+    Ok(gathered)
+}
+
+fn resettle(
+    index: &Index,
+    card: &mut Card,
+    s: &SessionRecord,
+    ended: &[SessionRecord],
+    gathered: &Gathered,
+) -> bool {
+    let text = (card.meta["handed"] != true).then(|| gathered.texts.get(&s.id));
+    if matches!(text, Some(None)) {
+        return false;
+    }
+    let others: Option<Vec<&SessionRecord>> = listed(card, "settled")
+        .into_iter()
+        .filter(|id| *id != s.id)
+        .map(|id| ended.iter().find(|other| other.id == id))
+        .collect();
+    let all = others.map(|mut all| {
+        all.push(s);
+        all.into_iter()
+            .map(|one| Some((one, gathered.facts.get(&one.id)?)))
+            .collect::<Option<Vec<_>>>()
+    });
+    if matches!(all, Some(None)) {
+        return false;
+    }
+    if let Some(Some(new)) = text {
+        join(card, new.clone());
+    }
+    let Some(all) = all.flatten() else {
+        if let Some(at) = s.last_event_at {
+            card.meta["settled_at"][s.id.as_str()] = json!(format_ts(at));
+        }
+        return true;
+    };
+    let Some(record) = &mut card.result else {
+        return false;
+    };
+    record.facts = ResultFacts {
+        tickets: std::mem::take(&mut record.facts.tickets),
+        sessions: std::mem::take(&mut record.facts.sessions),
+        ..ResultFacts::default()
+    };
+    let mut marks = card.meta["settled_at"].clone();
+    card.meta["settled"] = json!([]);
+    for (one, facts) in all {
+        settle(index, card, one, facts);
+    }
+    marks[s.id.as_str()] = card.meta["settled_at"][s.id.as_str()].clone();
+    card.meta["settled_at"] = marks;
+    true
 }
 
 fn covered(log: &CardLog, dirs: &Dirs, session: &str) -> bool {
@@ -857,6 +1023,7 @@ fn automatic_card(index: &Index, s: &SessionRecord, result: Option<&ResultText>)
         tree: None,
     });
     card.meta["handed"] = json!(false);
+    card.meta["text_session"] = json!(s.id);
     card
 }
 
@@ -869,6 +1036,11 @@ fn join(card: &mut Card, new: Card) {
         push_new(&mut record.facts.tickets, id);
     }
     if handed || new.meta["has_text"] != true {
+        if let Some(last) = record.facts.sessions.last()
+            && card.meta["text_session"].is_null()
+        {
+            card.meta["text_session"] = json!(last);
+        }
         return;
     }
     record.content.headline = newer.content.headline;
@@ -883,6 +1055,7 @@ fn join(card: &mut Card, new: Card) {
         "truncated",
         "ended",
         "exit_code",
+        "text_session",
     ] {
         card.meta[key] = new.meta[key].clone();
     }
@@ -895,40 +1068,70 @@ fn ghost(dirs: &Dirs, s: &SessionRecord) -> bool {
 }
 
 pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card>> {
-    let mut ended: Vec<SessionRecord> = index
+    let (mut ended, unended): (Vec<SessionRecord>, Vec<SessionRecord>) = index
         .sessions()?
         .into_iter()
-        .filter(|s| s.state == SessionState::Ended)
-        .collect();
+        .partition(|s| s.state == SessionState::Ended);
+    let running: BTreeSet<String> = unended.iter().map(|s| s.id.clone()).collect();
     if ended.is_empty() {
         return Ok(Vec::new());
     }
     ended.sort_by(|a, b| a.id.cmp(&b.id));
+    let prefs = TicketPrefs::load(dirs);
+    let settings = Settings::load_from(dirs).unwrap_or_default();
+    let changed: BTreeSet<&str> = ended
+        .iter()
+        .filter(|s| {
+            settings.result_cards
+                && s.binding.id().is_none()
+                && s.events > 0
+                && now - ended_at(s) <= RAISE_WINDOW
+                && !ghost(dirs, s)
+        })
+        .filter(|s| {
+            matches!(
+                files_fact(index, &s.id),
+                FilesFact::Changed { files: 1.., .. }
+            )
+        })
+        .map(|s| s.id.as_str())
+        .collect();
     let store = CardStore::new(dirs.cards_file());
+    let gathered = gather(index, dirs, &store.load()?, &ended, &running)?;
     let _lock = decide::lock(&store)?;
     let mut log = store.load()?;
     for s in &ended {
-        let open: Vec<String> = log
-            .open()
-            .filter(|c| is_result(c) && c.result.is_some() && names(c, &s.id))
-            .filter(|c| !listed(c, "settled").contains(&s.id.as_str()))
-            .map(|c| c.id.clone())
-            .collect();
+        let open = unsettled(&log, dirs, s, &running);
         if open.is_empty() || ghost(dirs, s) {
             continue;
         }
-        let one = session_facts(index, dirs, s);
-        for id in open {
+        let Some(one) = gathered.facts.get(&s.id) else {
+            continue;
+        };
+        let paid = log.cards.iter().any(|c| {
+            is_result(c)
+                && names(c, &s.id)
+                && !listed(c, "shared_sessions").contains(&s.id.as_str())
+                && (c.is_open() || listed(c, "settled").contains(&s.id.as_str()))
+        });
+        for (i, (id, again)) in open.into_iter().enumerate() {
             let mut card = log.find(&id)?.clone();
-            settle(index, &mut card, s, &one);
+            if i == 0 && !paid {
+                let mut shared = listed(&card, "shared_sessions");
+                shared.retain(|other| *other != s.id);
+                card.meta["shared_sessions"] = json!(shared);
+            }
+            if !again {
+                settle(index, &mut card, s, one);
+            } else if !resettle(index, &mut card, s, &ended, &gathered) {
+                continue;
+            }
             page_pictures(index, dirs, s, &mut card);
             store.append_result(&card)?;
             log = store.load()?;
         }
     }
 
-    let prefs = TicketPrefs::load(dirs);
-    let settings = Settings::load_from(dirs).unwrap_or_default();
     let mut created = Vec::new();
     for s in &ended {
         if s.events == 0
@@ -939,12 +1142,7 @@ pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card
         {
             continue;
         }
-        if s.binding.id().is_none()
-            && !matches!(
-                files_fact(index, &s.id),
-                FilesFact::Changed { files: 1.., .. }
-            )
-        {
+        if s.binding.id().is_none() && !changed.contains(s.id.as_str()) {
             continue;
         }
         let result = extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)));

@@ -932,5 +932,6 @@ Looks and real-service checks that no test can make.
 - [ ] **Bar menus (R-B3).** Right-click, and press the menu key on, items of the top bar and of the status bar. Each shows Hide, its settings and the list of items.
 - [ ] **Status bar size (R-B5).** Drag the bar's top edge from 11 to 18 px, and try 12 and 18 in a narrow window. The text and the 5h and 7d bars grow, and items drop from the bar rather than overlap.
 - [ ] **Session bar marks (R-B7).** With entries numbered 1, 10 and 99 (or as high as you get), no status mark covers an icon or a number, and neither moves when a mark appears.
+- [ ] **Wheel over the usage table's rows.** In a low window, with more than five rows in a group, scroll the wheel over the rows. Note whether the rows and the whole panel scroll at the same time; pass: only the rows move until they reach their end.
 - [ ] **Graph tab drawing (60.2).** Open a parent Ticket with a blocker as a graph and compare it with what you expect: parent on top, a row per level, a dashed arrow from the blocker.
 - [ ] **Stacked pull requests on a real repository (58.2).** In a test repository, allow two Tickets where B is blocked by A. A's branch is pushed and its pull request opened before B's, and B's is based on A's branch.

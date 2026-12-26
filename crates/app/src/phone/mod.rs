@@ -467,7 +467,7 @@ pub fn notify(items: Vec<push::Item>, open: Vec<String>, cx: &App) {
         let vapid = match push::Vapid::load(&vapid_path) {
             Ok(vapid) => vapid,
             Err(e) => {
-                hub.link().note = Some(format!("No phone is notified: {e}"));
+                hub.link().push = Some(format!("No phone is notified: {e}"));
                 hub.changed();
                 return;
             }
@@ -593,7 +593,8 @@ pub fn pairing(on: bool, cx: &App) {
         .route
         .as_ref()
         .is_some_and(|r| r.served && r.funnel.is_none());
-    let failed = if on && shared {
+    let making = on && shared;
+    let failed = if making {
         hub.pairing()
             .begin(Instant::now(), SystemTime::now())
             .err()
@@ -602,8 +603,12 @@ pub fn pairing(on: bool, cx: &App) {
         hub.pairing().cancel();
         None
     };
+    let made = making && failed.is_none();
     hub.link().note = failed;
     hub.changed();
+    if made {
+        ask(Ask::Look, cx);
+    }
 }
 
 /// Ends a phone's access at once.
@@ -742,6 +747,63 @@ mod tests {
             note.is_some_and(|n| n.contains("push.json cannot be read"))
         });
         assert_eq!(std::fs::read_to_string(&key).unwrap(), "x");
+    }
+
+    #[gpui::test]
+    fn a_code_made_has_tailscale_looked_at_without_waiting(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("config"), dir.path().join("data"));
+        let mut settings = Settings::default();
+        let port = free_port().unwrap();
+        settings.phone.port = port;
+        let fake = Arc::new(Fake::new(&format!(
+            r#"{{"Web":{{"pc.tail.ts.net:443":{{"Handlers":{{"/":{{"Proxy":"http://127.0.0.1:{port}"}}}}}}}}}}"#
+        )));
+        sync_on(true, &dirs, &mut settings, &fake, cx);
+        until(cx, |cx| status(cx).unwrap().route.is_some());
+        let before = fake.ran.lock().unwrap().len();
+        cx.update(|cx| pairing(true, cx));
+        until(cx, |_| fake.ran.lock().unwrap().len() > before);
+        sync_on(false, &dirs, &mut settings, &fake, cx);
+    }
+
+    #[gpui::test]
+    fn a_key_that_reads_again_clears_what_was_said_about_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data.clone());
+        let mut settings = Settings::default();
+        settings.phone.on = true;
+        cx.update(|cx| test_pair(&dirs, &mut settings, cx));
+        cx.update(|cx| test_subscribe("https://push.example.net/a", cx));
+        let key = data.join("push.json");
+        std::fs::write(&key, "x").unwrap();
+        let send = |cx: &mut TestAppContext| {
+            cx.update(|cx| notify(vec![push::Item::of_ghost("TIX-9")], Vec::new(), cx));
+        };
+        send(cx);
+        until(cx, |cx| status(cx).unwrap().note.is_some());
+        std::fs::remove_file(&key).unwrap();
+        cx.update(|cx| set_push(push::tests::Fake::new(201), cx));
+        send(cx);
+        until(cx, |cx| status(cx).unwrap().note.is_none());
+    }
+
+    #[gpui::test]
+    fn a_phone_that_was_not_reached_is_named(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let dirs = Dirs::new(dir.path().join("config"), data);
+        let mut settings = Settings::default();
+        settings.phone.on = true;
+        cx.update(|cx| test_pair(&dirs, &mut settings, cx));
+        cx.update(|cx| test_subscribe("https://push.example.net/a", cx));
+        cx.update(|cx| set_push(push::tests::Fake::new(500), cx));
+        cx.update(|cx| notify(vec![push::Item::of_ghost("TIX-9")], Vec::new(), cx));
+        until(cx, |cx| {
+            status(cx).unwrap().note.as_deref()
+                == Some("Could not notify Pixel: the push service answered 500.")
+        });
     }
 
     #[test]

@@ -231,9 +231,15 @@ pub fn attach_card(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<Attached>
         ));
     }
     let session = card
-        .result
-        .as_ref()
-        .and_then(|r| r.facts.sessions.last().cloned())
+        .meta
+        .get("text_session")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| {
+            card.result
+                .as_ref()
+                .and_then(|r| r.facts.sessions.last().cloned())
+        })
         .or_else(|| card.session.as_ref().map(|s| s.as_str().to_owned()))
         .ok_or_else(|| Error::Card("result card lacks its Session".into()))?;
     let binding = card
@@ -249,7 +255,7 @@ pub fn attach_card(ws: &Workspace, dirs: &Dirs, card: &Card) -> Result<Attached>
 }
 
 /// Attaches the result of an ended Session (CLI and the diff panel) and resolves its open result
-/// card, if any, with `attach`.
+/// card, if any, with `attach`, unless other Sessions are on that card too.
 pub fn attach_session(
     index: &Index,
     dirs: &Dirs,
@@ -278,6 +284,10 @@ pub fn attach_session(
     let log = store.load()?;
     if let Some(card) = result::card_of(&log, &s.id)
         && card.is_open()
+        && card
+            .result
+            .as_ref()
+            .is_none_or(|r| r.facts.sessions.len() <= 1)
     {
         store.append_resolved(&card.id, "attach", OffsetDateTime::now_utc())?;
     }

@@ -555,6 +555,7 @@ pub fn request_stop(dirs: &Dirs, ws: Option<&Workspace>, ticket: &str) -> Result
 }
 
 pub fn directed(dirs: &Dirs) -> Option<String> {
+    let _lock = lock_stops(dirs).ok()?;
     if undirected(dirs) {
         return None;
     }
@@ -563,10 +564,24 @@ pub fn directed(dirs: &Dirs) -> Option<String> {
     doc["workspace"].as_str().map(str::to_owned)
 }
 
+const HANDOVER_VERSION: u64 = 1;
+
+fn first_version() -> u64 {
+    1
+}
+
 #[derive(Serialize, Deserialize)]
 struct Wish {
+    #[serde(default = "first_version")]
+    v: u64,
     workspace: String,
     ticket: Option<String>,
+}
+
+impl Wish {
+    fn is_for(&self, key: &str) -> bool {
+        self.v == HANDOVER_VERSION && self.workspace == key
+    }
 }
 
 fn read_wishes(dirs: &Dirs) -> Vec<Wish> {
@@ -581,9 +596,8 @@ fn save_wishes(dirs: &Dirs, all: &[Wish]) -> Result<()> {
 }
 
 fn remove_wishes(dirs: &Dirs, key: &str) -> Result<Vec<Option<String>>> {
-    let (own, others): (Vec<Wish>, Vec<Wish>) = read_wishes(dirs)
-        .into_iter()
-        .partition(|w| w.workspace == key);
+    let (own, others): (Vec<Wish>, Vec<Wish>) =
+        read_wishes(dirs).into_iter().partition(|w| w.is_for(key));
     if !own.is_empty() {
         save_wishes(dirs, &others)?;
     }
@@ -594,6 +608,7 @@ pub fn request_start(dirs: &Dirs, ws: &Workspace, ticket: Option<&str>) -> Resul
     let _lock = lock_stops(dirs)?;
     let mut all = read_wishes(dirs);
     all.push(Wish {
+        v: HANDOVER_VERSION,
         workspace: workspace_key_of(ws),
         ticket: ticket.map(str::to_owned),
     });
@@ -610,7 +625,7 @@ pub fn take_start_requests(dirs: &Dirs, ws: &Workspace) -> Result<Vec<Option<Str
 
 pub fn start_pending(dirs: &Dirs, ws: &Workspace) -> bool {
     let key = workspace_key_of(ws);
-    read_wishes(dirs).iter().any(|w| w.workspace == key)
+    read_wishes(dirs).iter().any(|w| w.is_for(&key))
 }
 
 /// Takes back a stop, before a director starts. `None` takes back all. Taking one Ticket out of
@@ -754,12 +769,12 @@ impl Director {
             .append(true)
             .open(&path)
             .map_err(|e| Error::io("open", &path, e))?;
-        lock.try_lock()
-            .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
         {
             let _stops = lock_stops(&dirs)?;
+            lock.try_lock()
+                .map_err(|_| Error::Session("Ghosts are already being directed".to_owned()))?;
             let key = workspace_key_of(&ws);
-            let doc = json!({ "workspace": key }).to_string();
+            let doc = json!({ "v": HANDOVER_VERSION, "workspace": key }).to_string();
             write_atomic(&director_file(&dirs), doc.as_bytes())?;
             remove_wishes(&dirs, &key)?;
         }
@@ -1382,6 +1397,69 @@ impl Drop for Director {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoRunner;
+
+    impl Runner for NoRunner {
+        fn step(&self, _: &Settings, _: &Step, _: &AtomicBool) -> Result<StepResult> {
+            Err(Error::Session("no step".to_owned()))
+        }
+
+        fn checks(&self, _: &Path, _: &[String], _: &AtomicBool) -> Result<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    fn scratch(tmp: &Path) -> (Workspace, Dirs) {
+        let ws = Workspace::init(tmp.join("ws"), "kiln").expect("workspace");
+        (ws, Dirs::new(tmp.join("config"), tmp.join("data")))
+    }
+
+    #[test]
+    fn a_new_director_shows_the_lock_only_once_it_can_name_its_workspace() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let (ws, dirs) = scratch(tmp.path());
+        let stops = stop_file(&dirs).with_extension("lock");
+        std::fs::create_dir_all(&stops).expect("a stop lock that cannot be opened");
+        let directing = state_file(&dirs).with_extension("lock");
+        std::fs::create_dir_all(directing.parent().expect("parent")).expect("state dir");
+        let held = File::create(&directing).expect("director lock");
+        held.try_lock().expect("lock");
+        let Err(error) = Director::new(ws.clone(), dirs.clone(), Arc::new(NoRunner)) else {
+            panic!("a director started without the stop lock");
+        };
+        let said = error.to_string();
+        assert!(
+            said.contains(&stops.display().to_string()),
+            "the director lock was tried before the stop lock was taken: {said}"
+        );
+        drop(held);
+        std::fs::remove_dir(&stops).expect("remove");
+        assert!(Director::new(ws, dirs, Arc::new(NoRunner)).is_ok());
+    }
+
+    #[test]
+    fn a_start_names_its_version_and_a_newer_one_is_left() {
+        let tmp = tempfile::tempdir().expect("temp");
+        let (ws, dirs) = scratch(tmp.path());
+        request_start(&dirs, &ws, Some("kiln-1")).expect("wish");
+        let file = std::fs::read_to_string(start_file(&dirs)).expect("read");
+        let written: Value = serde_json::from_str(&file).expect("json");
+        assert_eq!(written[0]["v"], 1);
+        let key = workspace_key_of(&ws);
+        let entries = json!([
+            { "workspace": key, "ticket": "kiln-1" },
+            { "v": 2, "workspace": key, "ticket": "kiln-2" },
+        ]);
+        std::fs::write(start_file(&dirs), entries.to_string()).expect("write");
+        let taken = take_start_requests(&dirs, &ws).expect("take");
+        assert_eq!(taken, [Some("kiln-1".to_owned())]);
+        assert!(!start_pending(&dirs, &ws));
+        let _director = Director::new(ws, dirs.clone(), Arc::new(NoRunner)).expect("director");
+        let said = std::fs::read_to_string(director_file(&dirs)).expect("read");
+        let said: Value = serde_json::from_str(&said).expect("json");
+        assert_eq!(said["v"], 1);
+    }
 
     fn candidate(ticket: &str) -> Candidate {
         Candidate {

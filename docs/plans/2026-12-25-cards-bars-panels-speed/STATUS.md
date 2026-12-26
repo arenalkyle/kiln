@@ -2,31 +2,24 @@
 updated: 2026-12-25
 ---
 # Cards, bars, panels, Ghosts and speed: status
-- **Stage:** 47 of 47 landed and pushed to #20 for CI
+- **Stage:** 47 of 47 landed; #20 is merged to main as 73fc82f and main CI passed. The run is closed
 - **Running now:** no unit of this run
-- **Follow-ups for the next pull request, not to be merged into this run:** local/fix-phone built at 8f255f6 (11 commits; full check 2072 passed, 5 skipped; phone tests on Windows 91 passed), not reviewed; local/fix-ghosts being built in lane-c; the notice of changed Claude settings being designed
-- **Next:** review local/fix-phone, then the units under "After #20"
-- **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md; merging #20. Also the "For the owner" lines below
+- **Follow-up round, pull request #22:** phone, Ghost, graph, test, usage and result card fixes
+- **Deferred by the owner:** the Claude settings check, the app-side card fixes and the other small items
+- **Next:** the owner's merge of pull request #22
+- **Waiting on the user:** grilling of docs/grilling-app-split.md and docs/grilling-session.md. Also the "For the owner" lines below
 - **For the owner, not blocking (phone follow-up):** cost or time on parts; the file name on a failed picture; the wording on a card raised by phone; where focus goes when the focused card goes away or is put aside; the layout when the page gets short. ghost_state per run per tick is unmeasured
 - **Landed 47 of 47; code and baseline head c026d3a** (SP-47 merge 7a5b91a and the macOS baselines; later commits are docs only). Full check at 673d26c: `server` build, clippy, fmt pass, 2073 passed, 5 skipped, smoke OK; Windows clippy -D warnings passes. Since 673d26c only docs, *.md files and crates/app/e2e/macos/ changed
-- **macOS baselines:** recorded (57ebe0a on ci/macos-baselines, here c026d3a); CI first checks them when #20 leaves draft. Run 51893399836 on ci/macos-baselines: everything passed but the 49 screenshots and card_text's 90 s timeout on ubuntu, since fixed. docs/screenshots/*-macos.png and *-linux.png are still stale
+- **macOS baselines:** recorded (57ebe0a on ci/macos-baselines, here c026d3a); the ready #20 run 51896923272 passed them. Run 51893399836 on ci/macos-baselines: everything passed but the 49 screenshots and card_text's 90 s timeout on ubuntu, since fixed. docs/screenshots/*-macos.png and *-linux.png are still stale
 - **For the owner, not blocking (SP-45):** copied card text still says "(Recommended)" and lists every row's gives and gets, while the screen says "default" and shows the chosen row's only; with both Open and Decline, Decline wraps to a second line
 - **For the owner, not blocking (SP-36):** Stop all stops working Ghosts only, so with Ghosts on a queued Ticket may start in a freed slot; nobody has seen its menus or Stop all drawn
 - **For the owner, not blocking (SP-29):** a click on a plain part of the diff panel now takes the keyboard from the terminal; nobody has seen wrapped lines or the focus ring drawn
 - **For the owner, not blocking (SP-40):** after the upgrade every finished old Ghost run gets a card at the first tick; tree cards ignore the result cards switch; attaching one Ghost Session resolves the whole tree card
 - **For the owner, not blocking (SP-46):** a picture that fails to load on the phone shows its caption, not its file name: R-C10 asks for the name, SP-46 forbids sending file names. Parts on the phone carry no cost or time line
 - **For the owner, not blocking (SP-43):** the first press on a single picture changes nothing visible, as the plan words it (it is already full width); say whether one press should open it in the viewer. Nobody but agents has seen the wide view and the viewer drawn.
-- **Next for #20, in order:**
-  1. Watch CI on the pushed head, with the times of the card_text and wide-card tests
-  2. When it is green, mark #20 ready and watch the macOS tests
-  3. Once a ready run is green, put the CI median on the speed page
-  4. Only the owner merges
-- **After #20, can run side by side:** phone minors, Ghost minors, graph view minors (graph_view.rs), slow and load-only tests (e2e, shots root under /tmp)
-  - After them: card, result and usage minors
-  - ADR-0026 app split: alone, after grilling
+- **CI on #20:** the ready run 51896923272 was green on all three systems; its wall time, 383 s, is on the speed page (n 1 of 10, target 240 s open)
+- **Later:** ADR-0026 app split, alone, after grilling
 - **Prompt for the next General:** read this file first, never redo landed work (47 of 47), go on from Next
-- **Prompt for the user to paste:**
-  `/dictator Continue the cards-bars run from docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md (branch run/2026-12-25-cards-bars): scan, push and get #20 green.`
 - **For the owner, not blocking (SP-42):** nobody has seen the result card drawn; "Open" is gone from open result cards, Show Session replaces it and shows only for a Session that is live or ended within 24 hours; a long message pushes "Got it" below the fold and Markdown shows as plain text
 - **For the owner, not blocking (SP-25):** look at the bar at 12 and 18; at the default size button and running labels are now 12 px (were 14) and icons 16 px (were 14); the wider meters make the bar drop some items earlier (status-bar loses "+156 -23", the narrow one 7d and cache)
 - **User message:** 2026-12-25 "/dictator Continue the cards-bars run from .claude/worktrees/run-cards/docs/plans/2026-12-25-cards-bars-panels-speed/STATUS.md: land SP-26 and SP-44, then SP-45 and SP-47, then push and get #20 green."
@@ -55,7 +48,7 @@ updated: 2026-12-25
 - **Approvals (the General's reading of the Go below):** the go for the whole plan covers pushing the run branch and editing draft #20. When all 47 have landed, reviews are clean and CI is green, mark #20 ready; only the owner merges it. macOS baselines go through a ci/ branch, as noted below
 - **Agent brief:** .claude/worktrees/agent-brief.md (not tracked), every agent reads it first
 - **Standing rule for every General:** STATUS.md is updated after every agent report that changes the state, not only at landings
-- **Checked:** the full Windows suite passes at 6025b91 (later commits are docs only): 2071 passed, 5 skipped, exit 0, no retries. Older heads: Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 is **red**: `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
+- **Checked:** the full Windows suite passes at 6025b91 (later commits are docs only): 2071 passed, 5 skipped, exit 0, no retries. Older heads: Windows at the pushed head 8bad9a8: workspace clippy with -D warnings passes and the full nextest suite passes (1963 passed, 5 skipped). CI on #20 at 8bad9a8 was red (fixed before the merge): `ci` run 51874578965 fails only in test (windows-latest), job 160379415933 (a test race, fixed since). Lint and smoke pass on all three systems, tests pass on Ubuntu; macOS tests do not run on a draft. `spike` run 51874578979 passes
 - **Remote checks:** `bash .claude/worktrees/remote-check.sh <lane> <branch> [build|clippy|fmt|test|smoke|all] [-- nextest args]` (not tracked); four run at once, others wait. Builders use it for Linux checks; Windows-only code is still checked on this PC
 - **For the owner, not blocking (SP-33):** the user source also brings the user's permissions.allow and additionalDirectories to Ghosts
 - **For the owner, not blocking (SP-33):** after a `.claude` change later steps run without the repository's CLAUDE.md
@@ -97,7 +90,7 @@ updated: 2026-12-25
   - Warm before/after comparison still needs pushes to ci/speed-before and ci/speed-after plus manual runs, as SP-15 describes (ci/ branches are allowed)
   - If the warm after-run is over 240 s, SP-15's notes say to restore the separate Windows build job
   - macOS test count waits for the pull request to leave draft or a manual run
-- **User decisions open:** merging #20 at the end
+- **User decisions open:** none about #20; it is merged
 - **User message:** 2026-12-25 "yes, that's the intention." and then, asked again, "yes the proposed fix you offered the first time, yes." Decided (SP-34): the proposed exception, so switching a covered sub-Ticket off keeps Ghosts away from it and everything below it, until it is switched on again. It has landed
 - **For the owner, not blocking (SP-34):** a Ticket below a switched-off one stays off even with its own yes, and its switch does not say why; `kiln update --remove-label agent-ready` does not switch a covered Ticket off, only the app's switch does
 - **For the owner, not blocking:** a drift card raised by the last events of an ended, not restorable Session goes straight to Passed and is never seen open

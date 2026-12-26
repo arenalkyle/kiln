@@ -185,6 +185,25 @@ fn a_second_hand_in_replaces_the_first() {
 }
 
 #[test]
+fn the_help_says_a_card_without_a_ticket_moves() {
+    let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["result", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&out.stdout);
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("without a Ticket moves to the Ticket"),
+        "{help}"
+    );
+    assert!(
+        help.contains("already has an open card")
+            && help.contains("without a Ticket stays as it is"),
+        "{help}"
+    );
+}
+
+#[test]
 fn outside_a_session_it_is_refused() {
     let e = env();
     let out = kiln_as(&e, None, &[], &json!({"headline": "Done it"}));
