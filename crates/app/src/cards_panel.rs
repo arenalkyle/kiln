@@ -26,7 +26,7 @@ use gpui_component::checkbox::Checkbox;
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::ScrollableElement;
 use gpui_component::{ActiveTheme, IconName, Selectable, Sizable, Theme};
-use kiln_core::cards::{Card, CardStore, DECISION_META, DECLINE, OTHER};
+use kiln_core::cards::{Card, CardStore, DECISION_META};
 use kiln_core::decide::REPLACED;
 use kiln_core::pr_card::{self, PrFacts, Seen};
 use kiln_core::proposals;
@@ -37,9 +37,9 @@ use kiln_core::time::OffsetDateTime;
 use kiln_core::windows::WindowId;
 
 use crate::cards_model::{
-    CardFilter, CardView, PanelState, PanelTarget, Preview, ProposalView, card_view, hold_order,
-    is_put_aside, is_save, open_counts, outgoing, shows_session, sightings, successor, visible,
-    with_proposal, with_script, with_session,
+    CardFilter, CardView, How, OptionRow, PanelState, PanelTarget, Preview, ProposalView,
+    answer_for, card_view, effective_choice, hold_order, is_put_aside, is_save, open_counts,
+    shows_session, sightings, successor, visible, with_proposal, with_script, with_session,
 };
 use crate::live_card::LivePanel;
 use crate::motion::{busy_after, pulse, settle, staged};
@@ -637,7 +637,7 @@ impl CardsPanel {
             .and_then(|s| a.session_terminal(s.as_str()));
         v.show_session = shows_session(&v, listed);
         v.unfolded = self.state.unfolded.contains(&c.id);
-        v.chosen = self.state.chosen.get(&c.id).cloned();
+        v.chosen = effective_choice(&v.rows, self.state.chosen.get(&c.id).map(String::as_str));
         v.noted = self
             .notes
             .get(&c.id)
@@ -1031,16 +1031,16 @@ impl CardsPanel {
             .get(id)
             .map(|(input, _)| input.read(cx).value().to_string())
             .unwrap_or_default();
-        let chosen = self.state.chosen.get(id).map(String::as_str);
-        let (key, text) = match cmd {
-            CardCmd::Other(_) => outgoing(agent, None, &text, true)?,
-            CardCmd::Decline(_) if agent => (
-                DECLINE.to_owned(),
-                outgoing(agent, Some(OTHER), &text, false)?.1,
-            ),
-            CardCmd::Decline(_) => return None,
-            _ => outgoing(agent, chosen, &text, matches!(cmd, CardCmd::SendText(_)))?,
+        let rows: Vec<OptionRow> = card.options.iter().map(OptionRow::from).collect();
+        let stored = self.state.chosen.get(id).map(String::as_str);
+        let chosen = effective_choice(&rows, stored);
+        let how = match cmd {
+            CardCmd::SendText(_) => How::FromBox,
+            CardCmd::Other(_) => How::Other,
+            CardCmd::Decline(_) => How::Decline,
+            _ => How::Send,
         };
+        let (key, text) = answer_for(agent, how, chosen.as_deref(), &text)?;
         Some((id.clone(), key, text))
     }
 
@@ -1104,8 +1104,7 @@ impl CardsPanel {
         if let Some((input, _)) = self.notes.get(&card.id) {
             return Some(input.clone());
         }
-        let input = cx
-            .new(|cx| InputState::new(window, cx).placeholder("Add a note, or say something else"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Anything to add?"));
         let sub = Self::listen(&input, card.id.clone(), window, cx);
         self.notes.insert(card.id.clone(), (input.clone(), sub));
         Some(input)

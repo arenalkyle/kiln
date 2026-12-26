@@ -262,19 +262,14 @@ pub fn relative_time(created: OffsetDateTime, now: OffsetDateTime) -> String {
     }
 }
 
-/// "Session 3 \u{b7} kiln-1": the number of the Session's terminal while it is open, else the end
-/// of its ID, then the Ticket or External ID. Either part is left out when the card has none.
+/// "Session 3": the number of the Session's terminal while it is open, else the end of its ID.
+/// Empty when the card has no Session.
 pub fn who_line(card: &Card, number: Option<u32>) -> String {
     let session = number.map(|n| n.to_string()).or_else(|| {
         let s = card.session.as_ref()?;
         Some(id_end(s.as_str()).to_owned())
     });
-    let parts = [session.map(|s| format!("Session {s}")), card.ticket.clone()];
-    parts
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ")
+    session.map(|s| format!("Session {s}")).unwrap_or_default()
 }
 
 /// Names the Session in the header and in a title that named it by its ID the same way: the
@@ -327,12 +322,19 @@ pub fn outgoing(
     }
 }
 
-pub fn effective_choice(_rows: &[OptionRow], _stored: Option<&str>) -> Option<String> {
-    None
+pub fn effective_choice(rows: &[OptionRow], stored: Option<&str>) -> Option<String> {
+    stored
+        .filter(|key| rows.iter().any(|r| r.key == *key))
+        .map(str::to_owned)
 }
 
-pub fn stepped(_rows: &[OptionRow], _current: Option<&str>, _by: i32) -> Option<String> {
-    None
+pub fn stepped(rows: &[OptionRow], current: Option<&str>, by: i32) -> Option<String> {
+    let at = current.and_then(|key| rows.iter().position(|r| r.key == key));
+    let to = match at {
+        Some(at) => at.saturating_add_signed(by as isize).min(rows.len() - 1),
+        None => rows.iter().position(|r| r.recommended).unwrap_or(0),
+    };
+    rows.get(to).map(|r| r.key.clone())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,12 +346,20 @@ pub enum How {
 }
 
 pub fn answer_for(
-    _agent: bool,
-    _how: How,
-    _chosen: Option<&str>,
-    _text: &str,
+    agent: bool,
+    how: How,
+    chosen: Option<&str>,
+    text: &str,
 ) -> Option<(String, Option<String>)> {
-    None
+    match how {
+        How::Other => outgoing(agent, None, text, true),
+        How::Decline if agent => Some((
+            DECLINE.to_owned(),
+            outgoing(agent, Some(OTHER), text, false)?.1,
+        )),
+        How::Decline => None,
+        How::Send | How::FromBox => outgoing(agent, chosen, text, how == How::FromBox),
+    }
 }
 
 /// The answer a resolved card shows: the option's label and the note, and the phone it came from.
@@ -698,7 +708,7 @@ pub struct OptionRow {
 
 impl OptionRow {
     pub fn tag(&self) -> Option<&'static str> {
-        None
+        self.recommended.then_some("default")
     }
 }
 
