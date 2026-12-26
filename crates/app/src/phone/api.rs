@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use crate::cards_model::is_save;
 use crate::phone::Hub;
 use crate::phone::pair::{Device, hex, random};
-use crate::phone::push::Subscription;
+use crate::phone::push::{Subscription, Vapid};
 use crate::phone::redact::Roots;
 use crate::result_view::result_view;
 use crate::terminal_area::{Done, PhoneView, TerminalArea};
@@ -922,7 +922,8 @@ fn get(hub: &Hub, parts: &[&str]) -> Result<Reply, Reply> {
         }
         ["cards", id, "picture", slot] => picture(hub, id, slot),
         ["push"] => {
-            let vapid = hub.pairing().vapid().map_err(|_| unavailable())?;
+            let path = hub.pairing().vapid_path();
+            let vapid = Vapid::load(&path).map_err(|_| unavailable())?;
             Ok(ok(&json!({ "key": vapid.public() })))
         }
         _ => Err(missing()),
