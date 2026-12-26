@@ -153,6 +153,7 @@ fn each_file_keeps_its_own_offset() {
     d.unfold(MAIN);
     d.focus();
     d.h.press("right");
+    assert!(d.advance() > 0.0);
     assert!((d.offset(MAIN) - 8.0 * d.advance()).abs() < 0.1);
     assert_eq!(d.offset(OTHER), 0.0);
     d.h.press("home");
