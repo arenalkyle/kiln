@@ -548,6 +548,17 @@ mod tests {
     }
 
     #[test]
+    fn sharing_evenly_never_goes_below_the_least_width() {
+        let open = [share(Panel::Diff, 360.0, 360.0)];
+        let narrow = limit(500.0, 68.0, 1);
+        assert!(narrow < 0.0);
+        assert_eq!(
+            even(&open, narrow),
+            [share(Panel::Diff, SIDEBAR_MIN_WIDTH, 360.0)]
+        );
+    }
+
+    #[test]
     fn a_smaller_window_draws_in_proportion() {
         let open = |a: f32, b: f32| [share(Panel::Diff, a, a), share(Panel::Tickets, b, b)];
         assert_eq!(

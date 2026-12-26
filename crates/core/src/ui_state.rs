@@ -433,6 +433,33 @@ mod tests {
     }
 
     #[test]
+    fn writes_from_many_threads_keep_every_key() {
+        let (_t, d) = dirs();
+        write_key(&d, "first", json!(0)).unwrap();
+        std::thread::scope(|s| {
+            let writers: Vec<_> = (0..8)
+                .map(|n| {
+                    let d = &d;
+                    s.spawn(move || {
+                        for i in 0..25 {
+                            write_key(d, &format!("key{n}"), json!(i)).unwrap();
+                        }
+                    })
+                })
+                .collect();
+            while !writers.iter().all(|w| w.is_finished()) {
+                let text = fs::read_to_string(d.ui_state_file()).unwrap();
+                serde_json::from_str::<Value>(&text).unwrap();
+            }
+        });
+        let doc = read_doc(&d).unwrap();
+        assert_eq!(doc["first"], json!(0));
+        for n in 0..8 {
+            assert_eq!(doc[format!("key{n}")], json!(24), "key{n}");
+        }
+    }
+
+    #[test]
     fn missing_file_gives_defaults() {
         let (_t, d) = dirs();
         assert_eq!(SidebarState::load(&d), SidebarState::default());
