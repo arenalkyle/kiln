@@ -831,8 +831,10 @@ impl CardsPanel {
             }
             CardCmd::Open(id) => {
                 self.area.update(cx, |a, acx| {
-                    a.open_card(&id, acx);
-                    a.set_cards_open(false, acx);
+                    // The panel stays open beside a Ticket.
+                    if !a.open_card(&id, acx) {
+                        a.set_cards_open(false, acx);
+                    }
                 });
             }
         }
@@ -1413,10 +1415,7 @@ impl CardsPanel {
                     .ghost()
                     .label("Open Ticket")
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.area.update(cx, |a, acx| {
-                            a.open_ticket(&ticket, acx);
-                            a.set_cards_open(false, acx);
-                        });
+                        this.area.update(cx, |a, acx| a.open_ticket(&ticket, acx));
                     })),
             );
         }

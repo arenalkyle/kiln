@@ -214,16 +214,7 @@ impl TicketsSidebar {
                     let all = area.read(cx).sessions().to_vec();
                     this.set_sessions(&all, cx);
                 }
-                AreaEvent::OpenTicket(id) => {
-                    this.open_detail(id, cx);
-                    if this
-                        .selected
-                        .as_ref()
-                        .is_some_and(|s| s.eq_ignore_ascii_case(id))
-                    {
-                        area.update(cx, |a, cx| a.set_cards_open(false, cx));
-                    }
-                }
+                AreaEvent::OpenTicket(id) => this.open_detail(id, cx),
                 AreaEvent::UsageRead => cx.notify(),
                 AreaEvent::ShowDiff
                 | AreaEvent::AskingToQuit

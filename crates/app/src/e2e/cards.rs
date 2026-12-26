@@ -19,14 +19,15 @@ use kiln_core::proposals::{self, Kind, Outcome};
 use kiln_core::result_record::{Part, PartState, Picture, ResultRecord};
 use kiln_core::review::deliver::DeliveryStore;
 use kiln_core::session::{Binding, SessionId, SessionRecord, SessionState, workspace_key_of};
-use kiln_core::ticket::create_ticket;
+use kiln_core::ticket::{TicketId, create_ticket};
 use kiln_core::time::OffsetDateTime;
 use serde_json::json;
 
 use super::Harness;
 use super::card_text::sweep;
 use super::sessions::{area, click};
-use crate::cards_model::open_counts;
+use super::status_bar::claude_with_usage;
+use crate::cards_model::{PanelTarget, open_counts};
 use crate::cards_panel::{CardCmd, CardsPanel, PANEL_WIDTH, UserConfig};
 use crate::terminal_area::PrLinks;
 use crate::wide_view::Shot;
@@ -986,7 +987,7 @@ fn a_part_row_unfolds_and_folds_from_the_keyboard() {
 }
 
 #[test]
-fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
+fn the_ticket_link_opens_the_ticket_and_leaves_the_panel_open() {
     let mut h = Harness::new("card-ticket");
     let ws = h.open_workspace();
     // Written before the sidebar starts, so its first read has it, not only its watcher.
@@ -1033,7 +1034,137 @@ fn the_ticket_link_closes_the_panel_only_when_the_ticket_opens() {
         terminal.read_with(&h.cx, |a, _| a.detail_ticket().map(str::to_owned)),
         Some(ticket.clone())
     );
-    assert!(!open(&h));
+    assert!(open(&h));
+    h.finish();
+}
+
+/// The cards panel is open and `ticket` is the one shown.
+#[track_caller]
+fn assert_shown_beside_the_panel(h: &mut Harness, ticket: &str) {
+    let terminal = area(h);
+    h.wait_for("the Ticket", |h| {
+        terminal.read_with(&h.cx, |a, _| a.detail_ticket() == Some(ticket))
+    });
+    assert!(terminal.read_with(&h.cx, |a, _| a.cards_open()));
+}
+
+/// A Workspace with one Ticket and Tickets on.
+fn one_ticket(name: &str) -> (Harness, Workspace, String) {
+    let mut h = Harness::new(name);
+    let ws = h.open_workspace();
+    let ticket = create_ticket(&ws, "One", None)
+        .expect("Ticket")
+        .id
+        .to_string();
+    h.enable_tickets();
+    (h, ws, ticket)
+}
+
+#[test]
+fn a_cards_open_shows_the_ticket_and_leaves_the_panel_open() {
+    let (mut h, ws, ticket) = one_ticket("card-open-ticket");
+    let mut card = Card::new(CardKind::Info, "Retries back off", workspace_key_of(&ws));
+    card.id = "card-open".to_owned();
+    card.ticket = Some(ticket.clone());
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    h.cx.update(|cx| {
+        panel.update(cx, |p, pcx| {
+            p.handle(CardCmd::Open("card-open".to_owned()), pcx);
+        });
+    });
+    h.settle();
+    assert_shown_beside_the_panel(&mut h, &ticket);
+    h.finish();
+}
+
+#[test]
+fn a_waiting_rows_open_ticket_leaves_the_panel_open() {
+    let (mut h, ws, ticket) = one_ticket("card-row-ticket");
+    let mut card = Card::new(CardKind::Decision, "Add it now?", workspace_key_of(&ws));
+    card.ticket = Some(ticket.clone());
+    raise(&mut h, &[card]);
+    let panel = cards_panel(&h);
+    // Shut and opened again on the Tickets view, so that the panel itself takes the keyboard.
+    let terminal = area(&mut h);
+    h.cx.update(|cx| terminal.update(cx, |a, cx| a.set_cards_open(false, cx)));
+    h.settle();
+    h.cx.update(|cx| panel.update(cx, |p, pcx| p.show(PanelTarget::Tickets, None, pcx)));
+    h.settle();
+    // The row's button is the last stop of the panel: the two tabs and Close come first.
+    for _ in 0..4 {
+        h.update(|window, cx| window.focus_next(cx));
+        h.settle();
+    }
+    enter(&mut h);
+    assert_shown_beside_the_panel(&mut h, &ticket);
+    h.finish();
+}
+
+#[test]
+fn the_status_bars_ticket_leaves_the_panel_open() {
+    let (mut h, ticker) = claude_with_usage(
+        "card-ticker-ticket",
+        1100.0,
+        Binding::Ticket("kiln-1".into()),
+    );
+    let ws = Workspace::open(h.root.join("ws")).expect("Workspace");
+    let ticket = create_ticket(&ws, "One", None)
+        .expect("Ticket")
+        .id
+        .to_string();
+    assert_eq!(ticket, "kiln-1");
+    h.enable_tickets();
+    let terminal = area(&mut h);
+    h.cx.update(|cx| terminal.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.wait_for("the Ticket's place on the bar", |h| {
+        ticker.read_with(&h.cx, |t, _| t.painted("places").is_some())
+    });
+    let places = ticker
+        .read_with(&h.cx, |t, _| t.painted("places"))
+        .expect("painted");
+    // The Ticket comes first of the places.
+    click(&mut h, point(places.left() + px(8.0), places.center().y));
+    assert_shown_beside_the_panel(&mut h, &ticket);
+    h.finish();
+}
+
+#[test]
+fn the_graph_trees_ticket_leaves_the_panel_open() {
+    let (mut h, ws, ticket) = one_ticket("card-tree-ticket");
+    let id = TicketId::parse(&ticket).expect("a Ticket ID");
+    // The tree lists only Tickets that are linked to another.
+    create_ticket(&ws, "Part", Some(&id)).expect("a child");
+    let view = h.view.clone();
+    h.update(|window, cx| view.update(cx, |v, cx| v.set_ghosts_open(true, window, cx)));
+    h.settle();
+    let ghosts = view
+        .read_with(&h.cx, |v, _| v.ghosts_panel().cloned())
+        .expect("the Ghosts panel");
+    h.update(|_, cx| ghosts.update(cx, |p, cx| p.set_tree(true, cx)));
+    let tree = ghosts.read_with(&h.cx, |p, _| p.tree().clone());
+    h.wait_for("the tree", |h| {
+        tree.read_with(&h.cx, |t, cx| !t.lines(cx).is_empty())
+    });
+    // A click on the only row grows it and focuses it; its Ticket button is the next stop.
+    let width = h.update(|window, _| window.viewport_size().width);
+    // Below the panel's own controls.
+    let mut y = px(228.0);
+    while !tree.read_with(&h.cx, |t, _| t.is_grown(&id)) {
+        assert!(y < px(400.0), "no row under the pointer");
+        click(&mut h, point(width - px(150.0), y));
+        y += px(12.0);
+    }
+    h.update(|window, cx| window.focus_next(cx));
+    h.settle();
+    let button = h.update(|window, cx| window.focused(cx)).expect("a button");
+    let terminal = area(&mut h);
+    h.cx.update(|cx| terminal.update(cx, |a, cx| a.set_cards_open(true, cx)));
+    h.settle();
+    h.update(|window, cx| window.focus(&button, cx));
+    h.settle();
+    enter(&mut h);
+    assert_shown_beside_the_panel(&mut h, &ticket);
     h.finish();
 }
 

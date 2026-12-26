@@ -813,15 +813,16 @@ impl TerminalArea {
     }
 
     /// "Open" on a card: the Session's tab when it runs here, else the Ticket's detail.
-    pub fn open_card(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// True when it asked for the Ticket.
+    pub fn open_card(&mut self, id: &str, cx: &mut Context<Self>) -> bool {
         let Some(card) = self.cards.iter().find(|c| c.id == id).cloned() else {
-            return;
+            return false;
         };
         if let Some(s) = &card.session
             && let Some(chip) = self.chips().into_iter().find(|c| c.session == s.as_str())
         {
             self.focus_chip(&chip, cx);
-            return;
+            return false;
         }
         match &card.ticket {
             Some(t) => self.open_ticket(t, cx),
@@ -830,6 +831,7 @@ impl TerminalArea {
             }
         }
         cx.notify();
+        card.ticket.is_some()
     }
 
     /// The diff sidebar, with the terminal of the card's Session in front when it is open.
