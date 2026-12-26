@@ -91,7 +91,7 @@ Kiln shows a desktop notification when a Claude Session needs you while you are 
 - **Diff** opens a sidebar with one group per git repository your Sessions work in (shells too). Pick **Uncommitted** (default), **All** (the branch's commits plus uncommitted changes) or single commits (click; shift-click for a range). The commits are those not on the base: the open pull request's base when `gh` can tell, else the default branch. A file unfolds in place, or opens in a tab. **shared** marks a repository more than one Session worked in.
 - A file's diff in a tab shows in **One column** or **Two columns** (removed lines left, added ones right); the choice holds for every diff tab. Under 700 px the tab shows one column. Press a line to select it, drag or Shift+press for more, on one side at a time; Ctrl+C (Cmd+C) copies them and a double press opens the file at that line. A sideways wheel or Shift+wheel moves both columns.
 - With a Reviewer CLI (Codex or Copilot) chosen in Settings, **Review** on a repository reviews the selected range and raises a Decision card per finding. **Accept** queues a finding and Kiln pastes it into the Session's agent only when that is safe.
-- With **Result cards** on for a Ticket, an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
+- With **Result cards** on for a Ticket (the default), an ended Session leaves a card with the agent's final message, which can be attached to the Working Doc.
 
 ### Proposals and mock-ups
 
@@ -266,7 +266,7 @@ After a clean review, `kiln ghost start` pushes the Ghost's `ghost/` branch and 
 
 ## Settings
 
-Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool command, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Scratch result cards, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
+Open with **Settings** (`Ctrl+,`, macOS `Cmd+,`): Workspace, theme, shell, status bar items, browser tool command, Show Tickets, agent command, reviewer and its command and time limit, Done retention, Terminal text size, Cards for finished Sessions, notifications, keep awake, idle alert, sounds, external ticket prefixes, no code comments.
 
 **Terminal text size** sets the text of every terminal, 9 to 28 points, 14 by default, with the minus and plus buttons. Save to apply it: every open terminal takes the new size at once and keeps its scrollback. Text outside the terminals does not change.
 
