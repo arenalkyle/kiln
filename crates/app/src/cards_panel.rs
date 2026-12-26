@@ -41,12 +41,13 @@ use crate::cards_model::{
     with_proposal, with_script, with_session,
 };
 use crate::live_card::LivePanel;
-use crate::motion::{busy_after, pulse, staged};
+use crate::motion::{busy_after, pulse, settle, staged};
 use crate::retro_view::RetroPanel;
 use crate::terminal_area::TerminalArea;
 use crate::terminal_view::OpenPath;
 use crate::tokens::{HIT_TARGET, radius, space, text};
 use crate::ui::Pulses;
+use crate::wide_view::{Look, Shot, panel_width};
 
 mod answer;
 mod card;
@@ -55,6 +56,7 @@ mod evidence;
 mod pr;
 mod proposal;
 mod result;
+mod viewer;
 
 pub(crate) use card::markdown;
 pub use card::{CardUi, render_card};
@@ -67,9 +69,15 @@ actions!(
         CardEscape,
         CardChat,
         CardCopy,
+        CardWide,
+        ViewerBack,
         ClosePanel
     ]
 );
+
+#[derive(Clone, PartialEq, Eq, Action)]
+#[action(namespace = kiln_cards, no_json)]
+struct ViewerMove(i32);
 
 /// An arrow or page key on a proposal card: how far its draft moves, in pixels.
 #[derive(Clone, PartialEq, Eq, Action)]
@@ -103,6 +111,8 @@ struct CardChoose(usize);
 /// Width of the panel; the status bar keeps it inside the window.
 pub const PANEL_WIDTH: f32 = 460.0;
 
+const LIST_HEIGHT: f32 = 440.0;
+
 /// The inside of a card: the panel less its padding and border and the card's. An image needs
 /// this as a definite width, or GPUI leaves its height at its pixels.
 pub(crate) fn image_width() -> gpui::Pixels {
@@ -128,6 +138,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("pagedown", CardScroll(PAGE_STEP), Some("KilnCardKeys")),
         KeyBinding::new("escape", CardEscape, Some("KilnCard")),
         KeyBinding::new("escape", ClosePanel, Some("KilnPanel")),
+        KeyBinding::new("w", CardWide, Some("KilnCardKeys")),
+        KeyBinding::new("escape", ViewerBack, Some("KilnViewer")),
+        KeyBinding::new("left", ViewerMove(-5), Some("KilnViewer")),
+        KeyBinding::new("right", ViewerMove(5), Some("KilnViewer")),
+        KeyBinding::new("home", ViewerMove(-100), Some("KilnViewer")),
+        KeyBinding::new("end", ViewerMove(100), Some("KilnViewer")),
     ]);
 }
 
@@ -216,6 +232,8 @@ pub enum CardCmd {
         index: usize,
     },
     OpenTicket(String),
+    Widen(String),
+    Press(Shot),
     /// Esc: close the expansion, else the panel.
     Escape(String),
     /// Open the live card of this Session.
@@ -281,6 +299,10 @@ pub struct CardsPanel {
     checked: HashMap<String, (Instant, Option<String>)>,
     /// A redraw is due for the next check.
     recheck: bool,
+    look: Look,
+    drawn_width: f32,
+    viewer_focus: FocusHandle,
+    dragging: bool,
     _sub: Subscription,
 }
 
@@ -295,6 +317,7 @@ impl CardsPanel {
             if !open {
                 this.state.answered.clear();
                 this.state.armed = None;
+                this.look = Look::default();
             }
             cx.notify();
         });
@@ -330,6 +353,10 @@ impl CardsPanel {
             answering: HashSet::new(),
             checked: HashMap::new(),
             recheck: false,
+            look: Look::default(),
+            drawn_width: PANEL_WIDTH,
+            viewer_focus: cx.focus_handle(),
+            dragging: false,
             _sub: sub,
         }
     }
@@ -373,9 +400,49 @@ impl CardsPanel {
             self.shown.clear();
         }
         self.view = target;
+        self.look = Look::default();
         let on = target == PanelTarget::Sessions;
         self.live.update(cx, |l, lcx| l.set_active(on, lcx));
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn look(&self) -> &Look {
+        &self.look
+    }
+
+    pub fn width(&self, window: f32) -> f32 {
+        if self.look.wide.is_some() {
+            panel_width(window)
+        } else {
+            PANEL_WIDTH
+        }
+    }
+
+    pub fn settle_width(&mut self, window: &mut Window, cx: &mut Context<Self>) -> f32 {
+        self.drop_hidden_look(cx);
+        let target = self.width(window.viewport_size().width.as_f32());
+        self.drawn_width = settle("cards-width", target, window, cx);
+        self.drawn_width
+    }
+
+    fn drop_hidden_look(&mut self, cx: &App) {
+        if self.look.wide.is_none() && self.look.grown.is_none() && self.look.open.is_none() {
+            return;
+        }
+        let a = self.area.read(cx);
+        let ticket = a.detail_ticket().filter(|_| a.tickets_enabled());
+        let shown = visible(a.cards(), &self.state, ticket);
+        let listed = |id: &str| {
+            shown
+                .iter()
+                .any(|c| c.id == id && (self.state.show_put_aside || !is_put_aside(c)))
+        };
+        self.look.wide.take_if(|id| !listed(id));
+        let wide = self.look.wide.as_deref();
+        let drawn = |s: &mut Shot| wide.is_none_or(|w| w == s.card) && listed(&s.card);
+        self.look.grown.take_if(|s| !drawn(s));
+        self.look.open.take_if(|s| !drawn(s));
     }
 
     /// Where the panel grown from a Session bar button hangs.
@@ -536,6 +603,9 @@ impl CardsPanel {
             .is_some_and(|(input, _)| !input.read(cx).value().trim().is_empty());
         v.chatting = self.state.chatting.contains(&c.id);
         v.part_open = self.state.parts_open.get(&c.id).copied();
+        v.wide = self.look.wide.as_ref() == Some(&c.id);
+        let grown = self.look.grown.as_ref().filter(|s| s.card == c.id);
+        v.grown = grown.map(|s| s.index);
         if let Some(pr) = &mut v.pr {
             pr.busy = self.answering.contains(&c.id);
             pr.armed = self.state.armed.as_ref().is_some_and(|(id, _)| *id == c.id);
@@ -679,11 +749,19 @@ impl CardsPanel {
                 });
             }
             CardCmd::Escape(id) => {
-                if self.state.armed.take().is_none() && !self.state.collapse(&id) {
+                if !self.look.back()
+                    && self.state.armed.take().is_none()
+                    && !self.state.collapse(&id)
+                {
                     self.close(cx);
                 }
             }
-            CardCmd::TogglePart { id, index } => self.state.toggle_part(&id, index),
+            CardCmd::Widen(id) => self.look.widen(&id),
+            CardCmd::Press(shot) => self.look.press(shot),
+            CardCmd::TogglePart { id, index } => {
+                self.look.grown.take_if(|s| s.card == id);
+                self.state.toggle_part(&id, index);
+            }
             CardCmd::OpenTicket(ticket) => {
                 self.area.update(cx, |a, acx| {
                     a.open_ticket(&ticket, acx);
@@ -1168,6 +1246,7 @@ impl CardsPanel {
         let escape = matches!(cmd, CardCmd::Escape(_));
         let focus = match &cmd {
             CardCmd::Later(_) | CardCmd::ShowSession(_) => Some(self.focus.clone()),
+            CardCmd::Widen(id) => self.card_focus.get(id).cloned(),
             _ => self
                 .answer_of(&cmd, cx)
                 .and_then(|(id, ..)| self.card_focus.get(&id).cloned()),
@@ -1384,10 +1463,16 @@ impl CardsPanel {
         let (aside, mut drawn): (Vec<&Card>, Vec<&Card>) =
             shown.iter().copied().partition(|c| is_put_aside(c));
         let after_open = drawn.iter().rposition(|c| c.is_open()).map_or(0, |i| i + 1);
-        let fold_at = (!aside.is_empty()).then_some(after_open);
+        let mut fold_at = (!aside.is_empty()).then_some(after_open);
         let aside_count = aside.len();
         if self.state.show_put_aside {
             drawn.splice(after_open..after_open, aside);
+        }
+        let mut list_height = LIST_HEIGHT;
+        if let Some(wide) = &self.look.wide {
+            drawn.retain(|c| c.id == *wide);
+            fold_at = None;
+            list_height = LIST_HEIGHT.max(window.viewport_size().height.as_f32() - 160.0);
         }
         for c in &shown {
             self.card_focus
@@ -1604,19 +1689,23 @@ impl CardsPanel {
             )
             .child(header)
             .children(usage)
-            .child(scrolling(list))
+            .child(scrolling_within(list_height, list))
             .into_any_element()
     }
 }
 
 /// A list that scrolls (and bounces) once it is taller than the panel allows.
 pub(crate) fn scrolling(children: Vec<AnyElement>) -> impl IntoElement {
+    scrolling_within(LIST_HEIGHT, children)
+}
+
+fn scrolling_within(height: f32, children: Vec<AnyElement>) -> impl IntoElement {
     div()
         .id("cards-scroll")
         .flex()
         .flex_col()
         .gap(space::SM)
-        .max_h(px(440.0))
+        .max_h(px(height))
         .children(children)
         .overflow_y_scrollbar()
         .scroll_bounce(true)
@@ -1657,13 +1746,19 @@ impl Render for CardsPanel {
             .id("cards-panel")
             .key_context("KilnPanel")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &ClosePanel, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &ClosePanel, window, cx| {
+                if this.look.back() {
+                    cx.notify();
+                } else {
+                    this.dismiss(window, cx);
+                }
+            }))
             .occlude()
             .flex()
             .flex_col()
             .gap(space::SM)
             .p(space::SM)
-            .w(px(PANEL_WIDTH))
+            .w(px(self.drawn_width))
             .rounded(radius::LG)
             .border_1()
             .border_color(theme.border)
