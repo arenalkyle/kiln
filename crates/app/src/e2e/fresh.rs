@@ -126,6 +126,7 @@ fn holds_message(terminal: &TerminalHandle) -> bool {
 
 fn spaced_screen(terminal: &TerminalHandle) -> String {
     let mut screen = String::new();
+    let cols = terminal.with_model(|m| m.size().cols);
     for row in terminal.snapshot(false, &Palette::default()).rows {
         let mut col = 0;
         for seg in row.segs {
@@ -133,13 +134,32 @@ fn spaced_screen(terminal: &TerminalHandle) -> String {
             screen.push_str(&seg.text);
             col = seg.col + seg.cells;
         }
+        screen.extend(std::iter::repeat_n(' ', cols.saturating_sub(col)));
     }
     screen
+}
+
+#[cfg(unix)]
+fn record_input(h: &Harness) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = h.neutral().join("bin");
+    let received = bin.join("received");
+    let script = format!(
+        "#!/bin/sh\nstty raw -echo opost ocrnl\nprintf '\\033[?2004hRECORDING\\r\\n'\ntee '{}'\n",
+        received.display()
+    );
+    let next = bin.join("claude.next");
+    std::fs::write(&next, script).expect("script");
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    std::fs::rename(&next, bin.join("claude")).expect("the fake claude");
+    received
 }
 
 #[test]
 fn a_large_idle_session_is_continued_beside_it_with_the_message_unsent() {
     let (mut h, _ticker, area, old) = offered("fresh");
+    #[cfg(unix)]
+    let received = record_input(&h);
     let first_account = h.root.join("first");
     std::fs::create_dir_all(&first_account).expect("the first account");
     let ws = kiln_core::Workspace::open(h.root.join("ws")).expect("Workspace");
@@ -181,8 +201,28 @@ fn a_large_idle_session_is_continued_beside_it_with_the_message_unsent() {
     });
     let id = SessionId::parse(&new).expect("a Session ID");
     assert_eq!(account_of(&h.dirs, &id).as_deref(), Some("work"));
+    #[cfg(unix)]
+    h.wait_for("the program reading the prompt", |_| {
+        screen_rows(&terminal)
+            .iter()
+            .any(|r| r.contains("RECORDING"))
+    });
     started(&h, &new);
     h.wait_for("the message in the prompt", |_| holds_message(&terminal));
+    #[cfg(unix)]
+    {
+        terminal.write(b"END");
+        let mut input = Vec::new();
+        h.wait_for("all of the input", |_| {
+            input = std::fs::read(&received).unwrap_or_default();
+            input.ends_with(b"END")
+        });
+        assert!(
+            input.ends_with(b"\x1b[201~END"),
+            "sent after the message: {:?}",
+            String::from_utf8_lossy(&input)
+        );
+    }
     assert!(area.read_with(&h.cx, |a, _| a.fresh_offer(&old).is_none()));
     let prompts = area.read_with(&h.cx, |a, _| {
         a.sessions().iter().find(|s| s.id == new).map(|s| s.prompts)

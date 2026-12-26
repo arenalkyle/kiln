@@ -392,6 +392,7 @@ fn a_choice_in_a_bar_list_survives_the_save_of_an_open_settings_page() {
         h.settle();
     }
 
+    assert_eq!(h.cx.update(|cx| page.read(cx).unsaved_count(cx)), 2);
     h.cx.update(|cx| page.update(cx, |p, cx| p.save(cx)));
     h.settle();
     let saved = file(&h);
