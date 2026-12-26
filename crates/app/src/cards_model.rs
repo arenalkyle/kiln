@@ -529,7 +529,7 @@ pub struct CardView {
     /// An open pull request card.
     pub pr: Option<PrLines>,
     pub title: String,
-    /// Session and Ticket, at the top left (see [`who_line`]).
+    /// The Session, at the top left (see [`who_line`]).
     pub who: String,
     pub ticket: Option<String>,
     /// The age, at the top right.

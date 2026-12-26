@@ -442,7 +442,13 @@ impl CardsPanel {
                 .iter()
                 .any(|c| c.id == id && (self.state.show_put_aside || !is_put_aside(c)))
         };
-        self.look.wide.take_if(|id| !listed(id));
+        let widens = |id: &str| {
+            a.cards().iter().filter(|c| c.id == id).any(|c| {
+                let view = card_view(c, false, OffsetDateTime::now_utc());
+                view.result.is_some() || !view.rows.is_empty()
+            })
+        };
+        self.look.wide.take_if(|id| !listed(id) || !widens(id));
         let wide = self.look.wide.as_deref();
         let drawn = |s: &mut Shot| wide.is_none_or(|w| w == s.card) && listed(&s.card);
         self.look.grown.take_if(|s| !drawn(s));
