@@ -196,6 +196,11 @@ fn the_help_says_a_card_without_a_ticket_moves() {
         help.contains("without a Ticket moves to the Ticket"),
         "{help}"
     );
+    assert!(
+        help.contains("already has an open card")
+            && help.contains("without a Ticket stays as it is"),
+        "{help}"
+    );
 }
 
 #[test]

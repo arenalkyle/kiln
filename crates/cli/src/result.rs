@@ -47,7 +47,9 @@ Other keys are refused. A refused result writes nothing and exits with code 2. I
 every broken rule, but for an unknown key or a wrong type only the first problem.
 Handing in again replaces what this Session alone put on the open result card of the
 same Ticket; a card that other Sessions worked on is merged. A card this Session made
-without a Ticket moves to the Ticket of its next result and is replaced by it."#;
+without a Ticket moves to the Ticket of its next result and is replaced by it; when that
+Ticket already has an open card, the result joins that one and the card without a Ticket
+stays as it is."#;
 
 type Give = fn(
     &CardStore,

@@ -428,6 +428,8 @@ pub fn hand_in(
         meta.insert("text_session".into(), json!(session.id));
         if next > 0 {
             meta.insert("parts_next".into(), json!(next));
+        } else {
+            meta.remove("parts_next");
         }
         card.meta = Value::Object(meta);
         let mut shared: Vec<String> = listed(&card, "shared_sessions")
@@ -774,6 +776,7 @@ fn settle(index: &Index, card: &mut Card, s: &SessionRecord, one: &ResultFacts) 
     let shared = listed(card, "shared_sessions");
     let alone = !shared.contains(&s.id.as_str());
     let any_shared = !shared.is_empty();
+    let paid_before = settled.iter().any(|id| !shared.contains(&id.as_str()));
     let Some(record) = &mut card.result else {
         return;
     };
@@ -782,6 +785,10 @@ fn settle(index: &Index, card: &mut Card, s: &SessionRecord, one: &ResultFacts) 
     add_facts(total, one.clone(), settled.is_empty());
     if !alone {
         (total.cost_micros, total.tokens, total.prices) = kept;
+    } else if !paid_before {
+        total.cost_micros = one.cost_micros;
+        total.tokens = one.tokens;
+        total.prices = one.prices.clone();
     }
     total.shared = total.cost_micros.is_none() && any_shared;
     push_new(&mut total.sessions, &s.id);
@@ -860,31 +867,106 @@ fn worked_again(card: &Card, dirs: &Dirs, s: &SessionRecord) -> bool {
     last_main_at(&log, "Stop", |kind| matches!(kind, HookKind::Stop)).is_some_and(later)
 }
 
-fn resettle(
+#[derive(Default)]
+struct Gathered {
+    facts: BTreeMap<String, ResultFacts>,
+    texts: BTreeMap<String, Card>,
+}
+
+fn unsettled(
+    log: &CardLog,
+    dirs: &Dirs,
+    s: &SessionRecord,
+    running: &BTreeSet<String>,
+) -> Vec<(String, bool)> {
+    log.open()
+        .filter(|c| is_result(c) && names(c, &s.id))
+        .filter_map(|c| {
+            let sessions = &c.result.as_ref()?.facts.sessions;
+            let settled = listed(c, "settled").contains(&s.id.as_str());
+            let again = settled
+                && !sessions.iter().any(|id| running.contains(id))
+                && worked_again(c, dirs, s);
+            (!settled || again).then(|| (c.id.clone(), again))
+        })
+        .collect()
+}
+
+fn gather(
     index: &Index,
     dirs: &Dirs,
+    log: &CardLog,
+    ended: &[SessionRecord],
+    running: &BTreeSet<String>,
+) -> Result<Gathered> {
+    let mut gathered = Gathered::default();
+    for s in ended {
+        let open = unsettled(log, dirs, s, running);
+        if open.is_empty() || ghost(dirs, s) {
+            continue;
+        }
+        let mut wanted = vec![s];
+        for (id, again) in open {
+            if !again {
+                continue;
+            }
+            let card = log.find(&id)?;
+            let settled = listed(card, "settled");
+            wanted.extend(ended.iter().filter(|o| settled.contains(&o.id.as_str())));
+            if card.meta["handed"] != true {
+                gathered.texts.entry(s.id.clone()).or_insert_with(|| {
+                    let result =
+                        extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
+                    automatic_card(index, s, result.as_ref())
+                });
+            }
+        }
+        for one in wanted {
+            gathered
+                .facts
+                .entry(one.id.clone())
+                .or_insert_with(|| session_facts(index, dirs, one));
+        }
+    }
+    Ok(gathered)
+}
+
+fn resettle(
+    index: &Index,
     card: &mut Card,
     s: &SessionRecord,
     ended: &[SessionRecord],
-) {
-    if card.meta["handed"] != true {
-        let result = extract_from_log(&dirs.events_dir().join(format!("{}.jsonl", s.id)));
-        join(card, automatic_card(index, s, result.as_ref()));
+    gathered: &Gathered,
+) -> bool {
+    let text = (card.meta["handed"] != true).then(|| gathered.texts.get(&s.id));
+    if matches!(text, Some(None)) {
+        return false;
     }
     let others: Option<Vec<&SessionRecord>> = listed(card, "settled")
         .into_iter()
         .filter(|id| *id != s.id)
         .map(|id| ended.iter().find(|other| other.id == id))
         .collect();
-    let Some(mut all) = others else {
+    let all = others.map(|mut all| {
+        all.push(s);
+        all.into_iter()
+            .map(|one| Some((one, gathered.facts.get(&one.id)?)))
+            .collect::<Option<Vec<_>>>()
+    });
+    if matches!(all, Some(None)) {
+        return false;
+    }
+    if let Some(Some(new)) = text {
+        join(card, new.clone());
+    }
+    let Some(all) = all.flatten() else {
         if let Some(at) = s.last_event_at {
             card.meta["settled_at"][s.id.as_str()] = json!(format_ts(at));
         }
-        return;
+        return true;
     };
-    all.push(s);
     let Some(record) = &mut card.result else {
-        return;
+        return false;
     };
     record.facts = ResultFacts {
         tickets: std::mem::take(&mut record.facts.tickets),
@@ -893,11 +975,12 @@ fn resettle(
     };
     let mut marks = card.meta["settled_at"].clone();
     card.meta["settled"] = json!([]);
-    for one in all {
-        settle(index, card, one, &session_facts(index, dirs, one));
+    for (one, facts) in all {
+        settle(index, card, one, facts);
     }
     marks[s.id.as_str()] = card.meta["settled_at"][s.id.as_str()].clone();
     card.meta["settled_at"] = marks;
+    true
 }
 
 fn covered(log: &CardLog, dirs: &Dirs, session: &str) -> bool {
@@ -985,11 +1068,11 @@ fn ghost(dirs: &Dirs, s: &SessionRecord) -> bool {
 }
 
 pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card>> {
-    let mut ended: Vec<SessionRecord> = index
+    let (mut ended, unended): (Vec<SessionRecord>, Vec<SessionRecord>) = index
         .sessions()?
         .into_iter()
-        .filter(|s| s.state == SessionState::Ended)
-        .collect();
+        .partition(|s| s.state == SessionState::Ended);
+    let running: BTreeSet<String> = unended.iter().map(|s| s.id.clone()).collect();
     if ended.is_empty() {
         return Ok(Vec::new());
     }
@@ -1014,28 +1097,23 @@ pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card
         .map(|s| s.id.as_str())
         .collect();
     let store = CardStore::new(dirs.cards_file());
+    let gathered = gather(index, dirs, &store.load()?, &ended, &running)?;
     let _lock = decide::lock(&store)?;
     let mut log = store.load()?;
     for s in &ended {
-        let open: Vec<(String, bool)> = log
-            .open()
-            .filter(|c| is_result(c) && c.result.is_some() && names(c, &s.id))
-            .filter_map(|c| {
-                let settled = listed(c, "settled").contains(&s.id.as_str());
-                let again = settled && worked_again(c, dirs, s);
-                (!settled || again).then(|| (c.id.clone(), again))
-            })
-            .collect();
+        let open = unsettled(&log, dirs, s, &running);
         if open.is_empty() || ghost(dirs, s) {
             continue;
         }
+        let Some(one) = gathered.facts.get(&s.id) else {
+            continue;
+        };
         let paid = log.cards.iter().any(|c| {
             is_result(c)
                 && names(c, &s.id)
                 && !listed(c, "shared_sessions").contains(&s.id.as_str())
                 && (c.is_open() || listed(c, "settled").contains(&s.id.as_str()))
         });
-        let one = session_facts(index, dirs, s);
         for (i, (id, again)) in open.into_iter().enumerate() {
             let mut card = log.find(&id)?.clone();
             if i == 0 && !paid {
@@ -1043,10 +1121,10 @@ pub fn raise(index: &Index, dirs: &Dirs, now: OffsetDateTime) -> Result<Vec<Card
                 shared.retain(|other| *other != s.id);
                 card.meta["shared_sessions"] = json!(shared);
             }
-            if again {
-                resettle(index, dirs, &mut card, s, &ended);
-            } else {
-                settle(index, &mut card, s, &one);
+            if !again {
+                settle(index, &mut card, s, one);
+            } else if !resettle(index, &mut card, s, &ended, &gathered) {
+                continue;
             }
             page_pictures(index, dirs, s, &mut card);
             store.append_result(&card)?;
